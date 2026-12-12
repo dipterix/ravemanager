@@ -6,10 +6,11 @@
 #
 # Everything here is offline. Every run of build.sh gets a clean environment,
 # the dead proxy http://127.0.0.1:9, a scratch HOME and TMPDIR, and a build
-# folder under tempdir(). No test runs the r, library, assets or pandoc
-# stages, or the smoke start: tests of the stage runner use stand-in steps
-# from a folder named by RAVE_BUILD_STEPS, and the guard test uses a stand-in
-# Rscript (RAVE_BUILD_RSCRIPT).
+# folder under tempdir() (in the stage-runner test, one whose path has a space
+# and parentheses, like ~/Dropbox (Personal)). No test runs the r, library,
+# assets or pandoc stages, or the smoke start: tests of the stage runner use
+# stand-in steps from a folder named by RAVE_BUILD_STEPS, and the guard test
+# uses a stand-in Rscript (RAVE_BUILD_RSCRIPT).
 
 library(testthat)
 
@@ -359,6 +360,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
       'cat("library ran\\n")',
       'writeLines(.libPaths(), file.path(out, "library-libpaths.txt"))',
       'writeLines(sort(names(Sys.getenv())), file.path(out, "library-env.txt"))',
+      'writeLines(tempdir(), file.path(out, "library-tempdir.txt"))',
       'cat("library\\n", file = file.path(out, "order.txt"), append = TRUE)'
     ),
     "assets.R" = c(
@@ -369,7 +371,8 @@ test_that("stages run in their own order, each in the hermetic environment, with
     "info.R" = 'cat("info\\n", file = file.path(Sys.getenv("RAVE_BUILD_DIR"), "order.txt"), append = TRUE)',
     "check.sh" = c("#!/bin/bash", 'echo check >> "$RAVE_BUILD_DIR/order.txt"')
   ))
-  b <- file.path(tmp, "b")
+  # A build folder whose path has a space and parentheses, as in ~/Dropbox (Personal)
+  b <- file.path(tmp, "my builds (personal)", "b")
   res <- run_build(
     tmp,
     c("--stages", "check,info, library,assets,r,info", "--build-dir", b, "--build-id", "2026.12.7",
@@ -398,7 +401,14 @@ test_that("stages run in their own order, each in the hermetic environment, with
   has <- function(line) expect_true(line %in% env, info = line)
   has("PATH=/usr/bin:/bin:/usr/sbin:/sbin")
   has(paste0("HOME=", b, "/home"))
-  has(paste0("TMPDIR=", b, "/tmp"))
+  # R's temporary folder: R refuses to start when its path has a space or a tab,
+  # so not in the build folder but a new folder in the TMPDIR that build.sh was
+  # given, removed when the build ends
+  tmpdir <- sub("^TMPDIR=", "", grep("^TMPDIR=", env, value = TRUE))
+  expect_length(tmpdir, 1L)
+  expect_true(startsWith(tmpdir, paste0(file.path(tmp, "tmp"), "/rave-build.")), info = tmpdir)
+  expect_false(grepl("[[:space:]]", tmpdir))
+  expect_false(dir.exists(tmpdir))
   has("LANG=en_US.UTF-8")
   has("PKG_USE_BIOCONDUCTOR=false")
   has(paste0("R_PKG_CACHE_DIR=", b, "/cache"))
@@ -424,6 +434,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
   expect_identical(libpaths[[1]], file.path(b, "tools-lib"))
   expect_identical(libpaths[[length(libpaths)]], normalizePath(.Library))
   expect_length(libpaths, 2L)
+  expect_true(startsWith(readLines(file.path(b, "library-tempdir.txt")), paste0(tmpdir, "/")))
   expect_false("RAVE_TEST_LEAK" %in% readLines(file.path(b, "library-env.txt")))
   expect_identical(
     readLines(file.path(b, "assets-env.txt")),
@@ -837,20 +848,27 @@ test_that("the load check reports packages that fail, and namespaces from anothe
   expect_length(res$foreign, 0L)
 })
 
-test_that("the smoke root is laid out like /Applications/rave, as a standard account sees it", {
-  tmp <- build_test_scratch()
+# Small stand-ins for roots/build, roots/shared and roots/pandoc
+build_test_smoke_roots <- function(tmp) {
   roots <- file.path(tmp, "roots")
   dir.create(file.path(roots, "build", "bin"), recursive = TRUE)
   dir.create(file.path(roots, "build", "library", "rave"), recursive = TRUE)
   writeLines("#!/bin/bash", file.path(roots, "build", "bin", "rave"))
   writeLines("BuildId: 2026.12.0", file.path(roots, "build", "BUILD"))
-  for (folder in c("R/threeBrain/N27/RAVE", "R/raveio/rave-pipelines", "R/shidashi/bslib-bare")) {
+  for (folder in c("R/threeBrain/N27/RAVE", "R/raveio/rave-pipelines/R", "R/shidashi/bslib-bare")) {
     dir.create(file.path(roots, "shared", folder), recursive = TRUE)
     writeLines("x", file.path(roots, "shared", folder, "file.txt"))
   }
   dir.create(file.path(roots, "pandoc"))
   writeLines("#!/bin/bash", file.path(roots, "pandoc", "pandoc"))
-  smoke <- file.path(tmp, "smoke")
+  roots
+}
+
+test_that("the smoke root is laid out like /Applications/rave, and RAVE's copies from it are the account's", {
+  tmp <- build_test_scratch()
+  roots <- build_test_smoke_roots(tmp)
+  # $BUILD/smoke, in a build folder whose path has a space
+  smoke <- file.path(tmp, "my builds (personal)", "smoke")
 
   for (round in 1:2) {
     lay <- smoke_layout(smoke, file.path(roots, "build"), file.path(roots, "shared"),
@@ -865,6 +883,13 @@ test_that("the smoke root is laid out like /Applications/rave, as a standard acc
     expect_true(file.exists(file.path(root, "UserPreferences", "shared", "data", "R", "threeBrain",
                                       "N27", "RAVE", "file.txt")))
     expect_match(lay$home, " ", fixed = TRUE)
+    # The smoke start's TMPDIR has no space or tab, or its R would not start
+    expect_false(grepl("[[:space:]]", lay$tmp))
+    started <- suppressWarnings(system2(
+      file.path(R.home("bin"), "Rscript"), c("--vanilla", "-e", shQuote("cat(tempdir())")),
+      stdout = TRUE, stderr = TRUE, env = paste0("TMPDIR=", shQuote(lay$tmp))
+    ))
+    expect_null(attr(started, "status"), info = paste(started, collapse = "\n"))
 
     profile <- read.dcf(file.path(root, "profiles", "rave.dcf"))
     expected <- tempfile(tmpdir = tmp)
@@ -873,25 +898,73 @@ test_that("the smoke root is laid out like /Applications/rave, as a standard acc
     expect_identical(profile, read.dcf(expected))
     expect_true(startsWith(lay$runtime, normalizePath(smoke)))
 
-    writable <- function(...) unname(file.access(file.path(root, ...), 2L)) == 0L
-    expect_false(writable())
-    expect_false(writable("r4.6"))
-    expect_false(writable("r4.6", "library"))
-    expect_false(writable("profiles"))
-    expect_false(writable("ExternBin", "pandoc"))
-    expect_false(writable("UserPreferences", "shared", "data"))
-    expect_false(writable("UserPreferences", "shared", "data", "R", "raveio", "rave-pipelines"))
-    expect_false(writable("UserPreferences", "shared", "data", "R", "shidashi"))
-    expect_true(writable("UserPreferences", "shared", "data", "R", "threeBrain"))
-    expect_true(writable("UserPreferences", "shared", "data", "R", "threeBrain", "N27", "RAVE"))
-    for (folder in c("data_dir", "raw_dir", "bids_dir")) {
-      expect_true(writable("data", folder))
-    }
+    # A new RAVE session copies the app template out of the shared data with
+    # file.copy(), which keeps the permission bits, then writes into the copy
+    # (R/zzz.R). In a real install that copy is the account's own and writable,
+    # so it must be here too: the layout makes nothing read-only (the check
+    # compares the admin-controlled parts before and after the start instead)
+    copy <- file.path(tmp, paste0("session ", round))
+    dir.create(copy)
+    expect_true(file.copy(file.path(lay$shared, "R", "raveio", "rave-pipelines", "R"), copy,
+                          recursive = TRUE))
+    expect_identical(unname(file.access(file.path(copy, "R"), 2L)), 0L)
+    expect_no_error(writeLines("x", file.path(copy, "R", "zzz.R")))
     expect_identical(unname(file.access(c(lay$home, lay$tmp, lay$runtime), 2L)), c(0L, 0L, 0L))
   }
   # The roots are clones' sources: they stay writable
   expect_identical(unname(file.access(file.path(roots, "shared", "R", "raveio"), 2L)), 0L)
   expect_identical(unname(file.access(file.path(roots, "build", "library"), 2L)), 0L)
+})
+
+test_that("the smoke check lists changes in the smoke root's admin-controlled parts, and only there", {
+  tmp <- build_test_scratch()
+  roots <- build_test_smoke_roots(tmp)
+  lay <- smoke_layout(file.path(tmp, "my builds (personal)", "smoke"), file.path(roots, "build"),
+                      file.path(roots, "shared"), file.path(roots, "pandoc"), r_minor = "4.6")
+  before <- smoke_snapshot(lay)
+  # Paths relative to the smoke root; "." is the root itself
+  expect_true(all(c(".", "current", "r4.6/bin/rave", "profiles/rave.dcf", "data/data_dir",
+                    "UserPreferences/shared/data/R/threeBrain",
+                    "UserPreferences/shared/data/R/shidashi/bslib-bare/file.txt") %in% names(before)))
+  expect_false(any(startsWith(names(before), "UserPreferences/shared/data/R/threeBrain/")))
+  expect_identical(snapshot_changes(before, smoke_snapshot(lay)), character())
+
+  # What any account may write at run time: subject data, the templates folder
+  # (threeBrain's caches, a new template), Finder's .DS_Store files, and the
+  # folders outside the root
+  writeLines("x", file.path(lay$data[[1]], "subject.txt"))
+  dir.create(file.path(lay$data[[2]], "sub", "deeper"), recursive = TRUE)
+  writeLines("{}", file.path(lay$three_brain, "N27", "RAVE", "new.json"))
+  dir.create(file.path(lay$three_brain, "fsaverage"))
+  writeLines("x", file.path(lay$build, ".DS_Store"))
+  for (d in c(lay$runtime, lay$home, lay$tmp)) {
+    writeLines("x", file.path(d, "new.txt"))
+  }
+  after <- smoke_snapshot(lay)
+  expect_identical(snapshot_changes(before, after), character())
+  expect_false(any(grepl("subject|sub/deeper|N27|fsaverage|DS_Store", names(after))))
+
+  # Changes to the admin-controlled parts: added, changed (size, time, mode,
+  # link target) and removed
+  writeLines("x", file.path(lay$build, "library", "rave", "new.txt"))
+  cat("paths/extra: x\n", file = lay$profile, append = TRUE)
+  Sys.setFileTime(file.path(lay$build, "BUILD"), Sys.time() - 3600)
+  Sys.chmod(lay$script, "700")
+  Sys.chmod(file.path(lay$root, "profiles"), "775", use_umask = FALSE)
+  unlink(file.path(lay$root, "current"))
+  file.symlink("r4.5", file.path(lay$root, "current"))
+  unlink(file.path(lay$shared, "R", "shidashi", "bslib-bare", "file.txt"))
+  dir.create(file.path(lay$root, "Library"))
+  expect_identical(snapshot_changes(before, smoke_snapshot(lay)), c(
+    "added: Library",
+    "added: r4.6/library/rave/new.txt",
+    "changed: current",
+    "changed: profiles",
+    "changed: profiles/rave.dcf",
+    "changed: r4.6/BUILD",
+    "changed: r4.6/bin/rave",
+    "removed: UserPreferences/shared/data/R/shidashi/bslib-bare/file.txt"
+  ))
 })
 
 test_that("stopping the smoke start stops its process tree and anything with the smoke root in its command", {

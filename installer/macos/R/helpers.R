@@ -769,10 +769,15 @@ clone_tree <- function(from, to) {
 # r<x.y> (a real folder: the rave command takes its root from its real path),
 # current -> r<x.y>, UserPreferences/shared/data, ExternBin/pandoc,
 # data/{data_dir,raw_dir,bids_dir} and profiles/rave.dcf (the runtime folder
-# in $BUILD/smoke/runtime). Then everything is read-only, as a standard
-# account sees /Applications/rave, except the subject data folders and
-# UserPreferences/shared/data/R/threeBrain. HOME ("home dir", with a space)
-# and TMPDIR are next to it. Any earlier smoke folder is replaced.
+# in $BUILD/smoke/runtime). Nothing in it is made read-only: RAVE copies
+# files out of the shared data with file.copy(), which keeps permission bits,
+# and then writes into its copies; in a real install those copies belong to
+# the account and are writable. smoke_snapshot() finds run-time writes that a
+# standard account could not make instead. HOME ("home dir", with a space) is
+# next to the smoke root. TMPDIR is a new folder in R's own temporary folder,
+# not next to it: R refuses to start when its temporary folder's path has a
+# space or a tab, and the smoke folder is in the build folder, whose path may
+# have one. Any earlier smoke folder is replaced.
 smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_minor) {
   remove_tree(smoke_dir)
   dir.create(smoke_dir, recursive = TRUE)
@@ -795,18 +800,57 @@ smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_mino
   dir.create(three_brain, recursive = TRUE, showWarnings = FALSE)
   runtime <- file.path(smoke_dir, "runtime")
   home <- file.path(smoke_dir, "home dir")
-  tmp <- file.path(smoke_dir, "tmp")
+  # R's own temporary folder has no space or tab: this R started
+  tmp <- tempfile("smoke-tmp-")
   for (d in c(runtime, home, tmp)) {
     dir.create(d)
   }
   profile <- file.path(root, "profiles", "rave.dcf")
   write_installer_profile(profile, root = root,
                           runtime_root = file.path(runtime, "tmp-rave-cache-{user_md5}"))
-  .chmod("a-w", root)
-  .chmod("u+w", c(data_dirs, three_brain))
   list(root = root, build = build, script = file.path(build, "bin", "rave"), profile = profile,
        shared = shared, three_brain = three_brain, data = data_dirs, runtime = runtime,
        home = home, tmp = tmp)
+}
+
+# The admin-controlled part of a smoke root (smoke_layout()), to compare
+# before and after the smoke start: every path under the root, links not
+# followed, except what every account may write in a real install (the inside
+# of the subject data folders and of UserPreferences/shared/data/R/threeBrain)
+# and Finder's .DS_Store files. A named character vector: the names are paths
+# relative to the root ("." is the root itself); a value holds the path's
+# mode and link target, plus size and modification time for a file. A
+# folder's own size and time are left out: they change with its contents.
+smoke_snapshot <- function(layout) {
+  root <- layout$root
+  paths <- suppressWarnings(system2("/usr/bin/find", c("-P", shQuote(root)),
+                                    stdout = TRUE, stderr = FALSE))
+  keep <- basename(paths) != ".DS_Store"
+  for (open in paste0(c(layout$data, layout$three_brain), "/")) {
+    keep <- keep & !startsWith(paths, open)
+  }
+  paths <- paths[keep]
+  info <- file.info(paths, extra_cols = FALSE)
+  mode <- sprintf("%o", as.integer(info$mode))
+  link <- Sys.readlink(paths)
+  value <- ifelse(
+    info$isdir %in% TRUE,
+    sprintf("folder %s %s", mode, link),
+    sprintf("file %s %.0f %.6f %s", mode, info$size, as.numeric(info$mtime), link)
+  )
+  stats::setNames(value, ifelse(paths == root, ".", substring(paths, nchar(root) + 2L)))
+}
+
+# The paths that differ between two smoke_snapshot() results, one line each:
+# "added: <path>", "changed: <path>" or "removed: <path>", sorted
+snapshot_changes <- function(before, after) {
+  both <- intersect(names(before), names(after))
+  changes <- c(
+    sprintf("added: %s", setdiff(names(after), names(before))),
+    sprintf("changed: %s", both[before[both] != after[both]]),
+    sprintf("removed: %s", setdiff(names(before), names(after)))
+  )
+  sort(changes, method = "radix")
 }
 
 # The HTTP status code of a URL, straight (no proxy); "000" when nothing answers

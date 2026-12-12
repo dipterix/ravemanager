@@ -285,6 +285,17 @@ NO_LIBRARY="$BUILD/no-such-library"
   fail "Cannot create the build folder $BUILD."
 /bin/rm -rf -- "$NO_LIBRARY"
 
+# R's temporary folder (TMPDIR) for every stage: a new folder in the system's
+# temporary folder, removed when the build ends. Not in the build folder: R
+# refuses to start when its temporary folder's path has a space or a tab
+# ("Fatal error: 'R_TempDir' contains space"), and the build folder may have
+# one (~/Dropbox (Personal)/...). The guard's R started with this TMPDIR, so
+# its path has neither. ($BUILD/tmp stays: the steps' work folder.)
+TMP_BASE=${TMPDIR:-/tmp}
+STAGE_TMP=$(/usr/bin/mktemp -d "${TMP_BASE%/}/rave-build.XXXXXX") ||
+  fail "Cannot create a temporary folder in $TMP_BASE."
+trap '/bin/chmod -R u+w "$STAGE_TMP" 2>/dev/null; /bin/rm -rf -- "$STAGE_TMP"' EXIT
+
 # --no-sign and --no-notarize, for the later stages
 printf 'Sign: %s\nNotarize: %s\n' "$SIGN" "$NOTARIZE" >"$BUILD/state/run.dcf" ||
   fail "Cannot write $BUILD/state/run.dcf."
@@ -297,7 +308,7 @@ hermetic() {
   local vars=(
     "PATH=$SAFE_PATH"
     "HOME=$BUILD/home"
-    "TMPDIR=$BUILD/tmp"
+    "TMPDIR=$STAGE_TMP"
     "LANG=en_US.UTF-8"
     "USER=$BUILD_USER"
     "LOGNAME=$BUILD_USER"

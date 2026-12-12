@@ -2,10 +2,11 @@
 
 Status: partly built. Done, with tests: profile support in ravemanager (`R/profile-pkg.R`,
 `use_profile()`), the build helpers (`installer/macos/R/helpers.R`) and the pkg's `rave`
-command (`installer/macos/payload/bin/rave`). Written, with offline tests, but not run yet:
-the build script (`installer/macos/build.sh`) and its stages 1 to 6 (`r`, `library`,
-`assets`, `pandoc`, `info`, `check`); no real build has run, so nothing that needs the
-network (downloads, pak, the templates, the smoke start) has been tried. Not built yet:
+command (`installer/macos/payload/bin/rave`). Written, with offline tests, and run for
+real: the build script (`installer/macos/build.sh`) and its stages 1 to 6 (`r`,
+`library`, `assets`, `pandoc`, `info`, `check`); build 2026.12.0 for R 4.6.2 passed every
+check of stage `check` (links, loads, ravemanager's version, pandoc, the smoke start), and
+the sizes it measured are under "Size". Not built yet:
 stages 7 to 11 (the app, the compile libraries, signing, the pkg, notarizing), the install
 and uninstall scripts, and CI.
 
@@ -97,7 +98,7 @@ whichever R 4.6.x build is installed.
 | --- | --- | --- | --- |
 | `/Applications/rave/` | root folder | admins | postinstall |
 | `/Applications/rave/r4.6/` | the build for R 4.6.x | admins | build component |
-| `.../r4.6/library/` | the one RAVE library (about 235 packages, including ravemanager, pak, docopt) | admins | build component |
+| `.../r4.6/library/` | the one RAVE library (225 packages in build 2026.12.0, including ravemanager, pak, docopt) | admins | build component |
 | `.../r4.6/bin/rave` | the pkg's `rave` command | admins | build component |
 | `.../r4.6/share/rave-gists.zip` | snippets, unpacked per user | admins | build component |
 | `.../r4.6/{BUILD,LOCK,profile.dcf,uninstall.sh}` | build facts, shipped versions, profile template, uninstaller | admins | build component |
@@ -719,7 +720,9 @@ written; stages 7 to 11 (`app` to `notarize`) are not yet.
 
 The build is staged: every component is assembled under `$BUILD/roots/<component>/`, and
 `pkgbuild --install-location` maps it to its real path. Nothing is written to system paths
-while building; a build writes only inside `$BUILD`. A local build only works for the
+while building; a build writes only inside `$BUILD`, except R's temporary files, which go
+to a temporary folder that the build removes when it ends (see "The hermetic
+environment"). A local build only works for the
 installed R minor; other minors build in CI. For another minor, `build.sh` stops before
 any download with:
 
@@ -801,7 +804,8 @@ and recorded in the state and in `BUILD`.
 | `roots/` | the components (below) |
 | `smoke/` | the smoke root of the `check` stage |
 | `out/` | the pkg |
-| `home/`, `tmp/` | the steps' `HOME` and `TMPDIR` |
+| `home/` | the steps' `HOME` |
+| `tmp/` | the steps' work folder: the unpacked pipelines archive, pandoc's unpacked zip, the ravemanager tarball. Not `TMPDIR` (below) |
 
 | Root | Component | Installs to |
 | --- | --- | --- |
@@ -815,8 +819,8 @@ and recorded in the state and in `BUILD`.
 
 Every step runs through one `build.sh` function, `hermetic`, with `/usr/bin/env -i` and
 only these variables: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `HOME=$BUILD/home`,
-`TMPDIR=$BUILD/tmp`, `LANG=en_US.UTF-8`, `USER` and `LOGNAME`; `R_LIBS_USER` and
-`R_LIBS_SITE` pointing at `$BUILD/no-such-library`, which doesn't exist;
+`TMPDIR` (R's temporary folder, below), `LANG=en_US.UTF-8`, `USER` and `LOGNAME`;
+`R_LIBS_USER` and `R_LIBS_SITE` pointing at `$BUILD/no-such-library`, which doesn't exist;
 `R_PKG_CACHE_DIR=$BUILD/cache`, `PKG_USE_BIOCONDUCTOR=false`, `PKG_SYSREQS=false`,
 `PKG_SYSREQS_DB_UPDATE=false`, `GIT_TERMINAL_PROMPT=0`; and the build's facts,
 `RAVE_BUILD_DIR`, `RAVE_BUILD_ID`, `RAVE_BUILD_R_VERSION`, `RAVE_BUILD_R_MINOR`,
@@ -829,6 +833,14 @@ on when set: the proxy variables (`http_proxy`, `https_proxy`, `HTTP_PROXY`,
 and `RAVE_GISTS_COMMIT`. R steps run as `<CRAN's Rscript> --vanilla steps/<stage>.R`,
 shell steps as `/bin/bash steps/<stage>.sh`, both in `$BUILD`; R steps `source()` the
 helpers.
+
+R's temporary folder, the steps' `TMPDIR`, is not in the build folder. R refuses to start
+when that folder's path has a space or a tab (`Fatal error: 'R_TempDir' contains space`),
+and a build folder can have one, as in `~/Dropbox (Personal)/...`. So `build.sh` makes a
+new folder, `rave-build.XXXXXX`, in the `TMPDIR` it was started with (else `/tmp`) before
+the first stage, and removes it when the build ends, failed or not. The R-minor guard's R
+started with that same `TMPDIR`, so the new folder's path has neither. Only a build killed
+with `kill -9` leaves the folder behind; it can then be deleted.
 
 CRAN and r-universe Mac binaries carry their C libraries statically, but a package built
 from source on a Mac with Homebrew can link Homebrew's libraries; the hermetic environment
@@ -916,16 +928,18 @@ already there is used again. The log has every downloaded file's SHA-256.
      ravepipeline imports; `rave update` relies on that);
    - unpacks each template with `threeBrain::download_template_subject()` from its
      downloaded zip (a `file://` URL), deletes the `<name>_fs.zip` it leaves behind, and
-     loads each once with `threeBrain::merge_brain()`, so its `RAVE/` cache files exist;
+     loads each once with `threeBrain::merge_brain()`, which makes what a first load would
+     make: `surf/{lh,rh}.pial-outer-smoothed`, when the zip lacks them. (`threeBrain()`
+     reads a template folder directly; the old `RAVE/common.digest` cache, which only the
+     unused `import_from_freesurfer()` writes, is not made.)
    - creates what RAVE would otherwise create in the shared data at its first start:
      shidashi's `R/shidashi/bslib-bare` (`shidashi::template_root()`), and whatever loading
      `rave` writes there; at run time only `R/threeBrain` is writable by every account;
    - copies the snippets zip into `roots/build/share/rave-gists.zip`.
 
    It checks that `R/raveio/rave-pipelines/last_updated.txt`, a pipeline under
-   `R/raveio/pipelines`, `R/shidashi/bslib-bare` and every template's
-   `RAVE/common.digest` exist, logs the folders and the size, and records the commits and
-   `Templates`.
+   `R/raveio/pipelines`, `R/shidashi/bslib-bare` and every template folder exist, logs the
+   folders and the size, and records the commits and `Templates`.
 4. `pandoc`: downloads the pinned zip, puts its `pandoc` program at `roots/pandoc/pandoc`
    (mode 755) with the zip's license files (`COPYING*`, `COPYRIGHT*`, `LICENSE*`) if it has
    any, checks that `roots/pandoc/pandoc --version` reports the pin, and records
@@ -952,15 +966,27 @@ already there is used again. The log has every downloaded file's SHA-256.
      real folder), `current` linking to it, `UserPreferences/shared/data`,
      `ExternBin/pandoc`, `data/{data_dir,raw_dir,bids_dir}`, and `profiles/rave.dcf` from
      `write_installer_profile()` with the smoke root and a runtime folder in
-     `$BUILD/smoke/runtime`. Then the whole smoke root is made read-only, as a standard
-     account sees `/Applications/rave`, except the subject data folders and
-     `UserPreferences/shared/data/R/threeBrain`, so a run-time write anywhere else makes
-     the smoke start fail. `<smoke root>/r<x.y>/bin/rave start --no-browser --port 8799`
+     `$BUILD/smoke/runtime`. `<smoke root>/r<x.y>/bin/rave start --no-browser --port 8799`
      runs in the background with a clean environment, `HOME=$BUILD/smoke/home dir` (with a
-     space) and a dead proxy, and `http://127.0.0.1:8799/` must answer HTTP 200 within
+     space), `TMPDIR` a new folder in the check stage's own temporary folder (not in the
+     smoke folder, whose path has the build folder's spaces, if any) and a dead proxy, and
+     `http://127.0.0.1:8799/` must answer HTTP 200 within
      180 s (polled every 2 s with `curl --noproxy '*'`; the port must be free first). The
      process, its children and anything with the smoke root on its command line are
-     always stopped afterwards, and the smoke folder is made writable again.
+     always stopped afterwards.
+
+     The start must also change nothing that a standard account could not change in a
+     real install. `smoke_snapshot()` records the smoke root before the start and again
+     after its processes are stopped: every path, links not followed, except the inside
+     of the subject data folders and of `UserPreferences/shared/data/R/threeBrain`, and
+     except `.DS_Store` files. A folder is compared by its mode and link target, a file
+     also by its size and modification time. Any path added, changed or removed fails the
+     check; the check log lists up to 40 of them. The smoke root is not made read-only
+     instead: RAVE copies files out of the shared data with `file.copy()`, which keeps
+     their permission bits, and then writes into its copies (a new session's app folder
+     gets `R/zzz.R`). In a real install those copies belong to the account and are
+     writable; copies of read-only files would not be, and the start would fail for a
+     reason a real install does not have.
 
    The check log ends with one line per check:
 
@@ -1079,8 +1105,8 @@ For the steps:
 - stage `assets`: `pipeline_missing_packages()`;
 - downloads: `download_https()`, `build_go_offline()`, `file_url()`;
 - stage `check`: `is_macho_file()`, `macho_files()`, `otool_ids()`, `check_links()`,
-  `check_loads()`, `smoke_layout()`, `smoke_start()`, `http_status()`,
-  `stop_process_tree()`.
+  `check_loads()`, `smoke_layout()`, `smoke_snapshot()`, `snapshot_changes()`,
+  `smoke_start()`, `http_status()`, `stop_process_tree()`.
 
 ### Network destinations of a build
 
@@ -1101,9 +1127,20 @@ By stage:
 
 ### Size
 
-Estimates: RAVE's dependency closure is about 235 packages, about 1.3 GB on disk, and the
-template zips total about 470 MB. The build measures the real size. A GitHub release file
-must be under 2 GiB, which is why the `pkg` stage fails above that.
+Measured with `du -sh` (binary units: 1M is 1 MiB) for build 2026.12.0, R 4.6.2:
+
+| Folder | Size | What |
+| --- | --- | --- |
+| `roots/build` | 957M | the library, 225 packages (955M); the snippets zip (1.5M) |
+| `roots/shared` | 726M | the templates (690M: `fsaverage` 362M, `cvs_avg35_inMNI152` 259M, `N27` 69M), unpacked, without their zips; the pipelines (35M); shidashi's `bslib-bare` (616K) |
+| `roots/pandoc` | 180M | pandoc 3.7.0.2 |
+| `cran/` | 202M | CRAN's R pkg, wrapped into the product unchanged |
+
+The roots plus CRAN's R pkg are about 2.0 GiB before the pkg compresses its payloads; the
+`pkg` stage measures the pkg itself. A GitHub release file must be under 2 GiB, which is
+why the `pkg` stage fails above that. The whole build folder was 4.8G, with pak for the
+build (`tools-lib/`, 13M) and the smoke root (`smoke/`, 1.8G as `du` counts it: it counts
+APFS clones in full, though they share their blocks with the roots).
 
 ### Files
 
@@ -1140,11 +1177,13 @@ support), with tests in `tests/testthat/test-profile-dcf.R` and
   library, or `/tmp/tmp-rave-cache-*`.
 - `test-build.R` is offline. It runs `build.sh` in a clean environment for the options,
   the guard (with a stand-in Rscript), the stage runner and the hermetic environment (with
-  stand-in steps from `RAVE_BUILD_STEPS`), and the real `info` stage on prepared state. It
+  stand-in steps from `RAVE_BUILD_STEPS`, in a build folder whose path has a space and
+  parentheses), and the real `info` stage on prepared state. It
   tests the helpers of the other stages without running those stages: the link check on
   copies of jsonlite's library (one changed with `install_name_tool`), the load check on
   tiny packages it installs into temporary libraries, the pipelines' package check on a
-  made-up pipelines folder, the smoke layout, and the smoke start with a stand-in `rave`
+  made-up pipelines folder, the smoke layout and its before-and-after comparison (with
+  writes made by the test), and the smoke start with a stand-in `rave`
   that serves HTTP 200 on `127.0.0.1` with httpuv (skipped when httpuv is not installed).
   It never runs the `r`, `library`, `assets` or `pandoc` stages, or the real smoke start.
 - `test_file()` leaves an empty `installer/macos/tests/_snaps` folder behind; git doesn't

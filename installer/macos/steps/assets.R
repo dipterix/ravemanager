@@ -12,7 +12,8 @@
 #   R/threeBrain/<template>
 #       the Templates of pins.dcf, unpacked by
 #       threeBrain::download_template_subject() and loaded once with
-#       threeBrain::merge_brain(), so their RAVE/ caches exist
+#       threeBrain::merge_brain(), which makes what a first load would make:
+#       surf/{lh,rh}.pial-outer-smoothed, when the zip lacks them
 #   R/shidashi/bslib-bare
 #       shidashi's app template (shidashi::template_root()), and whatever
 #       else loading rave writes there
@@ -157,7 +158,9 @@ local({
   expected <- c(
     file.path(data, "raveio", "rave-pipelines", "last_updated.txt"),
     file.path(data, "shidashi", "bslib-bare"),
-    file.path(three, pins$Templates, "RAVE", "common.digest")
+    # The template folders themselves: threeBrain::threeBrain() reads them
+    # directly, and nothing writes the old RAVE/common.digest cache any more
+    file.path(three, pins$Templates)
   )
   absent <- expected[!file.exists(expected)]
   if (length(absent)) {

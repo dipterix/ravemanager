@@ -10,9 +10,11 @@
 #               from R's own library
 #   (c) the library's ravemanager has the checkout's version
 #   (d) pandoc: roots/pandoc/pandoc --version runs and reports the pin
-#   (e) smoke:  a smoke root laid out like /Applications/rave, read-only as a
-#               standard account sees it, answers HTTP 200 on
-#               http://127.0.0.1:8799/ within 180 s of `rave start`
+#   (e) smoke:  a smoke root laid out like /Applications/rave answers HTTP 200
+#               on http://127.0.0.1:8799/ within 180 s of `rave start`, and
+#               the start changed nothing in the root that a standard account
+#               could not change in a real install (smoke_snapshot(): all but
+#               the inside of the subject data folders and of R/threeBrain)
 #               (skipped when (a) to (d) did not pass)
 # The log ends with one line per check, in this order:
 #   links: 0 violations / loaded: <n>/<n> / pandoc: <version> / smoke: HTTP 200
@@ -90,25 +92,41 @@ local({
     build_say("== Smoke start: ", file.path(ctx$smoke, "rave"))
     smoke_log <- file.path(ctx$logs, "check-smoke.log")
     unlink(smoke_log)
-    # Afterwards the smoke folder is writable again, so it can be deleted
     smoke <- tryCatch({
       layout <- smoke_layout(ctx$smoke, ctx$roots$build, ctx$roots$shared, ctx$roots$pandoc,
                              r_minor = facts[["RMinor"]])
-      smoke_start(layout, rscript = ctx$rscript, log = smoke_log, port = 8799L, timeout = 180)
+      before <- smoke_snapshot(layout)
+      res <- smoke_start(layout, rscript = ctx$rscript, log = smoke_log, port = 8799L,
+                         timeout = 180)
+      # After the start's processes are stopped: nothing writes any more
+      res$changes <- snapshot_changes(before, smoke_snapshot(layout))
+      res
     }, error = function(e) {
-      list(ok = FALSE, status = "000", seconds = NA, exited = NA, error = conditionMessage(e))
-    }, finally = if (dir.exists(ctx$smoke)) .chmod("u+w", ctx$smoke))
+      list(ok = FALSE, status = "000", seconds = NA, exited = NA, changes = character(),
+           error = conditionMessage(e))
+    })
     if (!is.null(smoke$error)) {
       build_say("The smoke start failed: ", smoke$error)
     }
     build_say("Smoke log: ", smoke_log)
+    if (length(smoke$changes)) {
+      build_say("The smoke start changed what only an administrator can change in a real ",
+                "install (", length(smoke$changes), " paths):")
+      writeLines(paste0("  ", utils::head(smoke$changes, 40L)))
+      if (length(smoke$changes) > 40L) {
+        build_say("  and ", length(smoke$changes) - 40L, " more")
+      }
+    }
     if (!smoke$ok && file.exists(smoke_log)) {
       build_say("The end of the smoke log:")
       writeLines(paste0("  ", utils::tail(readLines(smoke_log, warn = FALSE), 40L)))
     }
-    passed[["smoke"]] <- isTRUE(smoke$ok)
+    passed[["smoke"]] <- isTRUE(smoke$ok) && !length(smoke$changes)
     summary <- c(summary, if (passed[["smoke"]]) {
       sprintf("smoke: HTTP %s", smoke$status)
+    } else if (isTRUE(smoke$ok)) {
+      sprintf("smoke: HTTP %s, but %d paths changed in admin-controlled folders", smoke$status,
+              length(smoke$changes))
     } else if (isTRUE(smoke$exited)) {
       sprintf("smoke: HTTP %s; rave start ended after %s s", smoke$status, smoke$seconds)
     } else {
