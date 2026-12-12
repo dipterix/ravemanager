@@ -1,0 +1,4 @@
+PandocVersion: 3.7.0.2
+PipelinesRepo: rave-ieeg/rave-pipelines
+GistsRepo: rave-ieeg/rave-gists
+Templates: cvs_avg35_inMNI152, fsaverage, N27

@@ -1,0 +1,103 @@
+# Stage library of the RAVE installer build (installer/macos/build.sh runs it,
+# with R_LIBS=$BUILD/tools-lib).
+#
+# 1. pak, from CRAN (binary), into $BUILD/tools-lib, the build's own library.
+# 2. A fresh roots/build/library, into which pak installs, from
+#    https://rave-ieeg.r-universe.dev then https://cloud.r-project.org
+#    (binaries when there are), what ravemanager::install() installs:
+#    rave_depends, rave, rave_packages and rave_suggests of the checkout's
+#    R/aaa.R (not rave_devops), plus pak and docopt, with their hard
+#    dependencies (dependencies = NA).
+# 3. ravemanager from this checkout: R CMD build (no vignettes, no manual) in
+#    $BUILD/tmp, then R CMD INSTALL of the tarball into the library.
+# 4. roots/build/LOCK (write_lock()): one record per package folder, with its
+#    tree hash (package_tree_sha256()).
+# Records RavemanagerCommit (the checkout's commit, -dirty when it has
+# changes), RavemanagerVersion and Packages in $BUILD/state/library.dcf.
+
+source(Sys.getenv("RAVE_BUILD_HELPERS"))
+
+local({
+  ctx <- build_context()
+  state <- build_state_read(ctx$dir)
+  # The packages link R.framework/Versions/<FrameworkDir>: the R running this
+  # must be the one CRAN's pkg installs
+  facts <- build_state_need(state, "FrameworkDir")
+  check_installed_r(facts[["FrameworkDir"]])
+  if (!identical(normalizePath(.libPaths()[[1]]), normalizePath(ctx$tools_lib))) {
+    stop("The first library must be ", ctx$tools_lib, " (R_LIBS); run this step through build.sh.",
+         call. = FALSE)
+  }
+  cran <- "https://cloud.r-project.org"
+  r_bin <- file.path(R.home("bin"), "R")
+
+  # 1. pak for the build
+  if (!requireNamespace("pak", lib.loc = ctx$tools_lib, quietly = TRUE)) {
+    build_say("== pak from CRAN into ", ctx$tools_lib)
+    destdir <- file.path(ctx$downloads, "pak")
+    dir.create(destdir, recursive = TRUE, showWarnings = FALSE)
+    utils::install.packages("pak", lib = ctx$tools_lib, repos = c(CRAN = cran), type = "binary",
+                            destdir = destdir)
+    for (f in list.files(destdir, full.names = TRUE)) {
+      build_say("SHA-256 ", file_sha256(f), "  ", basename(f))
+    }
+  }
+  build_say("pak ", format(utils::packageVersion("pak", lib.loc = ctx$tools_lib)), " in ",
+            ctx$tools_lib)
+
+  # 2. The library, from scratch
+  sets <- rave_package_sets(file.path(ctx$checkout, "R", "aaa.R"))
+  pkgs <- shipped_packages(sets)
+  build_say("== ", length(pkgs), " packages and their dependencies into ", ctx$library)
+  build_say(paste(pkgs, collapse = ", "))
+  remove_tree(ctx$library)
+  dir.create(ctx$library, recursive = TRUE)
+  options(repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = cran))
+  pak::pkg_install(pkgs, lib = ctx$library, upgrade = FALSE, ask = FALSE, dependencies = NA)
+
+  # 3. ravemanager from this checkout
+  build_say("== ravemanager from ", ctx$checkout)
+  work <- file.path(ctx$tmp, "ravemanager-build")
+  remove_tree(work)
+  dir.create(work, recursive = TRUE)
+  old <- setwd(work)
+  status <- system2(r_bin, c("CMD", "build", "--no-build-vignettes", "--no-manual",
+                             shQuote(ctx$checkout)))
+  setwd(old)
+  version <- read.dcf(file.path(ctx$checkout, "DESCRIPTION"), fields = "Version")[1, 1]
+  tarball <- file.path(work, sprintf("ravemanager_%s.tar.gz", version))
+  if (!identical(as.integer(status), 0L) || !file.exists(tarball)) {
+    stop("R CMD build of ", ctx$checkout, " failed; expected ", tarball, call. = FALSE)
+  }
+  build_say("SHA-256 ", file_sha256(tarball), "  ", basename(tarball))
+  status <- system2(r_bin, c("CMD", "INSTALL", "-l", shQuote(ctx$library), shQuote(tarball)))
+  installed <- file.path(ctx$library, "ravemanager", "DESCRIPTION")
+  if (!identical(as.integer(status), 0L) || !file.exists(installed) ||
+      !identical(read.dcf(installed, fields = "Version")[1, 1], version)) {
+    stop("R CMD INSTALL of ", tarball, " failed.", call. = FALSE)
+  }
+  commit <- checkout_commit(ctx$checkout)
+  build_say("ravemanager ", version, " from commit ", commit)
+
+  # Every package asked for is there
+  present <- list.dirs(ctx$library, full.names = FALSE, recursive = FALSE)
+  missing <- setdiff(c(pkgs, "ravemanager"), present)
+  if (length(missing)) {
+    stop("The library lacks: ", paste(missing, collapse = ", "), call. = FALSE)
+  }
+
+  # 4. LOCK
+  lock <- library_lock(ctx$library)
+  write_lock(file.path(ctx$roots$build, "LOCK"), lock)
+  build_say("== LOCK: ", nrow(lock), " packages")
+  repos <- table(lock$Repository)
+  for (repo in names(repos)) {
+    build_say("  ", repos[[repo]], " from ", repo)
+  }
+
+  build_state_write(ctx$dir, "library", list(
+    RavemanagerCommit = commit,
+    RavemanagerVersion = version,
+    Packages = nrow(lock)
+  ))
+})

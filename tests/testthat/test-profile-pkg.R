@@ -1,0 +1,393 @@
+# Profiles made by the RAVE installer for macOS ("pkg profiles").
+#
+# The end-to-end tests apply a profile with use_profile() in a fresh Rscript.
+# Its root is a temporary folder laid out like /Applications/rave, its library
+# holds ravemanager from this checkout plus links to the packages this R can
+# see, and it runs with a scratch HOME and a dead proxy. Nothing is installed
+# or written outside temporary folders.
+
+dead_proxy <- "http://127.0.0.1:9"
+
+pkg_fixture <- new.env(parent = emptyenv())
+
+pkg_r_minor <- function() {
+  sprintf("%s.%s", R.version$major, strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]])
+}
+
+write_pkg_fields <- function(path, fields) {
+  dir.create(dirname(path), showWarnings = FALSE, recursive = TRUE)
+  record <- matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields)))
+  write.dcf(record, path, width = 10000, keep.white = names(fields))
+  path
+}
+
+# ravemanager from this checkout, built and installed once per run into a
+# temporary library, next to links to every package in this R's other
+# libraries. It is built first, as for a release: installing the source folder
+# would also copy what .Rbuildignore leaves out, such as inst/packaged.
+fixture_library <- function() {
+  skip_on_cran()
+  skip_on_os("windows")
+  for (pkg in c("ravepipeline", "ravecore", "rave", "cli")) {
+    skip_if_not_installed(pkg)
+  }
+  repo <- normalizePath(test_path("..", ".."), mustWork = FALSE)
+  description <- file.path(repo, "DESCRIPTION")
+  skip_if_not(
+    file.exists(description) &&
+      identical(unname(read.dcf(description, fields = "Package")[1, 1]), "ravemanager"),
+    "the ravemanager sources are not here"
+  )
+
+  if (is.null(pkg_fixture$library)) {
+    r <- file.path(R.home("bin"), "R")
+    # R CMD build writes the tarball into the working folder
+    build_dir <- tempfile("rave-fixture-build-")
+    dir.create(build_dir)
+    old_wd <- setwd(build_dir)
+    on.exit(setwd(old_wd), add = TRUE)
+    output <- suppressWarnings(system2(
+      r, c("CMD", "build", "--no-build-vignettes", "--no-manual", shQuote(repo)),
+      stdout = TRUE, stderr = TRUE
+    ))
+    tarball <- list.files(build_dir, pattern = "^ravemanager_.*[.]tar[.]gz$", full.names = TRUE)
+    if (length(tarball) != 1) {
+      stop("R CMD build failed:\n", paste(output, collapse = "\n"))
+    }
+
+    lib <- tempfile("rave-fixture-library-")
+    dir.create(lib)
+    output <- suppressWarnings(system2(
+      r, c("CMD", "INSTALL", "--no-docs", "-l", shQuote(lib), shQuote(tarball)),
+      stdout = TRUE, stderr = TRUE
+    ))
+    if (!file.exists(file.path(lib, "ravemanager", "DESCRIPTION"))) {
+      stop("R CMD INSTALL failed:\n", paste(output, collapse = "\n"))
+    }
+    r_library <- normalizePath(.Library, mustWork = FALSE)
+    for (from in setdiff(normalizePath(.libPaths(), mustWork = FALSE), r_library)) {
+      for (pkg in list.files(from)) {
+        to <- file.path(lib, pkg)
+        if (pkg == "ravemanager" || file.exists(to) ||
+            !file.exists(file.path(from, pkg, "DESCRIPTION"))) {
+          next
+        }
+        file.symlink(file.path(from, pkg), to)
+      }
+    }
+    pkg_fixture$library <- lib
+  }
+  pkg_fixture$library
+}
+
+# A temporary root laid out like /Applications/rave, with the installer's
+# profile in profiles/rave.dcf and a runtime folder inside the temporary folder.
+# With `build = FALSE` the profile has no build/root, so it is not a pkg profile.
+new_pkg_root <- function(build = TRUE) {
+  library_path <- fixture_library()
+  minor <- pkg_r_minor()
+  base <- tempfile("rave-pkg-")
+  root <- file.path(base, "apps rave")
+  build_dir <- file.path(root, paste0("r", minor))
+
+  dir.create(file.path(build_dir, "share"), recursive = TRUE)
+  file.symlink(library_path, file.path(build_dir, "library"))
+  write_pkg_fields(file.path(build_dir, "BUILD"), c(BuildId = "2026.12.0", RMinor = minor))
+  snippet <- file.path(base, "snippet-test.R")
+  writeLines("# A RAVE snippet for tests", snippet)
+  utils::zip(file.path(build_dir, "share", "rave-gists.zip"), snippet, flags = "-jq")
+  file.symlink(basename(build_dir), file.path(root, "current"))
+
+  folders <- list(
+    shared_data = file.path(root, "UserPreferences", "shared", "data"),
+    pandoc = file.path(root, "ExternBin", "pandoc"),
+    # The subject folders, which the installer's postinstall makes
+    data_dir = file.path(root, "data", "data_dir"),
+    raw_dir = file.path(root, "data", "raw_dir"),
+    bids_dir = file.path(root, "data", "bids_dir"),
+    home = file.path(base, "home"),
+    # TMPDIR for the child R, so its fallback runtime folder is in here too
+    tmp = file.path(base, "tmp"),
+    user_library = file.path(base, "user library"),
+    marker = file.path(base, "marker config"),
+    stub_bin = file.path(base, "stub-bin")
+  )
+  for (folder in folders) {
+    dir.create(folder, recursive = TRUE)
+  }
+  # A conda that always fails, so finding conda never looks elsewhere
+  conda <- file.path(folders$stub_bin, "conda")
+  writeLines(c("#!/bin/sh", "exit 1"), conda)
+  Sys.chmod(conda, "0755")
+
+  fields <- c(
+    "paths/share_root" = root,
+    "paths/library" = file.path(root, "current", "library"),
+    "paths/data" = folders$data_dir,
+    "paths/raw" = folders$raw_dir,
+    "paths/bids" = folders$bids_dir,
+    "paths/runtime_root" = file.path(base, "runtime-{user_md5}"),
+    "paths/pandoc" = file.path(root, "ExternBin", "pandoc"),
+    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152, fsaverage, N27"
+  )
+  if (build) {
+    fields[["build/root"]] <- file.path(root, "current")
+  }
+  profile <- write_pkg_fields(file.path(root, "profiles", "rave.dcf"), fields)
+
+  c(folders, list(
+    base = base,
+    root = root,
+    profile = profile,
+    runtime = file.path(base, paste0("runtime-", user_md5(Sys.info()[["user"]])))
+  ))
+}
+
+# The child R: any download or install prints a line the tests look for. A
+# plain trace() of download.file covers `utils::download.file`, calls through
+# the search path and packages loaded later.
+child_script <- c(
+  "args <- commandArgs(trailingOnly = TRUE)",
+  "profile <- args[[1]]",
+  "how <- args[[2]]",
+  "runtime <- args[[3]]",
+  "result_file <- args[[4]]",
+  "options(warn = 1)",
+  "invisible(trace('download.file', tracer = quote(cat('DOWNLOAD ATTEMPTED\\n')),",
+  "  print = FALSE))",
+  "for (fn in c('add_r_package', 'install', 'configure_python')) {",
+  "  invisible(trace(fn, tracer = quote(cat('INSTALL ATTEMPTED\\n')),",
+  "    where = asNamespace('ravemanager'), print = FALSE))",
+  "}",
+  "warned <- character()",
+  "applied <- withCallingHandlers(switch(",
+  "  how,",
+  "  pkg = ravemanager::use_profile(profile, auto_install = FALSE,",
+  "    set_config_dir = FALSE, set_cache_dir = FALSE),",
+  "  defaults = ravemanager::use_profile(profile, auto_install = FALSE),",
+  "  auto_install = ravemanager::use_profile(profile)",
+  "), warning = function(w) {",
+  "  warned <<- c(warned, conditionMessage(w))",
+  "})",
+  "settings_file <- file.path(",
+  "  asNamespace('ravepipeline')$ravepipeline_config_dir(), 'settings.yaml')",
+  "saveRDS(list(",
+  "  applied = applied,",
+  "  warnings = warned,",
+  "  settings = if (file.exists(settings_file)) yaml::read_yaml(settings_file),",
+  "  libpaths = .libPaths(),",
+  "  r_library = normalizePath(.Library),",
+  "  env = Sys.getenv(c('RAVE_LIB_PATH', 'R_LIBS', 'R_LIBS_USER', 'R_USER_DATA_DIR',",
+  "    'R_USER_CONFIG_DIR', 'R_USER_CACHE_DIR', 'RSTUDIO_PANDOC'), unset = NA),",
+  "  runtime_exists = dir.exists(runtime),",
+  "  snippet_dir = file.path(tools::R_user_dir('raveio', 'cache'), 'rave-gists-main')",
+  "), result_file)"
+)
+
+# Runs use_profile() on the root's profile in a fresh Rscript. `how` is "pkg"
+# (what the installer's `rave` passes), "defaults" (only auto_install = FALSE)
+# or "auto_install" (every argument at its default).
+run_profile_child <- function(fx, how) {
+  script <- file.path(fx$base, "child.R")
+  writeLines(child_script, script)
+  result_file <- file.path(fx$base, sprintf("result-%s.rds", how))
+  unset <- c(
+    "R_USER_CACHE_DIR", "R_USER_DATA_DIR", "RAVE_LIB_PATH", "RSTUDIO_PANDOC",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "R_PROFILE_USER",
+    "R_ENVIRON_USER", "RAVE_PROFILE_PATH", "RAVE_PKG_PROFILE", "R_RPYMAT_CONDA_EXE",
+    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RAVE_INITIALIZED", "TEST_INSTALLATION",
+    "no_proxy", "NO_PROXY"
+  )
+  args <- c(
+    as.vector(rbind("-u", unset)),
+    sprintf("HOME=%s", fx$home),
+    sprintf("R_LIBS=%s", file.path(fx$root, "current", "library")),
+    sprintf("R_LIBS_USER=%s", fx$user_library),
+    sprintf("R_LIBS_SITE=%s", file.path(fx$base, "no site library")),
+    sprintf("R_USER_CONFIG_DIR=%s", fx$marker),
+    sprintf("TMPDIR=%s", fx$tmp),
+    sprintf("PATH=%s:/usr/bin:/bin:/usr/sbin:/sbin", fx$stub_bin),
+    sprintf("%s=%s", c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+                       "ALL_PROXY", "all_proxy"), dead_proxy),
+    file.path(R.home("bin"), "Rscript"), "--vanilla", script,
+    fx$profile, how, fx$runtime, result_file
+  )
+  output <- suppressWarnings(system2(
+    "/usr/bin/env", shQuote(args), stdout = TRUE, stderr = TRUE
+  ))
+  status <- attr(output, "status")
+  list(
+    output = paste(output, collapse = "\n"),
+    status = if (is.null(status)) 0L else status,
+    result = if (file.exists(result_file)) readRDS(result_file)
+  )
+}
+
+expect_nothing_fetched <- function(res) {
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(grepl("DOWNLOAD ATTEMPTED", res$output, fixed = TRUE), info = res$output)
+  expect_false(grepl("INSTALL ATTEMPTED", res$output, fixed = TRUE), info = res$output)
+  expect_false(grepl("127.0.0.1", res$output, fixed = TRUE), info = res$output)
+}
+
+test_that("seed_build_profile() unpacks the snippets only when the user has none", {
+  build <- file.path(tempfile("build-"), "r4.6")
+  dir.create(file.path(build, "share"), recursive = TRUE)
+  zip_path <- file.path(build, "share", "rave-gists.zip")
+  writeLines("not read by the stub", zip_path)
+  snippet_dir <- file.path(tempfile("cache-"), "rave-gists-main")
+
+  calls <- character()
+  stub <- function(path) {
+    calls <<- c(calls, path)
+    dir.create(snippet_dir, recursive = TRUE)
+  }
+
+  actions <- seed_build_profile(build, snippet_dir, install_snippet = stub)
+  expect_identical(calls, zip_path)
+  expect_length(actions, 1)
+
+  expect_identical(seed_build_profile(build, snippet_dir, install_snippet = stub), character())
+  expect_identical(calls, zip_path)
+})
+
+test_that("the fixture's ravemanager is built as for a release", {
+  lib <- fixture_library()
+  expect_true(file.exists(file.path(lib, "ravemanager", "DESCRIPTION")))
+  # .Rbuildignore leaves the large inst/packaged folder out of a build
+  expect_false(dir.exists(file.path(lib, "ravemanager", "packaged")))
+})
+
+test_that("a pkg profile applies offline and leaves R's config and cache folders alone", {
+  fx <- new_pkg_root()
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  out <- res$result
+  library_path <- normalizePath(file.path(fx$root, "current", "library"))
+  root <- normalizePath(fx$root)
+
+  expect_identical(out$applied, normalizePath(fx$profile))
+  expect_identical(out$libpaths[[1]], library_path)
+  expect_identical(out$libpaths[-1], out$r_library)
+  expect_identical(
+    unname(out$env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]),
+    rep(library_path, 3)
+  )
+  expect_identical(
+    out$env[["R_USER_DATA_DIR"]],
+    file.path(root, "UserPreferences", "shared", "data")
+  )
+  expect_identical(out$env[["R_USER_CONFIG_DIR"]], fx$marker)
+  expect_true(is.na(out$env[["R_USER_CACHE_DIR"]]))
+  expect_identical(out$env[["RSTUDIO_PANDOC"]], normalizePath(fx$pandoc))
+  expect_true(out$runtime_exists)
+  expect_false(dir.exists(file.path(fx$root, "Library")))
+
+  # RAVE's saved settings name the profile's subject folders, BIDS included
+  expect_identical(out$settings$data_dir, normalizePath(fx$data_dir))
+  expect_identical(out$settings$raw_data_dir, normalizePath(fx$raw_dir))
+  expect_identical(out$settings$bids_data_dir, normalizePath(fx$bids_dir))
+
+  # The snippets were unpacked into R's default cache in the scratch HOME
+  expect_true(startsWith(out$snippet_dir, normalizePath(fx$home)))
+  expect_true(file.exists(file.path(out$snippet_dir, "snippet-test.R")))
+})
+
+test_that("a profile without build/root works as before and leaves RAVE's BIDS folder alone", {
+  fx <- new_pkg_root(build = FALSE)
+  res <- run_profile_child(fx, "defaults")
+  expect_nothing_fetched(res)
+  user <- Sys.info()[["user"]]
+  root <- normalizePath(fx$root)
+
+  # By default use_profile() still moves R's config and cache folders
+  expect_identical(
+    res$result$env[["R_USER_CONFIG_DIR"]],
+    file.path(root, "UserPreferences", user, "config")
+  )
+  expect_identical(
+    res$result$env[["R_USER_CACHE_DIR"]],
+    file.path(root, "UserPreferences", user, "cache")
+  )
+
+  # It saves the data folder, but not the BIDS folder: ravepipeline saves every
+  # setting, so bids_data_dir is in the file, with ravepipeline's own value
+  settings <- res$result$settings
+  expect_identical(settings$data_dir, normalizePath(fx$data_dir))
+  expect_type(settings$bids_data_dir, "character")
+  expect_false(identical(settings$bids_data_dir, normalizePath(fx$bids_dir)))
+})
+
+test_that("with every argument at its default, a pkg profile installs nothing and keeps R's folders", {
+  fx <- new_pkg_root()
+  res <- run_profile_child(fx, "auto_install")
+  expect_nothing_fetched(res)
+  expect_identical(res$result$applied, normalizePath(fx$profile))
+  expect_false(dir.exists(file.path(fx$root, "Library")))
+
+  # A pkg profile never moves R's config and cache folders, whatever
+  # set_config_dir and set_cache_dir say: a standard account cannot create
+  # folders under the admin-controlled /Applications/rave
+  expect_identical(res$result$env[["R_USER_CONFIG_DIR"]], fx$marker)
+  expect_true(is.na(res$result$env[["R_USER_CACHE_DIR"]]))
+  expect_false(dir.exists(file.path(fx$root, "UserPreferences", Sys.info()[["user"]])))
+})
+
+test_that("foreign_namespaces() lists a package loaded from another library", {
+  skip_on_cran()
+  skip_on_os("windows")
+  base <- tempfile("foreign-")
+  source_dir <- file.path(base, "rmforeigntest")
+  dir.create(file.path(source_dir, "R"), recursive = TRUE)
+  writeLines(c(
+    "Package: rmforeigntest",
+    "Version: 0.0.1",
+    "Title: Stand-in Package for Tests",
+    "Description: Loaded by the tests of ravemanager from a second library.",
+    "License: MIT",
+    "Author: Test",
+    "Maintainer: Test <test@example.com>"
+  ), file.path(source_dir, "DESCRIPTION"))
+  writeLines("export(hello)", file.path(source_dir, "NAMESPACE"))
+  writeLines("hello <- function() { 'hello' }", file.path(source_dir, "R", "hello.R"))
+
+  second <- file.path(base, "second library")
+  dir.create(second)
+  output <- suppressWarnings(system2(
+    file.path(R.home("bin"), "R"),
+    c("CMD", "INSTALL", "--no-docs", "--no-test-load", "-l", shQuote(second), shQuote(source_dir)),
+    stdout = TRUE, stderr = TRUE
+  ))
+  expect_true(dir.exists(file.path(second, "rmforeigntest")), info = paste(output, collapse = "\n"))
+
+  loadNamespace("rmforeigntest", lib.loc = second)
+  on.exit(unloadNamespace("rmforeigntest"), add = TRUE)
+
+  rave_library <- file.path(base, "rave library")
+  dir.create(rave_library)
+  found <- foreign_namespaces(rave_library)
+  expect_identical(found[["rmforeigntest"]], normalizePath(second))
+  expect_false("stats" %in% names(found))
+  expect_false("rmforeigntest" %in% names(foreign_namespaces(second)))
+
+  # A library that links to the package counts as the package's library
+  linked <- file.path(base, "linked library")
+  dir.create(linked)
+  file.symlink(file.path(second, "rmforeigntest"), file.path(linked, "rmforeigntest"))
+  expect_false("rmforeigntest" %in% names(foreign_namespaces(linked)))
+
+  warned <- expect_warning(
+    warn_foreign_namespaces(rave_library),
+    "Loaded before RAVE's profile, from outside RAVE's library (a line in ~/.Rprofile?): ",
+    fixed = TRUE
+  )
+  expect_match(
+    conditionMessage(warned),
+    sprintf("rmforeigntest (%s)", normalizePath(second)), fixed = TRUE
+  )
+})
+
+test_that("warn_foreign_namespaces() is quiet when every package is RAVE's", {
+  local_mocked_bindings(foreign_namespaces = function(lib) { character() })
+  expect_no_warning(warn_foreign_namespaces(tempdir()))
+})

@@ -1,0 +1,127 @@
+# Stage check of the RAVE installer build (installer/macos/build.sh runs it).
+#
+# The gate: each check that fails fails the build.
+#   (a) links:  every Mach-O file under roots/build and roots/pandoc links only
+#               what the allowlist allows (link_violations()), for the
+#               FrameworkDir of CRAN's R pkg (stage r)
+#   (b) loaded: every package in roots/build/library loads, in one fresh R
+#               that has no other library; afterwards every loaded namespace
+#               comes from that library, or is a base or recommended package
+#               from R's own library
+#   (c) the library's ravemanager has the checkout's version
+#   (d) pandoc: roots/pandoc/pandoc --version runs and reports the pin
+#   (e) smoke:  a smoke root laid out like /Applications/rave, read-only as a
+#               standard account sees it, answers HTTP 200 on
+#               http://127.0.0.1:8799/ within 180 s of `rave start`
+#               (skipped when (a) to (d) did not pass)
+# The log ends with one line per check, in this order:
+#   links: 0 violations / loaded: <n>/<n> / pandoc: <version> / smoke: HTTP 200
+# Nothing here downloads: every R and the smoke start run with a dead proxy.
+
+source(Sys.getenv("RAVE_BUILD_HELPERS"))
+
+local({
+  ctx <- build_context()
+  state <- build_state_read(ctx$dir)
+  facts <- build_state_need(state, c("FrameworkDir", "RMinor", "PandocVersion"))
+  if (!file.exists(file.path(ctx$roots$build, "BUILD"))) {
+    stop("roots/build has no BUILD: run stage info first.", call. = FALSE)
+  }
+  if (!dir.exists(ctx$library)) {
+    stop("roots/build has no library: run stage library first.", call. = FALSE)
+  }
+  dead <- stats::setNames(rep(.build_dead_proxy, length(.build_proxy_vars)), .build_proxy_vars)
+  build_go_offline()
+  summary <- character()
+  passed <- logical()
+
+  # (a) links
+  build_say("== Links (otool -L), for R.framework/Versions/", facts[["FrameworkDir"]])
+  links <- check_links(c(ctx$roots$build, ctx$roots$pandoc), facts[["FrameworkDir"]])
+  build_say("Mach-O files: ", length(links$files))
+  if (nrow(links$violations)) {
+    for (i in seq_len(nrow(links$violations))) {
+      build_say("  ", links$violations$file[[i]], " links ", links$violations$dependency[[i]])
+    }
+  }
+  passed[["links"]] <- nrow(links$violations) == 0L
+  summary <- c(summary, sprintf("links: %d violations", nrow(links$violations)))
+
+  # (b) every package loads, from the shipped library only
+  build_say("== Loading every package of ", ctx$library)
+  loads <- check_loads(ctx$library, rscript = ctx$rscript, env = dead)
+  n_total <- length(loads$packages)
+  n_loaded <- n_total - length(loads$failed)
+  for (pkg in names(loads$failed)) {
+    build_say("  ", pkg, " does not load: ", loads$failed[[pkg]])
+  }
+  for (ns in names(loads$foreign)) {
+    build_say("  ", ns, " was loaded from outside the library: ", loads$foreign[[ns]])
+  }
+  passed[["loaded"]] <- n_total > 0L && !length(loads$failed) && !length(loads$foreign)
+  summary <- c(summary, sprintf("loaded: %d/%d", n_loaded, n_total))
+
+  # (c) the library's ravemanager is the checkout's
+  manager <- file.path(ctx$library, "ravemanager", "DESCRIPTION")
+  shipped <- if (file.exists(manager)) read.dcf(manager, fields = "Version")[1, 1] else "missing"
+  checkout <- read.dcf(file.path(ctx$checkout, "DESCRIPTION"), fields = "Version")[1, 1]
+  passed[["ravemanager"]] <- identical(shipped, checkout)
+  summary <- c(sprintf("ravemanager: %s (checkout %s)", shipped, checkout), summary)
+
+  # (d) pandoc runs and is the pinned version
+  pandoc <- file.path(ctx$roots$pandoc, "pandoc")
+  reported <- if (file.exists(pandoc)) {
+    suppressWarnings(system2(pandoc, "--version", stdout = TRUE, stderr = TRUE))
+  } else {
+    character()
+  }
+  first <- if (length(reported)) strsplit(reported[[1]], " ", fixed = TRUE)[[1]] else character()
+  pandoc_version <- if (length(first) >= 2L && is.null(attr(reported, "status"))) first[[2]] else ""
+  passed[["pandoc"]] <- identical(pandoc_version, facts[["PandocVersion"]])
+  summary <- c(summary, if (passed[["pandoc"]]) {
+    sprintf("pandoc: %s", pandoc_version)
+  } else {
+    sprintf("pandoc: failed (expected %s, got: %s)", facts[["PandocVersion"]],
+            paste(utils::head(reported, 1L), collapse = ""))
+  })
+
+  # (e) the smoke start
+  if (all(passed)) {
+    build_say("== Smoke start: ", file.path(ctx$smoke, "rave"))
+    smoke_log <- file.path(ctx$logs, "check-smoke.log")
+    unlink(smoke_log)
+    # Afterwards the smoke folder is writable again, so it can be deleted
+    smoke <- tryCatch({
+      layout <- smoke_layout(ctx$smoke, ctx$roots$build, ctx$roots$shared, ctx$roots$pandoc,
+                             r_minor = facts[["RMinor"]])
+      smoke_start(layout, rscript = ctx$rscript, log = smoke_log, port = 8799L, timeout = 180)
+    }, error = function(e) {
+      list(ok = FALSE, status = "000", seconds = NA, exited = NA, error = conditionMessage(e))
+    }, finally = if (dir.exists(ctx$smoke)) .chmod("u+w", ctx$smoke))
+    if (!is.null(smoke$error)) {
+      build_say("The smoke start failed: ", smoke$error)
+    }
+    build_say("Smoke log: ", smoke_log)
+    if (!smoke$ok && file.exists(smoke_log)) {
+      build_say("The end of the smoke log:")
+      writeLines(paste0("  ", utils::tail(readLines(smoke_log, warn = FALSE), 40L)))
+    }
+    passed[["smoke"]] <- isTRUE(smoke$ok)
+    summary <- c(summary, if (passed[["smoke"]]) {
+      sprintf("smoke: HTTP %s", smoke$status)
+    } else if (isTRUE(smoke$exited)) {
+      sprintf("smoke: HTTP %s; rave start ended after %s s", smoke$status, smoke$seconds)
+    } else {
+      sprintf("smoke: HTTP %s after %s s", smoke$status, smoke$seconds)
+    })
+  } else {
+    passed[["smoke"]] <- FALSE
+    summary <- c(summary, "smoke: skipped, an earlier check failed")
+  }
+
+  build_say("== Summary")
+  writeLines(summary)
+  if (!all(passed)) {
+    quit(save = "no", status = 1L)
+  }
+})

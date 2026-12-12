@@ -113,7 +113,9 @@ profile_root <- function(check = FALSE) {
 #' @name rave-profile
 #' @title Make a profile allowing portable `RAVE` configurations
 #' @param profile profile configurations
-#' @param profile_name name of the profile
+#' @param profile_name name of the profile; `use_profile` also accepts the
+#' path to a profile file, and for a name without an extension it looks for
+#' the `.yaml` file first, then the `.dcf` file
 #' @param auto_install whether to automatically install RAVE with the
 #' profile; default is `TRUE`
 #'
@@ -151,97 +153,72 @@ make_profile <- function(profile = shared_profile(), profile_name = "default") {
 }
 
 validate_profile <- function(config) {
-
-
-  is_pathish <- function(path, name = deparse1(substitute(path))) {
-    name <- gsub("\\$", ".", name)
-    if (!length(path)) {
-      stop("Configuration `", name, "` is invalid: length of the path must be one")
-    }
-    if (!is.character(path) || is.na(path) || !nzchar(path) || startsWith(path, ".")) {
-      stop("Configuration `", name, "` is invalid: the path must be a non-empty absolute path")
-    }
+  # The rules and messages are in `profile_problems()` (R/profile-pkg.R)
+  problems <- profile_problems(config)
+  if (length(problems)) {
+    stop(paste(problems, collapse = "\n"), call. = FALSE)
   }
-
-  is_pathish(config$paths$share_root)
-
-  if (!dir.exists(config$paths$share_root)) {
-    if (get_os() != "linux") {
-      stop(paste(
-        c(
-          "Path `", config$paths$share_root,
-          "` is missing. Please create this folder first. ",
-          "Make sure the folder has proper permissions. "
-        ),
-        collapse = ""
-      ))
-    } else {
-      stop(paste(
-        c(
-          "Path `", config$paths$share_root,
-          "` is missing. Please create this folder first. ",
-          "Make sure the folder has proper permissions. ",
-          "On Unix, you may achieve this via `chmod`, for example: \n\n",
-          sprintf("  sudo mkdir %s\n", shQuote(config$paths$share_root)),
-          "  sudo groupadd raveusers\n",
-          sprintf("  sudo chown root:raveusers %s\n", shQuote(config$paths$share_root)),
-          sprintf("  sudo chmod 2775 %s\n", shQuote(config$paths$share_root)),
-          "\nAlso remember to add users to user group `raveusers`\n",
-          "  sudo usermod -aG shared alice         # add users to the group\n",
-          "  sudo usermod -aG shared bob"
-        ),
-        collapse = ""
-      ))
-    }
-  }
-
-  is_pathish(config$paths$runtime_root)
-  is_pathish(config$paths$data)
-  is_pathish(config$paths$raw)
-  is_pathish(config$paths$bids)
-  # is_pathish(config$paths$quarto)
-
   config
-
 }
 
 #' @rdname rave-profile
+#' @param set_config_dir whether to set the environment variable
+#' `R_USER_CONFIG_DIR` to a folder for the current user under the profile's
+#' `share_root`; default is `TRUE`. Set it to `FALSE` to keep the `R`
+#' configuration folder as it is. A profile made by the `RAVE` installer (one
+#' with a `build/root` field) always keeps it as it is
+#' @param set_cache_dir whether to set the environment variable
+#' `R_USER_CACHE_DIR` to a folder for the current user under the profile's
+#' `share_root`; default is `TRUE`. Set it to `FALSE` to keep the `R` cache
+#' folder as it is. A profile made by the `RAVE` installer always keeps it as
+#' it is
+#' @returns `make_profile` returns the path of the profile file. `use_profile`
+#' returns the path of the applied profile invisibly, or `NULL` when the
+#' profile cannot be found or `RAVE` is not installed
 #' @export
-use_profile <- function(profile_name = "default", auto_install = TRUE) {
-  if (!endsWith(profile_name, ".yaml")) {
-    profile_name <- sprintf("%s.yaml", profile_name)
-  }
-  if (file.exists(profile_name)) {
-    profile_path <- profile_name
-  } else {
-    profile_path <- file_path(profile_root(), profile_name)
-  }
-  if (!file.exists(profile_path)) {
+use_profile <- function(profile_name = "default", auto_install = TRUE,
+                        set_config_dir = TRUE, set_cache_dir = TRUE) {
+  profile_path <- resolve_profile_path(profile_name)
+  if (is.na(profile_path)) {
     warning("Unable to find the profile: ", profile_name)
     return(invisible())
   }
   profile_path <- normalize_path(profile_path, mustWork = TRUE)
 
-  if (!is_installed("yaml")) {
+  # DCF profiles need base R only
+  if (!is_dcf_profile(profile_path) && !is_installed("yaml")) {
     add_r_package("yaml")
   }
 
-  yaml <- asNamespace("yaml")
-  config <- yaml$read_yaml(profile_path)
+  whoami <- Sys.info()[["user"]]
+  if (!length(whoami) || !nzchar(whoami)) {
+    whoami <- "shared"
+  }
 
-  config$conda$env_prefix <- gsub("-", "", gsub("\\.yaml$", "", tolower(basename(profile_name))))
+  config <- expand_profile_paths(read_profile(profile_path), user = whoami)
+
+  config$conda$env_prefix <- gsub("-", "", gsub("\\.(yaml|dcf)$", "", tolower(basename(profile_name))))
 
   validate_profile(config)
+
+  # A profile made by the RAVE installer (it has `build/root`) never installs
+  # or downloads anything, whatever `auto_install` says. It also leaves R's
+  # config and cache folders where they are, whatever `set_config_dir` and
+  # `set_cache_dir` say: a standard account cannot create folders under the
+  # installer's admin-controlled root
+  build_root <- if (is.list(config$build)) config$build$root
+  is_build_profile <- length(build_root) > 0
+  if (is_build_profile) {
+    auto_install <- FALSE
+    set_config_dir <- FALSE
+    set_cache_dir <- FALSE
+  }
 
   message("Loaded profile from: ", profile_path)
   message("Initializing profile...")
 
   old_opt <- options(timeout = 3600)
   on.exit(options(old_opt))
-  whoami <- Sys.info()[["user"]]
-  if (!length(whoami) || !nzchar(whoami)) {
-    whoami <- "shared"
-  }
 
   rave_root <- dir_create2(config$paths$share_root)
   r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
@@ -274,21 +251,45 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
   version <- sprintf("%s.%s", R.version$major, gsub("\\..*$", "", R.version$minor))
   lib_name <- sprintf("%s-%s-%s", get_os(), version, R.version$arch)
 
+  # A profile with `paths/library` names the only RAVE library
+  library_path <- config$paths$library
+  if (length(library_path)) {
+    rave_lib_path <- normalizePath(library_path, winslash = "/", mustWork = TRUE)
+  } else {
+    rave_lib_path <- file.path(rave_root, "Library", lib_name, "R")
+  }
+
   # set R_user_dir & conda
   Sys.setenv(
-    RAVE_LIB_PATH = file.path(rave_root, "Library", lib_name, "R"),
+    RAVE_LIB_PATH = rave_lib_path,
     # data like pipeline templates can be shared
     R_USER_DATA_DIR = r_data_path,
-
-    # config and cache are user-specific
-    R_USER_CONFIG_DIR = file.path(rave_root, "UserPreferences", whoami, "config"),
-    R_USER_CACHE_DIR = file.path(rave_root, "UserPreferences", whoami, "cache"),
 
     R_RPYMAT_CONDA_EXE = conda_path,
     R_RPYMAT_CONDA_PREFIX = conda_env_path,
 
     QUARTO_PATH = quarto_path
   )
+
+  # config and cache are user-specific
+  if (isTRUE(set_config_dir)) {
+    Sys.setenv(R_USER_CONFIG_DIR = file.path(rave_root, "UserPreferences", whoami, "config"))
+  }
+  if (isTRUE(set_cache_dir)) {
+    Sys.setenv(R_USER_CACHE_DIR = file.path(rave_root, "UserPreferences", whoami, "cache"))
+  }
+
+  # Child R processes (and installs) use the same single library
+  if (length(library_path)) {
+    Sys.setenv(R_LIBS = rave_lib_path, R_LIBS_USER = rave_lib_path)
+  }
+
+  # rmarkdown and RAVE find pandoc through RSTUDIO_PANDOC
+  pandoc_path <- config$paths$pandoc
+  if (length(pandoc_path) == 1 && is.character(pandoc_path) &&
+      !is.na(pandoc_path) && nzchar(pandoc_path)) {
+    Sys.setenv(RSTUDIO_PANDOC = normalizePath(pandoc_path, winslash = "/", mustWork = FALSE))
+  }
 
   # Copilot settings
   chat_provider <- config$shidashi$chat_provider
@@ -301,7 +302,12 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
     options("shidashi.chat_base_url" = chat_base_url)
   }
 
-  get_libpaths(check = TRUE)
+  if (length(library_path)) {
+    # The only RAVE library; R's own library stays last
+    .libPaths(rave_lib_path)
+  } else {
+    get_libpaths(check = TRUE)
+  }
 
   # Check if RAVE is installed?
   if (!is_installed("ravepipeline")) {
@@ -331,9 +337,15 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
 
   # Setup RAVE
   rave_root <- normalize_path(config$paths$share_root)
-  rave_runtime <- normalizePath(config$paths$runtime_root, mustWork = FALSE)
   rave_datadir <- normalizePath(config$paths$data, mustWork = FALSE)
   rave_rawdir <- normalizePath(config$paths$raw, mustWork = FALSE)
+  if (is_build_profile) {
+    # One runtime folder per account, made when missing; another folder when it
+    # cannot be made or written to
+    rave_runtime <- normalizePath(ensure_runtime_dir(config$paths$runtime_root), mustWork = FALSE)
+  } else {
+    rave_runtime <- normalizePath(config$paths$runtime_root, mustWork = FALSE)
+  }
 
   # set cache & session dir
   ravepipeline <- asNamespace("ravepipeline")
@@ -343,10 +355,25 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
   # set data & raw dir
   ravepipeline$raveio_setopt(key = "data_dir", value = rave_datadir)
   ravepipeline$raveio_setopt(key = "raw_data_dir", value = rave_rawdir)
+  if (is_build_profile) {
+    # The RAVE installer's profile sets the BIDS folder too
+    ravepipeline$raveio_setopt(
+      key = "bids_data_dir",
+      value = normalizePath(config$paths$bids, mustWork = FALSE)
+    )
+  }
 
   # parallel computing
   max_cores <- min(asNamespace("parallel")$detectCores(), 12)
   ravepipeline$raveio_setopt(key = "max_worker", value = max_cores)
+
+  # The RAVE installer's build ships the snippets; unpack them for this account
+  if (is_build_profile) {
+    seed_build_profile(
+      build_root = build_root,
+      snippet_dir = ravepipeline$ravepipeline_cache_dir("rave-gists-main")
+    )
+  }
 
   # set 3D viewer
   rave_viewerdir <- tools::R_user_dir("threeBrain", "data")
@@ -386,11 +413,16 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
 
   ## Initialize RAVE
   if (!is_installed("rpymat")) {
-    add_r_package("rpymat")
+    if (is_build_profile) {
+      warning("RAVE's library has no `rpymat` package, and a RAVE installer's ",
+              "profile never installs packages. Python features are unavailable.")
+    } else {
+      add_r_package("rpymat")
+    }
   }
-  rpymat <- asNamespace("rpymat")
 
   if (auto_install) {
+    rpymat <- asNamespace("rpymat")
     if (!dir.exists(rpymat$env_path())) {
       if (length(config$conda$python) == 1 && nzchar(config$conda$python)) {
         tryCatch({
@@ -430,5 +462,6 @@ use_profile <- function(profile_name = "default", auto_install = TRUE) {
   cli$cli_li("{.run rave::start_rave(as_job=FALSE)} - Start GUI (current console)")
   cli$cli_end(d)
 
+  invisible(profile_path)
 }
 

@@ -1,0 +1,320 @@
+#!/bin/bash
+
+# The `rave` command of the RAVE installer for macOS (the pkg). The pkg
+# installs this file as <build>/bin/rave, for example
+# /Applications/rave/r4.6/bin/rave, and /usr/local/bin/rave and RAVE.app reach
+# it through /Applications/rave/current. installer/macos/README.md ("The `rave`
+# command") describes it. Homebrew's `rave` (inst/shell/rave) is a separate
+# script.
+#
+# It must stay standalone bash 3.2, the bash macOS ships: no associative
+# arrays, no ${var,,}, no mapfile, and no `readlink -f`.
+#
+# For tests: RAVE_RSCRIPT replaces CRAN's Rscript, and RAVE_RLIB replaces R's
+# own library.
+
+set -u
+unset CDPATH
+
+RSCRIPT="${RAVE_RSCRIPT:-/Library/Frameworks/R.framework/Resources/bin/Rscript}"
+# The installer puts a copy of ravemanager here for plain R, with the marker
+# file RAVE-INSTALLER
+R_OWN_LIBRARY="${RAVE_RLIB:-/Library/Frameworks/R.framework/Resources/library}"
+RAVE_REPO="https://rave-ieeg.r-universe.dev"
+
+# RAVE.app may start this script without LANG
+export LANG="${LANG:-en_US.UTF-8}"
+
+PYTHON_MESSAGE="Python isn't part of this RAVE installer yet; a later RAVE installer will add it."
+DONE_MESSAGE="Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
+
+usage() {
+  cat <<'EOF'
+RAVE command-line interface (RAVE installer)
+
+Usage:
+  rave start [options]       Open RAVE
+  rave update                Update RAVE's packages and pipelines
+                             (administrators only; needs the internet)
+  rave install r-<name>...   Add R packages to RAVE
+                             (administrators only; needs the internet)
+  rave configure python      Not part of this RAVE installer yet
+  rave -h | --help           Show this screen
+  rave --version             Show version
+
+Run `rave start --help` to see the options for `rave start`.
+EOF
+}
+
+# The messages are printed exactly as they are, with nothing added
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+warn() {
+  printf '%s\n' "$*" >&2
+}
+
+# This script's path, with every link resolved, folder links such as
+# /Applications/rave/current included
+resolve_script() {
+  local path="$1" dir target hops=0
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 64 ] || return 1
+    dir=$(cd -P "$(dirname "$path")" && pwd -P) || return 1
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path="$target" ;;
+      *) path="$dir/$target" ;;
+    esac
+  done
+  dir=$(cd -P "$(dirname "$path")" && pwd -P) || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+SCRIPT=$(resolve_script "${BASH_SOURCE[0]}") ||
+  fail "Could not find the RAVE build of ${BASH_SOURCE[0]}."
+# <build>/bin/rave; the root holds profiles/rave.dcf
+BUILD_DIR=$(dirname "$(dirname "$SCRIPT")")
+ROOT_DIR=$(dirname "$BUILD_DIR")
+LIBRARY="$BUILD_DIR/library"
+
+export R_LIBS="$LIBRARY"
+export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"
+
+# A field of <build>/BUILD (DCF, one record), or nothing
+build_field() {
+  [ -f "$BUILD_DIR/BUILD" ] || return 0
+  sed -n "s/^$1:[[:space:]]*//p" "$BUILD_DIR/BUILD" | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+BUILD_ID=$(build_field BuildId)
+R_VERSION=$(build_field RVersion)
+R_MINOR=$(build_field RMinor)
+
+# The argument as an R string literal
+r_string() {
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+LIBRARY_R=$(r_string "$LIBRARY")
+LAUNCHER_R=$(r_string "$LIBRARY/ravemanager/shell/launcher.R")
+
+# The first line of every R process this script starts. ~/.Renviron can
+# override R_LIBS, so the library is written into the code.
+CODE_LIBRARY=".libPaths(c($LIBRARY_R, .libPaths()))"
+
+# Applies the profile (start, install and update). Separate top-level calls,
+# so each warning shows before what comes next.
+CODE_PROFILE=".rave_profile <- ravemanager:::pkg_profile_path()
+invisible(ravemanager::use_profile(.rave_profile, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE))
+rm(.rave_profile)
+ravemanager:::warn_foreign_namespaces($LIBRARY_R)"
+
+# Before every command but --help: the build is complete, R is there, and R's
+# minor is the build's. The probe runs with --vanilla, so nothing from
+# ~/.Rprofile gets into its answer; every other R process reads ~/.Rprofile.
+check_build() {
+  local found pkg
+  if [ -z "$BUILD_ID" ] || [ -z "$R_MINOR" ]; then
+    fail "RAVE build ${BUILD_ID:-$(basename "$BUILD_DIR")} is incomplete. Run the RAVE installer again."
+  fi
+  if [ ! -f "$RSCRIPT" ] || [ ! -x "$RSCRIPT" ]; then
+    fail "R is not installed. Run the RAVE installer again; it installs R $R_MINOR."
+  fi
+  found=$("$RSCRIPT" --vanilla -e 'cat(R.version$major, ".", strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]], "\n", sep = "")' | tail -n 1)
+  case "$found" in
+    "$R_MINOR") ;;
+    [0-9]*.[0-9]*)
+      fail "RAVE build $BUILD_ID needs R $R_MINOR, but this Mac has R $found. Run the RAVE installer again; it installs R $R_MINOR."
+      ;;
+    *) fail "R could not run. Run the RAVE installer again; it installs R $R_MINOR." ;;
+  esac
+  for pkg in ravemanager rave docopt; do
+    [ -f "$LIBRARY/$pkg/DESCRIPTION" ] ||
+      fail "RAVE build $BUILD_ID is incomplete. Run the RAVE installer again."
+  done
+}
+
+# start, install and update apply the profile, which saves RAVE's settings and
+# unpacks snippets into this account's R folders. Under sudo, R runs as another
+# account (usually root) and may keep this account's HOME, so those files would
+# belong to that account, and this account's own RAVE could not change them
+# afterwards. The maintainer chose to refuse sudo; root without sudo (MDM
+# scripts) is not refused. Administrators need no sudo: they can write the
+# library.
+refuse_sudo() {
+  [ -z "${SUDO_USER:-}" ] ||
+    fail "RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave $COMMAND_LINE"
+}
+
+# install and update change RAVE for every account. Administrators can write
+# the library; standard accounts can't.
+require_admin() {
+  [ -w "$LIBRARY" ] ||
+    fail "Changing RAVE's packages changes RAVE for every account on this Mac, so it needs an administrator. Ask an administrator to run: rave $COMMAND_LINE"
+}
+
+# Replacing packages under a running RAVE can crash it, and install can do that
+# as well as update: pak upgrades the dependencies of what it installs. Every
+# `rave start` of this build has rave-pkg-start:<BuildId> on its command line.
+# The message repeats the command as it was given.
+require_not_running() {
+  local pids
+  pids=$(pgrep -d ', ' -f "rave-pkg-start:$BUILD_ID")
+  [ -z "$pids" ] ||
+    fail "RAVE is running (process $pids). Quit RAVE in every account, then run rave $COMMAND_LINE again."
+}
+
+# exec: R takes over this process id, which RAVE.app keeps, and the marker in
+# the code puts rave-pkg-start:<BuildId> on R's command line. The launcher
+# reads its options with commandArgs(TRUE), so they follow the code unchanged.
+start_rave() {
+  refuse_sudo
+  check_build
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+# rave-pkg-start:$BUILD_ID
+$CODE_PROFILE
+source($LAUNCHER_R)" start "$@"
+}
+
+show_version() {
+  check_build
+  printf 'RAVE installer build %s (R %s)\n' "$BUILD_ID" "${R_VERSION:-$R_MINOR}"
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+source($LAUNCHER_R)" --version
+}
+
+install_packages() {
+  local name
+  if [ $# -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  for name in "$@"; do
+    case "$name" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      r-?*) ;;
+      py-?*) fail "$PYTHON_MESSAGE" ;;
+      r- | py-) fail "\`$name\` needs a package name after it." ;;
+      *) fail "Package names start with r-, as in r-$name." ;;
+    esac
+  done
+
+  refuse_sudo
+  check_build
+  require_admin
+  require_not_running
+
+  # Names reach R as arguments, so they can't run as R code. The word before
+  # them stops Rscript from reading a name as one of its own options.
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+for (name in commandArgs(TRUE)[-1]) { ravemanager::add_r_package(name, lib = $LIBRARY_R) }" \
+    names "${@#r-}" ||
+    fail "Could not install the R packages. Check the names and your internet connection."
+  printf '%s\n' "$DONE_MESSAGE"
+}
+
+# R's own library has a copy of ravemanager for plain R. Only a copy with the
+# marker file is the installer's: it is replaced with the build's, marked with
+# this build's id. Any other copy is left alone.
+refresh_r_library_copy() {
+  local target="$R_OWN_LIBRARY/ravemanager"
+  local new="$R_OWN_LIBRARY/.ravemanager-new-$$" old="$R_OWN_LIBRARY/.ravemanager-old-$$"
+  [ -f "$target/RAVE-INSTALLER" ] || return 0
+  rm -rf "$new" "$old"
+  if cp -RH "$LIBRARY/ravemanager" "$new" &&
+    printf '%s\n' "$BUILD_ID" >"$new/RAVE-INSTALLER" &&
+    chmod -R g+w "$new" &&
+    mv "$target" "$old"; then
+    if mv "$new" "$target"; then
+      rm -rf "$old"
+      return 0
+    fi
+    mv "$old" "$target"
+  fi
+  rm -rf "$new"
+  warn "RAVE is updated, but the copy of ravemanager in R's library could not be replaced: $target"
+}
+
+update_rave() {
+  local failed="RAVE did not finish updating. Check your internet connection and run rave update again."
+  if [ $# -gt 0 ]; then
+    usage >&2
+    exit 1
+  fi
+
+  refuse_sudo
+  check_build
+  require_admin
+  require_not_running
+
+  # As Homebrew's `rave update` does: first a newer ravemanager from
+  # r-universe, in an R process of its own, so the new one runs the update.
+  # update_rave() leaves ravemanager as it is. This also stops when r-universe
+  # can't be reached: install.packages() would only warn, so update_rave()
+  # would report success without updating anything.
+  /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+repo <- '$RAVE_REPO'
+available <- suppressWarnings(utils::available.packages(repos = repo, type = 'source'))
+if (!'ravemanager' %in% rownames(available)) { quit(save = 'no', status = 1L) }
+latest <- available['ravemanager', 'Version']
+if (utils::packageVersion('ravemanager', lib.loc = $LIBRARY_R) < latest) { utils::install.packages('ravemanager', repos = repo, lib = $LIBRARY_R) }
+quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = $LIBRARY_R) >= latest) 0L else 1L)" ||
+    fail "$failed"
+
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+if (!isTRUE(ravemanager::update_rave(lib_path = $LIBRARY_R, python = FALSE))) { quit(save = 'no', status = 1L) }" ||
+    fail "$failed"
+
+  refresh_r_library_copy
+  printf '%s\n' "$DONE_MESSAGE"
+}
+
+COMMAND_LINE="$*"
+command="${1:-}"
+[ $# -eq 0 ] || shift
+
+case "$command" in
+  start)
+    start_rave "$@"
+    ;;
+  --version)
+    show_version
+    ;;
+  install)
+    install_packages "$@"
+    ;;
+  update)
+    update_rave "$@"
+    ;;
+  configure)
+    case "${1:-}" in
+      python)
+        check_build
+        fail "$PYTHON_MESSAGE"
+        ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  "" | -h | --help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

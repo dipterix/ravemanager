@@ -8,15 +8,39 @@
 \usage{
 make_profile(profile = shared_profile(), profile_name = "default")
 
-use_profile(profile_name = "default", auto_install = TRUE)
+use_profile(
+  profile_name = "default",
+  auto_install = TRUE,
+  set_config_dir = TRUE,
+  set_cache_dir = TRUE
+)
 }
 \arguments{
 \item{profile}{profile configurations}
 
-\item{profile_name}{name of the profile}
+\item{profile_name}{name of the profile; \code{use_profile} also accepts the
+path to a profile file, and for a name without an extension it looks for
+the \code{.yaml} file first, then the \code{.dcf} file}
 
 \item{auto_install}{whether to automatically install RAVE with the
 profile; default is \code{TRUE}}
+
+\item{set_config_dir}{whether to set the environment variable
+\code{R_USER_CONFIG_DIR} to a folder for the current user under the profile's
+\code{share_root}; default is \code{TRUE}. Set it to \code{FALSE} to keep the \code{R}
+configuration folder as it is. A profile made by the \code{RAVE} installer (one
+with a \code{build/root} field) always keeps it as it is}
+
+\item{set_cache_dir}{whether to set the environment variable
+\code{R_USER_CACHE_DIR} to a folder for the current user under the profile's
+\code{share_root}; default is \code{TRUE}. Set it to \code{FALSE} to keep the \code{R} cache
+folder as it is. A profile made by the \code{RAVE} installer always keeps it as
+it is}
+}
+\value{
+\code{make_profile} returns the path of the profile file. \code{use_profile}
+returns the path of the applied profile invisibly, or \code{NULL} when the
+profile cannot be found or \code{RAVE} is not installed
 }
 \description{
 Make a profile allowing portable \code{RAVE} configurations

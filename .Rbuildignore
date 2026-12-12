@@ -17,3 +17,4 @@
 ^\.lintr$
 ^\.positai$
 ^\.claude$
+^installer$

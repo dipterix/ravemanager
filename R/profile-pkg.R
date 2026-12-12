@@ -1,0 +1,404 @@
+# Profiles in DCF files, and profiles made by the RAVE installer for macOS
+#
+# A DCF profile is one record of `<section>/<key>: value` fields read with a
+# plain `read.dcf()`, so it can be read and checked with base R alone. A
+# profile with `build/root` comes from the RAVE installer (a "pkg profile"): it
+# never installs or downloads anything, and its runtime folder is private to
+# each account. Everything here is internal: `use_profile()` and the
+# installer's `rave` command use it.
+
+# The running R as "<major>.<minor>", for example "4.6"
+running_r_minor <- function() {
+  minor <- strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]]
+  sprintf("%s.%s", R.version$major, minor)
+}
+
+is_dcf_profile <- function(path) {
+  grepl("\\.dcf$", path, ignore.case = TRUE)
+}
+
+# The existing profile file for a name or a path, or NA. An existing path is
+# returned as given. A name without `.yaml` or `.dcf` tries `.yaml` and then
+# `.dcf`, each as a path and then in `profile_root()`.
+resolve_profile_path <- function(profile_name) {
+  if (!is.character(profile_name) || length(profile_name) != 1 ||
+      is.na(profile_name) || !nzchar(profile_name)) {
+    return(NA_character_)
+  }
+  is_file <- function(path) {
+    file.exists(path) && !dir.exists(path)
+  }
+  if (is_file(profile_name)) {
+    return(profile_name)
+  }
+  candidates <- profile_name
+  if (!endsWith(profile_name, ".yaml") && !endsWith(profile_name, ".dcf")) {
+    candidates <- paste0(profile_name, c(".yaml", ".dcf"))
+  }
+  for (candidate in candidates) {
+    for (path in c(candidate, file_path(profile_root(), candidate))) {
+      if (is_file(path)) {
+        return(path)
+      }
+    }
+  }
+  NA_character_
+}
+
+# The fields of a DCF file that must hold exactly one record, as a named
+# character vector
+read_dcf_record <- function(path) {
+  records <- read.dcf(path)
+  if (nrow(records) != 1) {
+    stop(sprintf("%s must hold one record, but it holds %d", path, nrow(records)),
+         call. = FALSE)
+  }
+  fields <- as.vector(records)
+  names(fields) <- colnames(records)
+  fields
+}
+
+# DCF lines for one record, written so that a plain `read.dcf()` reads every
+# value back unchanged (long values are not wrapped, spaces are kept)
+dcf_lines <- function(fields) {
+  path <- tempfile("rave-profile-", fileext = ".dcf")
+  on.exit(unlink(path), add = TRUE)
+  record <- matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields)))
+  write.dcf(record, path, width = 10000, keep.white = names(fields))
+  readLines(path)
+}
+
+# A profile as a nested list. In a DCF file, the field `<section>/<key>`
+# becomes `config[[section]][[key]]`, `true` and `false` (any case) become
+# logical values, and `<section>/ensure_templates` is split on commas. Other
+# files are read as YAML, which needs the yaml package; it is never installed
+# here.
+read_profile <- function(path) {
+  if (!is_dcf_profile(path)) {
+    if (!is_installed("yaml")) {
+      stop("the yaml package is not installed", call. = FALSE)
+    }
+    yaml <- asNamespace("yaml")
+    return(yaml$read_yaml(path))
+  }
+
+  fields <- read_dcf_record(path)
+  config <- list()
+  for (field in names(fields)) {
+    section <- sub("/.*$", "", field)
+    key <- sub("^[^/]*/", "", field)
+    if (!grepl("/", field, fixed = TRUE) || !nzchar(section) || !nzchar(key)) {
+      stop(sprintf(
+        "Field `%s` in %s must be named <section>/<key>, for example paths/data",
+        field, path
+      ), call. = FALSE)
+    }
+    value <- fields[[field]]
+    if (key == "ensure_templates") {
+      value <- trimws(strsplit(value, ",", fixed = TRUE)[[1]])
+      value <- value[nzchar(value)]
+    } else if (tolower(value) %in% c("true", "false")) {
+      value <- tolower(value) == "true"
+    }
+    if (!is.list(config[[section]])) {
+      config[[section]] <- list()
+    }
+    config[[section]][[key]] <- value
+  }
+  config
+}
+
+# The first 8 hex characters of the MD5 of a user name. The same value comes
+# from `md5 -q -s <name> | cut -c1-8` on macOS.
+user_md5 <- function(user) {
+  path <- tempfile("rave-user-")
+  on.exit(unlink(path), add = TRUE)
+  writeBin(charToRaw(user), path)
+  substr(unname(tools::md5sum(path)), 1, 8)
+}
+
+# `{user}` and `{user_md5}` in every `paths` value become the user name and
+# `user_md5(user)`, so one profile file gives each account its own folders.
+# Other sections are left as they are.
+expand_profile_paths <- function(config, user = Sys.info()[["user"]]) {
+  if (!is.list(config) || !is.list(config$paths)) {
+    return(config)
+  }
+  token <- user_md5(user)
+  config$paths <- lapply(config$paths, function(value) {
+    if (!is.character(value)) {
+      return(value)
+    }
+    value <- gsub("{user_md5}", token, value, fixed = TRUE)
+    gsub("{user}", user, value, fixed = TRUE)
+  })
+  config
+}
+
+share_root_missing_message <- function(share_root) {
+  if (get_os() != "linux") {
+    return(paste(
+      c(
+        "Path `", share_root,
+        "` is missing. Please create this folder first. ",
+        "Make sure the folder has proper permissions. "
+      ),
+      collapse = ""
+    ))
+  }
+  paste(
+    c(
+      "Path `", share_root,
+      "` is missing. Please create this folder first. ",
+      "Make sure the folder has proper permissions. ",
+      "On Unix, you may achieve this via `chmod`, for example: \n\n",
+      sprintf("  sudo mkdir %s\n", shQuote(share_root)),
+      "  sudo groupadd raveusers\n",
+      sprintf("  sudo chown root:raveusers %s\n", shQuote(share_root)),
+      sprintf("  sudo chmod 2775 %s\n", shQuote(share_root)),
+      "\nAlso remember to add users to user group `raveusers`\n",
+      "  sudo usermod -aG shared alice         # add users to the group\n",
+      "  sudo usermod -aG shared bob"
+    ),
+    collapse = ""
+  )
+}
+
+# Every problem with a profile's fields, or an empty vector. Whether the data
+# folders exist is not checked.
+profile_problems <- function(config, r_minor = running_r_minor()) {
+  section <- function(name) {
+    value <- if (is.list(config)) config[[name]]
+    if (is.list(value)) value else list()
+  }
+  path_problem <- function(path, name) {
+    if (length(path) != 1) {
+      return(sprintf("Configuration `%s` is invalid: length of the path must be one", name))
+    }
+    if (!is.character(path) || is.na(path) || !nzchar(path) || startsWith(path, ".")) {
+      return(sprintf(
+        "Configuration `%s` is invalid: the path must be a non-empty absolute path", name
+      ))
+    }
+    character()
+  }
+
+  paths <- section("paths")
+  problems <- path_problem(paths$share_root, "config.paths.share_root")
+  if (!length(problems) && !dir.exists(paths$share_root)) {
+    problems <- share_root_missing_message(paths$share_root)
+  }
+  for (key in c("runtime_root", "data", "raw", "bids")) {
+    problems <- c(problems, path_problem(paths[[key]], paste0("config.paths.", key)))
+  }
+
+  library_path <- paths$library
+  if (!is.null(library_path)) {
+    problem <- path_problem(library_path, "config.paths.library")
+    if (length(problem)) {
+      problems <- c(problems, problem)
+    } else if (!dir.exists(library_path)) {
+      problems <- c(problems, sprintf("paths/library %s does not exist", library_path))
+    } else {
+      for (pkg in c("ravemanager", "rave")) {
+        if (!file.exists(file.path(library_path, pkg, "DESCRIPTION"))) {
+          problems <- c(problems, sprintf(
+            "paths/library %s has no %s package", library_path, pkg
+          ))
+        }
+      }
+    }
+  }
+
+  build_root <- section("build")$root
+  if (!is.null(build_root)) {
+    problem <- path_problem(build_root, "config.build.root")
+    build_file <- file.path(build_root, "BUILD")
+    if (length(problem)) {
+      problems <- c(problems, problem)
+    } else if (!file.exists(build_file)) {
+      problems <- c(problems, sprintf("build/root %s has no BUILD file", build_root))
+    } else {
+      build <- tryCatch(read_dcf_record(build_file), error = function(e) e)
+      build_minor <- ""
+      if (is.character(build) && "RMinor" %in% names(build)) {
+        build_minor <- trimws(build[["RMinor"]])
+      }
+      if (inherits(build, "error")) {
+        problems <- c(problems, sprintf(
+          "build/root %s has a BUILD file that cannot be read: %s",
+          build_root, conditionMessage(build)
+        ))
+      } else if (!nzchar(build_minor)) {
+        problems <- c(problems, sprintf("build/root %s has a BUILD file without RMinor", build_root))
+      } else if (!identical(build_minor, r_minor)) {
+        problems <- c(problems, sprintf(
+          "this RAVE build is for R %s, but this is R %s", build_minor, r_minor
+        ))
+      }
+    }
+  }
+  problems
+}
+
+# The problems with a profile file, or an empty vector. It never installs
+# anything. With `require_library = TRUE`, a profile without paths/library has
+# a problem too: the installer's `rave` command needs it, while other profiles
+# (YAML ones, for example) may leave it out.
+check_profile <- function(profile_name, require_library = FALSE) {
+  path <- resolve_profile_path(profile_name)
+  if (is.na(path)) {
+    return("profile not found")
+  }
+  config <- tryCatch(read_profile(path), error = function(e) e)
+  if (inherits(config, "error")) {
+    return(sprintf("profile cannot be read: %s", conditionMessage(config)))
+  }
+  problems <- profile_problems(expand_profile_paths(config))
+  paths <- if (is.list(config) && is.list(config$paths)) config$paths else list()
+  if (isTRUE(require_library) && is.null(paths[["library"]])) {
+    problems <- c(
+      problems,
+      "paths/library is missing; a profile for the RAVE installer must name its library"
+    )
+  }
+  problems
+}
+
+# The profile the installer's `rave` command uses: RAVE_PROFILE_PATH when it is
+# set and has no problems, otherwise the installer's own profile. Both must
+# name their library (paths/library).
+pkg_profile_path <- function(env = Sys.getenv("RAVE_PROFILE_PATH"),
+                             default = Sys.getenv("RAVE_PKG_PROFILE")) {
+  if (length(env) == 1 && !is.na(env) && nzchar(env)) {
+    problems <- check_profile(env, require_library = TRUE)
+    if (!length(problems)) {
+      return(resolve_profile_path(env))
+    }
+    warning(paste(c(
+      sprintf("RAVE_PROFILE_PATH is invalid: %s", env),
+      sprintf("  - %s", problems),
+      sprintf("Using the RAVE installer's profile instead: %s", default)
+    ), collapse = "\n"), call. = FALSE)
+  }
+  problems <- check_profile(default, require_library = TRUE)
+  if (length(problems)) {
+    stop(paste(c(
+      sprintf("The RAVE installer's profile has problems: %s", default),
+      sprintf("  - %s", problems),
+      paste(
+        "Ask an administrator to fix it.",
+        "Deleting it and running the RAVE installer again makes a new one."
+      )
+    ), collapse = "\n"), call. = FALSE)
+  }
+  resolve_profile_path(default)
+}
+
+# Adds the fields of `template` that `target` lacks to the end of `target`.
+# Existing lines, values and comments are kept, and nothing is written when no
+# field is missing. Returns the names of the fields added, invisibly.
+merge_profile_fields <- function(template, target) {
+  template_fields <- read_dcf_record(template)
+  target_fields <- read_dcf_record(target)
+  missing <- setdiff(names(template_fields), names(target_fields))
+  if (!length(missing)) {
+    return(invisible(character()))
+  }
+
+  original <- readBin(target, "raw", n = file.size(target))
+  lines <- readLines(target, warn = FALSE)
+  # A blank line would start a second record
+  while (length(lines) && !nzchar(trimws(lines[[length(lines)]]))) {
+    lines <- lines[-length(lines)]
+  }
+  writeLines(c(lines, dcf_lines(template_fields[missing])), target)
+
+  merged <- tryCatch(read_dcf_record(target), error = function(e) NULL)
+  if (!identical(merged[names(target_fields)], target_fields) ||
+      !identical(merged[missing], template_fields[missing])) {
+    writeBin(original, target)
+    stop(sprintf(
+      "Could not add %s to %s; the file is unchanged",
+      paste(missing, collapse = ", "), target
+    ), call. = FALSE)
+  }
+  invisible(missing)
+}
+
+# Whether a folder belongs to this account, is not a link, and has mode 700
+# The runtime folder to use. A missing folder is made with mode 0775 (less the
+# umask). A folder that cannot be made or written to is not used: RAVE warns
+# and uses `fallback`. Nothing else is checked: who owns the folder, its mode,
+# and whether it is a link are left alone (the maintainer's call).
+ensure_runtime_dir <- function(path, fallback = file.path(Sys.getenv("TMPDIR", tempdir()), "rave-runtime")) {
+  if (!dir.exists(path)) {
+    dir.create(path, showWarnings = FALSE, recursive = TRUE, mode = "0775")
+  }
+  if (dir.exists(path) && file.access(path, 2L) == 0L) {
+    return(path)
+  }
+  if (dir.exists(path)) {
+    template <- "RAVE's runtime folder %s cannot be written to; using %s instead."
+  } else {
+    template <- "RAVE's runtime folder %s cannot be created; using %s instead."
+  }
+  warning(sprintf(template, path, fallback), call. = FALSE)
+  if (!dir.exists(fallback)) {
+    dir.create(fallback, showWarnings = FALSE, recursive = TRUE, mode = "0775")
+  }
+  fallback
+}
+
+# Per-account set-up for a RAVE installer's build: when this account has no
+# snippets yet, unpack the ones the build ships. Returns the actions taken,
+# invisibly.
+seed_build_profile <- function(build_root, snippet_dir,
+                               install_snippet = function(path) {
+                                 ravepipeline <- asNamespace("ravepipeline")
+                                 ravepipeline$install_snippet(path)
+                               }) {
+  actions <- character()
+  snippets <- file.path(build_root, "share", "rave-gists.zip")
+  if (!dir.exists(snippet_dir) && file.exists(snippets)) {
+    tryCatch({
+      install_snippet(snippets)
+      actions <- c(actions, sprintf("unpacked %s into %s", snippets, snippet_dir))
+    }, error = function(e) {
+      warning(sprintf(
+        "RAVE's snippets could not be unpacked from %s: %s", snippets, conditionMessage(e)
+      ), call. = FALSE)
+    })
+  }
+  invisible(actions)
+}
+
+# Loaded namespaces whose folder is in neither `lib` nor R's own library, as
+# package = library. A package folder that `lib` links to counts as in `lib`.
+foreign_namespaces <- function(lib) {
+  libraries <- c(lib, .Library)
+  found <- character()
+  for (pkg in sort(loadedNamespaces())) {
+    path <- tryCatch(getNamespaceInfo(pkg, "path"), error = function(e) "")
+    if (length(path) != 1 || !nzchar(path)) {
+      next
+    }
+    path <- normalizePath(path, winslash = "/", mustWork = FALSE)
+    ours <- normalizePath(file.path(libraries, pkg), winslash = "/", mustWork = FALSE)
+    if (!path %in% ours) {
+      found[[pkg]] <- dirname(path)
+    }
+  }
+  found
+}
+
+warn_foreign_namespaces <- function(lib) {
+  found <- foreign_namespaces(lib)
+  if (length(found)) {
+    warning(paste0(
+      "Loaded before RAVE's profile, from outside RAVE's library (a line in ~/.Rprofile?): ",
+      paste(sprintf("%s (%s)", names(found), found), collapse = ", ")
+    ), call. = FALSE)
+  }
+  invisible(found)
+}
