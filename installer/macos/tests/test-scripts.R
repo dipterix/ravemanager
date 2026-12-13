@@ -1,0 +1,537 @@
+# Tests for the scripts the pkg runs or installs: the build component's
+# scripts/build/preinstall and scripts/build/postinstall, the app component's
+# scripts/app/preinstall, payload/uninstall.sh, and the app's helper
+# app/rave-app.sh. Run from the repository root:
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-scripts.R", stop_on_failure = TRUE)'
+#
+# Every test works in a fake root from new_fake_root() (helper-fake-root.R),
+# never as root, so the scripts skip their owner changes and pkgutil. RAVE_ROOT,
+# RAVE_LINK_DIR, RAVE_RLIB and RAVE_APP point the scripts at the fake root and
+# at temporary folders; $2, the install location, is the fake build folder.
+# Nothing here reads or writes the real /Applications, /usr/local/bin or R's
+# own library.
+
+library(testthat)
+
+scripts_path <- function(...) file.path(fake_root_state$installer, ...)
+
+# A fake root as an install leaves it before the postinstall runs: the build's
+# payload (r<x.y>, with the profile template profile.dcf), the shared data and
+# ExternBin, and nothing that the postinstall makes (current, profiles/, data/).
+# Next to it: the command link folder, R's library and the app's folder.
+install_root <- function(env = parent.frame()) {
+  fx <- new_fake_root(env = env)
+  unlink(file.path(fx$root, "current"))
+  unlink(file.path(fx$root, c("profiles", "data")), recursive = TRUE)
+  write_installer_profile(file.path(fx$build, "profile.dcf"), root = fx$root,
+                          runtime_root = file.path(fx$tmp, "runtime", "tmp-rave-cache-{user_md5}"))
+  # The fake library links to the packages of this R's libraries. The scripts
+  # only need ravemanager, so those links go, and one link to a scratch folder
+  # outside the root takes their place: the tests check that the scripts never
+  # follow it.
+  for (entry in list.files(fx$lib, full.names = TRUE)) {
+    if (nzchar(Sys.readlink(entry))) {
+      unlink(entry)
+    }
+  }
+  fx$outside <- file.path(fx$tmp, "outside")
+  dir.create(fx$outside)
+  writeLines("not RAVE's", file.path(fx$outside, "file.txt"))
+  Sys.chmod(fx$outside, "0755", use_umask = FALSE)
+  Sys.chmod(file.path(fx$outside, "file.txt"), "0644", use_umask = FALSE)
+  file.symlink(fx$outside, file.path(fx$lib, "linked"))
+  fx$link_dir <- file.path(fx$tmp, "usr local bin")
+  dir.create(fx$link_dir)
+  fx$app <- file.path(fx$tmp, "Applications", "RAVE.app")
+  dir.create(dirname(fx$app))
+  fx$data <- file.path(fx$root, "data", c("data_dir", "raw_dir", "bids_dir"))
+  fx$template <- file.path(fx$build, "profile.dcf")
+  fx
+}
+
+# Runs a script as Installer would (<script> <package> <install location>
+# <target volume> <startup volume>), or with `args`, in a clean environment
+run_script <- function(fx, script, args = c("/tmp/RAVE.pkg", fx$build, "/", "/"),
+                       env = character()) {
+  vars <- c(
+    PATH = "/usr/bin:/bin:/usr/sbin:/sbin",
+    HOME = fx$home,
+    TMPDIR = fx$tmpdir,
+    LANG = "en_US.UTF-8",
+    RAVE_ROOT = fx$root,
+    RAVE_LINK_DIR = fx$link_dir,
+    RAVE_RLIB = fx$rlib,
+    RAVE_APP = fx$app,
+    RAVE_RSCRIPT = file.path(R.home("bin"), "Rscript")
+  )
+  vars[names(env)] <- env
+  vars <- vars[!is.na(vars)]
+  output <- suppressWarnings(system2(
+    "/usr/bin/env",
+    c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash", shQuote(script), shQuote(args)),
+    stdout = TRUE, stderr = TRUE
+  ))
+  status <- attr(output, "status")
+  list(status = if (is.null(status)) 0L else as.integer(status),
+       output = paste(output, collapse = "\n"))
+}
+
+postinstall <- function(fx, ...) run_script(fx, scripts_path("scripts", "build", "postinstall"), ...)
+preinstall <- function(fx, ...) run_script(fx, scripts_path("scripts", "build", "preinstall"), ...)
+uninstall <- function(fx, args, ...) run_script(fx, scripts_path("payload", "uninstall.sh"), args = args, ...)
+
+acl <- function(path) {
+  paste(system2("/bin/ls", c("-led", shQuote(path)), stdout = TRUE), collapse = "\n")
+}
+
+md5 <- function(path) unname(tools::md5sum(path))
+
+# A minimal app bundle with the given bundle id
+fake_app <- function(path, id = "org.rave-ieeg.RAVE") {
+  dir.create(file.path(path, "Contents", "Resources"), recursive = TRUE)
+  writeLines(c(
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    sprintf("<key>CFBundleIdentifier</key><string>%s</string>", id),
+    "</dict></plist>"
+  ), file.path(path, "Contents", "Info.plist"))
+  writeLines("old", file.path(path, "Contents", "Resources", "old-file.txt"))
+  path
+}
+
+# The paths a run of uninstall.sh lists, from the indented lines under its
+# first line that ends with "remove:" or "removes:"
+listed_paths <- function(output) {
+  lines <- strsplit(output, "\n", fixed = TRUE)[[1]]
+  start <- grep("removes?:$", lines)[1]
+  if (is.na(start)) {
+    return(character())
+  }
+  rest <- lines[-seq_len(start)]
+  end <- which(!startsWith(rest, "  "))[1]
+  if (!is.na(end)) {
+    rest <- rest[seq_len(end - 1L)]
+  }
+  sort(trimws(rest), method = "radix")
+}
+
+# ---- postinstall and preinstall -------------------------------------------------
+
+test_that("on a fresh root, postinstall makes the data folders, the profile, current, the command link and R's copy of ravemanager", {
+  fx <- install_root()
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+
+  expect_true(all(dir.exists(fx$data)))
+  profile <- file.path(fx$root, "profiles", "rave.dcf")
+  expect_identical(md5(profile), md5(fx$template))
+  expect_identical(Sys.readlink(file.path(fx$root, "current")), basename(fx$build))
+  expect_identical(Sys.readlink(file.path(fx$link_dir, "rave")),
+                   file.path(fx$root, "current", "bin", "rave"))
+  copy <- file.path(fx$rlib, "ravemanager")
+  expect_identical(read.dcf(file.path(copy, "DESCRIPTION"), fields = "Version"),
+                   read.dcf(file.path(fx$lib, "ravemanager", "DESCRIPTION"), fields = "Version"))
+  expect_identical(readLines(file.path(copy, "RAVE-INSTALLER")), fx$build_id)
+
+  # Every account can change what another account makes in the data folders
+  # and the templates folder; the rest has the admin group's entry
+  made <- file.path(fx$data[[1]], "made by an account.txt")
+  writeLines("x", made)
+  expect_match(acl(made), "group:staff inherited allow", fixed = TRUE)
+  three_brain <- file.path(fx$root, "UserPreferences", "shared", "data", "R", "threeBrain")
+  expect_match(acl(three_brain), "group:staff allow", fixed = TRUE)
+  for (path in c(fx$root, file.path(fx$root, "profiles"), fx$build, fx$lib,
+                 file.path(fx$root, "UserPreferences"), file.path(fx$root, "ExternBin"))) {
+    expect_match(acl(path), "group:admin allow", fixed = TRUE, info = path)
+  }
+  # Group-writable, so the admin group can change the shipped files
+  expect_true(bitwAnd(as.integer(file.info(file.path(fx$build, "BUILD"))$mode), 16L) > 0L)
+  # Links are never followed
+  expect_identical(format(file.info(fx$outside)$mode), "755")
+  expect_identical(format(file.info(file.path(fx$outside, "file.txt"))$mode), "644")
+  expect_false(grepl("group:", acl(fx$outside), fixed = TRUE))
+})
+
+test_that("postinstall leaves existing data folders and their files as they are", {
+  fx <- install_root()
+  dir.create(fx$data[[1]], recursive = TRUE)
+  Sys.chmod(fx$data[[1]], "0700", use_umask = FALSE)
+  keep <- file.path(fx$data[[1]], "keep.txt")
+  writeLines("subject data", keep)
+  Sys.chmod(keep, "0600", use_umask = FALSE)
+  before <- acl(fx$data[[1]])
+
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(readLines(keep), "subject data")
+  expect_identical(format(file.info(keep)$mode), "600")
+  expect_identical(format(file.info(fx$data[[1]])$mode), "700")
+  expect_identical(acl(fx$data[[1]]), before)
+  # The missing ones are made
+  expect_true(all(dir.exists(fx$data[2:3])))
+})
+
+test_that("an edited rave.dcf keeps its values and gains only missing fields; a failed merge leaves it as it was", {
+  fx <- install_root()
+  dir.create(file.path(fx$root, "profiles"))
+  profile <- file.path(fx$root, "profiles", "rave.dcf")
+  template <- read.dcf(fx$template, keep.white = colnames(read.dcf(fx$template)))
+  edited <- template[, setdiff(colnames(template), "paths/pandoc"), drop = FALSE]
+  edited[1, "paths/data"] <- "/Volumes/lab/rave  data"
+  write.dcf(edited, profile, width = 10000, keep.white = colnames(edited))
+  original <- md5(profile)
+
+  # A merge that fails: the file stays as it was, and the install goes on
+  res <- postinstall(fx, env = c(RAVE_RSCRIPT = "/usr/bin/false"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(md5(profile), original)
+
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  merged <- read.dcf(profile, keep.white = c("paths/data", "paths/pandoc"))
+  expect_identical(unname(merged[1, "paths/data"]), "/Volumes/lab/rave  data")
+  expect_identical(unname(merged[1, "paths/pandoc"]), unname(template[1, "paths/pandoc"]))
+})
+
+test_that("preinstall moves the old build aside, and postinstall removes it", {
+  fx <- install_root()
+  writeLines("from rave update", file.path(fx$lib, "extra.txt"))
+  aside <- file.path(fx$root, paste0(".replaced-", basename(fx$build)))
+  # A leftover from an earlier failed install goes first
+  dir.create(file.path(aside, "leftover"), recursive = TRUE)
+
+  res <- preinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(file.exists(fx$build))
+  expect_true(file.exists(file.path(aside, "library", "extra.txt")))
+  expect_false(file.exists(file.path(aside, "leftover")))
+
+  # The payload lands in an empty folder
+  dir.create(fx$build)
+  for (item in setdiff(list.files(aside, all.files = TRUE, no.. = TRUE), "library")) {
+    file.copy(file.path(aside, item), fx$build, recursive = TRUE)
+  }
+  dir.create(fx$lib)
+  file.copy(file.path(aside, "library", "ravemanager"), fx$lib, recursive = TRUE)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(file.exists(aside))
+  expect_false(file.exists(file.path(fx$lib, "extra.txt")))
+})
+
+test_that("preinstall and postinstall refuse a build folder that is not r<x.y> in the root", {
+  fx <- install_root()
+  for (target in c(file.path(fx$tmp, "elsewhere", basename(fx$build)), file.path(fx$root, "library"))) {
+    for (run in list(preinstall, postinstall)) {
+      res <- run(fx, args = c("/tmp/RAVE.pkg", target, "/", "/"))
+      expect_false(res$status == 0L)
+      expect_match(res$output, target, fixed = TRUE)
+    }
+  }
+  expect_true(dir.exists(fx$build))
+})
+
+test_that("postinstall removes builds of other R minors, and keeps data, profiles and folders without BUILD", {
+  fx <- install_root()
+  other <- file.path(fx$root, "r3.9")
+  dir.create(file.path(other, "library"), recursive = TRUE)
+  writeLines("BuildId: 2025.01.0", file.path(other, "BUILD"))
+  no_build <- file.path(fx$root, "r3.8")
+  dir.create(no_build)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(file.exists(other))
+  expect_true(dir.exists(no_build))
+  expect_true(all(dir.exists(fx$data)))
+  expect_true(file.exists(file.path(fx$root, "profiles", "rave.dcf")))
+  expect_true(dir.exists(fx$build))
+})
+
+test_that("the command link: a foreign file or link is left alone; a link into the root is replaced", {
+  fx <- install_root()
+  link <- file.path(fx$link_dir, "rave")
+  writeLines("#!/bin/sh\necho foreign", link)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(readLines(link), c("#!/bin/sh", "echo foreign"))
+  expect_match(res$output, link, fixed = TRUE)
+
+  unlink(link)
+  file.symlink("/opt/homebrew/bin/rave", link)
+  res <- postinstall(fx)
+  expect_identical(Sys.readlink(link), "/opt/homebrew/bin/rave")
+
+  unlink(link)
+  file.symlink(file.path(fx$root, "r4.5", "bin", "rave"), link)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(Sys.readlink(link), file.path(fx$root, "current", "bin", "rave"))
+})
+
+test_that("R's copy of ravemanager is replaced with the build's, marked, even without a marker", {
+  fx <- install_root()
+  copy <- file.path(fx$rlib, "ravemanager")
+  dir.create(copy)
+  writeLines(c("Package: ravemanager", "Version: 0.0.1"), file.path(copy, "DESCRIPTION"))
+  writeLines("x", file.path(copy, "stale.txt"))
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(read.dcf(file.path(copy, "DESCRIPTION"), fields = "Version"),
+                   read.dcf(file.path(fx$lib, "ravemanager", "DESCRIPTION"), fields = "Version"))
+  expect_false(file.exists(file.path(copy, "stale.txt")))
+  expect_identical(readLines(file.path(copy, "RAVE-INSTALLER")), fx$build_id)
+  expect_length(list.files(fx$rlib, pattern = "^[.]ravemanager", all.files = TRUE), 0L)
+})
+
+test_that("the app's preinstall removes RAVE's old app, and stops at another app", {
+  fx <- install_root()
+  script <- scripts_path("scripts", "app", "preinstall")
+  fake_app(fx$app)
+  res <- run_script(fx, script, args = c("/tmp/RAVE.pkg", fx$app, "/", "/"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(file.exists(fx$app))
+
+  # Another app of that name: the install stops rather than write into it
+  fake_app(fx$app, id = "org.example.other")
+  res <- run_script(fx, script, args = c("/tmp/RAVE.pkg", fx$app, "/", "/"))
+  expect_false(res$status == 0L)
+  expect_true(file.exists(file.path(fx$app, "Contents", "Resources", "old-file.txt")))
+  expect_match(res$output, "org.example.other", fixed = TRUE)
+
+  # Nothing there: nothing to do
+  unlink(fx$app, recursive = TRUE)
+  res <- run_script(fx, script, args = c("/tmp/RAVE.pkg", fx$app, "/", "/"))
+  expect_identical(res$status, 0L, info = res$output)
+
+  # Nothing that is not RAVE.app
+  other <- file.path(fx$tmp, "Applications", "Other.app")
+  fake_app(other)
+  res <- run_script(fx, script, args = c("/tmp/RAVE.pkg", other, "/", "/"))
+  expect_false(res$status == 0L)
+  expect_true(dir.exists(other))
+})
+
+# ---- uninstall.sh ---------------------------------------------------------------
+
+test_that("uninstall --dry-run lists what it would remove, and removes nothing", {
+  fx <- install_root()
+  expect_identical(postinstall(fx)$status, 0L)
+  fake_app(fx$app)
+  before <- list.files(fx$tmp, recursive = TRUE, all.files = TRUE, include.dirs = TRUE)
+
+  res <- uninstall(fx, "--dry-run")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(listed_paths(res$output), sort(c(
+    fx$build, file.path(fx$root, c("current", "UserPreferences", "ExternBin")),
+    fx$app, file.path(fx$link_dir, "rave"), file.path(fx$rlib, "ravemanager")
+  ), method = "radix"))
+  expect_identical(list.files(fx$tmp, recursive = TRUE, all.files = TRUE, include.dirs = TRUE),
+                   before)
+
+  # R's copy without the marker, another app and a foreign command are not RAVE's
+  unlink(file.path(fx$rlib, "ravemanager", "RAVE-INSTALLER"))
+  unlink(fx$app, recursive = TRUE)
+  fake_app(fx$app, id = "org.example.other")
+  unlink(file.path(fx$link_dir, "rave"))
+  file.symlink("/opt/homebrew/bin/rave", file.path(fx$link_dir, "rave"))
+  res <- uninstall(fx, "--dry-run")
+  expect_identical(listed_paths(res$output), sort(c(
+    fx$build, file.path(fx$root, c("current", "UserPreferences", "ExternBin"))
+  ), method = "radix"))
+})
+
+test_that("uninstall --yes removes what it lists, and keeps data and profiles", {
+  fx <- install_root()
+  expect_identical(postinstall(fx)$status, 0L)
+  fake_app(fx$app)
+  writeLines("subject", file.path(fx$data[[1]], "subject.txt"))
+  writeLines("other", file.path(fx$root, "notes.txt"))
+
+  res <- uninstall(fx, "--yes")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(sort(list.files(fx$root, all.files = TRUE, no.. = TRUE)), c("data", "profiles"))
+  expect_identical(readLines(file.path(fx$data[[1]], "subject.txt")), "subject")
+  expect_true(file.exists(file.path(fx$root, "profiles", "rave.dcf")))
+  expect_false(file.exists(fx$app))
+  # A dangling link would be listed too
+  expect_length(list.files(fx$link_dir, all.files = TRUE, no.. = TRUE), 0L)
+  expect_false(file.exists(file.path(fx$rlib, "ravemanager")))
+})
+
+test_that("uninstall asks first, and an answer other than yes removes nothing", {
+  fx <- install_root()
+  expect_identical(postinstall(fx)$status, 0L)
+  vars <- c(PATH = "/usr/bin:/bin", HOME = fx$home, RAVE_ROOT = fx$root,
+            RAVE_LINK_DIR = fx$link_dir, RAVE_RLIB = fx$rlib, RAVE_APP = fx$app)
+  output <- suppressWarnings(system2(
+    "/usr/bin/env", c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
+                      shQuote(scripts_path("payload", "uninstall.sh"))),
+    input = "n", stdout = TRUE, stderr = TRUE
+  ))
+  expect_false(is.null(attr(output, "status")))
+  expect_true(dir.exists(fx$build))
+  expect_match(paste(output, collapse = "\n"), "Nothing was removed", fixed = TRUE)
+})
+
+test_that("uninstall without sudo or --dry-run says how to run it", {
+  fx <- install_root()
+  res <- uninstall(fx, "--yes", env = c(RAVE_ROOT = NA))
+  expect_false(res$status == 0L)
+  expect_match(res$output, "sudo", fixed = TRUE)
+})
+
+# ---- The app's helper -----------------------------------------------------------
+
+scripts_free_port <- function() {
+  for (i in 1:50) {
+    port <- sample(20000:60000, 1L)
+    if (identical(http_status(sprintf("http://127.0.0.1:%d/", port), timeout = 2), "000") &&
+        identical(http_status(sprintf("http://127.0.0.1:%d/", port + 1L), timeout = 2), "000")) {
+      return(port)
+    }
+  }
+  skip("No free port")
+}
+
+# A stand-in for /Applications/rave/current/bin/rave. `serve`: R with httpuv
+# answers HTTP 200 on the port of `start --no-browser --port <n>`, after
+# `delay` seconds; otherwise it prints "boom" and fails. `warning`: written to
+# RAVE_WARNING_FILE first. It records its arguments and environment.
+stand_in_rave <- function(dir, serve = TRUE, delay = 0, warning = NULL) {
+  httpuv <- find.package("httpuv", quiet = TRUE)
+  skip_if(!length(httpuv), "httpuv is not installed")
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  path <- file.path(dir, "rave")
+  code <- paste(
+    "# rave-pkg-start:apptest",
+    sprintf(".libPaths(c(%s, .libPaths()))", deparse(dirname(httpuv[[1]]))),
+    sprintf("Sys.sleep(%s)", delay),
+    "port <- as.integer(commandArgs(TRUE)[[4]])",
+    "httpuv::startServer('127.0.0.1', port, list(call = function(req) list(status = 200L, headers = list('Content-Type' = 'text/plain'), body = 'ok')))",
+    "repeat httpuv::service(1)",
+    sep = "\n"
+  )
+  writeLines(c(
+    "#!/bin/bash",
+    sprintf('printf "%%s\\n" "$@" > %s', shQuote(file.path(dir, "args.txt"))),
+    sprintf('/usr/bin/env > %s', shQuote(file.path(dir, "env.txt"))),
+    if (!is.null(warning)) sprintf('printf "%%s\\n" %s >> "$RAVE_WARNING_FILE"', shQuote(warning)),
+    if (serve) {
+      sprintf('exec %s --vanilla -e %s "$@"', shQuote(file.path(R.home("bin"), "Rscript")),
+              shQuote(code))
+    } else {
+      c("echo boom", "exit 3")
+    }
+  ), path)
+  Sys.chmod(path, "0755", use_umask = FALSE)
+  path
+}
+
+run_helper <- function(home, rave, port, command) {
+  vars <- c(HOME = home, PATH = "/usr/bin:/bin:/usr/sbin:/sbin", RAVE_APP_RAVE = rave,
+            RAVE_APP_PORT = port)
+  vars[c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")] <-
+    fake_root_dead_proxy
+  output <- suppressWarnings(system2(
+    "/usr/bin/env",
+    c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
+      shQuote(scripts_path("app", "rave-app.sh")), command),
+    stdout = TRUE, stderr = TRUE, timeout = 60
+  ))
+  status <- attr(output, "status")
+  list(status = if (is.null(status)) 0L else as.integer(status),
+       output = paste(output, collapse = "\n"))
+}
+
+# Calls `wait` until it stops answering "still starting" (status 2)
+wait_ready <- function(home, rave, port, seconds = 60) {
+  deadline <- Sys.time() + seconds
+  repeat {
+    res <- run_helper(home, rave, port, "wait")
+    if (res$status != 2L || Sys.time() > deadline) {
+      return(res)
+    }
+    Sys.sleep(0.5)
+  }
+}
+
+test_that("the app's helper starts RAVE on the first free port, reports when it answers, and stops it", {
+  tmp <- withr::local_tempdir("rave app ")
+  home <- file.path(tmp, "home one")
+  dir.create(home)
+  rave <- stand_in_rave(file.path(tmp, "bin"), delay = 2)
+  port <- scripts_free_port()
+  url <- sprintf("http://127.0.0.1:%d/", port)
+  withr::defer(run_helper(home, rave, port, "stop"))
+
+  res <- run_helper(home, rave, port, "open")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, paste("started", url))
+  res <- wait_ready(home, rave, port)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, paste("ready", url))
+  expect_identical(readLines(file.path(tmp, "bin", "args.txt")),
+                   c("start", "--no-browser", "--port", as.character(port)))
+  logs <- file.path(home, "Library", "Logs", "RAVE")
+  expect_true(paste0("RAVE_WARNING_FILE=", file.path(logs, "rave-warnings.txt")) %in%
+                readLines(file.path(tmp, "bin", "env.txt")))
+  expect_true(file.exists(file.path(logs, "rave.log")))
+
+  # Running: url answers, and a second open starts nothing new
+  expect_identical(run_helper(home, rave, port, "url")$output, url)
+  res <- run_helper(home, rave, port, "open")
+  expect_identical(res$output, paste("running", url))
+  expect_identical(run_helper(home, rave, port, "warnings")$output, "")
+
+  # Another account's RAVE takes the next free port
+  home2 <- file.path(tmp, "home two")
+  dir.create(home2)
+  withr::defer(run_helper(home2, rave, port, "stop"))
+  res <- run_helper(home2, rave, port, "open")
+  expect_identical(res$output, sprintf("started http://127.0.0.1:%d/", port + 1L))
+  expect_identical(wait_ready(home2, rave, port)$status, 0L)
+
+  pid <- as.integer(readLines(file.path(logs, "rave.pid")))
+  res <- run_helper(home, rave, port, "stop")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(process_alive(pid))
+  expect_false(run_helper(home, rave, port, "url")$status == 0L)
+  expect_identical(http_status(url), "000")
+  expect_identical(http_status(sprintf("http://127.0.0.1:%d/", port + 1L)), "200")
+})
+
+test_that("a start that fails is reported with the end of its log and the log's path", {
+  tmp <- withr::local_tempdir("rave app ")
+  rave <- stand_in_rave(file.path(tmp, "bin"), serve = FALSE)
+  port <- scripts_free_port()
+  expect_identical(run_helper(tmp, rave, port, "open")$status, 0L)
+  res <- wait_ready(tmp, rave, port)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "boom", fixed = TRUE)
+  expect_match(res$output, file.path(tmp, "Library", "Logs", "RAVE", "rave.log"), fixed = TRUE)
+})
+
+test_that("the start's warnings are shown once, and a new start forgets them", {
+  tmp <- withr::local_tempdir("rave app ")
+  port <- scripts_free_port()
+  withr::defer(run_helper(tmp, file.path(tmp, "bin", "rave"), port, "stop"))
+  rave <- stand_in_rave(file.path(tmp, "bin"), warning = "RAVE_PROFILE_PATH is invalid: /x.dcf")
+  expect_identical(run_helper(tmp, rave, port, "open")$status, 0L)
+  expect_identical(wait_ready(tmp, rave, port)$status, 0L)
+  expect_identical(run_helper(tmp, rave, port, "warnings")$output,
+                   "RAVE_PROFILE_PATH is invalid: /x.dcf")
+
+  expect_identical(run_helper(tmp, rave, port, "stop")$status, 0L)
+  rave <- stand_in_rave(file.path(tmp, "bin"))
+  expect_identical(run_helper(tmp, rave, port, "open")$status, 0L)
+  expect_identical(wait_ready(tmp, rave, port)$status, 0L)
+  expect_identical(run_helper(tmp, rave, port, "warnings")$output, "")
+})
+
+test_that("the app's helper says when RAVE is not installed", {
+  tmp <- withr::local_tempdir("rave app ")
+  res <- run_helper(tmp, file.path(tmp, "no such rave"), scripts_free_port(), "open")
+  expect_false(res$status == 0L)
+  expect_match(res$output, "Run the RAVE installer again", fixed = TRUE)
+})

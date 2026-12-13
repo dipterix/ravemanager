@@ -110,11 +110,14 @@ LAUNCHER_R=$(r_string "$LIBRARY/ravemanager/shell/launcher.R")
 CODE_LIBRARY=".libPaths(c($LIBRARY_R, .libPaths()))"
 
 # Applies the profile (start, install and update). Separate top-level calls,
-# so each warning shows before what comes next.
-CODE_PROFILE=".rave_profile <- ravemanager:::pkg_profile_path()
-invisible(ravemanager::use_profile(.rave_profile, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE))
+# so each warning shows before what comes next. When RAVE_WARNING_FILE names a
+# file, each warning is also added to it: RAVE.app sets it, and shows them.
+CODE_PROFILE=".rave_warn <- function(w) { f <- Sys.getenv('RAVE_WARNING_FILE'); if (nzchar(f)) try(cat(conditionMessage(w), '\n', sep = '', file = f, append = TRUE), silent = TRUE) }
+.rave_profile <- withCallingHandlers(ravemanager:::pkg_profile_path(), warning = .rave_warn)
+invisible(withCallingHandlers(ravemanager::use_profile(.rave_profile, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE), warning = .rave_warn))
 rm(.rave_profile)
-ravemanager:::warn_foreign_namespaces($LIBRARY_R)"
+withCallingHandlers(ravemanager:::warn_foreign_namespaces($LIBRARY_R), warning = .rave_warn)
+rm(.rave_warn)"
 
 # Before every command but --help: the build is complete, R is there, and R's
 # minor is the build's. The probe runs with --vanilla, so nothing from

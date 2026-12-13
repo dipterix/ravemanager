@@ -1,0 +1,86 @@
+# Runs the offline tests of the RAVE installer for macOS
+# (installer/macos/tests/test-*.R) on a macOS runner, when the installer, the
+# ravemanager code it ships, or its workflows change. The tests run the build
+# script and its stages with stand-in tools, the pkg's rave command, the
+# install scripts, and checks of the CI files. Nothing here builds, signs or
+# installs the pkg: macos-installer.yaml does, when started by hand.
+# installer/macos/README.md ("Tests" and "CI") describes both workflows.
+name: macos-installer-tests
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "installer/**"
+      - "R/**"
+      - "inst/shell/**"
+      - "DESCRIPTION"
+      - ".Rbuildignore"
+      - ".github/workflows/macos-installer*.yaml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "installer/**"
+      - "R/**"
+      - "inst/shell/**"
+      - "DESCRIPTION"
+      - ".Rbuildignore"
+      - ".github/workflows/macos-installer*.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-installer-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: installer tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+
+      # rave and docopt make the fake RAVE library of test-rave-script.R; the
+      # tests skip without them, so their absence fails this step instead
+      - name: Packages for the tests
+        run: |
+          Rscript -e '
+            packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "rave")
+            install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))
+            missing <- packages[!vapply(packages, function(p) length(find.package(p, quiet = TRUE)) > 0L, logical(1))]
+            if (length(missing)) stop("Not installed: ", paste(missing, collapse = ", "))
+          '
+
+      # Offline: every download goes to the dead proxy. TEST_INSTALLATION
+      # stays unset, as in the tests' own commands: R-CMD-check.yaml sets it,
+      # and with it ravemanager's installs stop at the first error and delete
+      # pak's cache (R/install.R).
+      - name: The installer's tests, offline
+        env:
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+        run: |
+          set -uo pipefail
+          failed=""
+          for file in installer/macos/tests/test-*.R; do
+            echo "::group::$file"
+            if ! Rscript -e 'testthat::test_file(commandArgs(TRUE)[[1]], stop_on_failure = TRUE)' "$file"; then
+              failed="$failed $file"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed:$failed"
+            exit 1
+          fi

@@ -1,0 +1,48 @@
+#!/bin/bash
+
+# The preinstall of the RAVE installer's app component
+# (org.rave-ieeg.rave.app). Installer runs it as root before it puts the app's
+# payload in /Applications/RAVE.app:
+#   preinstall <package path> <install location> <target volume> <startup volume>
+# The install location ($2) is the app.
+#
+# Installer adds and replaces files but never removes any, and a signed app
+# with a file too many fails its signature check. So RAVE's app from an
+# earlier install (bundle id org.rave-ieeg.RAVE) is removed first. Another app
+# at that path stops the install, because the payload would be written into
+# it. installer/macos/README.md ("Install, replace and uninstall") describes
+# it.
+#
+# bash 3.2, the bash macOS ships.
+
+set -u
+unset CDPATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+log() {
+  printf 'RAVE app preinstall: %s\n' "$*"
+}
+
+fail() {
+  printf 'RAVE app preinstall: %s\n' "$*" >&2
+  exit 1
+}
+
+APP="${2:-}"
+APP="${APP%/}"
+if [ -z "$APP" ] || [ "$(basename "$APP")" != RAVE.app ]; then
+  fail "The install location must be RAVE.app, but it is: ${APP:-(none)}"
+fi
+
+if [ ! -e "$APP" ] && [ ! -L "$APP" ]; then
+  exit 0
+fi
+
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)
+if [ "$id" = org.rave-ieeg.RAVE ]; then
+  rm -rf "$APP" || fail "Cannot remove the earlier RAVE app $APP."
+  log "Removed the earlier RAVE app $APP."
+  exit 0
+fi
+fail "Another app is at $APP (bundle id: ${id:-none}). Move or rename it, then run the RAVE installer again."

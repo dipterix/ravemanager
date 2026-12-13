@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- The Read Me screen of the RAVE installer pkg. Stage pkg of
+     installer/macos/build.sh fills the placeholders (build_resources()). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+body { font: 13px -apple-system, "Helvetica Neue", sans-serif; line-height: 1.45; margin: 0 4px; }
+h1 { font-size: 16px; margin: 0 0 10px; }
+h2 { font-size: 14px; margin: 16px 0 6px; }
+code { font: 12px ui-monospace, Menlo, monospace; }
+table { border-collapse: collapse; }
+td { padding: 2px 10px 2px 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>RAVE @BUILD_ID@ for R @R_VERSION@</h1>
+
+<h2>Starting RAVE</h2>
+<p>Open <b>RAVE</b> in Applications. It starts RAVE and opens it in your web browser; quitting the RAVE app (in the Dock) stops RAVE. In Terminal, <code>rave start</code> does the same, and <code>rave --help</code> lists the other commands. If RAVE does not start, its log is <code>~/Library/Logs/RAVE/rave.log</code>.</p>
+
+<h2>Where things are</h2>
+<table>
+<tr><td><code>/Applications/rave/data</code></td><td>subject data: <code>data_dir</code>, <code>raw_dir</code> and <code>bids_dir</code>, shared by every account</td></tr>
+<tr><td><code>/Applications/rave/profiles/rave.dcf</code></td><td>RAVE's profile: where the subject data is, and RAVE's other folders</td></tr>
+<tr><td><code>/Applications/rave/r@R_MINOR@</code></td><td>RAVE for R @R_MINOR@: its R packages, the <code>rave</code> command and the uninstaller</td></tr>
+<tr><td><code>/Applications/rave/UserPreferences</code></td><td>RAVE's pipelines and brain templates</td></tr>
+<tr><td><code>/Applications/rave/ExternBin/pandoc</code></td><td>pandoc</td></tr>
+<tr><td><code>/Applications/RAVE.app</code></td><td>the RAVE app</td></tr>
+<tr><td><code>/usr/local/bin/rave</code></td><td>the <code>rave</code> command</td></tr>
+</table>
+
+<h2>Using other folders for subject data</h2>
+<p>For every account: an administrator edits <code>paths/data</code>, <code>paths/raw</code> and <code>paths/bids</code> in <code>/Applications/rave/profiles/rave.dcf</code>. RAVE reads the file each time it starts.</p>
+<p>For one account: copy that file, edit the copy, and set <code>RAVE_PROFILE_PATH</code> to the copy, for example with a line <code>RAVE_PROFILE_PATH=/Users/me/rave.dcf</code> in <code>~/.Renviron</code>. If the copy has a problem, RAVE says so and uses the shared profile.</p>
+
+<h2>Who can change what</h2>
+<p>Every account can use RAVE and write subject data in <code>/Applications/rave/data</code>. Only administrators can change RAVE's packages, pipelines and profile.</p>
+
+<h2>Updating RAVE</h2>
+<p>An administrator runs <code>rave update</code> in Terminal (it needs the internet), after RAVE has been quit in every account. <code>rave install r-&lt;name&gt;</code> adds an R package to RAVE. A newer RAVE installer replaces this RAVE and keeps the data and the profile.</p>
+
+<h2>Other RAVEs on this Mac</h2>
+<p>An account should not use both this RAVE and a RAVE installed with <code>ravemanager::install()</code>: they share RAVE's settings, so starting one changes the folders of the other. Do not install this RAVE on a Mac that has RAVE from Homebrew (<code>rave-ieeg</code>).</p>
+<p>In plain R, <code>ravemanager::use_profile("/Applications/rave/profiles/rave.dcf")</code> switches the session to this RAVE.</p>
+
+<h2>Removing RAVE</h2>
+<p>In Terminal: <code>sudo /Applications/rave/r@R_MINOR@/uninstall.sh</code>. It lists what it removes and asks first. It keeps R, <code>/Applications/rave/data</code>, <code>/Applications/rave/profiles</code> and the libraries for compiling.</p>
+
+<h2>For IT</h2>
+<p>A silent install: <code>sudo installer -pkg RAVE-@BUILD_ID@-R@R_MINOR@-arm64.pkg -target /</code>. It needs no logged-in user.</p>
+</body>
+</html>

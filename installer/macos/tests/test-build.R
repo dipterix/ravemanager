@@ -258,31 +258,11 @@ test_that("a stage whose step is not written yet fails before anything runs", {
   expect_identical(res$stderr, sprintf("Stage r has two steps, r.sh and r.R, in %s; keep one.", steps))
   expect_false(dir.exists(b))
 
-  # The real steps folder: a stage of a later task
+  # The real steps folder has one step for every stage
   real_steps <- file.path(build_test_installer, "steps")
-  later <- c("app", "buildtools", "sign", "pkg", "notarize")
-  missing <- later[!file.exists(file.path(real_steps, paste0(later, ".sh"))) &
-                     !file.exists(file.path(real_steps, paste0(later, ".R")))]
-  skip_if(length(missing) == 0L, "every stage has its step now")
-  res <- run_build(tmp, c("--stages", missing[[1]], "--build-dir", b),
-                   env = c(RAVE_BUILD_RSCRIPT = rscript))
-  expect_identical(res$status, 1L)
-  expect_identical(res$stderr, sprintf(
-    "Stage %s is not built yet: no %s.sh or %s.R in %s.",
-    missing[[1]], missing[[1]], missing[[1]], normalizePath(real_steps)
-  ))
-  expect_false(dir.exists(b))
-  calls <- fake_build_rscript_calls(rscript)
-  expect_true(all(grepl("^--vanilla -e ", calls)))
-
-  # With every stage (the default), the first stage without its step
-  res <- run_build(tmp, c("--build-dir", b), env = c(RAVE_BUILD_RSCRIPT = rscript))
-  expect_identical(res$status, 1L)
-  expect_identical(res$stderr, sprintf(
-    "Stage %s is not built yet: no %s.sh or %s.R in %s.",
-    missing[[1]], missing[[1]], missing[[1]], normalizePath(real_steps)
-  ))
-  expect_false(dir.exists(b))
+  for (stage in build_test_stages) {
+    expect_identical(sum(file.exists(file.path(real_steps, paste0(stage, c(".sh", ".R"))))), 1L, info = stage)
+  }
 })
 
 test_that("a build folder inside the checkout is refused", {
@@ -377,7 +357,10 @@ test_that("stages run in their own order, each in the hermetic environment, with
     tmp,
     c("--stages", "check,info, library,assets,r,info", "--build-dir", b, "--build-id", "2026.12.7",
       "--no-sign"),
-    env = c(RAVE_BUILD_STEPS = steps, RAVE_TEST_LEAK = "1", RAVE_PIPELINES_COMMIT = "abc123")
+    env = c(RAVE_BUILD_STEPS = steps, RAVE_TEST_LEAK = "1", RAVE_PIPELINES_COMMIT = "abc123",
+            RAVE_SIGN_APP = "Developer ID Application: Test (TEST)", RAVE_NOTARY_PROFILE = "rave notary",
+            RAVE_BUILD_XCRUN = "/x/fake xcrun", RAVE_BUILD_PRODUCTBUILD = "/x/fake productbuild",
+            RAVE_BUILD_RETRY_WAIT = "7")
   )
   expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
   b <- normalizePath(b)
@@ -419,6 +402,17 @@ test_that("stages run in their own order, each in the hermetic environment, with
   has(paste0("RAVE_BUILD_INSTALLER=", build_test_installer))
   has(paste0("RAVE_BUILD_CHECKOUT=", build_test_checkout))
   has("RAVE_PIPELINES_COMMIT=abc123")
+  has("RAVE_SIGN_APP=Developer ID Application: Test (TEST)")
+  has("RAVE_NOTARY_PROFILE=rave notary")
+  has("RAVE_BUILD_XCRUN=/x/fake xcrun")
+  has("RAVE_BUILD_PRODUCTBUILD=/x/fake productbuild")
+  has("RAVE_BUILD_RETRY_WAIT=7")
+  # Apple's tools find keychains through HOME, which the steps do not get:
+  # the login keychain of the HOME that build.sh was given, and that HOME, for
+  # the steps to run Apple's signing tools with
+  has(paste0("RAVE_SIGN_KEYCHAIN=", file.path(tmp, "home", "Library", "Keychains", "login.keychain-db")))
+  has(paste0("RAVE_BUILD_USER_HOME=", file.path(tmp, "home")))
+  expect_false(any(startsWith(env, "RAVE_NOTARY_KEY=")))
   for (proxy in build_test_proxies) {
     has(paste0(proxy, "=", build_test_dead_proxy))
   }
@@ -444,6 +438,37 @@ test_that("stages run in their own order, each in the hermetic environment, with
   # --no-sign and --no-notarize are recorded for the later stages
   run <- read.dcf(file.path(b, "state", "run.dcf"))
   expect_identical(unname(run[1, c("Sign", "Notarize")]), c("false", "true"))
+})
+
+test_that("a run that signs and makes the pkg runs stage check after stage sign, and only there", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  record <- function(stage) c("#!/bin/bash", sprintf('echo %s >> "$RAVE_BUILD_DIR/order.txt"', stage))
+  stages <- c("info", "check", "app", "sign", "pkg", "notarize")
+  steps <- fake_steps(tmp, stats::setNames(lapply(stages, record), paste0(stages, ".sh")))
+  run_stages <- function(stages, ...) {
+    b <- tempfile("b-", tmpdir = tmp)
+    res <- run_build(tmp, c("--stages", stages, "--build-dir", b, "--build-id", "2026.12.7", ...),
+                     env = c(RAVE_BUILD_STEPS = steps))
+    expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
+    list(order = readLines(file.path(b, "order.txt")), stdout = res$stdout)
+  }
+  moved <- "Stage check runs after stage sign, on the signed roots."
+
+  # Signing: stage pkg signs only roots that stage check passed once signed
+  res <- run_stages("info,check,app,sign,pkg,notarize")
+  expect_identical(res$order, c("info", "app", "sign", "check", "pkg", "notarize"))
+  expect_identical(sub(" .*$", "", grep("^[a-z]+ [.]{3} ", res$stdout, value = TRUE)), res$order)
+  expect_true(moved %in% res$stdout, info = paste(res$stdout, collapse = "\n"))
+  # also when the list does not name it
+  expect_identical(run_stages("sign,pkg,notarize")$order, c("sign", "check", "pkg", "notarize"))
+
+  # Otherwise the stages keep their order: with --no-sign, without pkg, without sign
+  res <- run_stages("info,check,app,sign,pkg,notarize", "--no-sign")
+  expect_identical(res$order, c("info", "check", "app", "sign", "pkg", "notarize"))
+  expect_false(moved %in% res$stdout)
+  expect_identical(run_stages("check,app,sign")$order, c("check", "app", "sign"))
+  expect_identical(run_stages("check,pkg")$order, c("check", "pkg"))
 })
 
 test_that("a failing stage stops the build and shows the end of its log", {
@@ -577,11 +602,14 @@ test_that("the build state reads back what each stage wrote", {
 test_that("pins.dcf holds the pins, one record and no comment lines", {
   pins_file <- file.path(build_test_installer, "pins.dcf")
   pins <- read_pins(pins_file)
-  expect_identical(names(pins), c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates"))
+  expect_identical(names(pins), c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates",
+                                  "BuildtoolsLibraries", "GfortranPkg"))
   expect_identical(pins$PandocVersion, "3.7.0.2")
   expect_identical(pins$PipelinesRepo, "rave-ieeg/rave-pipelines")
   expect_identical(pins$GistsRepo, "rave-ieeg/rave-gists")
   expect_identical(pins$Templates, c("cvs_avg35_inMNI152", "fsaverage", "N27"))
+  expect_identical(pins$BuildtoolsLibraries, c("hdf5", "fftw", "pkgconfig"))
+  expect_identical(pins$GfortranPkg, "gfortran-14.2-universal.pkg")
   # read.dcf() skips '#' lines only from R 4.6.0; CI builds older R too
   expect_false(any(startsWith(readLines(pins_file), "#")))
 })
@@ -1086,4 +1114,1494 @@ test_that("the smoke start fails at once when rave start ends", {
   expect_true(res$exited)
   expect_identical(res$status, "000")
   expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 30)
+})
+
+# ---- Helpers: the buildtools stage ----------------------------------------------------
+
+build_test_repos <- c("darwin17/x86_64", "darwin20/arm64", "darwin20/x86_64", "darwin23/arm64")
+
+# Records as in mac.r-project.org's bin/darwin20/arm64/PACKAGES (read
+# 2026-12-12; Binary-SHA256 of fftw on a continuation line, as there), plus an
+# older fftw listed after the newer one
+build_test_packages_db <- function() {
+  text <- c(
+    "Bundle: r-base-dev", "Depends: xz, jpeg", "BuiltWith: xz-5.8.3 jpeg-9f",
+    "BuiltFor: darwin.20-arm64", "",
+    "BuiltFor: darwin.20-arm64", "Package: fftw", "Version: 3.3.10",
+    "Binary: fftw-3.3.10-darwin.20-arm64.tar.xz", "Binary-SHA256:",
+    "        806da213748af1a48967d9d9a61bde7efe0ecf421ef5e5a3b2fdbdba73acebb7", "",
+    "Package: fftw", "Version: 3.3.9", "Binary: fftw-3.3.9-darwin.20-arm64.tar.xz",
+    paste0("Binary-SHA256: ", strrep("1", 64)), "",
+    "Depends: szip, jpeg", "BuiltWith: szip-2.1.1 jpeg-9f", "BuiltFor: darwin.20-arm64",
+    "Package: hdf5", "Version: 1.14.5", "Binary: hdf5-1.14.5-darwin.20-arm64.tar.xz",
+    "Binary-SHA256: 207f240efeed9ae0dc34d4c85dcae28ddda27bee7f67da36c90e470e3d2e17a1", "",
+    "Package: jpeg", "Version: 9f", "Binary: jpeg-9f-darwin.20-arm64.tar.xz",
+    "Binary-SHA256: 92b689b4736f4b97fd26e3fa3053f2379f48d5515d6fc1e32759f95d391de502", "",
+    "Depends: sys-stubs", "BuiltWith: sys-stubs-1.0", "Package: pkgconfig", "Version: 0.29.2",
+    "Binary: pkgconfig-0.29.2-darwin.20-arm64.tar.xz",
+    "Binary-SHA256: 6d11fe055a803fe341bb01ccaa6140c4519b7e9dbe928624f98d471778140c33", "",
+    "Package: sys-stubs", "Version: 1.0", "Binary: sys-stubs-1.0-darwin.20-arm64.tar.xz",
+    "Binary-SHA256: 78ed207a8df5625c4d82086cce11b12fbf682e841f9cde9d9c0af8c626177e97", "",
+    "Package: szip", "Version: 2.1.1", "Binary: szip-2.1.1-darwin.20-arm64.tar.xz",
+    "Binary-SHA256: 111f909de58daae18967a68c2b3b5299155fbec024fb62b5bbb6b80fc9c826ff"
+  )
+  con <- textConnection(text)
+  on.exit(close(con))
+  read.dcf(con)
+}
+
+test_that("the libraries' repository is the newest one for the build's oldest macOS, as install.libs() picks", {
+  expect_identical(macos_darwin_major(c("10.13", "11.0", "13.6.1", "14.0", "15.4", "26.0")),
+                   c(17L, 20L, 22L, 23L, 24L, 25L))
+  expect_error(macos_darwin_major("16.0"), "Unknown macOS version 16.0", fixed = TRUE)
+  expect_error(macos_darwin_major("27.0"), "Unknown macOS version 27.0", fixed = TRUE)
+  expect_identical(buildtools_repo(build_test_repos, "14.0"), "darwin23/arm64")
+  expect_identical(buildtools_repo(build_test_repos, "13.6"), "darwin20/arm64")
+  expect_identical(buildtools_repo(build_test_repos, "11.0"), "darwin20/arm64")
+  expect_identical(buildtools_repo(build_test_repos, "26.0"), "darwin23/arm64")
+  expect_identical(buildtools_repo(c(build_test_repos, ""), "10.13", arch = "x86_64"), "darwin17/x86_64")
+  expect_error(buildtools_repo(build_test_repos, "10.13"),
+               "mac.r-project.org has no arm64 libraries for macOS 10.13 or older; it has: darwin17/x86_64, darwin20/arm64, darwin20/x86_64, darwin23/arm64",
+               fixed = TRUE)
+})
+
+test_that("the libraries come with their BuiltWith closure, as install.libs() resolves them, without bundles", {
+  db <- build_test_packages_db()
+  libs <- buildtools_resolve(db, c("hdf5", "fftw", "pkgconfig"))
+  expect_identical(names(libs), c("Package", "Version", "Binary", "SHA256"))
+  expect_identical(libs$Package, c("hdf5", "fftw", "pkgconfig", "szip", "jpeg", "sys-stubs"))
+  expect_identical(libs$Version, c("1.14.5", "3.3.10", "0.29.2", "2.1.1", "9f", "1.0"))
+  expect_identical(libs$Binary[[2]], "fftw-3.3.10-darwin.20-arm64.tar.xz")
+  expect_identical(libs$SHA256[[2]], "806da213748af1a48967d9d9a61bde7efe0ecf421ef5e5a3b2fdbdba73acebb7")
+  # A name given twice is resolved once
+  expect_identical(buildtools_resolve(db, c("szip", "hdf5", "szip"))$Package, c("szip", "hdf5", "jpeg"))
+  expect_error(buildtools_resolve(db, c("hdf5", "nosuch")), "mac.r-project.org has no library named nosuch",
+               fixed = TRUE)
+  expect_error(buildtools_resolve(db, "r-base-dev"), "mac.r-project.org has no library named r-base-dev",
+               fixed = TRUE)
+  # A BuiltWith entry that the index lacks
+  db2 <- db
+  db2[which(db2[, "Package"] == "hdf5"), "BuiltWith"] <- "szip-2.1.1 zlib-1.3"
+  expect_error(buildtools_resolve(db2, "hdf5"),
+               "mac.r-project.org has no library named zlib-1.3 (needed by hdf5-1.14.5)", fixed = TRUE)
+  # A library without its SHA-256
+  db3 <- db
+  db3[which(db3[, "Package"] == "jpeg"), "Binary-SHA256"] <- NA
+  expect_error(buildtools_resolve(db3, "hdf5"), "mac.r-project.org gives no Binary-SHA256 for jpeg-9f",
+               fixed = TRUE)
+})
+
+test_that("a tarball entry belongs to the libraries only under the prefix, without .. or a leading /", {
+  expect_identical(tar_entries_outside(c("opt/", "opt/R/", "opt/R/arm64/", "opt/R/arm64",
+                                         "./opt/R/arm64/lib/a.a", "opt/R/arm64/include/a b.h"),
+                                       "opt/R/arm64"), character())
+  bad <- c("opt/R/arm64/../../etc/x", "/opt/R/arm64/lib/a.a", "opt/R/arm64x/a", "usr/", "opt/R/x86_64/")
+  expect_identical(tar_entries_outside(c("opt/R/arm64/lib/b.a", bad), "opt/R/arm64"), bad)
+})
+
+# A tarball like mac.r-project.org's (xz) of `files` (path = content) made in
+# a new folder; `modes` sets file modes, and `xattr` names a file that gets an
+# extended attribute (bsdtar stores it in the tarball)
+build_test_tarball <- function(dir, name, files, modes = character(), xattr = NULL) {
+  src <- file.path(dir, paste(name, "src"))
+  for (p in names(files)) {
+    dir.create(dirname(file.path(src, p)), recursive = TRUE, showWarnings = FALSE)
+    writeLines(files[[p]], file.path(src, p))
+  }
+  for (p in names(modes)) Sys.chmod(file.path(src, p), modes[[p]], use_umask = FALSE)
+  if (!is.null(xattr)) {
+    system2("/usr/bin/xattr", c("-w", "com.rave.test", "yes", shQuote(file.path(src, xattr))))
+  }
+  tarball <- file.path(dir, paste0(name, ".tar.xz"))
+  top <- unique(sub("/.*$", "", names(files)))
+  status <- system2("/usr/bin/tar", c("-cJf", shQuote(tarball), "-C", shQuote(src), shQuote(top)))
+  stopifnot(identical(as.integer(status), 0L))
+  tarball
+}
+
+test_that("unpacking puts each library's opt/R/arm64 into the root without extended attributes, after checking every listing", {
+  tmp <- build_test_scratch()
+  t1 <- build_test_tarball(tmp, "one", c("opt/R/arm64/lib/libone.a" = "one", "opt/R/arm64/include/one.h" = "h"),
+                           xattr = "opt/R/arm64/lib/libone.a")
+  t2 <- build_test_tarball(tmp, "two", c("opt/R/arm64/lib/libtwo.a" = "two",
+                                         "opt/R/arm64/bin/two-config" = "#!/bin/sh"),
+                           modes = c("opt/R/arm64/bin/two-config" = "0755"))
+  root <- file.path(tmp, "roots", "buildtools")
+  dir.create(root, recursive = TRUE)
+  writeLines("old", file.path(root, "stale.txt"))
+  buildtools_unpack(c(t1, t2), root)
+  expect_identical(sort(list.files(root, recursive = TRUE, all.files = TRUE)),
+                   c("bin/two-config", "include/one.h", "lib/libone.a", "lib/libtwo.a"))
+  expect_identical(readLines(file.path(root, "lib", "libone.a")), "one")
+  expect_identical(format(file.info(file.path(root, "bin", "two-config"))$mode), "755")
+  status <- suppressWarnings(system2("/usr/bin/xattr", c("-p", "com.rave.test", shQuote(file.path(root, "lib", "libone.a"))),
+                                     stdout = FALSE, stderr = FALSE))
+  expect_false(identical(as.integer(status), 0L))
+
+  # A tarball with anything outside opt/R/arm64: an error, and the root stays
+  bad <- build_test_tarball(tmp, "bad", c("opt/R/arm64/lib/libbad.a" = "x", "usr/local/lib/libbad.a" = "x"))
+  err <- tryCatch(buildtools_unpack(c(t1, bad), root), error = conditionMessage)
+  expect_match(err, "bad.tar.xz has entries outside opt/R/arm64: usr/", fixed = TRUE)
+  expect_match(err, "usr/local/lib/libbad.a", fixed = TRUE)
+  expect_identical(sort(list.files(root, recursive = TRUE)),
+                   c("bin/two-config", "include/one.h", "lib/libone.a", "lib/libtwo.a"))
+})
+
+test_that("a pkg without a Developer ID Installer signature is not accepted, and Gatekeeper is not asked", {
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "root")
+  dir.create(root)
+  writeLines("x", file.path(root, "x"))
+  pkg <- file.path(tmp, "unsigned.pkg")
+  status <- system2("/usr/bin/pkgbuild", c("--root", shQuote(root), "--identifier", "org.example.unsigned",
+                                           "--version", "1", "--install-location", "/tmp/rave-test-unsigned",
+                                           shQuote(pkg)), stdout = FALSE, stderr = FALSE)
+  expect_identical(as.integer(status), 0L)
+  res <- pkg_signature_check(pkg, spctl = "/nonexistent/spctl")
+  expect_false(res$ok)
+  expect_identical(res$signer, NA_character_)
+  expect_match(res$reason, "is not signed by a developer certificate issued by Apple", fixed = TRUE)
+  expect_true(any(grepl("no signature", res$log, fixed = TRUE)))
+})
+
+# ---- Helpers: the Distribution and the Installer screens ----------------------------------
+
+# CRAN's R 4.6.2 arm64 Distribution (2026-12-12), descriptions shortened
+build_test_cran_distribution <- c(
+  '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
+  '<installer-gui-script minSpecVersion="1">',
+  '    <title>R 4.6.2 for macOS (ARM64)</title>',
+  '    <options customize="allow" require-scripts="false" hostArchitectures="arm64"/>',
+  '    <choices-outline>',
+  '        <line choice="org.R-project.arm64.R.fw.pkg"/>',
+  '        <line choice="org.R-project.arm64.R.GUI.pkg"/>',
+  '        <line choice="org.r-project.arm64.tcltk.x11"/>',
+  '        <line choice="org.r-project.arm64.texinfo"/>',
+  '    </choices-outline>',
+  '    <choice id="org.R-project.arm64.R.fw.pkg" visible="true" title="R 4.6.2 Framework" tooltip="R 4.6.2 Framework" description="R framework version 4.6.2 (64-bit ARM Macs only) for macOS 14 (Sonoma) or higher.">',
+  '        <pkg-ref id="org.R-project.arm64.R.fw.pkg"/>',
+  '    </choice>',
+  '    <pkg-ref id="org.R-project.arm64.R.fw.pkg" version="4.6.2" onConclusion="none" packageIdentifier="org.R-project.R.fw.pkg" installKBytes="157212" updateKBytes="0">#R-fw.pkg</pkg-ref>',
+  '    <choice id="org.R-project.arm64.R.GUI.pkg" visible="true" title="R GUI 1.84" tooltip="R for Mac OS X GUI 1.84 Application" description="This is the Mac GUI application for R.">',
+  '        <pkg-ref id="org.R-project.arm64.R.GUI.pkg"/>',
+  '    </choice>',
+  '    <pkg-ref id="org.R-project.arm64.R.GUI.pkg" version="1.84" onConclusion="none" packageIdentifier="org.R-project.R.GUI.pkg" installKBytes="5285" updateKBytes="0">#R-app.pkg</pkg-ref>',
+  '    <choice title="Tcl/Tk 8.6.13" id="org.r-project.arm64.tcltk.x11" tooltip="Tcl/Tk 8.6.13 (X11)" description="Needed for the tcltk R package.">',
+  '        <pkg-ref id="org.r-project.arm64.tcltk.x11"/>',
+  '    </choice>',
+  '    <pkg-ref id="org.r-project.arm64.tcltk.x11" version="8.6.13" onConclusion="none" packageIdentifier="org.r-project.arm64.tcltk" installKBytes="15708" updateKBytes="0">#tcltk.pkg</pkg-ref>',
+  '    <choice title="Texinfo 7.3" id="org.r-project.arm64.texinfo" tooltip="Texinfo 7.3" description="Needed for building documentation.">',
+  '        <pkg-ref id="org.r-project.arm64.texinfo"/>',
+  '    </choice>',
+  '    <pkg-ref id="org.r-project.arm64.texinfo" version="7.3" onConclusion="none" installKBytes="9992" updateKBytes="0">#texinfo.pkg</pkg-ref>',
+  '    <welcome file="welcome.rtf" uti="public.rtf"/>',
+  '    <license file="license.rtf" uti="public.rtf"/>',
+  '    <background file="background.tiff" mime-type="image/tiff" scaling="proportional"/>',
+  '    <!-- <background-darkAqua file="background.tiff" mime-type="image/tiff" scaling="proportional"/> -->',
+  '    <pkg-ref id="org.R-project.arm64.R.fw.pkg">',
+  '        <bundle-version>',
+  '            <bundle CFBundleVersion="4.6.2" id="org.r-project.R-framework" path="R.framework"/>',
+  '        </bundle-version>',
+  '    </pkg-ref>',
+  '    <pkg-ref id="org.r-project.arm64.tcltk.x11">',
+  '        <bundle-version/>',
+  '    </pkg-ref>',
+  '</installer-gui-script>'
+)
+build_test_cran_ids <- c("org.R-project.arm64.R.fw.pkg", "org.R-project.arm64.R.GUI.pkg",
+                         "org.r-project.arm64.tcltk.x11", "org.r-project.arm64.texinfo")
+
+test_that("CRAN's Distribution gives its outline lines, choices and pkg-refs, each verbatim", {
+  parts <- distribution_parts(build_test_cran_distribution)
+  expect_identical(parts$outline, sprintf('        <line choice="%s"/>', build_test_cran_ids))
+  expect_identical(vapply(parts$choices, `[[`, "", "id"), build_test_cran_ids)
+  expect_identical(parts$choices[[3]]$refs, "org.r-project.arm64.tcltk.x11")
+  expect_identical(parts$choices[[1]]$text, paste(build_test_cran_distribution[11:13], collapse = "\n"))
+  expect_identical(parts$files, stats::setNames(c("R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg"),
+                                                build_test_cran_ids))
+  expect_length(parts$pkg_refs, 6L)
+  expect_identical(parts$pkg_refs[[1]], build_test_cran_distribution[[14]])
+  expect_identical(parts$pkg_refs[[5]], paste(build_test_cran_distribution[31:35], collapse = "\n"))
+  expect_identical(parts$pkg_refs[[6]], paste(build_test_cran_distribution[36:38], collapse = "\n"))
+
+  # Attributes are set in the opening tag, replaced when there
+  text <- parts$choices[[3]]$text
+  ticked_off <- set_choice_attributes(text, c(start_selected = "false"))
+  expect_identical(ticked_off, sub('description="Needed for the tcltk R package.">',
+                                   'description="Needed for the tcltk R package." start_selected="false">',
+                                   text, fixed = TRUE))
+  expect_identical(set_choice_attributes(ticked_off, c(start_selected = "true")),
+                   sub('start_selected="false"', 'start_selected="true"', ticked_off, fixed = TRUE))
+
+  # Nested choices are not handled
+  nested <- sub('<line choice="org.r-project.arm64.texinfo"/>',
+                '<line choice="org.r-project.arm64.texinfo"><line choice="x"/></line>',
+                build_test_cran_distribution, fixed = TRUE)
+  expect_error(distribution_parts(nested), "nested choices", fixed = TRUE)
+})
+
+test_that("a template's placeholders are filled once, and one without a value is an error", {
+  expect_identical(
+    fill_template(c("a @X@ b @Y_2@", "@X@@X@", "no placeholder", "mail@example.com"),
+                  list(X = "1", Y_2 = "@X@", EXTRA = "unused")),
+    c("a 1 b @X@", "11", "no placeholder", "mail@example.com")
+  )
+  expect_identical(fill_template("@T@", list(T = c("a", "b"))), "a, b")
+  expect_error(fill_template(c("@A@ @B@", "@C@ @A@"), list(B = "b")),
+               "The template has placeholders without a value: @A@, @C@", fixed = TRUE)
+  expect_identical(html_escape(c("a<b>&\"c'", "plain")), c("a&lt;b&gt;&amp;&quot;c&#39;", "plain"))
+})
+
+build_test_distribution_values <- list(
+  BUILD_ID = "2026.12.5", R_VERSION = "4.6.2", R_MINOR = "4.6", MIN_MACOS = "14.0",
+  TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", PACKAGE_COUNT = 225L,
+  BUILDTOOLS_DESCRIPTION = "Static libraries (hdf5 & fftw) <for compiling>"
+)
+
+build_test_build_distribution <- function(extra = NULL, required = "R-fw.pkg") {
+  build_distribution(readLines(file.path(build_test_installer, "Distribution.xml.in")),
+                     build_test_cran_distribution, build_test_distribution_values,
+                     required = required, unticked = c("tcltk.pkg", "texinfo.pkg"), extra = extra)
+}
+
+build_test_xmllint <- function(lines) {
+  f <- tempfile(fileext = ".xml")
+  on.exit(unlink(f))
+  writeLines(lines, f)
+  suppressWarnings(system2("/usr/bin/xmllint", c("--noout", shQuote(f)), stdout = TRUE, stderr = TRUE))
+}
+
+# The opening tag of a choice in a Distribution's text
+build_test_choice_tag <- function(text, id) {
+  regmatches(text, regexpr(sprintf('<choice [^>]*id="%s"[^>]*>', id), text))
+}
+
+test_that("the Distribution has CRAN's choices first, the framework required, /opt ones unticked, and RAVE's after", {
+  dist <- build_test_build_distribution()
+  expect_identical(build_test_xmllint(dist), character())
+  text <- paste(dist, collapse = "\n")
+  expect_false(grepl("@[A-Z][A-Z0-9_]*@", text))
+  lines <- regmatches(text, gregexpr('<line choice="[^"]*"', text))[[1]]
+  expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
+    build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    "org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
+  ))
+  expect_match(build_test_choice_tag(text, "org.R-project.arm64.R.fw.pkg"),
+               'start_selected="true" selected="true" start_enabled="false" enabled="false">', fixed = TRUE)
+  expect_match(build_test_choice_tag(text, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
+  expect_match(build_test_choice_tag(text, "org.r-project.arm64.texinfo"), 'start_selected="false"', fixed = TRUE)
+  expect_false(grepl("selected|enabled", build_test_choice_tag(text, "org.R-project.arm64.R.GUI.pkg")))
+  expect_match(build_test_choice_tag(text, "org.rave-ieeg.rave.buildtools"), 'start_selected="false"', fixed = TRUE)
+  for (id in c("org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc", "org.rave-ieeg.rave.r4.6",
+               "org.rave-ieeg.rave.app")) {
+    expect_match(build_test_choice_tag(text, id), 'selected="true" start_enabled="false" enabled="false"',
+                 fixed = TRUE, info = id)
+  }
+  refs <- regmatches(text, gregexpr(">#[^<]+</pkg-ref>", text))[[1]]
+  expect_identical(refs, sprintf(">#%s</pkg-ref>", c(
+    "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg", "rave-shared-data.pkg", "rave-pandoc.pkg",
+    "rave-r4.6.pkg", "rave-app.pkg", "rave-buildtools.pkg"
+  )))
+  expect_match(text, 'hostArchitectures="arm64"', fixed = TRUE)
+  expect_match(text, "<title>RAVE 2026.12.5 (R 4.6.2)</title>", fixed = TRUE)
+  expect_match(text, 'description="Static libraries (hdf5 &amp; fftw) &lt;for compiling&gt;"', fixed = TRUE)
+  expect_match(text, 'description="RAVE\'s 225 R packages', fixed = TRUE)
+  expect_false(grepl("welcome.rtf|license.rtf|background", text))
+  expect_match(text, '<bundle CFBundleVersion="4.6.2" id="org.r-project.R-framework" path="R.framework"/>',
+               fixed = TRUE)
+
+  expect_error(build_test_build_distribution(required = "nosuch.pkg"),
+               "CRAN's Distribution has no choice for nosuch.pkg", fixed = TRUE)
+})
+
+test_that("gfortran's components join the libraries' choice, and a clash of component names is an error", {
+  # The shape of mac.r-project.org's gfortran-14.2-universal.pkg, which is
+  # what productbuild --package writes: a "default" line around the
+  # component's own line, and a pkg-ref outside the choices that only holds
+  # <bundle-version/>
+  gfortran <- c(
+    '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
+    '<installer-gui-script minSpecVersion="2">',
+    '    <pkg-ref id="org.r-project.universal.gfortran">',
+    '        <bundle-version/>',
+    '    </pkg-ref>',
+    '    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>',
+    '    <volume-check>',
+    '        <allowed-os-versions>',
+    '            <os-version min="11.0.0"/>',
+    '        </allowed-os-versions>',
+    '    </volume-check>',
+    '    <choices-outline>',
+    '        <line choice="default">',
+    '            <line choice="org.r-project.universal.gfortran"/>',
+    '        </line>',
+    '    </choices-outline>',
+    '    <choice id="default"/>',
+    '    <choice id="org.r-project.universal.gfortran" visible="false">',
+    '        <pkg-ref id="org.r-project.universal.gfortran"/>',
+    '    </choice>',
+    '    <welcome file="welcome.rtf" uti="public.rtf"/>',
+    paste0('    <pkg-ref id="org.r-project.universal.gfortran" version="14.2.0.2" onConclusion="none" ',
+           'installKBytes="867138" updateKBytes="0">#gfortran.pkg</pkg-ref>'),
+    '</installer-gui-script>'
+  )
+  refs <- distribution_pkg_refs(gfortran)
+  expect_identical(refs$files, c("org.r-project.universal.gfortran" = "gfortran.pkg"))
+  expect_identical(refs$pkg_refs, c(
+    '    <pkg-ref id="org.r-project.universal.gfortran">\n        <bundle-version/>\n    </pkg-ref>',
+    paste0('    <pkg-ref id="org.r-project.universal.gfortran" version="14.2.0.2" onConclusion="none" ',
+           'installKBytes="867138" updateKBytes="0">#gfortran.pkg</pkg-ref>')
+  ))
+  # CRAN's outline is still read strictly
+  expect_error(distribution_parts(gfortran), "nested choices", fixed = TRUE)
+
+  dist <- build_test_build_distribution(extra = refs)
+  expect_identical(build_test_xmllint(dist), character())
+  text <- paste(dist, collapse = "\n")
+  choice <- regmatches(text, regexpr('(?s)<choice id="org.rave-ieeg.rave.buildtools".*?</choice>', text, perl = TRUE))
+  expect_match(choice, '<pkg-ref id="org.r-project.universal.gfortran"/>', fixed = TRUE)
+  expect_match(text, '>#gfortran.pkg</pkg-ref>\n</installer-gui-script>', fixed = TRUE)
+  expect_false(grepl('choice id="default"', text, fixed = TRUE))
+  expect_false(grepl('<line choice="org.r-project.universal.gfortran"', text, fixed = TRUE))
+  expect_false(grepl("x86_64|volume-check|welcome.rtf", text))
+
+  clash <- sub("#gfortran.pkg", "#R-fw.pkg", gfortran, fixed = TRUE)
+  expect_error(build_test_build_distribution(extra = distribution_pkg_refs(clash)),
+               "Two components are named R-fw.pkg", fixed = TRUE)
+})
+
+# Runs the Distribution's installation check with JavaScript for Automation,
+# with stand-ins for Installer's `system` and `my`. arm64 NA: an Intel Mac (no
+# such sysctl); r_version NA: no R. Returns ok, type, title and message.
+build_test_installation_check <- function(dist, arm64 = 1, macos = "26.2", r_version = "4.6.2") {
+  text <- paste(dist, collapse = "\n")
+  script <- sub("(?s)^.*<script><!\\[CDATA\\[(.*?)\\]\\]></script>.*$", "\\1", text, perl = TRUE)
+  plist <- if (is.na(r_version)) "null" else sprintf("{CFBundleVersion: '%s'}", r_version)
+  js <- c(
+    "var my = {result: {}};",
+    "function compareVersions(a, b) {",
+    "  var x = String(a).split('.'), y = String(b).split('.');",
+    "  for (var i = 0; i < Math.max(x.length, y.length); i++) {",
+    "    var p = Number(x[i] || 0), q = Number(y[i] || 0);",
+    "    if (p != q) return p < q ? -1 : 1;",
+    "  }",
+    "  return 0;",
+    "}",
+    sprintf("var system = {sysctl: function(name) { return name == 'hw.optional.arm64' ? %s : undefined; },",
+            if (is.na(arm64)) "undefined" else arm64),
+    sprintf("  version: {ProductVersion: '%s'}, compareVersions: compareVersions,", macos),
+    sprintf("  files: {plistAtPath: function(path) { return path == '/Library/Frameworks/R.framework/Resources/Info.plist' ? %s : null; }}};",
+            plist),
+    script,
+    "var ok = rave_installation_check();",
+    "[String(ok), my.result.type || '', my.result.title || '', my.result.message || ''].join('\\n');"
+  )
+  f <- tempfile(fileext = ".js")
+  on.exit(unlink(f))
+  writeLines(js, f)
+  out <- system2("/usr/bin/osascript", c("-l", "JavaScript", shQuote(f)), stdout = TRUE, stderr = TRUE)
+  stopifnot(length(out) == 4L)
+  list(ok = out[[1]], type = out[[2]], title = out[[3]], message = out[[4]])
+}
+
+test_that("the installation check stops on Intel and old macOS, and only warns about another R minor", {
+  skip_if_not(file.exists("/usr/bin/osascript"))
+  dist <- build_test_build_distribution()
+  expect_identical(build_test_installation_check(dist), list(ok = "true", type = "", title = "", message = ""))
+  expect_identical(build_test_installation_check(dist, macos = "14.0")$ok, "true")
+  expect_identical(build_test_installation_check(dist, r_version = "4.6.0")$ok, "true")
+  expect_identical(build_test_installation_check(dist, r_version = NA)$ok, "true")
+  expect_identical(build_test_installation_check(dist, arm64 = NA), list(
+    ok = "false", type = "Fatal", title = "This Mac does not have Apple silicon",
+    message = "RAVE 2026.12.5 is for Macs with Apple silicon (M1 or later)."
+  ))
+  expect_identical(build_test_installation_check(dist, macos = "13.6.1"), list(
+    ok = "false", type = "Fatal", title = "This Mac needs a newer macOS",
+    message = "RAVE 2026.12.5 installs R 4.6.2, which needs macOS 14.0 or later."
+  ))
+  expect_identical(build_test_installation_check(dist, r_version = "4.5.1"), list(
+    ok = "false", type = "Warning", title = "This Mac uses R 4.5",
+    message = "This Mac uses R 4.5. Installing RAVE makes R 4.6 the Mac's R; packages installed for R 4.5 must be installed again for R 4.6."
+  ))
+})
+
+test_that("CRAN's components that write under /opt are found from their Bom and install location", {
+  tmp <- build_test_scratch()
+  cran <- file.path(tmp, "cran")
+  component <- function(file, id, location, path) {
+    root <- file.path(tmp, "roots", file)
+    dir.create(dirname(file.path(root, path)), recursive = TRUE)
+    writeLines("x", file.path(root, path))
+    dir.create(file.path(cran, file), recursive = TRUE)
+    stopifnot(system2("/usr/bin/mkbom", c(shQuote(root), shQuote(file.path(cran, file, "Bom")))) == 0L)
+    writeLines(c('<?xml version="1.0" encoding="utf-8"?>',
+                 sprintf('<pkg-info format-version="2" identifier="%s" version="1" install-location="%s" auth="root">',
+                         id, location), "</pkg-info>"),
+               file.path(cran, file, "PackageInfo"))
+  }
+  component("R-fw.pkg", "org.R-project.R.fw.pkg", "/Library/Frameworks", "R.framework/Versions/4.6/Resources/README")
+  component("R-app.pkg", "org.R-project.R.GUI.pkg", "/Applications", "R.app/Contents/README")
+  component("tcltk.pkg", "org.r-project.arm64.tcltk", "/", "opt/R/arm64/lib/libtcl8.6.a")
+  component("other.pkg", "org.example.other", "/opt/R/arm64", "lib/libother.a")
+  comps <- cran_components(cran)
+  expect_identical(comps$file, c("R-app.pkg", "R-fw.pkg", "other.pkg", "tcltk.pkg"))
+  expect_identical(comps$identifier, c("org.R-project.R.GUI.pkg", "org.R-project.R.fw.pkg", "org.example.other",
+                                       "org.r-project.arm64.tcltk"))
+  expect_identical(comps$opt, c(FALSE, FALSE, TRUE, TRUE))
+  expect_identical(comps$framework, c(FALSE, TRUE, FALSE, FALSE))
+  unlink(file.path(cran, "R-fw.pkg"), recursive = TRUE)
+  expect_error(cran_components(cran), "Expected one R framework component", fixed = TRUE)
+})
+
+test_that("the package table lists every package folder with its license, escaped", {
+  tmp <- build_test_scratch()
+  lib <- file.path(tmp, "library")
+  desc <- function(pkg, fields) {
+    dir.create(file.path(lib, pkg), recursive = TRUE)
+    writeLines(c(paste("Package:", pkg), fields), file.path(lib, pkg, "DESCRIPTION"))
+  }
+  desc("zeta", c("Version: 1.0", "License: GPL (>= 2)", "Repository: CRAN"))
+  desc("Alpha", c("Version: 0.2", "License: MIT + file LICENSE",
+                  "RemoteRepos: https://rave-ieeg.r-universe.dev", "Repository: https://rave-ieeg.r-universe.dev"))
+  desc("ravemanager", c("Version: 1.0.75", "License: MIT + file LICENSE"))
+  dir.create(file.path(lib, "_cache"))
+  lic <- package_licenses(lib)
+  expect_identical(names(lic), c("Package", "Version", "License", "Repository"))
+  expect_identical(lic$Package, c("Alpha", "ravemanager", "zeta"))
+  expect_identical(lic$License, c("MIT + file LICENSE", "MIT + file LICENSE", "GPL (>= 2)"))
+  expect_identical(lic$Repository, c("https://rave-ieeg.r-universe.dev", "local", "CRAN"))
+  expect_identical(license_rows_html(lic)[[3]],
+                   "<tr><td>zeta</td><td>1.0</td><td>GPL (&gt;= 2)</td><td>CRAN</td></tr>")
+})
+
+test_that("the libraries' choice and license say what they install, and whether gfortran is included", {
+  expect_identical(
+    buildtools_description("hdf5-1.14.5, fftw-3.3.10", NA),
+    paste("Static libraries for compiling R packages from source, from mac.r-project.org, in /opt/R/arm64:",
+          "hdf5-1.14.5, fftw-3.3.10. GNU Fortran is not included. Compiling also needs Apple's Command Line",
+          "Tools (xcode-select --install).")
+  )
+  expect_match(buildtools_description("hdf5-1.14.5", "gfortran-14.2-universal.pkg"),
+               "in /opt/R/arm64: hdf5-1.14.5. GNU Fortran, from mac.r-project.org's gfortran-14.2-universal.pkg, in /opt/gfortran.",
+               fixed = TRUE)
+  expect_match(gfortran_license_html(NA), "GNU Fortran is not part of this installer", fixed = TRUE)
+  kept <- gfortran_license_html("gfortran-14.2-universal.pkg")
+  expect_match(kept, "<code>gfortran-14.2-universal.pkg</code>", fixed = TRUE)
+  expect_match(kept, "https://github.com/R-macos/gcc-14-branch", fixed = TRUE)
+  expect_match(kept, "GCC Runtime Library Exception", fixed = TRUE)
+})
+
+test_that("the screens are filled from the build's facts: plain values escaped, fragments as they are", {
+  tmp <- build_test_scratch()
+  out <- file.path(tmp, "resources")
+  templates <- file.path(build_test_installer, "resources")
+  values <- list(
+    BUILD_ID = "2026.12.5", R_VERSION = "4.6.2", R_MINOR = "4.6", PACKAGE_COUNT = 225L,
+    TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", RAVEMANAGER_VERSION = "1.0.75",
+    PIPELINES_COMMIT = strrep("b", 40), GISTS_COMMIT = strrep("c", 40), BUILDTOOLS_REPO = "darwin23/arm64",
+    BUILDTOOLS_LIBRARIES = "hdf5-1.14.5 <&>"
+  )
+  fragments <- c(PACKAGE_ROWS = "<tr><td>x</td></tr>", RAVEMANAGER_LICENSE = "MIT &amp; more",
+                 GFORTRAN_HTML = gfortran_license_html(NA))
+  paths <- build_resources(templates, out, values, fragments)
+  expect_identical(basename(paths), c("welcome.html", "readme.html", "license.html", "conclusion.html"))
+  for (p in paths) {
+    expect_false(any(grepl("@[A-Z][A-Z0-9_]*@", readLines(p))), info = p)
+  }
+  read <- function(name) paste(readLines(file.path(out, name)), collapse = "\n")
+  expect_match(read("welcome.html"), "<h1>RAVE 2026.12.5 for R 4.6.2</h1>", fixed = TRUE)
+  expect_match(read("welcome.html"), "RAVE's 225 R packages", fixed = TRUE)
+  expect_match(read("readme.html"), "sudo /Applications/rave/r4.6/uninstall.sh", fixed = TRUE)
+  expect_match(read("license.html"), "<tr><td>x</td></tr>", fixed = TRUE)
+  expect_match(read("license.html"), "hdf5-1.14.5 &lt;&amp;&gt;", fixed = TRUE)
+  expect_match(read("license.html"), "<pre>MIT &amp; more</pre>", fixed = TRUE)
+  expect_match(read("license.html"), "https://mac.r-project.org/bin/darwin23/arm64", fixed = TRUE)
+  expect_match(read("conclusion.html"), "<h1>RAVE 2026.12.5 is installed</h1>", fixed = TRUE)
+
+  expect_error(build_resources(templates, out, values[-1], fragments), "@BUILD_ID@", fixed = TRUE)
+  expect_error(build_resources(templates, out, values, c(fragments, BUILD_ID = "x")),
+               "Given as a value and as a fragment: BUILD_ID", fixed = TRUE)
+})
+
+# ---- The app and pkg stages -------------------------------------------------------------
+
+build_test_plist_value <- function(plist, key) {
+  suppressWarnings(system2("/usr/bin/plutil", c("-extract", key, "raw", "-o", "-", shQuote(plist)),
+                           stdout = TRUE, stderr = TRUE))
+}
+
+test_that("the app stage builds RAVE.app with our keys and helper, signed ad hoc, and replaces an earlier one", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_state_write(b, "r", list(RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+                                 MinMacOS = "14.0", RPkg = "cran/R-test-arm64.pkg"))
+  stale <- file.path(b, "roots", "app", "RAVE.app", "Contents", "stale.txt")
+  dir.create(dirname(stale), recursive = TRUE)
+  writeLines("from an earlier build", stale)
+
+  res <- run_build(tmp, c("--stages", "app", "--build-dir", b, "--build-id", "2026.12.5"))
+  log <- readLines(file.path(b, "logs", "app.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  app <- file.path(b, "roots", "app", "RAVE.app")
+  plist <- file.path(app, "Contents", "Info.plist")
+  expected <- c(CFBundleIdentifier = "org.rave-ieeg.RAVE", CFBundleName = "RAVE", CFBundleDisplayName = "RAVE",
+                CFBundleShortVersionString = "2026.12.5", CFBundleVersion = "2026.12.5",
+                LSMinimumSystemVersion = "14.0", OSAAppletStayOpen = "true")
+  for (key in names(expected)) {
+    expect_identical(build_test_plist_value(plist, key), expected[[key]], info = key)
+  }
+  helper <- file.path(app, "Contents", "Resources", "rave-app.sh")
+  expect_identical(unname(tools::md5sum(helper)),
+                   unname(tools::md5sum(file.path(build_test_installer, "app", "rave-app.sh"))))
+  expect_identical(format(file.info(helper)$mode), "755")
+  expect_true(file.exists(file.path(app, "Contents", "Resources", "Scripts", "main.scpt")))
+  # RAVE's logo is the icon: osacompile's own icon files and CFBundleIconName
+  # (which would pick the icon in Assets.car) are gone
+  icon <- file.path(app, "Contents", "Resources", "RAVE.icns")
+  expect_identical(unname(tools::md5sum(icon)),
+                   unname(tools::md5sum(file.path(build_test_checkout, "installer", "rave-logo.icns"))))
+  expect_identical(build_test_plist_value(plist, "CFBundleIconFile"), "RAVE")
+  expect_false(is.null(attr(build_test_plist_value(plist, "CFBundleIconName"), "status")))
+  expect_false(file.exists(file.path(app, "Contents", "Resources", "Assets.car")))
+  expect_false(file.exists(file.path(app, "Contents", "Resources", "applet.icns")))
+  expect_false(file.exists(stale))
+  expect_identical(list.files(file.path(b, "roots", "app"), all.files = TRUE, no.. = TRUE), "RAVE.app")
+  status <- system2("/usr/bin/codesign", c("--verify", "--strict", shQuote(app)), stdout = FALSE, stderr = FALSE)
+  expect_identical(as.integer(status), 0L)
+})
+
+# A stand-in for CRAN's R pkg, laid out like the real one: four components
+# (the framework with a postflight script; Tcl/Tk and Texinfo under
+# /opt/R/arm64) and a Distribution in CRAN's shape. Not signed.
+build_test_fake_cran_pkg <- function(tmp, dest, r_minor) {
+  work <- file.path(tmp, "fake cran")
+  packages <- file.path(work, "packages")
+  dir.create(packages, recursive = TRUE)
+  component <- function(file, id, location, path, postflight = FALSE) {
+    root <- file.path(work, "roots", file)
+    dir.create(dirname(file.path(root, path)), recursive = TRUE)
+    writeLines(file, file.path(root, path))
+    args <- c("--root", shQuote(root), "--identifier", id, "--version", "1", "--install-location", location)
+    if (postflight) {
+      scripts <- file.path(work, "scripts", file)
+      dir.create(scripts, recursive = TRUE)
+      writeLines(c("#!/bin/sh", "exit 0"), file.path(scripts, "postflight"))
+      Sys.chmod(file.path(scripts, "postflight"), "0755", use_umask = FALSE)
+      args <- c(args, "--scripts", shQuote(scripts))
+    }
+    status <- system2("/usr/bin/pkgbuild", c(args, shQuote(file.path(packages, file))), stdout = FALSE, stderr = FALSE)
+    stopifnot(identical(as.integer(status), 0L))
+  }
+  component("R-fw.pkg", "org.R-project.R.fw.pkg", "/Library/Frameworks",
+            sprintf("R.framework/Versions/%s/Resources/README", r_minor), postflight = TRUE)
+  component("R-app.pkg", "org.R-project.R.GUI.pkg", "/Applications", "R.app/Contents/README")
+  component("tcltk.pkg", "org.r-project.arm64.tcltk", "/", "opt/R/arm64/lib/libtcl8.6.a")
+  component("texinfo.pkg", "org.r-project.arm64.texinfo", "/", "opt/R/arm64/bin/makeinfo")
+  dist <- file.path(work, "Distribution")
+  writeLines(grep("welcome.rtf|license.rtf|background", build_test_cran_distribution, value = TRUE, invert = TRUE),
+             dist)
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  status <- system2("/usr/bin/productbuild", c("--distribution", shQuote(dist), "--package-path", shQuote(packages),
+                                               shQuote(dest)), stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  dest
+}
+
+# A stand-in for mac.r-project.org's gfortran pkg: one component under
+# /opt/gfortran, wrapped by productbuild --package, which writes the
+# Distribution in the shape the real one has (a "default" line around the
+# component's line). Not signed.
+build_test_fake_gfortran_pkg <- function(tmp, dest) {
+  work <- file.path(tmp, "fake gfortran")
+  root <- file.path(work, "root")
+  dir.create(file.path(root, "opt", "gfortran", "bin"), recursive = TRUE)
+  writeLines("gfortran", file.path(root, "opt", "gfortran", "bin", "gfortran"))
+  component <- file.path(work, "gfortran.pkg")
+  status <- system2("/usr/bin/pkgbuild", c("--root", shQuote(root), "--identifier", "org.r-project.universal.gfortran",
+                                           "--version", "14.2.0.2", "--install-location", "/", shQuote(component)),
+                    stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  status <- system2("/usr/bin/productbuild", c("--package", shQuote(component), shQuote(dest)),
+                    stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  dest
+}
+
+# A build folder ready for the pkg stage of build 2026.12.5: the state the
+# earlier stages record, small roots (each with a file that carries an
+# extended attribute, and a .DS_Store in the shared root), and a stand-in
+# for CRAN's R pkg. With `gfortran`, stage buildtools kept a stand-in for
+# gfortran's pkg.
+build_test_pkg_build <- function(tmp, b, r, gfortran = FALSE) {
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_test_info_state(b, r)
+  build_state_write(b, "r", list(RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+                                 MinMacOS = "14.0", RPkg = "cran/R-test-arm64.pkg"))
+  gfortran_facts <- if (gfortran) {
+    build_test_fake_gfortran_pkg(tmp, file.path(b, "downloads", "tools", "gfortran-14.2-universal.pkg"))
+    list(Gfortran = "gfortran-14.2-universal.pkg", GfortranFile = "downloads/tools/gfortran-14.2-universal.pkg",
+         GfortranSigner = "Developer ID Installer: Test (TEST)")
+  } else {
+    list(Gfortran = "none", GfortranFile = "none", GfortranSigner = "none")
+  }
+  build_state_write(b, "buildtools", c(list(BuildtoolsRepo = "darwin23/arm64",
+                                            BuildtoolsLibraries = c("hdf5-1.14.5", "szip-2.1.1")), gfortran_facts))
+  roots <- file.path(b, "roots")
+  build <- file.path(roots, "build")
+  state <- build_state_read(b)
+  write_build(file.path(build, "BUILD"), list(
+    BuildId = "2026.12.5", Date = "2026-12-12", RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+    Arch = "arm64", MinMacOS = "14.0", RavemanagerCommit = state[["RavemanagerCommit"]],
+    PipelinesCommit = state[["PipelinesCommit"]], GistsCommit = state[["GistsCommit"]],
+    PandocVersion = state[["PandocVersion"]], Templates = state[["Templates"]]
+  ))
+  write_installer_profile(file.path(build, "profile.dcf"))
+  dir.create(file.path(build, "bin"))
+  file.copy(file.path(build_test_installer, "payload", "bin", "rave"), file.path(build, "bin", "rave"))
+  file.copy(file.path(build_test_installer, "payload", "uninstall.sh"), file.path(build, "uninstall.sh"))
+  Sys.chmod(file.path(build, c("bin/rave", "uninstall.sh")), "0755", use_umask = FALSE)
+  dir.create(file.path(build, "library", "praise"), recursive = TRUE)
+  writeLines(c("Package: praise", "Version: 1.0.0", "License: MIT + file LICENSE", "Repository: CRAN"),
+             file.path(build, "library", "praise", "DESCRIPTION"))
+  dir.create(file.path(build, "library", "_cache"))
+  dir.create(file.path(build, "share"))
+  writeLines("zip", file.path(build, "share", "rave-gists.zip"))
+  files <- c(file.path(roots, "shared", "R", "threeBrain", "N27", "surf", "lh.pial"),
+             file.path(roots, "shared", "R", "raveio", "rave-pipelines", "settings.yaml"),
+             file.path(roots, "pandoc", "pandoc"),
+             file.path(roots, "app", "RAVE.app", "Contents", "Info.plist"),
+             file.path(roots, "app", "RAVE.app", "Contents", "Resources", "rave-app.sh"),
+             file.path(roots, "buildtools", "lib", "libhdf5.a"),
+             file.path(roots, "buildtools", "include", "hdf5.h"))
+  for (f in files) {
+    dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
+    writeLines(basename(f), f)
+  }
+  Sys.chmod(file.path(roots, "pandoc", "pandoc"), "0755", use_umask = FALSE)
+  writeLines("finder", file.path(roots, "shared", "R", ".DS_Store"))
+  for (f in c(file.path(build, "BUILD"), files)) {
+    system2("/usr/bin/xattr", c("-w", "com.rave.test", "yes", shQuote(f)))
+  }
+  build_test_fake_cran_pkg(tmp, file.path(b, "cran", "R-test-arm64.pkg"), r$minor)
+}
+
+build_test_lsbom <- function(bom, format = NULL) {
+  system2("/usr/bin/lsbom", c(if (is.null(format)) "-s" else c("-p", format), shQuote(bom)), stdout = TRUE)
+}
+
+test_that("the pkg stage wraps the roots and CRAN's components into one unsigned product, laid out as designed", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_pkg_build(tmp, b, r)
+  minor <- r$minor
+
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+  log <- readLines(file.path(b, "logs", "pkg.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  name <- sprintf("RAVE-2026.12.5-R%s-arm64.pkg", minor)
+  product <- file.path(b, "out", name)
+  expect_identical(list.files(file.path(b, "out"), all.files = TRUE, no.. = TRUE), name)
+  state <- build_state_read(b)
+  expect_identical(state[["Pkg"]], file.path("out", name))
+  expect_identical(state[["PkgSigned"]], "false")
+  expect_identical(state[["PkgSHA256"]], file_sha256(product))
+  expect_identical(state[["PkgBytes"]], format(file.size(product), scientific = FALSE))
+  signature <- suppressWarnings(system2("/usr/sbin/pkgutil", c("--check-signature", shQuote(product)),
+                                        stdout = TRUE, stderr = TRUE))
+  expect_true(any(grepl("no signature", signature, fixed = TRUE)), info = paste(signature, collapse = "\n"))
+  # The work folder went with the stage's temporary folder
+  expect_identical(list.files(file.path(tmp, "tmp"), pattern = "^rave-build"), character())
+
+  x <- file.path(tmp, "expanded")
+  expect_identical(system2("/usr/sbin/pkgutil", c("--expand", shQuote(product), shQuote(x))), 0L)
+  ours <- c("rave-shared-data.pkg", "rave-pandoc.pkg", sprintf("rave-r%s.pkg", minor), "rave-app.pkg",
+            "rave-buildtools.pkg")
+  expect_setequal(list.files(x, pattern = "[.]pkg$"), c(ours, "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg"))
+
+  # RAVE's components: ids, version, locations; owned by root:admin; no
+  # AppleDouble entries or .DS_Store; the Payload holds what the Bom lists
+  expected <- list(
+    c("org.rave-ieeg.rave.shared-data", "/Applications/rave/UserPreferences/shared/data", "true"),
+    c("org.rave-ieeg.rave.pandoc", "/Applications/rave/ExternBin/pandoc", "true"),
+    c(paste0("org.rave-ieeg.rave.r", minor), paste0("/Applications/rave/r", minor), "true"),
+    c("org.rave-ieeg.rave.app", "/Applications/RAVE.app", "true"),
+    c("org.rave-ieeg.rave.buildtools", "/opt/R/arm64", "false")
+  )
+  names(expected) <- ours
+  attr_of <- function(tag, a) sub(sprintf('^.* %s="([^"]*)".*$', a), "\\1", tag)
+  paths <- list()
+  for (file in ours) {
+    info <- paste(readLines(file.path(x, file, "PackageInfo")), collapse = "\n")
+    tag <- regmatches(info, regexpr("<pkg-info[^>]*>", info))
+    got <- c(attr_of(tag, "identifier"), attr_of(tag, "install-location"), attr_of(tag, "overwrite-permissions"))
+    expect_identical(got, expected[[file]], info = file)
+    expect_identical(attr_of(tag, "version"), "2026.12.5", info = file)
+    expect_identical(attr_of(tag, "auth"), "root", info = file)
+    expect_identical(attr_of(tag, "relocatable"), "false", info = file)
+    bom <- build_test_lsbom(file.path(x, file, "Bom"), "fug")
+    p <- sub("\t.*$", "", bom)
+    paths[[file]] <- p
+    expect_true(all(endsWith(bom, "\t0\t80")), info = file)
+    expect_false(any(grepl("(^|/)[.]_|(^|/)[.]DS_Store$", p)), info = file)
+    expect_match(info, sprintf('numberOfFiles="%d"', length(bom)), fixed = TRUE, info = file)
+    payload <- system(sprintf("/usr/bin/gzip -dc < %s | /usr/bin/cpio -it 2>/dev/null",
+                              shQuote(file.path(x, file, "Payload"))), intern = TRUE)
+    expect_setequal(payload, p)
+  }
+  build_file <- sprintf("rave-r%s.pkg", minor)
+  expect_true(all(c("./BUILD", "./profile.dcf", "./bin/rave", "./uninstall.sh", "./share/rave-gists.zip",
+                    "./library/ravemanager/DESCRIPTION", "./library/praise/DESCRIPTION") %in% paths[[build_file]]))
+  expect_true("./R/threeBrain/N27/surf/lh.pial" %in% paths[["rave-shared-data.pkg"]])
+  expect_true("./pandoc" %in% paths[["rave-pandoc.pkg"]])
+  expect_true(all(c("./Contents/Info.plist", "./Contents/Resources/rave-app.sh") %in% paths[["rave-app.pkg"]]))
+  expect_true("./lib/libhdf5.a" %in% paths[["rave-buildtools.pkg"]])
+
+  # Scripts: the build's preinstall and postinstall, the app's preinstall, as
+  # they are in installer/macos/scripts
+  for (s in c("preinstall", "postinstall")) {
+    expect_identical(unname(tools::md5sum(file.path(x, build_file, "Scripts", s))),
+                     unname(tools::md5sum(file.path(build_test_installer, "scripts", "build", s))), info = s)
+  }
+  expect_identical(sort(list.files(file.path(x, build_file, "Scripts"), all.files = TRUE, no.. = TRUE)),
+                   c("postinstall", "preinstall"))
+  build_info <- paste(readLines(file.path(x, build_file, "PackageInfo")), collapse = "\n")
+  expect_match(build_info, '<preinstall file="./preinstall"/>', fixed = TRUE)
+  expect_match(build_info, '<postinstall file="./postinstall"/>', fixed = TRUE)
+  expect_identical(list.files(file.path(x, "rave-app.pkg", "Scripts"), all.files = TRUE, no.. = TRUE), "preinstall")
+  expect_identical(unname(tools::md5sum(file.path(x, "rave-app.pkg", "Scripts", "preinstall"))),
+                   unname(tools::md5sum(file.path(build_test_installer, "scripts", "app", "preinstall"))))
+  for (file in c("rave-shared-data.pkg", "rave-pandoc.pkg", "rave-buildtools.pkg")) {
+    expect_false(file.exists(file.path(x, file, "Scripts")), info = file)
+    expect_false(grepl("<scripts>", paste(readLines(file.path(x, file, "PackageInfo")), collapse = ""),
+                       fixed = TRUE), info = file)
+  }
+
+  # CRAN's components, unchanged
+  cx <- file.path(tmp, "cran expanded")
+  system2("/usr/sbin/pkgutil", c("--expand", shQuote(file.path(b, "cran", "R-test-arm64.pkg")), shQuote(cx)))
+  for (file in c("R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg")) {
+    expect_identical(unname(tools::md5sum(file.path(x, file, c("Bom", "PackageInfo", "Payload")))),
+                     unname(tools::md5sum(file.path(cx, file, c("Bom", "PackageInfo", "Payload")))), info = file)
+  }
+  expect_identical(unname(tools::md5sum(file.path(x, "R-fw.pkg", "Scripts", "postflight"))),
+                   unname(tools::md5sum(file.path(cx, "R-fw.pkg", "Scripts", "postflight"))))
+
+  # The Distribution and the screens
+  dist <- paste(readLines(file.path(x, "Distribution"), warn = FALSE), collapse = "\n")
+  lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
+  expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
+    build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    paste0("org.rave-ieeg.rave.r", minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
+  ))
+  expect_match(build_test_choice_tag(dist, "org.R-project.arm64.R.fw.pkg"), 'enabled="false"', fixed = TRUE)
+  expect_match(build_test_choice_tag(dist, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
+  expect_match(build_test_choice_tag(dist, "org.r-project.arm64.texinfo"), 'start_selected="false"', fixed = TRUE)
+  expect_false(grepl("selected", build_test_choice_tag(dist, "org.R-project.arm64.R.GUI.pkg")))
+  expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.buildtools"), 'start_selected="false"', fixed = TRUE)
+  expect_match(dist, 'hostArchitectures="arm64"', fixed = TRUE)
+  expect_match(dist, sprintf("<title>RAVE 2026.12.5 (R %s)</title>", r$version), fixed = TRUE)
+  expect_setequal(list.files(file.path(x, "Resources")),
+                  c("welcome.html", "readme.html", "license.html", "conclusion.html"))
+  license <- paste(readLines(file.path(x, "Resources", "license.html")), collapse = "\n")
+  expect_match(license, "<tr><td>praise</td><td>1.0.0</td><td>MIT + file LICENSE</td><td>CRAN</td></tr>", fixed = TRUE)
+  expect_match(license, "Copyright (c) 2022 Beauchamp Lab", fixed = TRUE)
+  expect_match(license, "hdf5-1.14.5, szip-2.1.1", fixed = TRUE)
+  expect_match(license, "GNU Fortran is not part of this installer", fixed = TRUE)
+  welcome <- paste(readLines(file.path(x, "Resources", "welcome.html")), collapse = "\n")
+  expect_match(welcome, "RAVE's 2 R packages", fixed = TRUE)
+  expect_false(grepl("@[A-Z][A-Z0-9_]*@", paste(c(dist, license, welcome), collapse = "\n")))
+})
+
+test_that("the pkg stage puts gfortran's component, unchanged, in the libraries' choice", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_pkg_build(tmp, b, r, gfortran = TRUE)
+
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+  log <- readLines(file.path(b, "logs", "pkg.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  product <- file.path(b, "out", sprintf("RAVE-2026.12.5-R%s-arm64.pkg", r$minor))
+  x <- file.path(tmp, "expanded")
+  expect_identical(system2("/usr/sbin/pkgutil", c("--expand", shQuote(product), shQuote(x))), 0L)
+  gx <- file.path(tmp, "gfortran expanded")
+  system2("/usr/sbin/pkgutil", c("--expand", shQuote(file.path(b, "downloads", "tools", "gfortran-14.2-universal.pkg")),
+                                 shQuote(gx)))
+  expect_identical(unname(tools::md5sum(file.path(x, "gfortran.pkg", c("Bom", "PackageInfo", "Payload")))),
+                   unname(tools::md5sum(file.path(gx, "gfortran.pkg", c("Bom", "PackageInfo", "Payload")))))
+
+  dist <- paste(readLines(file.path(x, "Distribution"), warn = FALSE), collapse = "\n")
+  lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
+  expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
+    build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    paste0("org.rave-ieeg.rave.r", r$minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
+  ))
+  choice <- regmatches(dist, regexpr('(?s)<choice id="org.rave-ieeg.rave.buildtools".*?</choice>', dist, perl = TRUE))
+  expect_match(choice, '<pkg-ref id="org.r-project.universal.gfortran"/>', fixed = TRUE)
+  expect_match(choice, 'start_selected="false"', fixed = TRUE)
+  expect_match(choice, "GNU Fortran, from mac.r-project.org", fixed = TRUE)
+  # productbuild fills in each pkg-ref's version and size, and adds pkg-refs
+  # of its own at the end
+  expect_match(dist, '<pkg-ref id="org.r-project.universal.gfortran" version="14.2.0.2"[^>]*>#gfortran.pkg</pkg-ref>')
+  expect_false(grepl('choice id="default"', dist, fixed = TRUE))
+  license <- paste(readLines(file.path(x, "Resources", "license.html")), collapse = "\n")
+  expect_match(license, "<code>gfortran-14.2-universal.pkg</code>, unchanged", fixed = TRUE)
+  expect_false(grepl("GNU Fortran is not part of this installer", license, fixed = TRUE))
+})
+
+test_that("the pkg stage refuses roots from another build id or an older payload, and signing without an identity", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_pkg_build(tmp, b, r)
+  ends_with <- function(res) paste(res$stderr, collapse = "\n")
+
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.6", "--no-sign"))
+  expect_identical(res$status, 1L)
+  expect_match(ends_with(res), "roots/build/BUILD is build 2026.12.5, but this run is build 2026.12.6: run stage info again.",
+               fixed = TRUE)
+
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5"))
+  expect_identical(res$status, 1L)
+  expect_match(ends_with(res), "Set RAVE_SIGN_INSTALLER to the Developer ID Installer identity, or build with --no-sign.",
+               fixed = TRUE)
+
+  cat("# changed\n", file = file.path(b, "roots", "build", "bin", "rave"), append = TRUE)
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+  expect_identical(res$status, 1L)
+  expect_match(ends_with(res), "roots/build/bin/rave differs from installer/macos/payload/bin/rave: run stage info again.",
+               fixed = TRUE)
+  expect_identical(list.files(file.path(b, "out")), character())
+})
+
+# ---- The sign and notarize stages -------------------------------------------------------
+#
+# Offline: stage sign signs ad hoc (RAVE_SIGN_APP=-, with the hardened runtime
+# and no timestamp), and stage notarize talks to stand-ins for xcrun and spctl
+# (RAVE_BUILD_XCRUN, RAVE_BUILD_SPCTL). Nothing asks Apple for a timestamp or a
+# notarization.
+
+build_test_codesign_text <- local({
+  developer_id <- c(
+    "Executable=/x/pandoc", "Identifier=pandoc", "Format=Mach-O thin (arm64)",
+    "CodeDirectory v=20500 size=1461042 flags=0x10000(runtime) hashes=45652+2 location=embedded",
+    "Signature size=8981", "Authority=Developer ID Application: Jane Doe (ABCDE12345)",
+    "Authority=Developer ID Certification Authority", "Authority=Apple Root CA",
+    "Timestamp=May 29, 2025 at 3:07:50 AM", "TeamIdentifier=ABCDE12345"
+  )
+  list(
+    linker = c(
+      "Executable=/x/tool", "Identifier=tool", "Format=Mach-O thin (arm64)",
+      "CodeDirectory v=20400 size=253 flags=0x20002(adhoc,linker-signed) hashes=5+0 location=embedded",
+      "Signature=adhoc", "Info.plist=not bound", "TeamIdentifier=not set", "Sealed Resources=none",
+      "Internal requirements=none"
+    ),
+    adhoc_runtime = c(
+      "Executable=/x/tool", "Identifier=tool-5555", "Format=Mach-O thin (arm64)",
+      "CodeDirectory v=20500 size=271 flags=0x10002(adhoc,runtime) hashes=2+2 location=embedded",
+      "Signature=adhoc", "TeamIdentifier=not set", "Runtime Version=27.0.0"
+    ),
+    developer_id = developer_id,
+    unstamped = sub("^Timestamp=", "Signed Time=", developer_id),
+    no_runtime = sub("flags=0x10000[(]runtime[)]", "flags=0x0(none)", developer_id),
+    apple_development = sub("Developer ID Application: ", "Apple Development: ", developer_id, fixed = TRUE),
+    unsigned = "/x/plain: code object is not signed at all"
+  )
+})
+
+test_that("codesign's details tell a signature that Apple notarizes from the linker's", {
+  d <- lapply(build_test_codesign_text, codesign_details)
+  expect_true(d$linker$signed)
+  expect_identical(d$linker$flags, c("adhoc", "linker-signed"))
+  expect_identical(d$linker$authority, "")
+  expect_false(d$linker$timestamp)
+  expect_identical(d$developer_id$flags, "runtime")
+  expect_identical(d$developer_id$authority, "Developer ID Application: Jane Doe (ABCDE12345)")
+  expect_true(d$developer_id$timestamp)
+  expect_identical(d$developer_id$format, "Mach-O thin (arm64)")
+  expect_false(d$unstamped$timestamp)
+  expect_identical(d$no_runtime$flags, "none")
+  expect_false(d$unsigned$signed)
+  expect_identical(d$unsigned$flags, character())
+
+  id <- "Developer ID Application: Jane Doe (ABCDE12345)"
+  expect_true(signature_ready(d$developer_id, id))
+  for (name in c("linker", "adhoc_runtime", "unstamped", "no_runtime", "apple_development", "unsigned")) {
+    expect_false(signature_ready(d[[name]], id), info = name)
+  }
+  # Ad hoc (tests): our own ad hoc signature, or one Apple would notarize
+  expect_true(signature_ready(d$adhoc_runtime, "-"))
+  expect_true(signature_ready(d$developer_id, "-"))
+  for (name in c("linker", "unstamped", "no_runtime", "apple_development", "unsigned")) {
+    expect_false(signature_ready(d[[name]], "-"), info = name)
+  }
+})
+
+test_that("codesign signs with a timestamp and the identity's keychain, or ad hoc without either", {
+  expect_identical(codesign_sign_args("-", keychain = "/k/login.keychain-db"),
+                   c("--force", "--sign", "'-'", "--options", "runtime", "--timestamp=none"))
+  id <- "Developer ID Application: Jane Doe (ABCDE12345)"
+  expect_identical(codesign_sign_args(id, "/k/my keys.keychain-db"),
+                   c("--force", "--sign", shQuote(id), "--options", "runtime", "--timestamp",
+                     "--keychain", shQuote("/k/my keys.keychain-db")))
+  expect_identical(codesign_sign_args(id), c("--force", "--sign", shQuote(id), "--options", "runtime", "--timestamp"))
+})
+
+test_that("bundles and debug-symbol folders are found by their names, in any case", {
+  tmp <- build_test_scratch()
+  for (d in c("a/libs/x.so.dSYM/Contents/Resources/DWARF", "a/libs/Y.SO.DSYM", "b/Foo.app/Contents/MacOS",
+              "b/lib/Bar.framework", "b/plain.dir")) {
+    dir.create(file.path(tmp, d), recursive = TRUE)
+  }
+  dirs <- file.path(tmp, c("a", "b", "missing"))
+  expect_identical(debug_symbol_folders(dirs), file.path(tmp, c("a/libs/Y.SO.DSYM", "a/libs/x.so.dSYM")))
+  expect_identical(code_bundles(dirs), file.path(tmp, c("b/Foo.app", "b/lib/Bar.framework")))
+  expect_identical(code_bundles(file.path(tmp, "missing")), character())
+})
+
+# Compiles a tiny program or library with cc (the linker signs it ad hoc);
+# skips the test when this Mac has no developer tools (asking for /usr/bin/cc
+# would then offer to install them)
+build_test_cc <- function(dest, kind = c("program", "library")) {
+  kind <- match.arg(kind)
+  dev <- suppressWarnings(system2("/usr/bin/xcode-select", "-p", stdout = FALSE, stderr = FALSE))
+  if (!identical(as.integer(dev), 0L)) {
+    skip("no developer tools (xcode-select -p) to compile test programs")
+  }
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  src <- tempfile("cc-", tmpdir = dirname(dest), fileext = ".c")
+  writeLines(if (kind == "program") "int main(void) { return 0; }" else "int rave_test_f(void) { return 1; }",
+             src)
+  status <- suppressWarnings(system2("/usr/bin/cc", c(if (kind == "library") "-dynamiclib", "-o", shQuote(dest),
+                                                    shQuote(src)), stdout = FALSE, stderr = FALSE))
+  unlink(src)
+  if (!identical(as.integer(status), 0L) || !file.exists(dest)) {
+    skip("cc cannot compile test programs here")
+  }
+  dest
+}
+
+build_test_codesign_details <- function(path) {
+  codesign_details(suppressWarnings(system2("/usr/bin/codesign", c("-dvvv", shQuote(path)),
+                                            stdout = TRUE, stderr = TRUE)))
+}
+
+build_test_codesign_verify <- function(path) {
+  identical(as.integer(system2("/usr/bin/codesign", c("--verify", "--strict", shQuote(path)),
+                               stdout = FALSE, stderr = FALSE)), 0L)
+}
+
+# A build folder for stages app and sign: the library holds a package with a
+# library, a program and a debug-symbol folder, and LOCK lists it; buildtools
+# holds a program; pandoc a program already signed ad hoc with the hardened
+# runtime, as stage sign signs for identity "-"
+build_test_sign_build <- function(b, r) {
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_state_write(b, "r", list(RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+                                 MinMacOS = "14.0", RPkg = "cran/R-test-arm64.pkg"))
+  roots <- file.path(b, "roots")
+  lib <- file.path(roots, "build", "library")
+  pkg <- file.path(lib, "rtestpkg")
+  dwarf <- file.path(pkg, "libs", "rtestpkg.so.dSYM", "Contents", "Resources", "DWARF")
+  dir.create(dwarf, recursive = TRUE)
+  dir.create(file.path(pkg, "bin"))
+  writeLines(c("Package: rtestpkg", "Version: 1.0.0", "Repository: CRAN"), file.path(pkg, "DESCRIPTION"))
+  build_test_cc(file.path(pkg, "libs", "rtestpkg.so"), "library")
+  file.copy(file.path(pkg, "libs", "rtestpkg.so"), file.path(dwarf, "rtestpkg.so"))
+  build_test_cc(file.path(pkg, "bin", "helper"), "program")
+  write_lock(file.path(roots, "build", "LOCK"), library_lock(lib))
+  dir.create(file.path(roots, "buildtools", "bin"), recursive = TRUE)
+  build_test_cc(file.path(roots, "buildtools", "bin", "h5ls"), "program")
+  dir.create(file.path(roots, "pandoc"))
+  build_test_cc(file.path(roots, "pandoc", "pandoc"), "program")
+  status <- system2("/usr/bin/codesign", c("--force", "--sign", "-", "--options", "runtime", "--timestamp=none",
+                                           shQuote(file.path(roots, "pandoc", "pandoc"))), stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  dir.create(file.path(roots, "shared", "R"), recursive = TRUE)
+  writeLines("shared", file.path(roots, "shared", "R", "note.txt"))
+  list(lib = lib, pkg = pkg, dsym = dirname(dirname(dirname(dwarf))),
+       so = file.path(pkg, "libs", "rtestpkg.so"), helper = file.path(pkg, "bin", "helper"),
+       h5ls = file.path(roots, "buildtools", "bin", "h5ls"), pandoc = file.path(roots, "pandoc", "pandoc"),
+       app = file.path(roots, "app", "RAVE.app"))
+}
+
+build_test_signed_by_stage <- function(path) {
+  d <- build_test_codesign_details(path)
+  all(c("adhoc", "runtime") %in% d$flags) && !("linker-signed" %in% d$flags) && build_test_codesign_verify(path)
+}
+
+test_that("the sign stage signs every Mach-O file and RAVE.app, drops debug symbols, and rewrites LOCK", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  f <- build_test_sign_build(b, r)
+  lock_before <- read.dcf(file.path(b, "roots", "build", "LOCK"))
+  pandoc_md5 <- unname(tools::md5sum(f$pandoc))
+
+  res <- run_build(tmp, c("--stages", "app,sign", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_SIGN_APP = "-"))
+  log <- readLines(file.path(b, "logs", "sign.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  expect_false(dir.exists(f$dsym))
+  for (path in c(f$so, f$helper, f$h5ls, f$app)) {
+    expect_true(build_test_signed_by_stage(path), info = path)
+  }
+  expect_identical(unname(tools::md5sum(f$pandoc)), pandoc_md5)
+  # LOCK has the signed package folder's tree hash
+  lock <- read.dcf(file.path(b, "roots", "build", "LOCK"))
+  expect_identical(unname(lock[1, c("Package", "Version", "Repository")]), c("rtestpkg", "1.0.0", "CRAN"))
+  expect_identical(unname(lock[1, "SHA256"]), package_tree_sha256(f$pkg))
+  expect_false(identical(lock[1, "SHA256"], lock_before[1, "SHA256"]))
+  state <- read.dcf(file.path(b, "state", "sign.dcf"))
+  expect_identical(unname(state[1, c("Signed", "SignIdentity", "SignedFiles", "KeptFiles", "RemovedDebugFolders")]),
+                   c("true", "-", "4", "1", "1"))
+  signed_at <- as.numeric(state[1, "SignedAt"])
+  expect_true(abs(signed_at - as.numeric(Sys.time())) < 600)
+  expect_true(any(grepl("rtestpkg.so.dSYM", log, fixed = TRUE)))
+  expect_true(any(grepl("roots/buildtools/bin/h5ls", log, fixed = TRUE)))
+
+  # Again: nothing is left to sign
+  md5 <- tools::md5sum(c(f$so, f$helper, f$h5ls))
+  res <- run_build(tmp, c("--stages", "sign", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_SIGN_APP = "-"))
+  expect_identical(res$status, 0L, info = paste(res$stderr, collapse = "\n"))
+  expect_identical(tools::md5sum(c(f$so, f$helper, f$h5ls)), md5)
+  state <- read.dcf(file.path(b, "state", "sign.dcf"))
+  expect_identical(unname(state[1, c("SignedFiles", "KeptFiles", "RemovedDebugFolders")]), c("0", "5", "0"))
+})
+
+test_that("the sign stage records --no-sign, needs an identity, and refuses a bundle outside the app", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  f <- build_test_sign_build(b, r)
+  md5 <- tools::md5sum(c(f$so, f$helper, f$h5ls))
+  stderr_of <- function(res) paste(res$stderr, collapse = "\n")
+
+  res <- run_build(tmp, c("--stages", "sign", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+                   env = c(RAVE_SIGN_APP = "-"))
+  expect_identical(res$status, 0L, info = stderr_of(res))
+  expect_identical(unname(read.dcf(file.path(b, "state", "sign.dcf"))[1, "Signed"]), "false")
+  expect_true(any(grepl("Not signing: the build runs with --no-sign.", readLines(file.path(b, "logs", "sign.log")),
+                        fixed = TRUE)))
+  expect_identical(tools::md5sum(c(f$so, f$helper, f$h5ls)), md5)
+  expect_true(dir.exists(f$dsym))
+
+  res <- run_build(tmp, c("--stages", "sign", "--build-dir", b, "--build-id", "2026.12.5"))
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Set RAVE_SIGN_APP to the Developer ID Application identity, or build with --no-sign.",
+               fixed = TRUE)
+  expect_false(file.exists(file.path(b, "state", "sign.dcf")))
+  expect_identical(tools::md5sum(c(f$so, f$helper, f$h5ls)), md5)
+
+  dir.create(file.path(f$pkg, "Tool.app", "Contents"), recursive = TRUE)
+  res <- run_build(tmp, c("--stages", "sign", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_SIGN_APP = "-"))
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Stage sign signs RAVE.app as a bundle, but no other bundle", fixed = TRUE)
+  expect_match(stderr_of(res), "rtestpkg/Tool.app", fixed = TRUE)
+  expect_identical(tools::md5sum(c(f$so, f$helper, f$h5ls)), md5)
+  expect_true(dir.exists(f$dsym))
+})
+
+# A stand-in for codesign: it records HOME for each signing call (--force),
+# fails the first `failures` of them as an unreachable timestamp service
+# would, and hands every other call to codesign
+build_test_fake_codesign <- function(tmp, failures = 0L) {
+  dir <- tempfile("codesign-", tmpdir = tmp)
+  dir.create(dir)
+  homes <- file.path(dir, "homes.txt")
+  path <- file.path(dir, "fake codesign")
+  writeLines(c(
+    "#!/bin/bash",
+    'case " $* " in',
+    '  *" --force "*)',
+    sprintf("    printf '%%s\\n' \"$HOME\" >> %s", shQuote(homes)),
+    sprintf("    if [ \"$(/usr/bin/wc -l < %s)\" -le %d ]; then", shQuote(homes), failures),
+    "      echo 'fake codesign: The timestamp service is not available.' >&2",
+    "      exit 1",
+    "    fi",
+    "    ;;",
+    "esac",
+    'exec /usr/bin/codesign "$@"'
+  ), path)
+  Sys.chmod(path, "0755", use_umask = FALSE)
+  structure(path, homes = homes)
+}
+
+test_that("stage sign runs codesign with the account's own HOME, and tries a failed batch up to 3 times", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  f <- build_test_sign_build(b, r)
+  roots <- file.path(b, "roots")
+  homes_of <- function(codesign) readLines(attr(codesign, "homes"))
+  md5 <- tools::md5sum(c(f$so, f$helper, f$h5ls))
+
+  # codesign fails every time: three tries, then the error. Without the
+  # account's HOME, codesign gets this process's HOME.
+  always <- build_test_fake_codesign(tmp, failures = 99L)
+  out <- capture.output(expect_error(
+    sign_roots(roots, "-", codesign = always, home = "", retry_wait = 0),
+    "codesign could not sign with - (tried 3 times):\nfake codesign: The timestamp service is not available.",
+    fixed = TRUE
+  ))
+  expect_identical(homes_of(always), rep(Sys.getenv("HOME"), 3L))
+  expect_identical(sum(grepl("codesign failed; trying again", out, fixed = TRUE)), 2L)
+  expect_identical(tools::md5sum(c(f$so, f$helper, f$h5ls)), md5)
+
+  # It fails once: the batch is signed at the second try, with the account's HOME
+  home <- file.path(tmp, "the account's home")
+  once <- build_test_fake_codesign(tmp, failures = 1L)
+  out <- capture.output(res <- sign_roots(roots, "-", codesign = once, home = home, retry_wait = 0))
+  expect_identical(homes_of(once), rep(home, 2L))
+  expect_identical(sum(grepl("codesign failed; trying again (2 of 3)", out, fixed = TRUE)), 1L)
+  for (path in c(f$so, f$helper, f$h5ls)) {
+    expect_true(build_test_signed_by_stage(path), info = path)
+  }
+  expect_length(res$signed, 3L)
+})
+
+# A stand-in for productbuild (RAVE_BUILD_PRODUCTBUILD): it records its
+# arguments and HOME, fails its first `failures` calls, and then writes the
+# product (its last argument)
+build_test_fake_productbuild <- function(tmp, failures = 0L) {
+  dir <- tempfile("productbuild-", tmpdir = tmp)
+  dir.create(dir)
+  calls <- file.path(dir, "calls.txt")
+  homes <- file.path(dir, "homes.txt")
+  path <- file.path(dir, "fake productbuild")
+  writeLines(c(
+    "#!/bin/bash",
+    sprintf("printf '%%s\\n' \"$*\" >> %s", shQuote(calls)),
+    sprintf("printf '%%s\\n' \"$HOME\" >> %s", shQuote(homes)),
+    sprintf("if [ \"$(/usr/bin/wc -l < %s)\" -le %d ]; then", shQuote(calls), failures),
+    "  echo 'productbuild: error: The timestamp service is not available.' >&2",
+    "  exit 1",
+    "fi",
+    'for last in "$@"; do :; done',
+    "printf 'a product\\n' > \"$last\""
+  ), path)
+  Sys.chmod(path, "0755", use_umask = FALSE)
+  structure(path, calls = calls, homes = homes)
+}
+
+build_test_productbuild_calls <- function(productbuild, what = c("calls", "homes")) {
+  file <- attr(productbuild, match.arg(what))
+  if (file.exists(file)) readLines(file, warn = FALSE) else character()
+}
+
+test_that("the pkg stage signs the product only after stage sign, and after stage check passed since", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_pkg_build(tmp, b, r)
+  tool <- build_test_cc(file.path(b, "roots", "buildtools", "bin", "tool"), "program")
+  sign_env <- c(RAVE_SIGN_INSTALLER = "Developer ID Installer: Nobody (TEST)", RAVE_SIGN_APP = "-",
+                RAVE_BUILD_RETRY_WAIT = "0")
+  pkg <- function() run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5"), env = sign_env)
+  stderr_of <- function(res) paste(res$stderr, collapse = "\n")
+
+  res <- pkg()
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "The roots are not signed: run stage sign (without --no-sign), then stage check again.",
+               fixed = TRUE)
+
+  res <- run_build(tmp, c("--stages", "app,sign", "--build-dir", b, "--build-id", "2026.12.5"), env = sign_env)
+  expect_identical(res$status, 0L, info = stderr_of(res))
+  res <- pkg()
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Stage check has not passed since stage sign: run stage check again.", fixed = TRUE)
+
+  signed_at <- as.numeric(read.dcf(file.path(b, "state", "sign.dcf"))[1, "SignedAt"])
+  build_state_write(b, "check", list(CheckedAt = format(signed_at - 5, scientific = FALSE)))
+  res <- pkg()
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Stage check has not passed since stage sign: run stage check again.", fixed = TRUE)
+
+  # Past the checks, productbuild cannot find the made-up identity
+  build_state_write(b, "check", list(CheckedAt = format(signed_at + 5, scientific = FALSE)))
+  res <- pkg()
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "productbuild failed.", fixed = TRUE)
+  expect_false(grepl("stage sign", stderr_of(res), fixed = TRUE))
+  expect_identical(list.files(file.path(b, "out")), character())
+
+  # Signing, productbuild runs with the HOME build.sh was given (Apple's tools
+  # find the account's keychains through it), and a failure is tried again,
+  # up to 3 times
+  keychain <- file.path(tmp, "home", "Library", "Keychains", "login.keychain-db")
+  signing <- paste0(" --sign Developer ID Installer: Nobody (TEST) --timestamp --keychain ", keychain, " ")
+  once <- build_test_fake_productbuild(tmp, failures = 1L)
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(sign_env, RAVE_BUILD_PRODUCTBUILD = once))
+  expect_identical(res$status, 0L, info = stderr_of(res))
+  calls <- build_test_productbuild_calls(once)
+  expect_length(calls, 2L)
+  expect_true(all(grepl(signing, calls, fixed = TRUE)), info = paste(calls, collapse = "\n"))
+  expect_identical(build_test_productbuild_calls(once, "homes"), rep(file.path(tmp, "home"), 2L))
+  expect_true(any(grepl("productbuild failed; trying again (2 of 3).", readLines(file.path(b, "logs", "pkg.log")),
+                        fixed = TRUE)))
+  expect_identical(readLines(file.path(b, "out", sprintf("RAVE-2026.12.5-R%s-arm64.pkg", r$minor))), "a product")
+  expect_identical(unname(read.dcf(file.path(b, "state", "pkg.dcf"))[1, "PkgSigned"]), "true")
+
+  always <- build_test_fake_productbuild(tmp, failures = 99L)
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(sign_env, RAVE_BUILD_PRODUCTBUILD = always))
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "productbuild failed.", fixed = TRUE)
+  expect_length(build_test_productbuild_calls(always), 3L)
+
+  # Unsigned: one try, with the steps' own HOME
+  unsigned <- build_test_fake_productbuild(tmp, failures = 99L)
+  res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+                   env = c(sign_env, RAVE_BUILD_PRODUCTBUILD = unsigned))
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "productbuild failed.", fixed = TRUE)
+  calls <- build_test_productbuild_calls(unsigned)
+  expect_length(calls, 1L)
+  expect_false(grepl(" --sign ", calls, fixed = TRUE))
+  expect_identical(build_test_productbuild_calls(unsigned, "homes"), file.path(b, "home"))
+
+  # A file replaced after signing (built again: the linker's signature only)
+  unlink(tool)
+  build_test_cc(tool, "program")
+  res <- pkg()
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), paste(
+    "1 of the roots' Mach-O files and bundles are not signed as stage sign signs them, for example",
+    "roots/buildtools/bin/tool: run stage sign again, then stage check again."), fixed = TRUE)
+})
+
+# A build folder for stage notarize: the pkg stage's record of a signed pkg
+# (with `pkg_signed`), and the sign stage's of `identity`
+build_test_notarize_build <- function(b, pkg_signed = TRUE, identity = "Developer ID Application: Test (TEST)") {
+  dir.create(file.path(b, "out"), recursive = TRUE)
+  dir.create(file.path(b, "state"))
+  pkg <- file.path(b, "out", "RAVE-2026.12.5-R4.6-arm64.pkg")
+  writeLines("a signed product", pkg)
+  build_state_write(b, "sign", list(Signed = "true", SignIdentity = identity, SignedAt = "1"))
+  build_state_write(b, "pkg", list(Pkg = "out/RAVE-2026.12.5-R4.6-arm64.pkg", PkgSHA256 = "x",
+                                   PkgBytes = "17", PkgSigned = if (pkg_signed) "true" else "false"))
+  pkg
+}
+
+# A stand-in for xcrun's notarytool and stapler: it records its arguments and
+# HOME, answers `status` for every submission, and staples by appending a
+# line to the pkg, except that its first `staple_failures` staples fail as
+# they do before Apple's ticket is ready
+build_test_fake_xcrun <- function(tmp, status = "Accepted", staple_failures = 0L) {
+  calls <- file.path(tmp, "xcrun calls.txt")
+  homes <- file.path(tmp, "xcrun homes.txt")
+  staples <- file.path(tmp, "xcrun staples.txt")
+  path <- file.path(tmp, "fake xcrun")
+  writeLines(c(
+    "#!/bin/bash",
+    sprintf("printf '%%s\\n' \"$*\" >> %s", shQuote(calls)),
+    sprintf("printf '%%s\\n' \"$HOME\" >> %s", shQuote(homes)),
+    'for last in "$@"; do :; done',
+    'case "$1 $2" in',
+    sprintf(paste0("  'notarytool submit') echo 'Conducting pre-submission checks...' >&2; ",
+                   "printf '{\"id\":\"11111111-2222-3333-4444-555555555555\",\"message\":\"Processing complete\",",
+                   "\"status\":\"%s\"}\\n' ;;"), status),
+    sprintf("  'notarytool log') printf '{\"status\":\"%s\",\"issues\":null}\\n' > \"$last\" ;;", status),
+    "  'stapler staple')",
+    sprintf("    echo staple >> %s", shQuote(staples)),
+    sprintf("    if [ \"$(/usr/bin/wc -l < %s)\" -le %d ]; then", shQuote(staples), staple_failures),
+    "      echo 'CloudKit query for the ticket failed: Record not found'",
+    "      echo 'The staple and validate action failed! Error 65.'",
+    "      exit 65",
+    "    fi",
+    "    printf 'ticket\\n' >> \"$3\"; echo 'The staple and validate action worked!' ;;",
+    "  'stapler validate') echo 'The validate action worked!' ;;",
+    '  *) echo "unexpected: $*" >&2; exit 64 ;;',
+    "esac"
+  ), path)
+  Sys.chmod(path, "0755", use_umask = FALSE)
+  structure(path, calls = calls, homes = homes)
+}
+
+build_test_fake_spctl <- function(tmp, accept = TRUE) {
+  path <- file.path(tmp, if (accept) "fake spctl" else "fake spctl rejecting")
+  writeLines(c(
+    "#!/bin/bash",
+    'for last in "$@"; do :; done',
+    if (accept) {
+      c('echo "$last: accepted" >&2', 'echo "source=Notarized Developer ID" >&2',
+        'echo "origin=Developer ID Installer: Test (TEST)" >&2')
+    } else {
+      c('echo "$last: rejected" >&2', 'echo "source=Unnotarized Developer ID" >&2', "exit 3")
+    }
+  ), path)
+  Sys.chmod(path, "0755", use_umask = FALSE)
+  path
+}
+
+build_test_xcrun_calls <- function(xcrun, what = c("calls", "homes")) {
+  calls <- attr(xcrun, match.arg(what))
+  if (file.exists(calls)) readLines(calls, warn = FALSE) else character()
+}
+
+test_that("the notarize stage sends the signed pkg, staples Apple's ticket and records the stapled pkg", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  pkg <- build_test_notarize_build(b)
+  xcrun <- build_test_fake_xcrun(tmp)
+  keychain <- file.path(tmp, "home", "Library", "Keychains", "login.keychain-db")
+  res <- run_build(tmp, c("--stages", "notarize", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_BUILD_XCRUN = xcrun, RAVE_BUILD_SPCTL = build_test_fake_spctl(tmp),
+                           RAVE_NOTARY_PROFILE = "rave notary"))
+  log <- readLines(file.path(b, "logs", "notarize.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  b <- normalizePath(b)
+  pkg <- file.path(b, "out", "RAVE-2026.12.5-R4.6-arm64.pkg")
+  id <- "11111111-2222-3333-4444-555555555555"
+  calls <- build_test_xcrun_calls(xcrun)
+  expect_identical(calls[[1]], paste("notarytool submit", pkg, "--keychain-profile rave notary --keychain", keychain,
+                                     "--wait --timeout 2h --output-format json"))
+  expect_identical(calls[[2]], paste("notarytool log", id, "--keychain-profile rave notary --keychain", keychain,
+                                     file.path(b, "logs", paste0("notary-", id, ".json"))))
+  expect_identical(calls[3:4], paste("stapler", c("staple", "validate"), pkg))
+  expect_length(calls, 4L)
+  # with the HOME build.sh was given, where Apple's tools find the account's
+  # keychains, not the steps' own
+  expect_identical(build_test_xcrun_calls(xcrun, "homes"), rep(file.path(tmp, "home"), 4L))
+  expect_identical(readLines(pkg), c("a signed product", "ticket"))
+  expect_true(file.exists(file.path(b, "logs", paste0("notary-", id, ".json"))))
+  state <- read.dcf(file.path(b, "state", "notarize.dcf"))
+  sha <- system2("/usr/bin/shasum", c("-a", "256", shQuote(pkg)), stdout = TRUE)
+  expect_identical(unname(state[1, c("Notarized", "NotaryId", "StapledSHA256", "StapledBytes")]),
+                   c("true", id, substr(sha, 1, 64), as.character(file.size(pkg))))
+  expect_true(any(grepl("source=Notarized Developer ID", log, fixed = TRUE)))
+
+  # An App Store Connect API key instead of a profile
+  build_test_notarize_build(file.path(tmp, "b2"))
+  xcrun2 <- build_test_fake_xcrun(file.path(tmp, "home"))
+  res <- run_build(tmp, c("--stages", "notarize", "--build-dir", file.path(tmp, "b2"), "--build-id", "2026.12.5"),
+                   env = c(RAVE_BUILD_XCRUN = xcrun2, RAVE_BUILD_SPCTL = build_test_fake_spctl(tmp),
+                           RAVE_NOTARY_KEY = "/keys/AuthKey_ABC.p8", RAVE_NOTARY_KEY_ID = "ABC",
+                           RAVE_NOTARY_ISSUER = "issuer-uuid"))
+  expect_identical(res$status, 0L, info = paste(res$stderr, collapse = "\n"))
+  calls <- build_test_xcrun_calls(xcrun2)
+  expect_match(calls[[1]], " --key /keys/AuthKey_ABC.p8 --key-id ABC --issuer issuer-uuid --wait ", fixed = TRUE)
+  expect_false(grepl("--keychain", calls[[1]], fixed = TRUE))
+})
+
+test_that("the notarize stage stops on Apple's or Gatekeeper's no, and skips or refuses what it cannot send", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  stderr_of <- function(res) paste(res$stderr, collapse = "\n")
+  notarize <- function(b, xcrun, args = character(), env = c(RAVE_NOTARY_PROFILE = "p"),
+                       spctl = build_test_fake_spctl(tmp)) {
+    run_build(tmp, c("--stages", "notarize", "--build-dir", b, "--build-id", "2026.12.5", args),
+              env = c(RAVE_BUILD_XCRUN = xcrun, RAVE_BUILD_SPCTL = spctl, env))
+  }
+
+  # Apple answers Invalid: the log is kept, nothing is stapled or recorded
+  b <- file.path(tmp, "invalid")
+  build_test_notarize_build(b)
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "home"), status = "Invalid")
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Apple's notary service answered Invalid for submission 11111111-2222-3333-4444-555555555555",
+               fixed = TRUE)
+  expect_identical(sub(" .*$", "", sub("^notarytool ", "", build_test_xcrun_calls(xcrun))), c("submit", "log"))
+  expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
+
+  # Gatekeeper rejects the stapled pkg
+  b <- file.path(tmp, "rejected")
+  build_test_notarize_build(b)
+  res <- notarize(b, build_test_fake_xcrun(file.path(tmp, "tmp")), spctl = build_test_fake_spctl(tmp, accept = FALSE))
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "Gatekeeper does not accept", fixed = TRUE)
+  expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
+
+  # --no-notarize, and --no-sign: skipped, and recorded
+  dir.create(file.path(tmp, "none"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "none"))
+  for (flag in c("--no-notarize", "--no-sign")) {
+    b <- file.path(tmp, paste0("skip", flag))
+    build_test_notarize_build(b)
+    res <- notarize(b, xcrun, args = flag)
+    expect_identical(res$status, 0L, info = stderr_of(res))
+    expect_identical(unname(read.dcf(file.path(b, "state", "notarize.dcf"))[1, "Notarized"]), "false")
+    expect_true(any(grepl(paste0("Not notarizing: the build runs with ", flag, "."),
+                          readLines(file.path(b, "logs", "notarize.log")), fixed = TRUE)), info = flag)
+  }
+  expect_identical(build_test_xcrun_calls(xcrun), character())
+
+  # Refused before anything is sent
+  b <- file.path(tmp, "unsigned")
+  build_test_notarize_build(b, pkg_signed = FALSE)
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), paste(
+    "The pkg was built with --no-sign: run stage pkg again without --no-sign, or build with --no-notarize."), fixed = TRUE)
+  b <- file.path(tmp, "adhoc")
+  build_test_notarize_build(b, identity = "-")
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), paste(
+    "Stage sign signed the roots ad hoc (RAVE_SIGN_APP=-), which Apple does not notarize: run stage sign",
+    "with a Developer ID Application identity, then stages check and pkg again."), fixed = TRUE)
+  b <- file.path(tmp, "nocredentials")
+  build_test_notarize_build(b)
+  res <- notarize(b, xcrun, env = character())
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), paste(
+    "Set RAVE_NOTARY_PROFILE to a notarytool profile (xcrun notarytool store-credentials), or",
+    "RAVE_NOTARY_KEY, RAVE_NOTARY_KEY_ID and RAVE_NOTARY_ISSUER to an App Store Connect API key,",
+    "or build with --no-notarize."), fixed = TRUE)
+  b <- file.path(tmp, "nopkg")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "The build has no pkg yet: run stage pkg first.", fixed = TRUE)
+  expect_identical(build_test_xcrun_calls(xcrun), character())
+})
+
+test_that("the notarize stage tries stapler staple up to 5 times, as Apple's ticket can come late", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  stderr_of <- function(res) paste(res$stderr, collapse = "\n")
+  notarize <- function(b, xcrun) {
+    run_build(tmp, c("--stages", "notarize", "--build-dir", b, "--build-id", "2026.12.5"),
+              env = c(RAVE_BUILD_XCRUN = xcrun, RAVE_BUILD_SPCTL = build_test_fake_spctl(tmp),
+                      RAVE_NOTARY_PROFILE = "p", RAVE_BUILD_RETRY_WAIT = "0"))
+  }
+  verbs <- function(xcrun) sub("^[a-z]+ ([a-z]+) .*$", "\\1", build_test_xcrun_calls(xcrun))
+
+  # The ticket is not there for the first two tries
+  b <- file.path(tmp, "late")
+  pkg <- build_test_notarize_build(b)
+  dir.create(file.path(tmp, "late xcrun"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "late xcrun"), staple_failures = 2L)
+  res <- notarize(b, xcrun)
+  log <- readLines(file.path(b, "logs", "notarize.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  expect_identical(verbs(xcrun), c("submit", "log", "staple", "staple", "staple", "validate"))
+  expect_identical(sum(grepl("stapler staple failed; trying again", log, fixed = TRUE)), 2L)
+  expect_true(any(grepl("trying again (3 of 5)", log, fixed = TRUE)))
+  expect_identical(readLines(pkg), c("a signed product", "ticket"))
+  expect_identical(unname(read.dcf(file.path(b, "state", "notarize.dcf"))[1, "Notarized"]), "true")
+
+  # It never comes: the stage stops after the fifth try, and says what Apple accepted
+  b <- file.path(tmp, "never")
+  pkg <- build_test_notarize_build(b)
+  dir.create(file.path(tmp, "never xcrun"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "never xcrun"), staple_failures = 99L)
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), paste0(
+    "stapler staple failed 5 times on ", file.path(b, "out", "RAVE-2026.12.5-R4.6-arm64.pkg"),
+    ", although Apple accepted submission 11111111-2222-3333-4444-555555555555; Apple's ticket may not be",
+    " ready yet: run stage notarize again later."), fixed = TRUE)
+  expect_identical(verbs(xcrun), c("submit", "log", rep("staple", 5L)))
+  expect_identical(readLines(pkg), "a signed product")
+  expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
 })

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- The Welcome screen of the RAVE installer pkg. Stage pkg of
+     installer/macos/build.sh fills the placeholders (build_resources()). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+body { font: 13px -apple-system, "Helvetica Neue", sans-serif; line-height: 1.45; margin: 0 4px; }
+h1 { font-size: 16px; margin: 0 0 10px; }
+code { font: 12px ui-monospace, Menlo, monospace; }
+li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<h1>RAVE @BUILD_ID@ for R @R_VERSION@</h1>
+<p>This installs RAVE on this Mac, ready to use:</p>
+<ul>
+<li>R @R_VERSION@, from CRAN's own installer for macOS</li>
+<li>RAVE's @PACKAGE_COUNT@ R packages, already installed, with RAVE's pipelines and the brain templates @TEMPLATES@</li>
+<li>pandoc @PANDOC_VERSION@, which RAVE uses to write reports</li>
+<li>the RAVE app, in Applications, and the <code>rave</code> command for Terminal</li>
+</ul>
+<p>Nothing is downloaded while it installs, or when RAVE first starts: it works without the internet.</p>
+<p><b>Quit RAVE before you go on</b>, in every account on this Mac. A RAVE for R @R_MINOR@ that is already installed is replaced. Subject data in <code>/Applications/rave/data</code> and RAVE's settings in <code>/Applications/rave/profiles</code> stay as they are.</p>
+<p><b>R @R_MINOR@ becomes this Mac's R.</b> If this Mac has another version of R, the R packages installed for it must be installed again for R @R_MINOR@.</p>
+</body>
+</html>

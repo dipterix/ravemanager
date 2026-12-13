@@ -200,7 +200,8 @@ build_context <- function() {
   RVersion = "r", RMinor = "r", FrameworkDir = "r", MinMacOS = "r", RPkg = "r",
   RPkgSHA256 = "r", RPkgSigner = "r", RavemanagerCommit = "library",
   PipelinesCommit = "assets", GistsCommit = "assets", Templates = "assets",
-  PandocVersion = "pandoc"
+  PandocVersion = "pandoc", BuildtoolsRepo = "buildtools", BuildtoolsLibraries = "buildtools",
+  Gfortran = "buildtools", GfortranFile = "buildtools", GfortranSigner = "buildtools"
 )
 
 # Write $BUILD/state/<stage>.dcf: one record, replacing the stage's earlier
@@ -249,20 +250,24 @@ build_state_need <- function(state, fields) {
   state[fields]
 }
 
-# installer/macos/pins.dcf: one record; Templates is split on commas
+# installer/macos/pins.dcf: one record; Templates and BuildtoolsLibraries are
+# split on commas
 read_pins <- function(path) {
   x <- read.dcf(path)
   if (nrow(x) != 1L) {
     stop(sprintf("%s must hold one record.", path), call. = FALSE)
   }
-  need <- c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates")
+  need <- c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates", "BuildtoolsLibraries",
+            "GfortranPkg")
   missing <- setdiff(need, colnames(x))
   if (length(missing)) {
     stop(sprintf("%s lacks %s.", path, paste(missing, collapse = ", ")), call. = FALSE)
   }
   pins <- as.list(x[1, ])
-  templates <- trimws(strsplit(pins$Templates, ",", fixed = TRUE)[[1]])
-  pins$Templates <- templates[nzchar(templates)]
+  for (name in c("Templates", "BuildtoolsLibraries")) {
+    items <- trimws(strsplit(pins[[name]], ",", fixed = TRUE)[[1]])
+    pins[[name]] <- items[nzchar(items)]
+  }
   pins
 }
 
@@ -398,6 +403,19 @@ package_tree_sha256 <- function(dir) {
   file_sha256(text)
 }
 
+# Where an installed package came from, from its DESCRIPTION fields (a named
+# vector with RemoteRepos and Repository): RemoteRepos, else Repository, else
+# "local"
+.description_repository <- function(d) {
+  if (!is.na(d[["RemoteRepos"]]) && nzchar(d[["RemoteRepos"]])) {
+    d[["RemoteRepos"]]
+  } else if (!is.na(d[["Repository"]]) && nzchar(d[["Repository"]])) {
+    d[["Repository"]]
+  } else {
+    "local"
+  }
+}
+
 # The LOCK records for every package folder in `lib`, sorted by name.
 # Repository: DESCRIPTION's RemoteRepos, else Repository, else "local".
 library_lock <- function(lib) {
@@ -411,14 +429,8 @@ library_lock <- function(lib) {
   rows <- lapply(pkgs, function(pkg) {
     d <- read.dcf(file.path(lib, pkg, "DESCRIPTION"),
                   fields = c("Package", "Version", "RemoteRepos", "Repository"))[1, ]
-    repo <- if (!is.na(d[["RemoteRepos"]]) && nzchar(d[["RemoteRepos"]])) {
-      d[["RemoteRepos"]]
-    } else if (!is.na(d[["Repository"]]) && nzchar(d[["Repository"]])) {
-      d[["Repository"]]
-    } else {
-      "local"
-    }
-    data.frame(Package = d[["Package"]], Version = d[["Version"]], Repository = repo,
+    data.frame(Package = d[["Package"]], Version = d[["Version"]],
+               Repository = .description_repository(d),
                SHA256 = package_tree_sha256(file.path(lib, pkg)), stringsAsFactors = FALSE)
   })
   if (!length(rows)) {
@@ -968,4 +980,702 @@ smoke_start <- function(layout, rscript, log, port = 8799L, timeout = 180,
   }
   list(ok = identical(status, "200"), status = status, seconds = round(seconds()),
        exited = !process_alive(pid), pid = pid, log = log)
+}
+
+# ---- For stage buildtools: mac.r-project.org's static libraries ---------------
+#
+# CRAN's R compiles packages against static libraries in /opt/R/arm64, which
+# mac.r-project.org publishes as tarballs per repository (bin/REPOS lists
+# them, such as darwin23/arm64; bin/<repository>/PACKAGES is the index).
+# These helpers resolve, check and unpack them the way install.libs()
+# (https://mac.R-project.org/bin/install.R) does, for the build's oldest
+# macOS instead of the running one.
+
+# Darwin's major version for a macOS version: 10.x -> x + 4, 11 to 15 -> 20 to
+# 24, 26 -> 25. Other versions are an error, not a guess: this rule does not
+# continue (macOS 27.0.1 reports Darwin 27.0.0).
+.macos_darwin <- c("11" = 20L, "12" = 21L, "13" = 22L, "14" = 23L, "15" = 24L, "26" = 25L)
+macos_darwin_major <- function(version) {
+  vapply(version, function(v) {
+    parts <- strsplit(v, ".", fixed = TRUE)[[1]]
+    if (identical(parts[[1]], "10") && length(parts) >= 2L && grepl("^[0-9]+$", parts[[2]])) {
+      return(as.integer(parts[[2]]) + 4L)
+    }
+    if (parts[[1]] %in% names(.macos_darwin)) {
+      return(.macos_darwin[[parts[[1]]]])
+    }
+    stop(sprintf(paste("Unknown macOS version %s: add its Darwin version to macos_darwin_major()",
+                       "in installer/macos/R/helpers.R."), v), call. = FALSE)
+  }, integer(1), USE.NAMES = FALSE)
+}
+
+# The repository (a line of mac.r-project.org's bin/REPOS, such as
+# darwin23/arm64) whose libraries run on `min_macos` and later: the newest
+# darwin<N>/<arch> with N at most min_macos's Darwin version, the rule
+# install.libs() applies to the running macOS
+buildtools_repo <- function(repos_lines, min_macos, arch = "arm64") {
+  lines <- trimws(repos_lines)
+  lines <- lines[grepl("^darwin[0-9]+/[^/]+$", lines)]
+  darwin <- as.integer(sub("^darwin([0-9]+)/.*$", "\\1", lines))
+  ok <- sub("^[^/]+/", "", lines) == arch & darwin <= macos_darwin_major(min_macos)
+  if (!any(ok)) {
+    stop(sprintf("mac.r-project.org has no %s libraries for macOS %s or older; it has: %s",
+                 arch, min_macos, paste(lines, collapse = ", ")), call. = FALSE)
+  }
+  lines[ok][which.max(darwin[ok])]
+}
+
+# The libraries `wanted` (names such as hdf5) and their BuiltWith closure in
+# a PACKAGES index (`db`, from read.dcf()), resolved as install.libs() does:
+# a name is the first record with that Package; BuiltWith lists
+# <Package>-<Version> keys (split on spaces and commas), followed until
+# nothing new comes; bundles (records with Bundle instead of Package) are
+# followed but not installed, and a wanted name is never a bundle. Returns a
+# data frame (Package, Version, Binary, SHA256) in install.libs()' order.
+buildtools_resolve <- function(db, wanted) {
+  field <- function(name) {
+    if (name %in% colnames(db)) unname(db[, name]) else rep(NA_character_, nrow(db))
+  }
+  package <- field("Package")
+  version <- field("Version")
+  keys <- ifelse(is.na(package), field("Bundle"), paste(package, version, sep = "-"))
+  built_with <- field("BuiltWith")
+  none <- function(name, needed_by = NULL) {
+    stop(sprintf("mac.r-project.org has no library named %s%s", name,
+                 if (is.null(needed_by)) "" else sprintf(" (needed by %s)", needed_by)), call. = FALSE)
+  }
+  rows <- integer()
+  for (name in unique(wanted)) {
+    i <- which(!is.na(package) & package == name)
+    if (!length(i)) none(name)
+    rows <- union(rows, i[[1]])
+  }
+  k <- 1L
+  while (k <= length(rows)) {
+    deps <- built_with[[rows[[k]]]]
+    if (!is.na(deps)) {
+      for (dep in strsplit(trimws(deps), "[, ]+")[[1]]) {
+        i <- which(!is.na(keys) & keys == dep)
+        if (!length(i)) none(dep, keys[[rows[[k]]]])
+        rows <- union(rows, i[[1]])
+      }
+    }
+    k <- k + 1L
+  }
+  rows <- rows[!is.na(package[rows])]
+  sha <- trimws(field("Binary-SHA256")[rows])
+  bad <- is.na(sha) | !grepl("^[0-9a-f]{64}$", sha)
+  if (any(bad)) {
+    stop(sprintf("mac.r-project.org gives no Binary-SHA256 for %s", paste(keys[rows][bad], collapse = ", ")),
+         call. = FALSE)
+  }
+  data.frame(Package = package[rows], Version = version[rows], Binary = field("Binary")[rows],
+             SHA256 = sha, stringsAsFactors = FALSE)
+}
+
+# The entries of a tarball listing (tar -tf) that are neither `prefix`, a
+# folder above it, nor inside it. An entry with a ".." part or a leading "/"
+# never belongs.
+tar_entries_outside <- function(entries, prefix) {
+  e <- sub("/+$", "", sub("^[.]/", "", entries))
+  parts <- strsplit(prefix, "/", fixed = TRUE)[[1]]
+  above <- c("", ".", vapply(seq_along(parts), function(i) paste(parts[seq_len(i)], collapse = "/"), ""))
+  ok <- e %in% above | startsWith(e, paste0(prefix, "/"))
+  dotdot <- vapply(strsplit(e, "/", fixed = TRUE), function(p) any(p == ".."), logical(1))
+  entries[!ok | dotdot | startsWith(entries, "/")]
+}
+
+# Unpacks library tarballs (each holding opt/R/arm64/...) into `root`, which
+# then holds what goes into /opt/R/arm64. Every listing is checked first
+# (tar_entries_outside()); only then is `root` made again from scratch. tar
+# restores no owner, extended attributes, ACLs or file flags (bsdtar restores
+# extended attributes by default, even for a user other than root), and
+# AppleDouble files (._*) are dropped.
+buildtools_unpack <- function(tarballs, root, prefix = "opt/R/arm64") {
+  for (tarball in tarballs) {
+    entries <- suppressWarnings(system2("/usr/bin/tar", c("-tf", shQuote(tarball)), stdout = TRUE, stderr = TRUE))
+    if (!is.null(attr(entries, "status"))) {
+      stop(sprintf("Cannot list %s:\n%s", tarball, paste(entries, collapse = "\n")), call. = FALSE)
+    }
+    outside <- tar_entries_outside(entries, prefix)
+    if (length(outside)) {
+      stop(sprintf("%s has entries outside %s: %s", basename(tarball), prefix,
+                   paste(outside, collapse = ", ")), call. = FALSE)
+    }
+  }
+  work <- paste0(root, ".unpack")
+  remove_tree(work)
+  dir.create(work, recursive = TRUE)
+  on.exit(remove_tree(work), add = TRUE)
+  for (tarball in tarballs) {
+    status <- system2("/usr/bin/tar", c("-x", "--no-same-owner", "--no-xattrs", "--no-acls", "--no-fflags",
+                                        "--no-mac-metadata", "-f", shQuote(tarball), "-C", shQuote(work)))
+    if (!identical(as.integer(status), 0L)) {
+      stop(sprintf("Cannot unpack %s", tarball), call. = FALSE)
+    }
+  }
+  unlink(list.files(work, pattern = "^[.]_", recursive = TRUE, all.files = TRUE, full.names = TRUE))
+  remove_tree(root)
+  unpacked <- file.path(work, prefix)
+  if (dir.exists(unpacked)) {
+    if (!file.rename(unpacked, root)) {
+      stop(sprintf("Cannot move %s to %s", unpacked, root), call. = FALSE)
+    }
+  } else {
+    dir.create(root, recursive = TRUE)
+  }
+  invisible(root)
+}
+
+# Whether a pkg passes the checks stage r applies to CRAN's R pkg: signed with
+# a Developer ID Installer certificate that Apple issued (pkgutil
+# --check-signature), and accepted by Gatekeeper for installing (spctl
+# --assess --type install), which is asked only when the signature passes.
+# Returns ok, signer (NA when there is none), reason (why not ok) and log
+# (what the tools printed).
+pkg_signature_check <- function(pkg, pkgutil = "/usr/sbin/pkgutil", spctl = "/usr/sbin/spctl") {
+  run <- function(cmd, args) {
+    out <- suppressWarnings(system2(cmd, args, stdout = TRUE, stderr = TRUE))
+    status <- attr(out, "status")
+    list(out = as.character(out), status = if (is.null(status)) 0L else as.integer(status))
+  }
+  sig <- run(pkgutil, c("--check-signature", shQuote(pkg)))
+  log <- c("== pkgutil --check-signature", sig$out)
+  result <- function(ok, reason, signer = NA_character_) {
+    list(ok = ok, signer = signer, reason = reason, log = log)
+  }
+  if (sig$status != 0L ||
+      !any(grepl("Status: signed by a developer certificate issued by Apple", sig$out, fixed = TRUE))) {
+    return(result(FALSE, sprintf("%s is not signed by a developer certificate issued by Apple.", basename(pkg))))
+  }
+  first <- grep("^[[:space:]]*1[.][[:space:]]*Developer ID Installer: ", sig$out, value = TRUE)
+  if (!length(first)) {
+    return(result(FALSE, sprintf("%s is not signed with a Developer ID Installer certificate.", basename(pkg))))
+  }
+  signer <- sub("^[[:space:]]*1[.][[:space:]]*", "", first[[1]])
+  gatekeeper <- run(spctl, c("--assess", "--type", "install", "-vv", shQuote(pkg)))
+  log <- c(log, "== spctl --assess --type install", gatekeeper$out)
+  if (gatekeeper$status != 0L) {
+    return(result(FALSE, sprintf("Gatekeeper does not accept %s for installing (spctl --assess --type install).",
+                                 basename(pkg)), signer))
+  }
+  result(TRUE, "", signer)
+}
+
+# ---- For stage sign, and the check stage pkg makes before it signs ---------------
+#
+# Apple notarizes a pkg only when every Mach-O file in it is signed with a
+# Developer ID and a secure timestamp, programs with the hardened runtime.
+# Stage sign signs every Mach-O file of the roots that is not signed so yet,
+# and RAVE.app as a bundle; stage pkg checks the same before it signs the
+# product. The identity "-" signs ad hoc, with the hardened runtime and no
+# timestamp: for tests only, as Apple does not notarize ad hoc signatures.
+
+# What `codesign -dvvv <path>` printed (stdout and stderr together), parsed:
+# signed (it has a CodeDirectory line), flags (the CodeDirectory's flags,
+# such as "adhoc", "linker-signed" and "runtime"), authority (the first
+# Authority line, "" for none), timestamp (TRUE for a secure timestamp, a
+# "Timestamp=" line; an unstamped signature has "Signed Time=" instead) and
+# format
+codesign_details <- function(text) {
+  text <- as.character(text)
+  first <- function(prefix) {
+    hit <- text[startsWith(text, prefix)]
+    if (length(hit)) substring(hit[[1]], nchar(prefix) + 1L) else ""
+  }
+  cd <- first("CodeDirectory ")
+  flags <- character()
+  if (nzchar(cd)) {
+    m <- regmatches(cd, regexec("flags=0x[0-9a-fA-F]+[(]([^)]*)[)]", cd))[[1]]
+    if (length(m) == 2L && nzchar(m[[2]])) {
+      flags <- strsplit(m[[2]], ",", fixed = TRUE)[[1]]
+    }
+  }
+  list(signed = nzchar(cd), flags = flags, authority = first("Authority="),
+       timestamp = any(startsWith(text, "Timestamp=")), format = first("Format="))
+}
+
+# Whether codesign_details() describe code signed as stage sign signs it for
+# `identity`: a Developer ID Application signature with a secure timestamp
+# and the hardened runtime, which Apple notarizes (pandoc's own signature is
+# one); with identity "-" (tests), also an ad hoc signature with the
+# hardened runtime, but not the linker's
+signature_ready <- function(details, identity) {
+  if (!isTRUE(details$signed) || !("runtime" %in% details$flags)) {
+    return(FALSE)
+  }
+  if (startsWith(details$authority, "Developer ID Application: ") && isTRUE(details$timestamp) &&
+      !("adhoc" %in% details$flags)) {
+    return(TRUE)
+  }
+  identical(identity, "-") && "adhoc" %in% details$flags && !("linker-signed" %in% details$flags)
+}
+
+# codesign's arguments to sign with `identity`: --force, the hardened
+# runtime, and a secure timestamp (codesign asks timestamp.apple.com for it)
+# with the keychain that holds the identity; ad hoc ("-"): no timestamp and
+# no keychain
+codesign_sign_args <- function(identity, keychain = "") {
+  args <- c("--force", "--sign", shQuote(identity), "--options", "runtime")
+  if (identical(identity, "-")) {
+    return(c(args, "--timestamp=none"))
+  }
+  c(args, "--timestamp", if (nzchar(keychain)) c("--keychain", shQuote(keychain)))
+}
+
+.code_dirs <- function(dirs, pattern) {
+  dirs <- dirs[dir.exists(dirs)]
+  found <- as.character(unlist(lapply(dirs, list.dirs, recursive = TRUE, full.names = TRUE), use.names = FALSE))
+  sort(found[grepl(pattern, basename(found), ignore.case = TRUE)], method = "radix")
+}
+
+# Bundles (folders macOS treats as one piece of code) under `dirs`
+code_bundles <- function(dirs) {
+  .code_dirs(dirs, "[.](app|framework|bundle|plugin|xpc|appex|kext)$")
+}
+
+# Debug-symbol folders (*.dSYM) under `dirs`. Their DWARF files are Mach-O
+# files that codesign signs only as plain files, with the signature in
+# extended attributes, which the pkg's payload leaves out.
+debug_symbol_folders <- function(dirs) {
+  .code_dirs(dirs, "[.]dSYM$")
+}
+
+# What stage sign signs, under a build's `roots`: every Mach-O file of the
+# roots build, shared, pandoc and buildtools, and roots/app/RAVE.app as a
+# bundle (last)
+signing_targets <- function(roots) {
+  dirs <- file.path(roots, c("build", "shared", "pandoc", "buildtools"))
+  app <- file.path(roots, "app", "RAVE.app")
+  c(macho_files(dirs[dir.exists(dirs)]), if (dir.exists(app)) normalizePath(app))
+}
+
+# The signing targets that are not signed as stage sign signs them for
+# `identity` (signature_ready()), or whose signature `codesign --verify
+# --strict` rejects
+roots_needing_signature <- function(roots, identity, codesign = "/usr/bin/codesign") {
+  targets <- signing_targets(roots)
+  ready <- vapply(targets, function(path) {
+    info <- suppressWarnings(system2(codesign, c("-dvvv", shQuote(path)), stdout = TRUE, stderr = TRUE))
+    signature_ready(codesign_details(info), identity) &&
+      identical(as.integer(system2(codesign, c("--verify", "--strict", shQuote(path)),
+                                   stdout = FALSE, stderr = FALSE)), 0L)
+  }, logical(1), USE.NAMES = FALSE)
+  targets[!ready]
+}
+
+# Seconds to wait before trying a call to Apple's services again, times the
+# tries so far: RAVE_BUILD_RETRY_WAIT (default 30; the tests set 0)
+build_retry_wait <- function() {
+  wait <- suppressWarnings(as.numeric(Sys.getenv("RAVE_BUILD_RETRY_WAIT", "30")))
+  if (length(wait) != 1L || is.na(wait) || wait < 0) 30 else wait
+}
+
+# Stage sign's work on a build's `roots`:
+#   1. stops when a root other than app holds a bundle: its files would be
+#      signed one by one, which leaves the bundle itself unsigned
+#   2. removes the debug-symbol folders (debug_symbol_folders())
+#   3. signs every target that needs it (roots_needing_signature()), files in
+#      batches and RAVE.app as a bundle, with codesign_sign_args()
+#   4. checks every target again
+# codesign signs with HOME set to `home`, the HOME of the account that runs
+# build.sh (the steps' own HOME has no keychains, and codesign looks up the
+# certificates between the identity and Apple's root in the keychains of
+# HOME); "" leaves HOME as it is. A batch that fails is signed again, up to
+# `tries` times in all (--force makes that safe): Apple's timestamp service
+# can fail for a moment. Returns the targets, the ones it signed, and the
+# folders it removed (full paths).
+sign_roots <- function(roots, identity, keychain = "", codesign = "/usr/bin/codesign",
+                       home = Sys.getenv("RAVE_BUILD_USER_HOME"), tries = 3L, retry_wait = build_retry_wait()) {
+  file_roots <- file.path(roots, c("build", "shared", "pandoc", "buildtools"))
+  bundles <- code_bundles(file_roots)
+  if (length(bundles)) {
+    stop(sprintf(paste(
+      "Stage sign signs RAVE.app as a bundle, but no other bundle; these would be left unsigned:",
+      "%s"), paste(bundles, collapse = ", ")), call. = FALSE)
+  }
+  removed <- debug_symbol_folders(file_roots)
+  for (d in removed) {
+    remove_tree(d)
+  }
+  needed <- roots_needing_signature(roots, identity, codesign)
+  args <- codesign_sign_args(identity, keychain)
+  where <- if (nzchar(keychain)) {
+    sprintf(" (keychain %s; RAVE_SIGN_KEYCHAIN names the keychain that holds the identity)", keychain)
+  } else {
+    ""
+  }
+  app <- if (dir.exists(file.path(roots, "app", "RAVE.app"))) normalizePath(file.path(roots, "app", "RAVE.app")) else ""
+  files <- needed[needed != app]
+  batches <- c(split(files, ceiling(seq_along(files) / 50)), if (app %in% needed) list(app))
+  env <- if (nzchar(home)) paste0("HOME=", shQuote(home)) else character()
+  for (part in batches) {
+    attempt <- 1L
+    repeat {
+      out <- suppressWarnings(system2(codesign, c(args, shQuote(part)), stdout = TRUE, stderr = TRUE, env = env))
+      if (is.null(attr(out, "status"))) {
+        break
+      }
+      if (attempt >= tries) {
+        stop(sprintf("codesign could not sign with %s%s (tried %d times):\n%s", identity, where, tries,
+                     paste(out, collapse = "\n")), call. = FALSE)
+      }
+      attempt <- attempt + 1L
+      build_say(paste(out, collapse = "\n"))
+      build_say(sprintf("codesign failed; trying again (%d of %d).", attempt, tries))
+      Sys.sleep(retry_wait * (attempt - 1L))
+    }
+  }
+  left <- roots_needing_signature(roots, identity, codesign)
+  if (length(left)) {
+    stop(sprintf("After signing, these are still not signed as they should be: %s",
+                 paste(left, collapse = ", ")), call. = FALSE)
+  }
+  list(targets = signing_targets(roots), signed = needed, removed = removed)
+}
+
+# Seconds since 1970, as text: when stages sign and check ran
+build_now <- function() {
+  format(floor(as.numeric(Sys.time())), scientific = FALSE, trim = TRUE)
+}
+
+# Why stage pkg must not sign the product yet ("" when it may): stage sign
+# signed the roots, every target is still signed as it signs them, and stage
+# check passed after it
+pkg_signing_problem <- function(build_dir, codesign = "/usr/bin/codesign") {
+  state <- build_state_read(build_dir)
+  fact <- function(name) if (name %in% names(state)) state[[name]] else ""
+  if (!identical(fact("Signed"), "true")) {
+    return("The roots are not signed: run stage sign (without --no-sign), then stage check again.")
+  }
+  left <- roots_needing_signature(file.path(build_dir, "roots"), fact("SignIdentity"), codesign)
+  if (length(left)) {
+    first <- sub(paste0(normalizePath(build_dir), "/"), "", left[[1]], fixed = TRUE)
+    return(sprintf(paste(
+      "%d of the roots' Mach-O files and bundles are not signed as stage sign signs them, for example",
+      "%s: run stage sign again, then stage check again."), length(left), first))
+  }
+  signed_at <- suppressWarnings(as.numeric(fact("SignedAt")))
+  checked_at <- suppressWarnings(as.numeric(fact("CheckedAt")))
+  if (is.na(signed_at) || is.na(checked_at) || checked_at < signed_at) {
+    return("Stage check has not passed since stage sign: run stage check again.")
+  }
+  ""
+}
+
+# ---- For stage pkg: the Distribution and the Installer screens -----------------
+
+# Escapes text for HTML and for XML attribute values and element text
+html_escape <- function(x) {
+  x <- gsub("&", "&amp;", x, fixed = TRUE)
+  x <- gsub("<", "&lt;", x, fixed = TRUE)
+  x <- gsub(">", "&gt;", x, fixed = TRUE)
+  x <- gsub("\"", "&quot;", x, fixed = TRUE)
+  gsub("'", "&#39;", x, fixed = TRUE)
+}
+
+# Fills a template's placeholders, @NAME@ (NAME of capitals, digits and _),
+# in one pass: a value holding a placeholder is not filled again. `values` is
+# a named list or vector; a value with several elements is joined with ", ".
+# Values go in as they are (escape them first). A placeholder without a value
+# is an error; values no placeholder uses are allowed.
+fill_template <- function(text, values) {
+  nms <- names(values)
+  values <- vapply(values, function(v) paste(as.character(unlist(v)), collapse = ", "), character(1))
+  names(values) <- nms
+  m <- gregexpr("@[A-Z][A-Z0-9_]*@", text)
+  found <- regmatches(text, m)
+  keys <- unique(gsub("@", "", unlist(found), fixed = TRUE))
+  missing <- setdiff(keys, names(values))
+  if (length(missing)) {
+    stop(sprintf("The template has placeholders without a value: %s",
+                 paste0("@", missing, "@", collapse = ", ")), call. = FALSE)
+  }
+  regmatches(text, m) <- lapply(found, function(x) unname(values[gsub("@", "", x, fixed = TRUE)]))
+  text
+}
+
+.distribution_outline_re <- "(?s)<choices-outline\\b.*?</choices-outline>"
+.distribution_choice_re <- "(?s)<choice\\b(?:[^>]*/>|[^>]*[^/]>.*?</choice>)"
+
+# The top-level pkg-refs of a product's Distribution (those outside choices,
+# in document order, each verbatim with its first line indented by 4 spaces)
+# and the component file each names (#file), by pkg-ref id. Comments, the
+# choices-outline and the choices are dropped first, so the outline may have
+# any shape: a product made by productbuild --package (gfortran's) has a
+# "default" line around its component's line.
+distribution_pkg_refs <- function(text) {
+  text <- gsub("(?s)<!--.*?-->", "", paste(text, collapse = "\n"), perl = TRUE)
+  text <- gsub(.distribution_choice_re, "", sub(.distribution_outline_re, "", text, perl = TRUE), perl = TRUE)
+  refs <- regmatches(text, gregexpr("(?s)<pkg-ref\\b(?:[^>]*/>|[^>]*[^/]>.*?</pkg-ref>)", text, perl = TRUE))[[1]]
+  files <- character()
+  for (r in refs) {
+    m <- regmatches(r, regexec('^<pkg-ref\\b[^>]*\\bid="([^"]*)"[^>]*>\\s*#([^<]*?)\\s*</pkg-ref>$', r,
+                               perl = TRUE))[[1]]
+    if (length(m) == 3L) {
+      files[[m[[2]]]] <- utils::URLdecode(m[[3]])
+    }
+  }
+  list(pkg_refs = paste0("    ", refs), files = files)
+}
+
+# The parts of a product's Distribution that another Distribution can take
+# over verbatim: the choices-outline lines; the choices (id, text, and the ids
+# of the pkg-refs inside); and distribution_pkg_refs(). Comments are dropped
+# first. Each part keeps its inner lines as they are, its first line indented
+# to its level. Nested choices (outline lines with lines inside) are not
+# handled, because the outline lines are copied one by one.
+distribution_parts <- function(text) {
+  text <- gsub("(?s)<!--.*?-->", "", paste(text, collapse = "\n"), perl = TRUE)
+  outline <- regmatches(text, regexpr(.distribution_outline_re, text, perl = TRUE))
+  if (length(outline) != 1L) {
+    stop("The Distribution has no choices-outline.", call. = FALSE)
+  }
+  if (grepl("<line\\b[^>]*[^/]>", outline, perl = TRUE)) {
+    stop("The Distribution has nested choices, which the build does not handle.", call. = FALSE)
+  }
+  lines <- regmatches(outline, gregexpr("<line\\b[^>]*/>", outline, perl = TRUE))[[1]]
+  rest <- sub(.distribution_outline_re, "", text, perl = TRUE)
+  id_of <- function(tag) sub('^.*\\bid="([^"]*)".*$', "\\1", tag)
+  choices <- lapply(regmatches(rest, gregexpr(.distribution_choice_re, rest, perl = TRUE))[[1]], function(ct) {
+    open <- regmatches(ct, regexpr("<choice\\b[^>]*>", ct, perl = TRUE))
+    refs <- regmatches(ct, gregexpr("<pkg-ref\\b[^>]*>", ct, perl = TRUE))[[1]]
+    list(id = id_of(open), text = paste0("    ", ct), refs = id_of(refs))
+  })
+  c(list(outline = paste0("        ", lines), choices = choices), distribution_pkg_refs(rest))
+}
+
+# Sets attributes in a choice's opening tag: one already there gets the new
+# value, the others are added at the tag's end
+set_choice_attributes <- function(text, attrs) {
+  m <- regexpr("<choice\\b[^>]*>", text, perl = TRUE)
+  if (m < 0L) {
+    stop("Not a choice: ", text, call. = FALSE)
+  }
+  open <- regmatches(text, m)
+  closing <- if (endsWith(open, "/>")) "/>" else ">"
+  body <- sub("/?>$", "", open)
+  for (name in names(attrs)) {
+    pattern <- sprintf('\\s%s="[^"]*"', name)
+    value <- sprintf(' %s="%s"', name, attrs[[name]])
+    body <- if (grepl(pattern, body, perl = TRUE)) sub(pattern, value, body, perl = TRUE) else paste0(body, value)
+  }
+  regmatches(text, m) <- paste0(body, closing)
+  text
+}
+
+# The product's Distribution (lines): `template` (Distribution.xml.in) filled
+# with `values` (plain text, escaped here) and with the outline lines,
+# choices and pkg-refs of CRAN's Distribution (`cran`). The choice holding a
+# component file in `required` cannot be unticked; one holding a file in
+# `unticked` starts unticked; CRAN's other choices stay as CRAN made them.
+# `extra`, distribution_pkg_refs() of another product (gfortran's), puts that
+# product's components in the libraries' choice, ticked with it, and its
+# pkg-refs at the end. Component file names must be unique.
+build_distribution <- function(template, cran, values, required = character(), unticked = character(),
+                               extra = NULL) {
+  parts <- distribution_parts(cran)
+  choice_files <- lapply(parts$choices, function(ch) unname(parts$files[intersect(ch$refs, names(parts$files))]))
+  for (file in c(required, unticked)) {
+    if (!any(vapply(choice_files, function(x) file %in% x, logical(1)))) {
+      stop(sprintf("CRAN's Distribution has no choice for %s", file), call. = FALSE)
+    }
+  }
+  choices <- vapply(seq_along(parts$choices), function(i) {
+    text <- parts$choices[[i]]$text
+    if (any(choice_files[[i]] %in% required)) {
+      text <- set_choice_attributes(text, c(start_selected = "true", selected = "true",
+                                            start_enabled = "false", enabled = "false"))
+    } else if (any(choice_files[[i]] %in% unticked)) {
+      text <- set_choice_attributes(text, c(start_selected = "false"))
+    }
+    text
+  }, character(1))
+  fragments <- list(
+    CRAN_LINES = paste(parts$outline, collapse = "\n"),
+    CRAN_CHOICES = paste(choices, collapse = "\n"),
+    CRAN_PKG_REFS = paste(parts$pkg_refs, collapse = "\n"),
+    BUILDTOOLS_EXTRA_REFS = if (is.null(extra)) "" else {
+      paste(sprintf('        <pkg-ref id="%s"/>', names(extra$files)), collapse = "\n")
+    },
+    BUILDTOOLS_EXTRA_PKG_REFS = if (is.null(extra)) "" else paste(extra$pkg_refs, collapse = "\n")
+  )
+  both <- intersect(names(values), names(fragments))
+  if (length(both)) {
+    stop(sprintf("Given as a value and as a fragment: %s", paste(both, collapse = ", ")), call. = FALSE)
+  }
+  escaped <- lapply(values, function(v) html_escape(paste(as.character(unlist(v)), collapse = ", ")))
+  text <- paste(fill_template(template, c(escaped, fragments)), collapse = "\n")
+  files <- sub("^>#(.*)</pkg-ref>$", "\\1", regmatches(text, gregexpr(">#[^<]+</pkg-ref>", text))[[1]])
+  clash <- unique(files[duplicated(files)])
+  if (length(clash)) {
+    stop(sprintf("Two components are named %s", paste(clash, collapse = ", ")), call. = FALSE)
+  }
+  strsplit(text, "\n", fixed = TRUE)[[1]]
+}
+
+# CRAN's components in its expanded R pkg (`dir`, from pkgutil --expand): for
+# each <file>.pkg folder, its identifier and install location (PackageInfo),
+# whether its payload writes under /opt (the install location plus each Bom
+# path), and whether it is the R framework (an identifier ending in .R.fw.pkg,
+# as stage r finds it). Exactly one must be the framework.
+cran_components <- function(dir) {
+  files <- sort(list.files(dir, pattern = "[.]pkg$"), method = "radix")
+  files <- files[dir.exists(file.path(dir, files))]
+  rows <- lapply(files, function(file) {
+    info <- paste(readLines(file.path(dir, file, "PackageInfo"), warn = FALSE), collapse = "\n")
+    tag <- regmatches(info, regexpr("<pkg-info\\b[^>]*>", info, perl = TRUE))
+    attr_of <- function(name) {
+      m <- regmatches(tag, regexec(sprintf('\\s%s="([^"]*)"', name), tag, perl = TRUE))[[1]]
+      if (length(m) == 2L) m[[2]] else NA_character_
+    }
+    paths <- system2("/usr/bin/lsbom", c("-s", shQuote(file.path(dir, file, "Bom"))), stdout = TRUE)
+    location <- sub("/+$", "", attr_of("install-location"))
+    full <- paste0(location, sub("^[.]", "", paths))
+    identifier <- attr_of("identifier")
+    data.frame(file = file, identifier = identifier, location = attr_of("install-location"),
+               opt = any(full == "/opt" | startsWith(full, "/opt/")),
+               framework = grepl("[.]R[.]fw[.]pkg$", identifier), stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, rows)
+  n <- if (is.null(out)) 0L else sum(out$framework)
+  if (n != 1L) {
+    stop(sprintf("Expected one R framework component in %s, found %d", dir, n), call. = FALSE)
+  }
+  out
+}
+
+# Every package folder in `lib` (one with a DESCRIPTION), sorted by name, with
+# its Version, License and Repository (the rule LOCK uses)
+package_licenses <- function(lib) {
+  entries <- sort(list.dirs(lib, full.names = FALSE, recursive = FALSE), method = "radix")
+  pkgs <- entries[file.exists(file.path(lib, entries, "DESCRIPTION"))]
+  rows <- lapply(pkgs, function(pkg) {
+    d <- read.dcf(file.path(lib, pkg, "DESCRIPTION"),
+                  fields = c("Package", "Version", "License", "RemoteRepos", "Repository"))[1, ]
+    data.frame(Package = if (is.na(d[["Package"]])) pkg else d[["Package"]], Version = d[["Version"]],
+               License = if (is.na(d[["License"]])) "not stated" else d[["License"]],
+               Repository = .description_repository(d), stringsAsFactors = FALSE)
+  })
+  if (!length(rows)) {
+    return(data.frame(Package = character(), Version = character(), License = character(),
+                      Repository = character(), stringsAsFactors = FALSE))
+  }
+  do.call(rbind, rows)
+}
+
+# One table row of the License screen per package
+license_rows_html <- function(licenses) {
+  e <- function(x) html_escape(as.character(x))
+  sprintf("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+          e(licenses$Package), e(licenses$Version), e(licenses$License), e(licenses$Repository))
+}
+
+# The description of the "Libraries for compiling" choice; `gfortran` is the
+# name of gfortran's pkg, or NA when it is left out
+buildtools_description <- function(libraries, gfortran) {
+  fortran <- if (is.na(gfortran)) {
+    "GNU Fortran is not included."
+  } else {
+    sprintf("GNU Fortran, from mac.r-project.org's %s, in /opt/gfortran.", gfortran)
+  }
+  paste(sprintf("Static libraries for compiling R packages from source, from mac.r-project.org, in /opt/R/arm64: %s.",
+                paste(libraries, collapse = ", ")),
+        fortran, "Compiling also needs Apple's Command Line Tools (xcode-select --install).")
+}
+
+# The License screen's part on GNU Fortran (HTML); `pkg` as above
+gfortran_license_html <- function(pkg) {
+  if (is.na(pkg)) {
+    return(paste("<p>GNU Fortran is not part of this installer. Compiling R packages with Fortran code",
+                 "needs it: see <code>https://mac.r-project.org/tools/</code>.</p>"))
+  }
+  source <- if (grepl("^gfortran-[0-9]+[.]", pkg)) {
+    sprintf("https://github.com/R-macos/gcc-%s-branch", sub("^gfortran-([0-9]+)[.].*$", "\\1", pkg))
+  } else {
+    "https://github.com/R-macos"
+  }
+  paste0(
+    "<h2>GNU Fortran (optional, with the libraries for compiling)</h2>\n",
+    sprintf(paste("<p>mac.r-project.org's GNU Fortran installer, <code>%s</code>, unchanged. GNU Fortran is",
+                  "under the GNU General Public License, version 3 or later; its runtime libraries are under",
+                  "the same license with the GCC Runtime Library Exception. Source: <code>%s</code>.</p>"),
+            html_escape(pkg), source)
+  )
+}
+
+# Fills the Installer screens (welcome, readme, license and conclusion .html
+# in `template_dir`) into `out_dir`: `values` are plain text (escaped here),
+# `fragments` are HTML (put in as they are). Returns the paths written.
+build_resources <- function(template_dir, out_dir, values, fragments = character()) {
+  both <- intersect(names(values), names(fragments))
+  if (length(both)) {
+    stop(sprintf("Given as a value and as a fragment: %s", paste(both, collapse = ", ")), call. = FALSE)
+  }
+  escaped <- lapply(values, function(v) html_escape(paste(as.character(unlist(v)), collapse = ", ")))
+  all <- c(escaped, as.list(fragments))
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  files <- c("welcome.html", "readme.html", "license.html", "conclusion.html")
+  paths <- file.path(out_dir, files)
+  for (i in seq_along(files)) {
+    text <- fill_template(readLines(file.path(template_dir, files[[i]]), warn = FALSE), all)
+    writeLines(text, paths[[i]])
+  }
+  invisible(paths)
+}
+
+# Writes the product's Distribution (out_dir/Distribution) and screens
+# (out_dir/resources) for build `build_id`, from the build's state and
+# library, the checkout's LICENSE.md, CRAN's expanded R pkg (`cran_dir`) and
+# gfortran's expanded pkg (`gfortran_dir`, NA when stage buildtools left it
+# out). Returns cran_components(cran_dir), for the log.
+write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_dir, gfortran_dir, out_dir) {
+  facts <- build_state_need(build_state_read(build_dir), c(
+    "RVersion", "RMinor", "MinMacOS", "PandocVersion", "PipelinesCommit", "GistsCommit", "Templates",
+    "BuildtoolsRepo", "BuildtoolsLibraries", "Gfortran"
+  ))
+  split <- function(x) {
+    items <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
+    items[nzchar(items)]
+  }
+  gfortran <- if (identical(facts[["Gfortran"]], "none")) NA_character_ else facts[["Gfortran"]]
+  if (is.na(gfortran) != is.na(gfortran_dir)) {
+    stop("Stage buildtools recorded gfortran as ", facts[["Gfortran"]], ", but its pkg was ",
+         if (is.na(gfortran_dir)) "not given." else "given.", call. = FALSE)
+  }
+  lib <- file.path(build_dir, "roots", "build", "library")
+  licenses <- package_licenses(lib)
+  libraries <- split(facts[["BuildtoolsLibraries"]])
+  values <- list(
+    BUILD_ID = build_id, R_VERSION = facts[["RVersion"]], R_MINOR = facts[["RMinor"]],
+    MIN_MACOS = facts[["MinMacOS"]], TEMPLATES = split(facts[["Templates"]]),
+    PANDOC_VERSION = facts[["PandocVersion"]], PACKAGE_COUNT = nrow(licenses),
+    BUILDTOOLS_DESCRIPTION = buildtools_description(libraries, gfortran)
+  )
+  components <- cran_components(cran_dir)
+  extra <- if (is.na(gfortran_dir)) {
+    NULL
+  } else {
+    distribution_pkg_refs(readLines(file.path(gfortran_dir, "Distribution"), warn = FALSE))
+  }
+  distribution <- build_distribution(
+    readLines(file.path(installer, "Distribution.xml.in"), warn = FALSE),
+    readLines(file.path(cran_dir, "Distribution"), warn = FALSE), values,
+    required = components$file[components$framework], unticked = components$file[components$opt],
+    extra = extra
+  )
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  writeLines(distribution, file.path(out_dir, "Distribution"))
+  screens <- c(values[c("BUILD_ID", "R_VERSION", "R_MINOR", "TEMPLATES", "PANDOC_VERSION", "PACKAGE_COUNT")], list(
+    RAVEMANAGER_VERSION = read.dcf(file.path(lib, "ravemanager", "DESCRIPTION"), fields = "Version")[1, 1],
+    PIPELINES_COMMIT = facts[["PipelinesCommit"]], GISTS_COMMIT = facts[["GistsCommit"]],
+    BUILDTOOLS_REPO = facts[["BuildtoolsRepo"]], BUILDTOOLS_LIBRARIES = libraries
+  ))
+  build_resources(file.path(installer, "resources"), file.path(out_dir, "resources"), screens, c(
+    PACKAGE_ROWS = paste(license_rows_html(licenses), collapse = "\n"),
+    RAVEMANAGER_LICENSE = html_escape(paste(readLines(file.path(checkout, "LICENSE.md"), warn = FALSE),
+                                            collapse = "\n")),
+    GFORTRAN_HTML = gfortran_license_html(gfortran)
+  ))
+  invisible(components)
 }

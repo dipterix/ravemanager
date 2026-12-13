@@ -24,8 +24,10 @@ CRAN_RSCRIPT="/Library/Frameworks/R.framework/Resources/bin/Rscript"
 R_RELEASE_URL="https://cloud.r-project.org/src/base/VERSION-INFO.dcf"
 SAFE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 # Passed from this shell into the steps when set: proxies (a firewall, or the
-# tests' dead proxy) and the commits to ship
-PASSTHROUGH="http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy no_proxy NO_PROXY RAVE_PIPELINES_COMMIT RAVE_GISTS_COMMIT"
+# tests' dead proxy), the commits to ship, the signing identities and their
+# keychain, the notary credentials, the pause before Apple's services are
+# tried again, and the tests' stand-ins for xcrun, spctl and productbuild
+PASSTHROUGH="http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy no_proxy NO_PROXY RAVE_PIPELINES_COMMIT RAVE_GISTS_COMMIT RAVE_SIGN_APP RAVE_SIGN_INSTALLER RAVE_SIGN_KEYCHAIN RAVE_NOTARY_PROFILE RAVE_NOTARY_KEY RAVE_NOTARY_KEY_ID RAVE_NOTARY_ISSUER RAVE_BUILD_RETRY_WAIT RAVE_BUILD_XCRUN RAVE_BUILD_SPCTL RAVE_BUILD_PRODUCTBUILD"
 
 usage() {
   cat <<'EOF'
@@ -44,7 +46,9 @@ Options:
   --build-dir <folder>   The build folder; it must be outside this checkout.
                          Default: ${TMPDIR:-/tmp}/rave-installer/<build id>
   --stages <list>        The stages to run, comma separated. They run in the
-                         order below, whatever order the list has.
+                         order below, whatever order the list has, except
+                         that a run that signs and makes the pkg runs check
+                         after sign (whether or not the list names check).
                          Default: every stage.
   --no-sign              Do not sign; recorded for the sign and pkg stages.
   --no-notarize          Do not notarize; recorded for the notarize stage.
@@ -57,9 +61,28 @@ Environment:
   RAVE_PIPELINES_COMMIT, RAVE_GISTS_COMMIT
                          The commits of rave-pipelines and rave-gists to ship
                          (default: the HEAD of each repository)
+  RAVE_SIGN_APP          The Developer ID Application identity that signs the
+                         roots' programs, libraries and RAVE.app (stage sign;
+                         not needed with --no-sign)
+  RAVE_SIGN_INSTALLER    The Developer ID Installer identity that signs the
+                         pkg (stage pkg; not needed with --no-sign)
+  RAVE_SIGN_KEYCHAIN     The keychain that holds both identities, and the
+                         notary profile (default: the login keychain,
+                         ~/Library/Keychains/login.keychain-db)
+  RAVE_NOTARY_PROFILE    A notarytool profile in that keychain (xcrun
+                         notarytool store-credentials) for stage notarize;
+                         or, instead, an App Store Connect API key:
+  RAVE_NOTARY_KEY, RAVE_NOTARY_KEY_ID, RAVE_NOTARY_ISSUER
+                         the key file (.p8), its id and its issuer
+  RAVE_BUILD_RETRY_WAIT  Seconds to wait before trying codesign, productbuild
+                         or stapler again after a failure, times the tries
+                         so far (default 30)
   RAVE_BUILD_RSCRIPT     Rscript to use instead of CRAN's (for tests)
   RAVE_BUILD_STEPS       A folder of step scripts to use instead of steps/
                          (for tests)
+  RAVE_BUILD_XCRUN, RAVE_BUILD_SPCTL, RAVE_BUILD_PRODUCTBUILD
+                         Programs to use instead of xcrun and spctl in stage
+                         notarize, and productbuild in stage pkg (for tests)
 
 installer/macos/README.md ("The build") describes the stages.
 EOF
@@ -202,6 +225,34 @@ else
   SELECTED=$STAGES_ALL
 fi
 
+# Stage pkg signs only roots that stage check passed after stage sign signed
+# them (pkg_signing_problem() in R/helpers.R), and check comes before sign in
+# the order above. So a run that signs and makes the pkg runs check right
+# after sign, and only there, whether or not --stages names it.
+CHECK_AFTER_SIGN=false
+case " $SELECTED " in
+  *" sign "*)
+    case " $SELECTED " in
+      *" pkg "*)
+        if [ "$SIGN" = true ]; then
+          CHECK_AFTER_SIGN=true
+        fi
+        ;;
+    esac
+    ;;
+esac
+if [ "$CHECK_AFTER_SIGN" = true ]; then
+  reordered=""
+  for stage in $SELECTED; do
+    case $stage in
+      check) ;;
+      sign) reordered="$reordered sign check" ;;
+      *) reordered="$reordered $stage" ;;
+    esac
+  done
+  SELECTED=${reordered# }
+fi
+
 # Where things are
 INSTALLER=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) ||
   fail "Cannot find the folder of ${BASH_SOURCE[0]}."
@@ -296,6 +347,17 @@ STAGE_TMP=$(/usr/bin/mktemp -d "${TMP_BASE%/}/rave-build.XXXXXX") ||
   fail "Cannot create a temporary folder in $TMP_BASE."
 trap '/bin/chmod -R u+w "$STAGE_TMP" 2>/dev/null; /bin/rm -rf -- "$STAGE_TMP"' EXIT
 
+# The steps get HOME=$BUILD/home, and Apple's tools find the keychains
+# through HOME: under it codesign, productbuild and notarytool see no
+# keychain at all. So the steps name the keychain, by default the login
+# keychain of the account that runs this script, and run those tools with
+# that account's HOME (RAVE_BUILD_USER_HOME in `hermetic`): codesign also
+# looks up the certificates between the identity and Apple's root in the
+# keychains HOME gives it.
+if [ -z "${RAVE_SIGN_KEYCHAIN:-}" ] && [ -n "${HOME:-}" ]; then
+  RAVE_SIGN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+fi
+
 # --no-sign and --no-notarize, for the later stages
 printf 'Sign: %s\nNotarize: %s\n' "$SIGN" "$NOTARIZE" >"$BUILD/state/run.dcf" ||
   fail "Cannot write $BUILD/state/run.dcf."
@@ -331,6 +393,7 @@ hermetic() {
     "RAVE_BUILD_NOTARIZE=$NOTARIZE"
     "RAVE_BUILD_STAGE=$stage"
     "RAVE_BUILD_LOG=$BUILD/logs/$stage.log"
+    "RAVE_BUILD_USER_HOME=${HOME:-}"
   )
   case $stage in
     library) vars+=("R_LIBS=$BUILD/tools-lib") ;;
@@ -387,6 +450,9 @@ printf 'RAVE installer build %s for R %s (the R installed here: %s)\n' "$BUILD_I
 printf 'Build folder: %s\n' "$BUILD"
 if [ "$SIGN" = false ] || [ "$NOTARIZE" = false ]; then
   printf 'Sign: %s, notarize: %s\n' "$SIGN" "$NOTARIZE"
+fi
+if [ "$CHECK_AFTER_SIGN" = true ]; then
+  printf 'Stage check runs after stage sign, on the signed roots.\n'
 fi
 
 for stage in $SELECTED; do

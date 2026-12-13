@@ -1,0 +1,322 @@
+# Builds the RAVE installer for macOS (Apple silicon): a pkg that installs
+# CRAN's R and a prebuilt RAVE. Signs and notarizes it, tests it on fresh
+# runners, and can put it on a draft GitHub release.
+# installer/macos/README.md ("CI") describes the jobs and the secrets.
+# Start it from the Actions tab: macos-installer, Run workflow.
+name: macos-installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      r_version:
+        description: "The R the pkg installs: release, or a full version such as 4.6.2"
+        required: true
+        default: release
+        type: string
+      build_id:
+        description: "The build id, which is the pkg's version: YYYY.MM.N, for example 2026.12.0"
+        required: true
+        type: string
+      sign:
+        description: "Sign with the Developer ID certificates (secrets MACOS_DEVID_*)"
+        required: true
+        default: true
+        type: boolean
+      notarize:
+        description: "Notarize with Apple (secrets NOTARY_*); needs sign"
+        required: true
+        default: true
+        type: boolean
+      release:
+        description: "Put the signed, notarized pkg on a draft GitHub release when every test passes"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-installer-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      SIGN: ${{ inputs.sign }}
+      NOTARIZE: ${{ inputs.sign && inputs.notarize }}
+    outputs:
+      r_version: ${{ steps.inputs.outputs.r_version }}
+      other_r: ${{ steps.inputs.outputs.other_r }}
+      next_id: ${{ steps.inputs.outputs.next_id }}
+      pkg: ${{ steps.keep.outputs.pkg }}
+      next_pkg: ${{ steps.next.outputs.next_pkg }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inputs
+        id: inputs
+        env:
+          R_VERSION_INPUT: ${{ inputs.r_version }}
+        run: |
+          set -euo pipefail
+          if ! [[ $BUILD_ID =~ ^[0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)$ ]]; then
+            echo "::error::build_id must be YYYY.MM.N, for example 2026.12.0 (got: $BUILD_ID)"
+            exit 1
+          fi
+          release=$(curl --fail --silent --show-error --location --retry 3 \
+            https://cloud.r-project.org/src/base/VERSION-INFO.dcf |
+            sed -n 's/^Release:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+          if [ "$R_VERSION_INPUT" = release ]; then
+            r_version=$release
+          else
+            r_version=$R_VERSION_INPUT
+          fi
+          if ! [[ $r_version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::r_version must be release or a full version such as 4.6.2 (got: $r_version)"
+            exit 1
+          fi
+          # test-other-r needs R of another minor first
+          if [ "${r_version%.*}" = "${release%.*}" ]; then other_r=oldrel; else other_r=release; fi
+          next_id="${BUILD_ID%.*}.$(( ${BUILD_ID##*.} + 1 ))"
+          {
+            echo "r_version=$r_version"
+            echo "other_r=$other_r"
+            echo "next_id=$next_id"
+          } >> "$GITHUB_OUTPUT"
+          echo "BUILD_DIR=$RUNNER_TEMP/rave-installer" >> "$GITHUB_ENV"
+          echo "R_VERSION=$r_version" >> "$GITHUB_ENV"
+          echo "Build $BUILD_ID for R $r_version (other R: $other_r; next build: $next_id)"
+          df -h "$RUNNER_TEMP"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ steps.inputs.outputs.r_version }}
+
+      - name: Signing and notary credentials
+        if: inputs.sign
+        env:
+          MACOS_DEVID_APP_P12: ${{ secrets.MACOS_DEVID_APP_P12 }}
+          MACOS_DEVID_INSTALLER_P12: ${{ secrets.MACOS_DEVID_INSTALLER_P12 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash installer/macos/ci/setup-signing.sh "$NOTARIZE"
+
+      # Every stage; when signing, build.sh runs stage check after stage sign
+      - name: Build
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$SIGN" != true ]; then flags+=(--no-sign); fi
+          if [ "$NOTARIZE" != true ]; then flags+=(--no-notarize); fi
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+            ${flags[@]+"${flags[@]}"}
+
+      # The build's logs, also when it fails; before build B+1 writes its own
+      # logs/info.log, app.log and pkg.log over them
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Keep build ${{ inputs.build_id }}
+        id: keep
+        run: |
+          set -euo pipefail
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$BUILD_DIR/state/pkg.dcf")
+          name=$(basename "$pkg")
+          mkdir -p "$RUNNER_TEMP/artifacts/pkg" "$RUNNER_TEMP/artifacts/facts" "$RUNNER_TEMP/artifacts/next"
+          mv "$BUILD_DIR/$pkg" "$RUNNER_TEMP/artifacts/pkg/$name"
+          (cd "$RUNNER_TEMP/artifacts/pkg" && shasum -a 256 "$name" > "$name.sha256")
+          cp "$BUILD_DIR/roots/build/BUILD" "$BUILD_DIR/roots/build/LOCK" "$BUILD_DIR"/state/*.dcf \
+            "$RUNNER_TEMP/artifacts/facts/"
+          cat "$RUNNER_TEMP/artifacts/pkg/$name.sha256" "$BUILD_DIR/roots/build/BUILD"
+          echo "pkg=$name" >> "$GITHUB_OUTPUT"
+
+      # An unsigned build B+1 from the same roots, for test-replace
+      - name: Build ${{ steps.inputs.outputs.next_id }} (unsigned, for test-replace)
+        id: next
+        env:
+          NEXT_ID: ${{ steps.inputs.outputs.next_id }}
+        run: |
+          set -euo pipefail
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$NEXT_ID" --build-dir "$BUILD_DIR" \
+            --stages info,app,pkg --no-sign
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$BUILD_DIR/state/pkg.dcf")
+          mv "$BUILD_DIR/$pkg" "$RUNNER_TEMP/artifacts/next/"
+          echo "next_pkg=$(basename "$pkg")" >> "$GITHUB_OUTPUT"
+          df -h "$RUNNER_TEMP"
+
+      # The logs once more, with B+1's, when B+1 fails
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.next.outcome == 'failure'
+        with:
+          name: build-logs-next
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/artifacts/pkg/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-next
+          path: ${{ runner.temp }}/artifacts/next/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facts
+          path: ${{ runner.temp }}/artifacts/facts/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always() && inputs.sign
+        run: |
+          if [ -n "${RAVE_SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$RAVE_SIGN_KEYCHAIN" || true; fi
+          rm -rf "$RUNNER_TEMP/rave-notary"
+
+  test-install:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg
+      - name: Install offline, use as an administrator and a standard account, uninstall
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+          NOTARIZED: ${{ inputs.sign && inputs.notarize }}
+        run: bash installer/macos/ci/test-install.sh "$PKG" "$BUILD_ID" "$NOTARIZED"
+      - name: The install log
+        if: always()
+        run: sudo tail -n 300 /var/log/install.log || true
+
+  test-other-r:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.build.outputs.other_r }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg
+      - name: A silent install over R of another minor
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: bash installer/macos/ci/test-other-r.sh "$PKG" "$BUILD_ID"
+
+  test-replace:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg-next
+          path: ${{ runner.temp }}/next
+      - name: Build ${{ needs.build.outputs.next_id }} replaces build ${{ inputs.build_id }}
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
+          NEXT_PKG: ${{ runner.temp }}/next/${{ needs.build.outputs.next_pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+          NEXT_ID: ${{ needs.build.outputs.next_id }}
+        run: bash installer/macos/ci/test-replace.sh "$PKG" "$NEXT_PKG" "$BUILD_ID" "$NEXT_ID"
+
+  test-official-rave:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.build.outputs.r_version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg
+      - name: A RAVE installed the official way stays as it is
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
+        run: bash installer/macos/ci/test-official-rave.sh "$PKG"
+
+  release:
+    needs: [build, test-install, test-other-r, test-replace, test-official-rave]
+    if: inputs.release && inputs.sign && inputs.notarize
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: facts
+          path: facts
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          R_VERSION: ${{ needs.build.outputs.r_version }}
+          PKG: ${{ needs.build.outputs.pkg }}
+        run: |
+          set -euo pipefail
+          tag="macos-installer-$BUILD_ID"
+          lock="${PKG%.pkg}-LOCK.dcf"
+          cp facts/LOCK "dist/$lock"
+          {
+            echo "RAVE installer for macOS (Apple silicon), build $BUILD_ID: installs R $R_VERSION and RAVE."
+            echo "Signed and notarized. installer/macos/README.md in this repository describes it."
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            cat "dist/$PKG.sha256"
+            echo '```'
+            echo
+            echo "BUILD:"
+            echo
+            echo '```'
+            cat facts/BUILD
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "RAVE installer $BUILD_ID for macOS (R $R_VERSION, Apple silicon)" --notes-file notes.md \
+            "dist/$PKG" "dist/$PKG.sha256" "dist/$lock"
+          echo "Draft release $tag: publish it on the Releases page when ready."

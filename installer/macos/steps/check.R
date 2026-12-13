@@ -18,12 +18,16 @@
 #               (skipped when (a) to (d) did not pass)
 # The log ends with one line per check, in this order:
 #   links: 0 violations / loaded: <n>/<n> / pandoc: <version> / smoke: HTTP 200
+# When every check passes it records CheckedAt in $BUILD/state/check.dcf
+# (stage pkg signs the product only when that is later than stage sign);
+# a check that fails leaves no CheckedAt.
 # Nothing here downloads: every R and the smoke start run with a dead proxy.
 
 source(Sys.getenv("RAVE_BUILD_HELPERS"))
 
 local({
   ctx <- build_context()
+  unlink(file.path(ctx$state, "check.dcf"))
   state <- build_state_read(ctx$dir)
   facts <- build_state_need(state, c("FrameworkDir", "RMinor", "PandocVersion"))
   if (!file.exists(file.path(ctx$roots$build, "BUILD"))) {
@@ -142,4 +146,5 @@ local({
   if (!all(passed)) {
     quit(save = "no", status = 1L)
   }
+  build_state_write(ctx$dir, "check", list(CheckedAt = build_now()))
 })

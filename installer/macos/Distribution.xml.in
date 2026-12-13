@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!--
+  The Distribution of the RAVE installer pkg. Stage pkg of
+  installer/macos/build.sh fills the placeholders (build_distribution() in
+  installer/macos/R/helpers.R): the build's facts, and CRAN's R pkg's own
+  outline lines, choices and pkg-refs, verbatim except that the R framework is
+  required and CRAN's components that install into /opt start unticked.
+  installer/macos/README.md ("Installer components") describes it.
+-->
+<installer-gui-script minSpecVersion="1">
+    <title>RAVE @BUILD_ID@ (R @R_VERSION@)</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <readme file="readme.html" mime-type="text/html"/>
+    <license file="license.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <installation-check script="rave_installation_check()"/>
+    <script><![CDATA[
+// "4.6.2" -> "4.6"; "" when there is no minor
+function rave_r_minor(version) {
+    var parts = String(version).split('.');
+    if (parts.length < 2) {
+        return '';
+    }
+    return parts[0] + '.' + parts[1];
+}
+
+// Apple silicon and a new enough macOS, or the install stops. Another R minor
+// on this Mac only warns (a silent install goes ahead).
+function rave_installation_check() {
+    if (system.sysctl('hw.optional.arm64') != 1) {
+        my.result.title = 'This Mac does not have Apple silicon';
+        my.result.message = 'RAVE @BUILD_ID@ is for Macs with Apple silicon (M1 or later).';
+        my.result.type = 'Fatal';
+        return false;
+    }
+    if (system.compareVersions(system.version.ProductVersion, '@MIN_MACOS@') < 0) {
+        my.result.title = 'This Mac needs a newer macOS';
+        my.result.message = 'RAVE @BUILD_ID@ installs R @R_VERSION@, which needs macOS @MIN_MACOS@ or later.';
+        my.result.type = 'Fatal';
+        return false;
+    }
+    var info = system.files.plistAtPath('/Library/Frameworks/R.framework/Resources/Info.plist');
+    var minor = info ? rave_r_minor(info.CFBundleVersion) : '';
+    if (minor != '' && minor != '@R_MINOR@') {
+        my.result.title = 'This Mac uses R ' + minor;
+        my.result.message = 'This Mac uses R ' + minor + ". Installing RAVE makes R @R_MINOR@ the Mac's R; packages installed for R " + minor + ' must be installed again for R @R_MINOR@.';
+        my.result.type = 'Warning';
+        return false;
+    }
+    return true;
+}
+    ]]></script>
+    <choices-outline>
+@CRAN_LINES@
+        <line choice="org.rave-ieeg.rave.shared-data"/>
+        <line choice="org.rave-ieeg.rave.pandoc"/>
+        <line choice="org.rave-ieeg.rave.r@R_MINOR@"/>
+        <line choice="org.rave-ieeg.rave.app"/>
+        <line choice="org.rave-ieeg.rave.buildtools"/>
+    </choices-outline>
+@CRAN_CHOICES@
+    <choice id="org.rave-ieeg.rave.shared-data" title="RAVE pipelines and templates" description="RAVE's analysis pipelines and the brain templates @TEMPLATES@, in /Applications/rave/UserPreferences/shared/data." start_selected="true" selected="true" start_enabled="false" enabled="false">
+        <pkg-ref id="org.rave-ieeg.rave.shared-data"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.pandoc" title="pandoc @PANDOC_VERSION@" description="pandoc, which RAVE uses to write reports, in /Applications/rave/ExternBin/pandoc." start_selected="true" selected="true" start_enabled="false" enabled="false">
+        <pkg-ref id="org.rave-ieeg.rave.pandoc"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.r@R_MINOR@" title="RAVE for R @R_MINOR@" description="RAVE's @PACKAGE_COUNT@ R packages, the rave command and RAVE's profile, in /Applications/rave/r@R_MINOR@. A RAVE for R @R_MINOR@ already there is replaced; /Applications/rave/data and /Applications/rave/profiles stay as they are." start_selected="true" selected="true" start_enabled="false" enabled="false">
+        <pkg-ref id="org.rave-ieeg.rave.r@R_MINOR@"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.app" title="RAVE app" description="RAVE.app, in /Applications: it starts RAVE and opens it in your web browser." start_selected="true" selected="true" start_enabled="false" enabled="false">
+        <pkg-ref id="org.rave-ieeg.rave.app"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.buildtools" title="Libraries for compiling" description="@BUILDTOOLS_DESCRIPTION@" start_selected="false">
+        <pkg-ref id="org.rave-ieeg.rave.buildtools"/>
+@BUILDTOOLS_EXTRA_REFS@
+    </choice>
+@CRAN_PKG_REFS@
+    <pkg-ref id="org.rave-ieeg.rave.shared-data" version="@BUILD_ID@" onConclusion="none">#rave-shared-data.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.pandoc" version="@BUILD_ID@" onConclusion="none">#rave-pandoc.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.r@R_MINOR@" version="@BUILD_ID@" onConclusion="none">#rave-r@R_MINOR@.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.app" version="@BUILD_ID@" onConclusion="none">#rave-app.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.buildtools" version="@BUILD_ID@" onConclusion="none">#rave-buildtools.pkg</pkg-ref>
+@BUILDTOOLS_EXTRA_PKG_REFS@
+</installer-gui-script>

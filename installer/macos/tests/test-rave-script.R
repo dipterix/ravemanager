@@ -334,6 +334,37 @@ test_that("start becomes R, with the start marker and the launcher's arguments u
   expect_match(paste(rec$ps, collapse = "\n"), paste0("rave-pkg-start:", fx$build_id), fixed = TRUE)
 })
 
+test_that("start also writes the profile's warnings to RAVE_WARNING_FILE (for RAVE.app)", {
+  fx <- new_fake_root()
+  second <- fake_root_foreign_library(fx)
+  writeLines(
+    sprintf('invisible(loadNamespace("ravescriptforeign", lib.loc = %s))', deparse(second)),
+    file.path(fx$home, ".Rprofile")
+  )
+  warnings_file <- file.path(fx$tmp, "rave warnings.txt")
+  writeLines("from an earlier start", warnings_file)
+
+  res <- run_rave(fx, c("start", "--port=80"), env = c(
+    RAVE_PROFILE_PATH = file.path(fx$tmp, "missing.dcf"),
+    RAVE_WARNING_FILE = warnings_file
+  ))
+  # The profile was applied; then the launcher turned the port down
+  expect_false(res$status == 0L)
+  expect_match(res$output, "Invalid port number", fixed = TRUE)
+  # The warnings are still printed
+  expect_match(res$output, "RAVE_PROFILE_PATH is invalid", fixed = TRUE)
+  expect_match(res$output, "Loaded before RAVE's profile", fixed = TRUE)
+
+  written <- readLines(warnings_file)
+  expect_identical(written[[1]], "from an earlier start")
+  written <- paste(written, collapse = "\n")
+  expect_match(written, "RAVE_PROFILE_PATH is invalid", fixed = TRUE)
+  expect_match(written, "Using the RAVE installer's profile instead", fixed = TRUE)
+  expect_match(written, "Loaded before RAVE's profile", fixed = TRUE)
+  # Errors are not warnings
+  expect_false(grepl("Invalid port number", written, fixed = TRUE))
+})
+
 test_that("each command's R code starts with RAVE's library, and arguments reach R as given", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)

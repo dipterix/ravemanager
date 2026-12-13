@@ -1,14 +1,20 @@
 # RAVE macOS installer
 
 Status: partly built. Done, with tests: profile support in ravemanager (`R/profile-pkg.R`,
-`use_profile()`), the build helpers (`installer/macos/R/helpers.R`) and the pkg's `rave`
-command (`installer/macos/payload/bin/rave`). Written, with offline tests, and run for
-real: the build script (`installer/macos/build.sh`) and its stages 1 to 6 (`r`,
-`library`, `assets`, `pandoc`, `info`, `check`); build 2026.12.0 for R 4.6.2 passed every
-check of stage `check` (links, loads, ravemanager's version, pandoc, the smoke start), and
-the sizes it measured are under "Size". Not built yet:
-stages 7 to 11 (the app, the compile libraries, signing, the pkg, notarizing), the install
-and uninstall scripts, and CI.
+`use_profile()`), the build helpers (`installer/macos/R/helpers.R`), the pkg's `rave`
+command (`installer/macos/payload/bin/rave`), the install scripts
+(`installer/macos/scripts/`), the uninstaller (`installer/macos/payload/uninstall.sh`) and
+the app (`installer/macos/app/`). Written, with offline tests, and run for real: the build
+script (`installer/macos/build.sh`) and its stages 1 to 8 and 10 (`r`, `library`,
+`assets`, `pandoc`, `info`, `check`, `app`, `buildtools`, `pkg`). Build 2026.12.0 for R
+4.6.2 passed every check of stage `check` (links, loads, ravemanager's version, pandoc,
+the smoke start), and stage `pkg` made an unsigned `RAVE-2026.12.0-R4.6-arm64.pkg` of
+1.21 GiB (see "Size"). Since then, stage `app` gives the app RAVE's logo, and the app
+opens the browser with `/usr/bin/open`; both are tested offline, not yet in a built pkg.
+Written, with offline tests only, and not run for real yet: stages 9 and 11 (`sign` and
+`notarize`; the tests sign ad hoc and stand in for Apple's notary tools) and CI (see
+"CI"). Not tried yet: a real install. The install scripts, the app and the uninstaller
+have run only in tests, against temporary folders.
 
 This folder holds the macOS installer for RAVE. This README is the reference for how the
 installer is put together: what it installs where, how RAVE finds its files at run time,
@@ -134,7 +140,18 @@ so none of them change when the build changes.
   `/Applications/rave` is admin-controlled, including the build and its library, the
   pipelines, `ExternBin` and `profiles/` (decision 14).
 - Data folders that already exist keep their owner and mode.
-- Not decided yet: the exact ACL strings.
+- The ACL entries, which the postinstall puts on every folder (`chmod +a`) of an
+  admin-controlled tree, or of a tree every account can write in:
+
+  ```
+  group:admin allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit
+  group:staff allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit
+  ```
+
+  `file_inherit` and `directory_inherit` pass the entry on to what is made in the folder
+  later. On a file, `list`, `add_file` and `search` mean read, write and execute. Files
+  already in the tree get group write (`chmod -R g+w`) instead of an entry. `ls -le` shows
+  the entries.
 
 ### Per-user folders
 
@@ -169,25 +186,43 @@ choices, in `choices-outline` order:
 | --- | --- | --- | --- | --- |
 | 1 | R framework (CRAN's `R-fw`) | `org.R-project.R.fw.pkg` | `/Library/Frameworks` | yes |
 | 1 | R GUI (CRAN's `R-app`) | `org.R-project.R.GUI.pkg` | `/Applications` | no; selected by default |
-| 1 | Tcl/Tk (CRAN's `tcltk`) | `org.r-project.arm64.tcltk` | `/` | no; selected by default |
-| 1 | Texinfo (CRAN's `texinfo`) | `org.r-project.arm64.texinfo` | `/` | no; selected by default |
+| 1 | Tcl/Tk (CRAN's `tcltk`) | `org.r-project.arm64.tcltk` | `/` (all of it in `/opt/R/arm64`) | no; unticked |
+| 1 | Texinfo (CRAN's `texinfo`) | `org.r-project.arm64.texinfo` | `/` (all of it in `/opt/R/arm64`) | no; unticked |
 | 2 | shared data | `org.rave-ieeg.rave.shared-data` | `/Applications/rave/UserPreferences/shared/data` | yes |
 | 3 | pandoc | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` | yes |
 | 4 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
 | 5 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
-| 6 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` | no; unticked (`start_selected="false"`) |
+| 6 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
 
-- Of RAVE's components, only the build has scripts: `preinstall` and `postinstall` (see
-  Install, replace and uninstall). CRAN's `R-fw` keeps its own `postflight`.
-- Each RAVE component's version is the build id. CRAN's four components are re-wrapped
-  unchanged.
-- CRAN's optional three can be unticked under Customize. Keeping CRAN's own defaults, with
-  only the framework required, is an implementation choice (open to change).
-- "Libraries for compiling" holds static libraries from mac.r-project.org (at least HDF5
-  and FFTW), which only matter for building packages from source. gfortran
-  (`/opt/gfortran`) is added, as its own pkg's components unchanged, only if that pkg is
-  Developer ID signed and notarized; otherwise gfortran is left out and this README will
-  say so. Not decided yet: the exact library list.
+- Of RAVE's components, the build has a `preinstall` and a `postinstall`, and the app a
+  `preinstall` (see Install, replace and uninstall). CRAN's `R-fw` keeps its own
+  `postflight`.
+- Each RAVE component's version is the build id. CRAN's four components, and gfortran's,
+  are wrapped again unchanged: their `Bom`, `PackageInfo` and `Payload` stay byte for byte.
+- Of CRAN's choices, the framework is required, R GUI stays as CRAN made it (selected by
+  default), and Tcl/Tk and Texinfo start unticked, because they install into
+  `/opt/R/arm64` and a default install writes nothing to `/opt` (decision 3). Each can be
+  ticked or unticked under Customize. In CRAN's own installer all four are selected by
+  default. This is an implementation choice (open to change). It costs RAVE nothing: no
+  package in build 2026.12.0's library names `tcltk`, and R's own `tcltk` package also
+  needs XQuartz (`/opt/X11`), which CRAN's installer doesn't include either. Texinfo only
+  matters for building R documentation from source.
+- "Libraries for compiling" holds mac.r-project.org's static libraries for building
+  packages from source: the libraries pinned in `pins.dcf` (`BuildtoolsLibraries`: hdf5,
+  fftw and pkgconfig) and the libraries they were built with, as mac.r-project.org's
+  `install.libs()` resolves them (for build 2026.12.0: hdf5-1.14.5, fftw-3.3.10,
+  pkgconfig-0.29.2, szip-2.1.1, jpeg-9f and sys-stubs-1.0). Its folders and files that
+  already exist in `/opt/R/arm64` keep their owner and mode (`overwrite-permissions` is
+  `false`).
+- GNU Fortran: mac.r-project.org's `gfortran-14.2-universal.pkg` (`GfortranPkg` in
+  `pins.dcf`) joins the same choice, its component unchanged, when that pkg is signed by a
+  Developer ID Installer certificate and Gatekeeper accepts it (`spctl --assess --type
+  install`). Otherwise the build leaves it out, and the choice's description and the
+  License screen say GNU Fortran is not included. Build 2026.12.0 includes it: the pkg is
+  signed by "Developer ID Installer: Simon Urbanek (VZLD955F6P)" and notarized. It is
+  universal (arm64 and x86_64) and adds 287 MiB to the pkg (847 MiB once installed).
+- Compiling also needs Apple's Command Line Tools (`xcode-select --install`), which can't
+  be redistributed; the choice's description says so.
 
 ### CRAN's R components
 
@@ -209,36 +244,79 @@ As read from CRAN's R 4.6.2 arm64 installer:
 ### Screens
 
 - Title: `RAVE <BuildId> (R <x.y.z>)`.
-- Welcome: what gets installed; quit RAVE first, since a new build replaces the old one;
-  the warning about another R minor; works offline.
-- ReadMe: where things are; the data folders and how to change them (admins edit
-  `rave.dcf`, others use `RAVE_PROFILE_PATH`); who can change what; `rave update`; one
-  account shouldn't use both this RAVE and a `ravemanager::install()` RAVE; uninstall.
-- License: ravemanager's license, then each bundled component with its license and where
-  its source is: CRAN and its archive for R and CRAN packages; r-universe and GitHub for
-  RAVE's packages; GitHub for pandoc; mac.r-project.org for the compile libraries.
-- Conclusion: content not decided yet.
+- Welcome: what gets installed (R, the number of RAVE's packages, the pipelines and the
+  templates by name, pandoc, the app and the `rave` command); it works offline; quit RAVE
+  in every account first, since a build for the same R minor is replaced, while `data/`
+  and `profiles/` stay; R `<x.y>` becomes the Mac's R.
+- ReadMe: starting RAVE; where things are; using other folders for subject data (admins
+  edit `paths/data`, `paths/raw` and `paths/bids` in `rave.dcf`; one account copies the
+  file and sets `RAVE_PROFILE_PATH`, for example in `~/.Renviron`); who can change what;
+  updating RAVE (`rave update`, `rave install r-<name>`); other RAVEs on this Mac (don't
+  mix with a `ravemanager::install()` RAVE in one account, or with the Homebrew RAVE on
+  one Mac; the plain-R `use_profile()` line); removing RAVE (`uninstall.sh`); for IT, the
+  silent `installer` command.
+- License: ravemanager's license (the checkout's `LICENSE.md`), then R (GPL 2 or 3; some
+  files LGPL 2.1; source on CRAN and mac.r-project.org), a table of every package in the
+  library with its version, license and repository (from its `DESCRIPTION`), the
+  pipelines' and snippets' commits and the templates, pandoc (GPL-2.0-or-later, GitHub),
+  the compile libraries (mac.r-project.org and `R-macos/recipes`) and GNU Fortran
+  (included or not).
+- Conclusion: RAVE is installed; open RAVE in Applications (it opens in the web browser;
+  quitting the app in the Dock stops RAVE); `rave start` and `rave --help` in Terminal;
+  where subject data goes; the log, `~/Library/Logs/RAVE/rave.log`, if RAVE does not
+  start.
 
-The screens are `installer/macos/resources/{welcome,readme,license,conclusion}.html`.
+The screens are HTML templates, `installer/macos/resources/{welcome,readme,license,conclusion}.html`.
+Their `@NAME@` placeholders are filled by `build_resources()` in stage `pkg`: the build's
+facts, escaped as HTML (`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@`, `@TEMPLATES@`,
+`@PANDOC_VERSION@`, `@PACKAGE_COUNT@`, `@RAVEMANAGER_VERSION@`, `@PIPELINES_COMMIT@`,
+`@GISTS_COMMIT@`, `@BUILDTOOLS_REPO@`, `@BUILDTOOLS_LIBRARIES@`), and HTML made by the
+build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`). A placeholder
+without a value stops the stage. They use the system font and follow the Mac's light or
+dark appearance.
 
 ### Checks before installing
 
-`installation-check` in `Distribution.xml`:
+`installation-check` in `Distribution.xml` runs the JavaScript function
+`rave_installation_check()`:
 
-- A Mac that isn't Apple silicon, or a macOS older than R's minimum (14.0 for R 4.6),
-  stops the install.
-- R of another minor only warns (decision 2). The user continues or cancels; a silent
-  `installer -pkg` goes ahead. The warning:
+- A Mac that isn't Apple silicon (`system.sysctl('hw.optional.arm64')` is not 1) stops the
+  install. Title `This Mac does not have Apple silicon`, message
+  `RAVE <BuildId> is for Macs with Apple silicon (M1 or later).`
+- A macOS older than R's minimum (`MinMacOS`, 14.0 for R 4.6) stops the install. Title
+  `This Mac needs a newer macOS`, message
+  `RAVE <BuildId> installs R <x.y.z>, which needs macOS <MinMacOS> or later.`
+- R of another minor only warns (decision 2): the minor of `CFBundleVersion` in
+  `/Library/Frameworks/R.framework/Resources/Info.plist`, when that file exists. The user
+  continues or cancels; a silent `installer -pkg` goes ahead. Title
+  `This Mac uses R <a.b>`, message:
 
   ```
   This Mac uses R <a.b>. Installing RAVE makes R <x.y> the Mac's R; packages installed for R <a.b> must be installed again for R <x.y>.
   ```
 
-- `hostArchitectures="arm64"` and `enable_localSystem`; nothing needs a logged-in user.
+- `hostArchitectures="arm64"` and `enable_localSystem` only (no install into a home
+  folder); nothing needs a logged-in user. `test-build.R` runs the function with
+  `osascript -l JavaScript` and stand-ins for Installer's `system` and `my`.
 
-`Distribution.xml` is filled in from `Distribution.xml.in`, whose placeholders are
-`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@` and `@MIN_MACOS@`. Not decided yet: the exact
-`Distribution.xml` JavaScript.
+`Distribution.xml` is made by `build_distribution()` in stage `pkg` from
+`Distribution.xml.in`. Its placeholders are the build's facts, escaped (`@BUILD_ID@`,
+`@R_VERSION@`, `@R_MINOR@`, `@MIN_MACOS@`, `@TEMPLATES@`, `@PANDOC_VERSION@`,
+`@PACKAGE_COUNT@`, `@BUILDTOOLS_DESCRIPTION@`), and parts of other Distributions, as they
+are:
+
+- `@CRAN_LINES@`, `@CRAN_CHOICES@` and `@CRAN_PKG_REFS@`: CRAN's own outline lines,
+  choices and pkg-refs (`distribution_parts()`), with the framework's choice made
+  required and the choices of components that install into `/opt` made unticked
+  (`set_choice_attributes()`). The build stops if CRAN's outline has nested lines, which
+  it cannot copy line by line.
+- `@BUILDTOOLS_EXTRA_REFS@` and `@BUILDTOOLS_EXTRA_PKG_REFS@`: gfortran's components, put
+  in the libraries' choice, and gfortran's pkg-refs (`distribution_pkg_refs()`). Its
+  outline and choices are dropped: `productbuild` makes it with a `default` line around
+  its component's line.
+
+Two components with the same file name stop the stage. `xmllint --noout` checks the
+result, and the stage log shows it whole.
 
 ## The profile
 
@@ -516,7 +594,9 @@ Around every command:
 - The commands that apply the profile (`start`, `install`, `update`) run
   `pkg_profile_path()`, then
   `use_profile(p, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE)`,
-  then `warn_foreign_namespaces("<build>/library")`.
+  then `warn_foreign_namespaces("<build>/library")`. When `RAVE_WARNING_FILE` names a
+  file, each warning of these three calls is also appended to it, one per line; RAVE.app
+  sets it and shows the warnings in a dialog (see The app).
 - `warn_foreign_namespaces()` warns when a package was loaded, before the profile, from a
   folder that is neither RAVE's library nor R's own library. The warning is an
   implementation choice (open to change); see decision 15.
@@ -619,63 +699,115 @@ Known limits:
 ### The app: `/Applications/RAVE.app`
 
 - The same name for every build (decision 8). Bundle id `org.rave-ieeg.RAVE`; its version
-  is the build id. Signed with Developer ID Application (hardened runtime) and notarized
-  with the pkg.
-- When the user double-clicks it:
-  - If this user's RAVE is already running (its pid file exists and the port answers), the
-    app opens the browser to it.
-  - Otherwise it runs
-    `/Applications/rave/current/bin/rave start --no-browser --port <first free port from 8788>`
-    in the background, logging to `~/Library/Logs/RAVE/rave.log`. It waits up to 180 s for
-    the port, then opens the default browser.
+  (`CFBundleShortVersionString` and `CFBundleVersion`) is the build id, and
+  `LSMinimumSystemVersion` is the R pkg's minimum macOS. Stage `sign` signs it with
+  Developer ID Application (hardened runtime); it is notarized with the pkg.
+- It is a stay-open AppleScript applet (`installer/macos/app/RAVE.applescript`, compiled
+  by `osacompile -s` in stage `app`) with a bash helper,
+  `Contents/Resources/rave-app.sh` (`installer/macos/app/rave-app.sh`), which does the
+  work. The applet keeps no properties or globals, because an applet saves those back into
+  its own bundle, which would break its signature; the helper's files hold the state.
+- When the user opens it:
+  - If this account's RAVE runs (the pid in `rave.pid` is alive and is RAVE: its command
+    line has `rave-pkg-start:` or the path of the `rave` command), the app opens the
+    browser to it.
+  - Otherwise the helper runs
+    `/Applications/rave/current/bin/rave start --no-browser --port <port>` in the
+    background (`nohup`), on the first free port from 8788 (it tries 100), with all output
+    in `~/Library/Logs/RAVE/rave.log` (the log of the start before is `rave.log.1`). A
+    progress window waits up to 180 s, polling every second until the port answers HTTP
+    (any status), then the app opens the default browser.
   - Warnings from the start (about the profile or `~/.Rprofile`) appear in a dialog,
-    because app users never see Terminal output otherwise.
-  - If the start fails, the app shows the last lines of the log and the log's path.
-- The app stays in the Dock while RAVE runs; Quit stops that R process.
-- The log and pid file in `~/Library/Logs/RAVE/`, and the warning dialog, are
-  implementation choices (open to change).
-- Source: `installer/macos/app/` (`RAVE.applescript` or a small Swift app, and
-  `Info.plist.in`).
-- Not decided yet: the app technology, an AppleScript stay-open applet built with
-  `osacompile` or a small Swift app, as long as the behavior above holds and it notarizes.
+    because app users never see Terminal output otherwise. The pkg's `rave` writes its
+    warnings to the file named by `RAVE_WARNING_FILE`, which the helper sets to
+    `~/Library/Logs/RAVE/rave-warnings.txt` and empties before each start.
+  - If RAVE stops before it answers, the app shows the last 20 lines of the log and the
+    log's path. If it doesn't answer within 180 s, the app says so and gives the log's
+    path. Either way the app then quits, which stops a RAVE that is still starting. Stop
+    in the progress window does the same without a message.
+- The app stays in the Dock while RAVE runs. Clicking the Dock icon opens the browser
+  again. Every 10 s the app checks that RAVE still runs (the process, not HTTP, because a
+  busy RAVE may take a while to answer), and quits when it doesn't. Quitting the app stops
+  RAVE: the R process and its children get `TERM`, then `KILL` after 10 s.
+- The helper's files, one set per account, are in `~/Library/Logs/RAVE/`: `rave.log`,
+  `rave.log.1`, `rave.pid`, `rave.port` and `rave-warnings.txt`.
+- The `Info.plist` is `osacompile`'s, with the keys above set by `plutil`. It keeps the
+  usage descriptions `osacompile` writes for every applet (Apple events, camera, ...);
+  macOS shows one only when the app asks for that access. The script uses only
+  `do shell script`, dialogs and the progress window, so it should ask for none; not yet
+  tried in a real install. It opens the browser with `/usr/bin/open`, a separate program,
+  through `do shell script` rather than with `open location`: stage `sign` signs the app
+  with the hardened runtime and no entitlements, so opening the browser should not depend
+  on what the runtime lets the applet itself do. The icon is RAVE's logo,
+  `installer/rave-logo.icns` (stage `app`).
+- The log files, the pid and port files and the warning dialog are implementation choices
+  (open to change). For tests, `RAVE_APP_RAVE` replaces the `rave` command and
+  `RAVE_APP_PORT` the first port tried.
 
 ## Install, replace and uninstall
 
 ### Preinstall and postinstall
 
-The build component (`org.rave-ieeg.rave.r<x.y>`) carries both scripts
-(`installer/macos/scripts/build/`). They run as root, never fail the install over an
-optional step, and log to the install log (`/var/log/install.log`).
+The build component (`org.rave-ieeg.rave.r<x.y>`) carries a preinstall and a postinstall
+(`installer/macos/scripts/build/`), and the app component (`org.rave-ieeg.rave.app`) a
+preinstall (`installer/macos/scripts/app/preinstall`). Installer runs them as root with
+the install location as `$2`, and logs their output to `/var/log/install.log`. They are
+bash 3.2 scripts (the bash macOS ships), with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
 
-Preinstall: if `/Applications/rave/r<x.y>` exists, it is moved to
+The components install in `choices-outline` order, so the shared data and pandoc are in
+place before the build's postinstall runs, and the app comes after it.
+
+Build preinstall: if `/Applications/rave/r<x.y>` exists, it is moved to
 `/Applications/rave/.replaced-r<x.y>`; a leftover from an earlier failed install is removed
 first. The new payload then lands in an empty folder, so it never mixes with packages that
-`rave update` changed. This is an implementation choice (open to change).
+`rave update` changed. This is an implementation choice (open to change). It stops the
+install when the install location isn't `<root>/r<x.y>`, or when it can't remove the
+leftover or move the build aside.
 
-Postinstall, in order:
+App preinstall: Installer adds and replaces files but never removes any, and a signed app
+with a file too many fails its signature check. So an app already at
+`/Applications/RAVE.app` whose bundle id is `org.rave-ieeg.RAVE` is removed first. Any
+other app there stops the install:
+`Another app is at /Applications/RAVE.app (bundle id: <id>). Move or rename it, then run the RAVE installer again.`
 
-1. Makes `/Applications/rave` and `profiles/` admin-controlled. Makes
-   `data/{data_dir,raw_dir,bids_dir}` writable by every account if they are missing.
-   Existing folders keep their owner and mode.
-2. Sets access: `r<x.y>`, `UserPreferences` and `ExternBin` are admin-controlled, and
-   `UserPreferences/shared/data/R/threeBrain` is writable by every account (decision 17).
-3. Points `current` at `r<x.y>`: a relative link, replaced in one step.
-4. Profile: copies `r<x.y>/profile.dcf` to `profiles/rave.dcf` if that file is missing.
-   Otherwise CRAN R's `Rscript --vanilla` runs `ravemanager:::merge_profile_fields()` from
-   the build's library to add the missing fields; if that fails, the file stays as it was.
+Build postinstall, in order. Only what RAVE cannot start without stops the install (exit
+1): an install location other than `<root>/r<x.y>`; a `BUILD` file that is missing or
+lacks `BuildId` or `FrameworkDir`; `/Applications/rave` or `profiles/` that can't be set
+up; `current` (a folder there, or a link that can't be made); and `profile.dcf` missing or
+`rave.dcf` that can't be made when there is none. Every other step that goes wrong is
+logged, and the install goes on.
+
+1. Makes `/Applications/rave` and `profiles/` admin-controlled (the folder itself:
+   `root:admin`, mode 775, the `admin` entry). Makes `data/` (admin-controlled) and
+   `data/{data_dir,raw_dir,bids_dir}` (writable by every account) when they are missing.
+   Existing folders keep their owner, mode and contents.
+2. Sets access, recursively, links not followed: `r<x.y>`, `UserPreferences` and
+   `ExternBin` are admin-controlled (`chown -R root:admin`, `chmod -R g+w`, the `admin`
+   entry on every folder), and `UserPreferences/shared/data/R/threeBrain` is writable by
+   every account (`root:staff`, the `staff` entry; decision 17).
+3. Points `current` at `r<x.y>`: a relative link, made under a temporary name and moved
+   into place (`mv -fh`), so it is replaced in one step.
+4. Profile: copies `r<x.y>/profile.dcf` to `profiles/rave.dcf` (mode 664, `root:admin`) if
+   that file is missing. Otherwise CRAN R's `Rscript --vanilla` loads ravemanager from the
+   build's library and runs its `merge_profile_fields()` to add the missing fields; the log
+   says which. If that fails, the file stays as it was, and the log has R's output.
 5. Links `/usr/local/bin/rave` to `/Applications/rave/current/bin/rave` if it is missing or
-   already a link into `/Applications/rave/`. Any other file there is left alone and
-   logged.
-6. Replaces `ravemanager` in R's library (`<R>/Resources/library/ravemanager`) with the
+   already a link into `/Applications/rave/` (making `/usr/local/bin` if needed). Any
+   other file or link there is left alone and logged.
+6. Replaces `ravemanager` in the R library of the build's R,
+   `/Library/Frameworks/R.framework/Versions/<FrameworkDir>/Resources/library`, with the
    build's copy plus the marker file `RAVE-INSTALLER`, which holds the build id. The copy
-   is owned `root:admin` and group-writable, like the rest of R.
-7. Removes `.replaced-r<x.y>`, and every other `/Applications/rave/r<a.b>` that holds a
-   `BUILD` file, forgetting that build's receipt
-   (`pkgutil --forget org.rave-ieeg.rave.r<a.b>`).
+   is made next to it under a temporary name, owned `root:admin` and group-writable like
+   the rest of R, and then swapped in; if the swap fails, the old copy is put back. A
+   missing R library is logged.
+7. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
+   `/Applications/rave/r<a.b>` that is a folder holding a `BUILD` file, forgetting that
+   build's receipt (`pkgutil --forget org.rave-ieeg.rave.r<a.b>`).
 
 For tests, `RAVE_ROOT`, `RAVE_LINK_DIR`, `RAVE_RLIB` and `RAVE_RSCRIPT` override the paths
 (`/Applications/rave`, `/usr/local/bin`, R's library and CRAN R's `Rscript`). Owner
-changes are skipped when not run as root, and the build folder comes from `$2`.
+changes are skipped, and no receipt is forgotten, when not run as root.
+`installer/macos/tests/test-scripts.R` runs the three scripts against temporary folders.
 
 ### What a new build replaces
 
@@ -696,31 +828,56 @@ changes are skipped when not run as root, and the build folder comes from `$2`.
 sudo /Applications/rave/r<x.y>/uninstall.sh
 ```
 
-`--dry-run` lists what would be removed and removes nothing; `--yes` skips the question.
+It lists what it removes and asks first (`Type yes to remove them:`); `--yes` skips the
+question, and `--dry-run` only lists, without `sudo`. Without `sudo` (and without
+`--dry-run`) it stops with `Removing RAVE needs an administrator. Run it with sudo: sudo
+<path>`.
 
 It removes:
 
-- everything under `/Applications/rave` except `data/` and `profiles/`: the build folder,
-  `current`, `UserPreferences` and `ExternBin`;
-- `/Applications/RAVE.app`;
-- `/usr/local/bin/rave`, if it points into `/Applications/rave/`;
-- the ravemanager in R's library, if it still has its marker;
-- then the receipts: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing.
+- everything in `/Applications/rave` except `data/` and `profiles/`, hidden entries
+  included: the build folders, `current`, `UserPreferences` and `ExternBin`;
+- `/Applications/RAVE.app`, if its bundle id is `org.rave-ieeg.RAVE`;
+- `/usr/local/bin/rave`, if it links into `/Applications/rave/`;
+- ravemanager in the library of every installed R
+  (`/Library/Frameworks/R.framework/Versions/*/Resources/library`), where it still has its
+  marker file `RAVE-INSTALLER`;
+- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`): afterwards
+  `pkgutil --pkgs | grep rave-ieeg` prints nothing. That includes the receipt of the
+  libraries for compiling, although their files stay.
 
-It keeps R, `data/`, `profiles/`, each account's R settings, caches and logs, and the
-compile libraries. What it keeps is an implementation choice (open to change). How to
-remove each kept item is not written yet.
+It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and each
+account's R settings, caches and logs. What it keeps is an implementation choice (open to
+change). To remove those too:
+
+- The subject data and the profile: `sudo rm -rf /Applications/rave` (after
+  `uninstall.sh`, only `data/` and `profiles/` are left there). This deletes the subject
+  data in the default folders.
+- R: the framework, R.app, and the links that CRAN's `postflight` made, `sudo rm -rf
+  /Library/Frameworks/R.framework /Applications/R.app /usr/local/bin/R
+  /usr/local/bin/Rscript` (see also the R for macOS FAQ on CRAN). `pkgutil --pkgs | grep
+  -i r-project` then lists CRAN's receipts; `sudo pkgutil --forget <id>` forgets each.
+- The libraries for compiling: `/opt/R/arm64` is shared with CRAN's Tcl/Tk and Texinfo and
+  with anything else installed from mac.r-project.org, so remove it only when nothing else
+  needs it: `sudo rm -rf /opt/R/arm64`. GNU Fortran: `sudo rm -rf /opt/gfortran`, then
+  `sudo pkgutil --forget org.r-project.universal.gfortran`.
+- Each account's files: `~/Library/Logs/RAVE`; the runtime folder
+  `/tmp/tmp-rave-cache-<user_md5>` (`md5 -q -s "$USER" | cut -c1-8` gives `<user_md5>`);
+  RAVE's settings and unpacked snippets, under `~/Library/Preferences/org.R-project.R/R`
+  and `~/Library/Caches/org.R-project.R/R`, which a `ravemanager::install()` RAVE in the
+  same account uses too.
 
 ## The build
 
 `installer/macos/build.sh` builds the pkg, locally or in CI (the workflow
-`.github/workflows/macos-installer.yaml`, runner `macos-15`, arm64). Run
-`bash installer/macos/build.sh --help` for its usage. Stages 1 to 6 (`r` to `check`) are
-written; stages 7 to 11 (`app` to `notarize`) are not yet.
+`.github/workflows/macos-installer.yaml`, runner `macos-15`, arm64; see "CI"). Run
+`bash installer/macos/build.sh --help` for its usage. Every stage is written; stages 9 and
+11 (`sign` and `notarize`) have run only in tests so far.
 
 The build is staged: every component is assembled under `$BUILD/roots/<component>/`, and
-`pkgbuild --install-location` maps it to its real path. Nothing is written to system paths
-while building; a build writes only inside `$BUILD`, except R's temporary files, which go
+stage `pkg` makes each root a component whose install location is its real path. Nothing
+is written to system paths while building; a build writes only inside `$BUILD`, except
+R's temporary files and the stages' work folders, which go
 to a temporary folder that the build removes when it ends (see "The hermetic
 environment"). A local build only works for the
 installed R minor; other minors build in CI. For another minor, `build.sh` stops before
@@ -737,19 +894,45 @@ R <x.y> is not the R installed here (<a.b>); build it in CI.
 | `--r-version` | the R version the pkg installs: a full version such as `4.6.2`, or `release` (the `Release:` field of `https://cloud.r-project.org/src/base/VERSION-INFO.dcf`); default: the installed R's full version |
 | `--build-id` | `YYYY.MM.N` (month `01` to `12`, `N` without leading zeros), for example `2026.12.0`; default: this month's `YYYY.MM.0` |
 | `--build-dir` | `$BUILD`; default `${TMPDIR:-/tmp}/rave-installer/<BuildId>`; it must be outside the checkout |
-| `--stages` | the stages to run, comma-separated, for example `r,library,assets,pandoc,info,check`; they run in the order of Stages, in order, whatever order the list has; default: every stage |
+| `--stages` | the stages to run, comma-separated, for example `r,library,assets,pandoc,info,check`; they run in the order of Stages, in order, whatever order the list has, except that a run that signs and makes the pkg runs `check` after `sign` (see Stage runner, logs and state); default: every stage |
 | `--no-sign`, `--no-notarize` | skip signing, or notarizing; recorded for the stages that sign and notarize |
 | `-h`, `--help` | prints usage |
 
-Signing identities and the notary profile come from environment variables: locally
-`RAVE_SIGN_APP`, `RAVE_SIGN_INSTALLER` and `RAVE_NOTARY_PROFILE`; in CI `RAVE_NOTARY_KEY`,
-`RAVE_NOTARY_KEY_ID` and `RAVE_NOTARY_ISSUER`. The `sign` and `notarize` stages must add
-them to the variables the hermetic environment passes on (see below).
+Signing and notarizing take their identities and credentials from environment variables.
+`--no-sign` needs none of them, and `--no-notarize` none of the notary ones.
+
+| Variable | Meaning |
+| --- | --- |
+| `RAVE_SIGN_APP` | the Developer ID Application identity, as `Developer ID Application: <name> (<team id>)`; stage `sign` signs the roots' code and RAVE.app with it |
+| `RAVE_SIGN_INSTALLER` | the Developer ID Installer identity; stage `pkg` signs the product with it |
+| `RAVE_SIGN_KEYCHAIN` | the keychain that holds both identities, and the notary profile; default: the login keychain, `~/Library/Keychains/login.keychain-db`, of the account that runs `build.sh` |
+| `RAVE_NOTARY_PROFILE` | a `notarytool` profile in that keychain (made once with `xcrun notarytool store-credentials <profile>`), for stage `notarize` |
+| `RAVE_NOTARY_KEY`, `RAVE_NOTARY_KEY_ID`, `RAVE_NOTARY_ISSUER` | instead of the profile, as in CI: an App Store Connect API key's `.p8` file, its key id and its issuer id |
+
+Why `RAVE_SIGN_KEYCHAIN`, and why Apple's tools get the account's `HOME`: Apple's tools
+(`codesign`, `productbuild`, `notarytool`) find keychains through `HOME`, and the steps
+run with `HOME=$BUILD/home`, where `security list-keychains` lists none. Naming the
+keychain lets them find the identity, but `codesign` looks up the certificates between
+the identity and Apple's root (the Developer ID intermediate certificate) only in the
+keychains on the search list of `HOME`: codesign(1) says the `--keychain` file is not
+searched for the chain unless it is also on that list. So `build.sh` names the keychain,
+and also hands the steps its own `HOME` as `RAVE_BUILD_USER_HOME`. Stages `sign`, `pkg`
+(when it signs) and `notarize` run `codesign`, `productbuild` and `xcrun` with it, so
+those tools see the keychains that `security find-identity -v` checks for the account
+that runs `build.sh`. Everything else in the steps keeps `HOME=$BUILD/home`.
+
+`RAVE_BUILD_RETRY_WAIT` is the pause, in seconds, before `codesign`, `productbuild` (when
+it signs) or `stapler staple` is tried again after a failure, times the tries so far
+(default 30; the tests set 0). Each asks an Apple service (the timestamp service, or the
+ticket of a notarization), which can fail for a moment.
+
 `RAVE_PIPELINES_COMMIT` and `RAVE_GISTS_COMMIT` choose the commits of the pipelines and
 the snippets to ship (default: the `HEAD` of each repository). For tests only:
 `RAVE_BUILD_RSCRIPT` replaces CRAN's Rscript
-(`/Library/Frameworks/R.framework/Resources/bin/Rscript`), and `RAVE_BUILD_STEPS` replaces
-the steps folder `installer/macos/steps`.
+(`/Library/Frameworks/R.framework/Resources/bin/Rscript`), `RAVE_BUILD_STEPS` replaces
+the steps folder `installer/macos/steps`, `RAVE_BUILD_XCRUN` and `RAVE_BUILD_SPCTL`
+replace `xcrun` and `spctl` in stage `notarize`, and `RAVE_BUILD_PRODUCTBUILD` replaces
+`productbuild` in stage `pkg`.
 
 Before any stage runs, `build.sh` checks, in this order, and stops at the first problem
 with one line on stderr (exit status 1); nothing is written or downloaded before the guard
@@ -771,9 +954,7 @@ passes:
 8. `release` is read from cloud.r-project.org (the one download before the guard).
 9. The guard (above): the minor of the target R against the minor of the installed R.
 10. Every chosen stage has its step, `steps/<stage>.sh` or `steps/<stage>.R` (not both):
-    `Stage <stage> is not built yet: no <stage>.sh or <stage>.R in <steps folder>.` With
-    every stage (the default), a build stops here until stages 7 to 11 are written; run
-    `--stages r,library,assets,pandoc,info,check` until then.
+    `Stage <stage> is not built yet: no <stage>.sh or <stage>.R in <steps folder>.`
 
 ### Pins
 
@@ -787,6 +968,8 @@ R too):
 | `PipelinesRepo` | `rave-ieeg/rave-pipelines` |
 | `GistsRepo` | `rave-ieeg/rave-gists` |
 | `Templates` | `cvs_avg35_inMNI152, fsaverage, N27` |
+| `BuildtoolsLibraries` | `hdf5, fftw, pkgconfig`: mac.r-project.org libraries for "Libraries for compiling", by name; the versions, and the libraries they were built with, come from the repository's `PACKAGES` at build time |
+| `GfortranPkg` | `gfortran-14.2-universal.pkg`: GNU Fortran's installer, in `https://mac.r-project.org/tools/` |
 
 The pipelines' and snippets' commits are resolved at build time (see the `assets` stage)
 and recorded in the state and in `BUILD`.
@@ -798,12 +981,12 @@ and recorded in the state and in `BUILD`.
 | `logs/<stage>.log` | each stage's output; `logs/check-smoke.log` is the smoke start's |
 | `state/<stage>.dcf` | the facts each stage records for later stages (below) |
 | `cran/` | CRAN's R pkg, expanded, and its R-fw `Bom` listing |
-| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips, pandoc's zip |
+| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips, pandoc's zip; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
 | `cache/` | pak's cache (`R_PKG_CACHE_DIR`), so a rerun downloads nothing again |
 | `tools-lib/` | pak, for the build only |
 | `roots/` | the components (below) |
 | `smoke/` | the smoke root of the `check` stage |
-| `out/` | the pkg |
+| `out/` | the pkg, `RAVE-<BuildId>-R<x.y>-arm64.pkg` |
 | `home/` | the steps' `HOME` |
 | `tmp/` | the steps' work folder: the unpacked pipelines archive, pandoc's unpacked zip, the ravemanager tarball. Not `TMPDIR` (below) |
 
@@ -813,7 +996,7 @@ and recorded in the state and in `BUILD`.
 | `roots/shared` | `org.rave-ieeg.rave.shared-data` | `/Applications/rave/UserPreferences/shared/data` |
 | `roots/pandoc` | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` |
 | `roots/app` | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` (the payload is rooted at the bundle) |
-| `roots/buildtools` | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` |
+| `roots/buildtools` | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` (gfortran, when kept, is its own pkg's component, not a root) |
 
 ### The hermetic environment
 
@@ -825,12 +1008,16 @@ only these variables: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `HOME=$BUILD/home`,
 `PKG_SYSREQS_DB_UPDATE=false`, `GIT_TERMINAL_PROMPT=0`; and the build's facts,
 `RAVE_BUILD_DIR`, `RAVE_BUILD_ID`, `RAVE_BUILD_R_VERSION`, `RAVE_BUILD_R_MINOR`,
 `RAVE_BUILD_INSTALLER`, `RAVE_BUILD_CHECKOUT`, `RAVE_BUILD_HELPERS` (`R/helpers.R`),
-`RAVE_BUILD_RSCRIPT`, `RAVE_BUILD_SIGN`, `RAVE_BUILD_NOTARIZE`, `RAVE_BUILD_STAGE` and
-`RAVE_BUILD_LOG`. The `library` stage adds `R_LIBS=$BUILD/tools-lib`; the `assets` stage
-adds `R_LIBS=$BUILD/roots/build/library` and `R_USER_DATA_DIR=$BUILD/roots/shared`. Passed
-on when set: the proxy variables (`http_proxy`, `https_proxy`, `HTTP_PROXY`,
-`HTTPS_PROXY`, `ALL_PROXY`, `all_proxy`, `no_proxy`, `NO_PROXY`), `RAVE_PIPELINES_COMMIT`
-and `RAVE_GISTS_COMMIT`. R steps run as `<CRAN's Rscript> --vanilla steps/<stage>.R`,
+`RAVE_BUILD_RSCRIPT`, `RAVE_BUILD_SIGN`, `RAVE_BUILD_NOTARIZE`, `RAVE_BUILD_STAGE`,
+`RAVE_BUILD_LOG` and `RAVE_BUILD_USER_HOME` (the `HOME` that `build.sh` was given, for
+Apple's signing tools; see Inputs). The `library` stage adds `R_LIBS=$BUILD/tools-lib`;
+the `assets` stage adds `R_LIBS=$BUILD/roots/build/library` and
+`R_USER_DATA_DIR=$BUILD/roots/shared`. Passed on when set: the proxy variables
+(`http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `all_proxy`,
+`no_proxy`, `NO_PROXY`), `RAVE_PIPELINES_COMMIT`, `RAVE_GISTS_COMMIT`, the signing and
+notary variables of Inputs (`build.sh` gives `RAVE_SIGN_KEYCHAIN` its default when it is
+not set), `RAVE_BUILD_RETRY_WAIT`, `RAVE_BUILD_XCRUN`, `RAVE_BUILD_SPCTL` and
+`RAVE_BUILD_PRODUCTBUILD`. R steps run as `<CRAN's Rscript> --vanilla steps/<stage>.R`,
 shell steps as `/bin/bash steps/<stage>.sh`, both in `$BUILD`; R steps `source()` the
 helpers.
 
@@ -840,7 +1027,9 @@ and a build folder can have one, as in `~/Dropbox (Personal)/...`. So `build.sh`
 new folder, `rave-build.XXXXXX`, in the `TMPDIR` it was started with (else `/tmp`) before
 the first stage, and removes it when the build ends, failed or not. The R-minor guard's R
 started with that same `TMPDIR`, so the new folder's path has neither. Only a build killed
-with `kill -9` leaves the folder behind; it can then be deleted.
+with `kill -9` leaves the folder behind; it can then be deleted. Stages `app` and `pkg`
+assemble their work in that folder too (`rave-app/`, `rave-pkg/`), so only finished
+results land in the build folder.
 
 CRAN and r-universe Mac binaries carry their C libraries statically, but a package built
 from source on a Mac with Homebrew can link Homebrew's libraries; the hermetic environment
@@ -855,6 +1044,14 @@ prints `<stage> ... failed (<n> s)`, and on stderr `Stage <stage> failed (exit s
 stage rewrites its log, which starts with two lines naming the stage, the build and the
 step.
 
+A run that signs (no `--no-sign`) and runs both `sign` and `pkg` runs `check` right after
+`sign`, and only there, whether or not `--stages` names it, and says so: `Stage check runs
+after stage sign, on the signed roots.` Stage `pkg` signs only roots that passed stage
+`check` after stage `sign` signed them (stage 10), and `check` comes before `sign` in the
+order. So a full signed build runs `r` to `info`, then `app`, `buildtools`, `sign`,
+`check`, `pkg` and `notarize`. A run of `sign` without `pkg` leaves `check` to a later
+run, and stage `pkg` says so.
+
 Stages pass facts to later stages through `$BUILD/state/<stage>.dcf`, one DCF record per
 stage, rewritten whole each time the stage runs; a step reads all of them. A step that
 needs a fact no stage has recorded stops with `The build has no <field> yet: run stage
@@ -867,6 +1064,11 @@ needs a fact no stage has recorded stops with `The build has no <field> yet: run
 | `library.dcf` | `RavemanagerCommit`, `RavemanagerVersion`, `Packages` | `library` |
 | `assets.dcf` | `PipelinesCommit`, `GistsCommit`, `Templates` | `assets` |
 | `pandoc.dcf` | `PandocVersion`, `PandocSHA256` (of the zip) | `pandoc` |
+| `check.dcf` | `CheckedAt` (when every check passed, in seconds since 1970); a check that fails leaves no file | `check` |
+| `buildtools.dcf` | `BuildtoolsRepo` (for example `darwin23/arm64`), `BuildtoolsLibraries` (`<name>-<version>`, comma-separated), `Gfortran` (the pkg's name, or `none`), `GfortranFile` (in `$BUILD`, or `none`), `GfortranSigner` | `buildtools` |
+| `sign.dcf` | `Signed` (`true` or `false`); when signed, `SignIdentity`, `SignedFiles`, `KeptFiles` and `RemovedDebugFolders` (counts), and `SignedAt` (seconds since 1970) | `sign` |
+| `pkg.dcf` | `Pkg` (in `$BUILD`), `PkgSHA256`, `PkgBytes`, `PkgSigned` (`true` or `false`) | `pkg` |
+| `notarize.dcf` | `Notarized` (`true` or `false`); when notarized, `NotaryId` (Apple's submission id), `StapledSHA256` and `StapledBytes` (the pkg after stapling) | `notarize` |
 | `run.dcf` | `Sign`, `Notarize` (`true` or `false`) | `build.sh`, at every run |
 
 Downloads go through `download_https()`: `/usr/bin/curl --fail --location --retry 3
@@ -998,24 +1200,162 @@ already there is used again. The log has every downloaded file's SHA-256.
    smoke: HTTP 200
    ```
 
-7. `app`: builds `roots/app/RAVE.app`.
-8. `buildtools`: puts mac.r-project.org static libraries (at least hdf5 and fftw) into
-   `roots/buildtools`. gfortran's pkg components are added unchanged only if that pkg is
-   Developer ID signed and notarized.
-9. `sign`: signs every Mach-O that lacks a valid Developer ID signature
-   (`--timestamp --options runtime`), then runs `codesign --verify --strict` on all of
-   them.
-10. `pkg`: runs `pkgbuild` on the components (the build component gets
-    `scripts/build/`; the app gets `BundleIsRelocatable=false`), re-wraps CRAN's four
-    unchanged, fills in `Distribution.xml`, and runs `productbuild` to make
-    `$BUILD/out/RAVE-<BuildId>-R<x.y>-arm64.pkg`. The stage fails if the pkg is over
-    2 GiB.
-11. `notarize`: `notarytool submit --wait`, then prints the notary log, runs
-    `stapler staple`, and runs `spctl --assess --type install`.
+   When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
+   a check that fails leaves none, and a stage `pkg` that signs then stops (stage 10).
+
+7. `app`: needs `MinMacOS` from `r`. In its work folder, `osacompile -s` compiles
+   `app/RAVE.applescript` into a stay-open applet, `app/rave-app.sh` goes into
+   `Contents/Resources` (mode 755), and `plutil` sets `CFBundleIdentifier`
+   (`org.rave-ieeg.RAVE`), `CFBundleName` and `CFBundleDisplayName` (`RAVE`),
+   `CFBundleShortVersionString` and `CFBundleVersion` (the build id) and
+   `LSMinimumSystemVersion` (`MinMacOS`). RAVE's logo, `installer/rave-logo.icns`, becomes
+   `Contents/Resources/RAVE.icns`, and `CFBundleIconFile` names it (`RAVE`); `osacompile`'s
+   own icon goes: `applet.icns`, and `Assets.car` with the key `CFBundleIconName`, which
+   macOS would use first. The app is signed ad hoc (`codesign --sign -`), so it runs as
+   built, and must pass `codesign --verify --strict`; stage `sign` signs it again with the
+   Developer ID. Only the finished app replaces `roots/app/RAVE.app`. The log shows the
+   `Info.plist` and the app's files. It downloads nothing and records nothing.
+8. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
+   - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
+     `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
+     mac.r-project.org's `install.libs()` does: `darwin23/arm64` for macOS 14.0. macOS
+     versions map to Darwin versions by a table in `macos_darwin_major()` (10.x to x + 4,
+     11 to 15 to 20 to 24, 26 to 25); a macOS the table lacks stops the stage.
+   - That repository's `PACKAGES` index gives the libraries named in
+     `BuildtoolsLibraries`, and `buildtools_resolve()` adds what each was built with
+     (`BuiltWith`, followed until nothing new comes), as `install.libs()` does. Bundles
+     are followed but not installed. A name the index lacks, or a library without
+     `Binary-SHA256`, stops the stage. `REPOS` and `PACKAGES` are downloaded again at
+     every run.
+   - Each library's tarball must have the index's SHA-256. A tarball already downloaded
+     is used again when it matches; otherwise it is downloaded again, and a second
+     mismatch stops the stage.
+   - `buildtools_unpack()` lists every tarball first, and stops if any entry is outside
+     `opt/R/arm64` (or has a `..` part or a leading `/`). Then it unpacks them all with
+     `tar` (bsdtar) without extended attributes, ACLs, file flags, Mac metadata or owners,
+     deletes `._*` files, and puts the unpacked `opt/R/arm64` in place of
+     `roots/buildtools`.
+   - gfortran's pkg (`GfortranPkg`, from `https://mac.r-project.org/tools/`) goes into
+     `downloads/tools/` and is kept when it passes the checks stage `r` applies to CRAN's
+     R pkg (`pkg_signature_check()`): `pkgutil --check-signature` reports `signed by a
+     developer certificate issued by Apple` with a `Developer ID Installer` certificate
+     first in the chain, and then `spctl --assess --type install` accepts it. Otherwise it
+     is left out, and the log says why.
+
+   It records `BuildtoolsRepo`, `BuildtoolsLibraries`, `Gfortran`, `GfortranFile` and
+   `GfortranSigner`.
+9. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
+   `RAVE_SIGN_APP` (`Set RAVE_SIGN_APP to the Developer ID Application identity, or build
+   with --no-sign.`), and signs the code of `roots/build`, `roots/shared`, `roots/pandoc`
+   and `roots/buildtools` (every Mach-O file, found by its first bytes) and, last,
+   `roots/app/RAVE.app` as a bundle (`sign_roots()`):
+   - It stops first if those roots hold any other bundle (`.app`, `.framework`,
+     `.bundle`, `.plugin`, `.xpc`, `.appex` or `.kext`), which it would leave unsigned:
+     `Stage sign signs RAVE.app as a bundle, but no other bundle; these would be left
+     unsigned: <paths>`.
+   - It deletes every `*.dSYM` folder (debug symbols; build 2026.12.0's library had 104,
+     350 MiB). Their DWARF files are Mach-O files that `codesign` signs only as plain
+     files, with the signature in extended attributes, which the pkg's payload leaves out
+     (stage 10), so they would ship unsigned. R and RAVE don't use them.
+   - A file keeps its signature when it already has what Apple notarizes: a Developer ID
+     Application signature with a secure timestamp and the hardened runtime, as pandoc's
+     own release has. Every other one is signed with
+     `codesign --force --sign <identity> --options runtime --timestamp --keychain <RAVE_SIGN_KEYCHAIN>`,
+     50 files a call, with `HOME=$RAVE_BUILD_USER_HOME` (see Inputs). A call that fails
+     is made again, up to 3 times in all, `RAVE_BUILD_RETRY_WAIT` seconds times the tries
+     so far apart (`--force` makes that safe; the timestamp service can fail for a
+     moment); the log says `codesign failed; trying again (<n> of 3).` After the third
+     failure the stage stops with `codesign could not sign with <identity> (keychain
+     <keychain>; ...) (tried 3 times):` and `codesign`'s output. In build 2026.12.0, 153
+     files outside the `.dSYM` folders carried only the linker's ad hoc signature, among
+     them the 25 programs in `roots/buildtools/bin` (`h5*`, `pkg-config`, `cjpeg`,
+     `fftw-wisdom`, ...).
+   - Then every file and the app must pass `codesign --verify --strict` and carry such a
+     signature; otherwise it stops and lists them.
+   - It writes `roots/build/LOCK` again, because the signatures change the package
+     folders' tree hashes (`SHA256`).
+
+   It records `Signed`, `SignIdentity`, `SignedFiles`, `KeptFiles`, `RemovedDebugFolders`
+   and `SignedAt`. `RAVE_SIGN_APP=-` signs ad hoc, without a timestamp, for tests: Apple
+   doesn't notarize that, and stage `notarize` refuses it. CRAN's R has the entitlement
+   `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
+   team signed them.
+10. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
+    run's build id, and `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
+    files in `payload/` (else `... run stage info again.`); every root must be there.
+    Signing (without `--no-sign`) needs `RAVE_SIGN_INSTALLER` (`Set RAVE_SIGN_INSTALLER
+    to the Developer ID Installer identity, or build with --no-sign.`), and roots that
+    stage `sign` signed and stage `check` passed since (`pkg_signing_problem()`, which
+    compares `SignedAt` with `CheckedAt` and checks every signature again). Otherwise it
+    stops with one of:
+
+    ```
+    The roots are not signed: run stage sign (without --no-sign), then stage check again.
+    <n> of the roots' Mach-O files and bundles are not signed as stage sign signs them, for example <path>: run stage sign again, then stage check again.
+    Stage check has not passed since stage sign: run stage check again.
+    ```
+
+    Then, in its work folder:
+    - RAVE's five components are made by hand, not with `pkgbuild`. `pkgbuild` stores
+      every extended attribute of a root as an AppleDouble `._` entry in the payload, and
+      every file made on this Mac has `com.apple.provenance` (a build folder in Dropbox
+      adds Dropbox's). Here `mkbom` writes the `Bom`, with every entry owned by
+      `root:admin` (0/80) and `.DS_Store` files left out. The `Payload` is a gzip'd odc
+      `cpio` archive of the same entries, written with `COPYFILE_DISABLE=1` (so no `._`
+      entries) and the same owner. `PackageInfo` follows CRAN's components: `auth="root"`,
+      `relocatable="false"`, an empty `<relocate/>` (so RAVE.app stays where it is
+      installed), the build id as version, and `overwrite-permissions` `true` (`false`
+      for the libraries for compiling). The build component gets the scripts of
+      `scripts/build/`, the app those of `scripts/app/`. `pkgutil --flatten` makes each
+      component.
+    - CRAN's R pkg, and gfortran's when kept, are expanded (`pkgutil --expand`), and each
+      component is flattened again unchanged. Two components with the same file name stop
+      the stage.
+    - `write_pkg_documents()` writes the Distribution and the screens (see Installer
+      components), and `xmllint --noout` checks the Distribution.
+    - `productbuild --distribution ... --resources ... --package-path ...`, with
+      `--sign "$RAVE_SIGN_INSTALLER" --timestamp --keychain "$RAVE_SIGN_KEYCHAIN"` when
+      signing, makes the product. When it signs, it runs with
+      `HOME=$RAVE_BUILD_USER_HOME` (see Inputs) and is tried up to 3 times,
+      `RAVE_BUILD_RETRY_WAIT` seconds times the tries so far apart, as it asks Apple's
+      timestamp service (`productbuild failed; trying again (<n> of 3).`); unsigned, it
+      runs once with the steps' `HOME`. Then it stops with `productbuild failed.` The
+      product must be under 2 GiB (2147483648 bytes), the largest file a GitHub release
+      takes. It moves to `$BUILD/out/RAVE-<BuildId>-R<x.y>-arm64.pkg`, and the log ends
+      with its `pkgutil --check-signature`.
+
+    It records `Pkg`, `PkgSHA256`, `PkgBytes` and `PkgSigned`, and downloads nothing.
+11. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
+    nothing. Otherwise it needs the pkg of stage `pkg`, signed (`PkgSigned: true`), roots
+    signed with a Developer ID rather than ad hoc, and notary credentials:
+    `RAVE_NOTARY_PROFILE` (with `--keychain "$RAVE_SIGN_KEYCHAIN"`), or `RAVE_NOTARY_KEY`,
+    `RAVE_NOTARY_KEY_ID` and `RAVE_NOTARY_ISSUER`. When one is missing it stops with a line
+    that says what to do. `xcrun` runs with `HOME=$RAVE_BUILD_USER_HOME` (see Inputs).
+    Then:
+    - `xcrun notarytool submit <pkg> --wait --timeout 2h --output-format json` sends the
+      pkg to Apple's notary service and waits for its answer;
+    - `notarytool log <id>` saves Apple's log of the submission as
+      `logs/notary-<id>.json`, and prints it;
+    - an answer other than `Accepted` stops the stage: `Apple's notary service answered
+      <status> for submission <id>; Apple's log of it: <file>`;
+    - `xcrun stapler staple` attaches Apple's ticket to the pkg, so Gatekeeper accepts it
+      offline, and `stapler validate` checks it. The ticket can take a while to be ready
+      after Apple accepts the submission, so `stapler staple` is tried up to 5 times,
+      `RAVE_BUILD_RETRY_WAIT` seconds times the tries so far apart (5 minutes of waiting
+      in all by default; `stapler staple failed; trying again (<n> of 5).`), and then the stage
+      stops with `stapler staple failed 5 times on <pkg>, although Apple accepted
+      submission <id>; Apple's ticket may not be ready yet: run stage notarize again
+      later.` Running the stage again sends the pkg to Apple again;
+    - `spctl --assess --type install -vv` must say `accepted`, with
+      `source=Notarized Developer ID`.
+
+    It records `Notarized`, `NotaryId`, `StapledSHA256` and `StapledBytes`. Stapling
+    changes the pkg, so these, not `PkgSHA256` and `PkgBytes`, describe the file to ship.
 
 Notarizing a pkg requires every Mach-O inside to be signed with a Developer ID and a
 secure timestamp, executables with hardened runtime. The pkg itself is signed with
-Developer ID Installer.
+Developer ID Installer. CRAN's components and gfortran's come from pkgs that Apple
+notarized, and are wrapped unchanged.
 
 ### R versions
 
@@ -1106,7 +1446,21 @@ For the steps:
 - downloads: `download_https()`, `build_go_offline()`, `file_url()`;
 - stage `check`: `is_macho_file()`, `macho_files()`, `otool_ids()`, `check_links()`,
   `check_loads()`, `smoke_layout()`, `smoke_snapshot()`, `snapshot_changes()`,
-  `smoke_start()`, `http_status()`, `stop_process_tree()`.
+  `smoke_start()`, `http_status()`, `stop_process_tree()`;
+- stage `buildtools`: `macos_darwin_major()`, `buildtools_repo()`, `buildtools_resolve()`,
+  `tar_entries_outside()`, `buildtools_unpack()`, `pkg_signature_check()`;
+- stage `pkg`: `write_pkg_documents()` (the Distribution and the screens, from the state;
+  it returns `cran_components()`), `build_distribution()`, `distribution_parts()`,
+  `distribution_pkg_refs()`, `set_choice_attributes()`, `cran_components()` (CRAN's
+  components, which of them write under `/opt`, and which is the framework),
+  `fill_template()`, `html_escape()`, `build_resources()`, `package_licenses()`,
+  `license_rows_html()`, `buildtools_description()`, `gfortran_license_html()`; and,
+  before it signs, `pkg_signing_problem()`;
+- stage `sign`: `codesign_details()` (the parts of `codesign -dvvv` it needs),
+  `signature_ready()` (a signature Apple notarizes: Developer ID Application, a secure
+  timestamp, the hardened runtime), `codesign_sign_args()`, `code_bundles()`,
+  `debug_symbol_folders()`, `signing_targets()`, `roots_needing_signature()`,
+  `sign_roots()`; stages `check` and `sign` record their times with `build_now()`.
 
 ### Network destinations of a build
 
@@ -1122,8 +1476,13 @@ By stage:
   (`objects.githubusercontent.com` or `release-assets.githubusercontent.com`);
 - `pandoc`: `github.com` and the same release download hosts;
 - `info` and `check`: none (`check` uses `127.0.0.1:8799` only, with a dead proxy);
-- `buildtools`: `mac.r-project.org`;
-- `sign` and `notarize`: Apple's timestamp and notary services.
+- `app`: none;
+- `buildtools`: `mac.r-project.org`; `pkgutil` and `spctl` may also ask Apple's
+  certificate and notarization services about gfortran's pkg;
+- `pkg`: none (when signing, `productbuild --timestamp` asks Apple's timestamp service);
+- `sign`: Apple's timestamp service (`timestamp.apple.com`), for every file it signs;
+- `notarize`: Apple's notary service, which receives the whole pkg, and the services
+  `stapler` and `spctl` ask about the ticket.
 
 ### Size
 
@@ -1136,11 +1495,145 @@ Measured with `du -sh` (binary units: 1M is 1 MiB) for build 2026.12.0, R 4.6.2:
 | `roots/pandoc` | 180M | pandoc 3.7.0.2 |
 | `cran/` | 202M | CRAN's R pkg, wrapped into the product unchanged |
 
-The roots plus CRAN's R pkg are about 2.0 GiB before the pkg compresses its payloads; the
-`pkg` stage measures the pkg itself. A GitHub release file must be under 2 GiB, which is
-why the `pkg` stage fails above that. The whole build folder was 4.8G, with pak for the
-build (`tools-lib/`, 13M) and the smoke root (`smoke/`, 1.8G as `du` counts it: it counts
-APFS clones in full, though they share their blocks with the roots).
+The whole build folder was 4.8G before stages 7 to 10, with pak for the build
+(`tools-lib/`, 13M) and the smoke root (`smoke/`, 1.8G as `du` counts it: it counts APFS
+clones in full, though they share their blocks with the roots). `roots/buildtools` is 81M,
+`roots/app` 576K, and gfortran's pkg in `downloads/tools/` 287M.
+
+The unsigned pkg of build 2026.12.0 is 1294743309 bytes (1.21 GiB); a GitHub release file
+must be under 2 GiB, which is why stage `pkg` fails above that. Its components, as the
+expanded pkg shows them (the compressed `Payload`, and `installKBytes` from
+`PackageInfo`):
+
+| Component | In the pkg | Installed | Ticked by default |
+| --- | --- | --- | --- |
+| `rave-shared-data.pkg` | 463.8 MiB | 725.7 MiB | yes (required) |
+| `rave-r4.6.pkg` | 316.3 MiB | 957.1 MiB | yes (required) |
+| `rave-pandoc.pkg` | 39.8 MiB | 179.7 MiB | yes (required) |
+| `rave-app.pkg` | 0.4 MiB | 0.6 MiB | yes (required) |
+| `rave-buildtools.pkg` | 27.0 MiB | 80.6 MiB | no |
+| `gfortran.pkg` (gfortran's, unchanged) | 286.7 MiB | 846.8 MiB | no |
+| `R-fw.pkg` (CRAN's) | 87.5 MiB | 153.5 MiB | yes (required) |
+| `R-app.pkg` (CRAN's) | 1.8 MiB | 5.2 MiB | yes |
+| `tcltk.pkg` (CRAN's) | 8.1 MiB | 15.3 MiB | no |
+| `texinfo.pkg` (CRAN's) | 1.9 MiB | 9.8 MiB | no |
+
+A default install writes about 2.0 GiB; with every choice ticked, about 2.9 GiB.
+
+### Building on a Mac
+
+- Build in a folder outside the checkout (`build.sh` refuses one inside), and preferably
+  outside Dropbox, which would sync gigabytes; the default is
+  `${TMPDIR}/rave-installer/<BuildId>`.
+- A local build is for the R minor installed on the Mac (the guard in Inputs); CI builds
+  any minor.
+- Unsigned, to try the pkg: `bash installer/macos/build.sh --build-id <id> --no-sign`.
+- Signed and notarized: the two Developer ID identities in the login keychain
+  (`security find-identity -v` lists them), and a notary profile made once with
+  `xcrun notarytool store-credentials <profile>`. Then:
+
+  ```
+  RAVE_SIGN_APP="Developer ID Application: <name> (<team id>)" \
+  RAVE_SIGN_INSTALLER="Developer ID Installer: <name> (<team id>)" \
+  RAVE_NOTARY_PROFILE=<profile> \
+  bash installer/macos/build.sh --build-id <id>
+  ```
+
+  A build folder that already has the unsigned roots and pkg is signed and notarized
+  with the same variables and `--build-id <id> --build-dir <folder> --stages
+  sign,pkg,notarize`; `check` runs after `sign` by itself.
+- `--stages` runs part of a build again; each stage reads what earlier stages recorded in
+  `state/`.
+
+### CI
+
+Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
+
+- `.github/workflows/macos-installer-tests.yaml` runs the offline tests (see "Tests") on
+  pushes and pull requests that change `installer/`, ravemanager's `R/` or `inst/shell/`,
+  `DESCRIPTION`, `.Rbuildignore` or these workflows, and when started by hand. It installs
+  testthat, withr, httpuv, yaml, docopt and rave first, and fails if one is missing,
+  because the tests would skip without them.
+- `.github/workflows/macos-installer.yaml` builds a pkg, tests it on fresh runners, and
+  can put it on a draft release. It runs only when started by hand (Actions,
+  macos-installer, Run workflow), with these inputs:
+
+  | Input | Default | Meaning |
+  | --- | --- | --- |
+  | `r_version` | `release` | the R the pkg installs: `release` (the `Release:` field of CRAN's `VERSION-INFO.dcf`) or a full version such as `4.6.2` |
+  | `build_id` | (required) | the build id, `YYYY.MM.N` |
+  | `sign` | true | sign with the Developer ID certificates |
+  | `notarize` | true | notarize with Apple; only with `sign` |
+  | `release` | false | put the pkg on a draft GitHub release when every test passes; only with `sign` and `notarize` |
+
+  Its secrets (Settings, Secrets and variables, Actions), needed with `sign`:
+
+  | Secret | What |
+  | --- | --- |
+  | `MACOS_DEVID_APP_P12` | the Developer ID Application certificate with its private key, exported from Keychain Access as a `.p12` file, in base64 (`base64 -i <file>.p12` prints one line) |
+  | `MACOS_DEVID_INSTALLER_P12` | the same for the Developer ID Installer certificate |
+  | `MACOS_P12_PASSWORD` | the password of both `.p12` files |
+  | `NOTARY_KEY_P8` | with `notarize`: the text of an App Store Connect API key's `.p8` file (App Store Connect, Users and Access, Integrations, Team Keys; Developer access is enough) |
+  | `NOTARY_KEY_ID` | that key's id |
+  | `NOTARY_ISSUER_ID` | the issuer id shown above the team keys |
+
+  Its jobs:
+
+  1. `build`: installs that R with `r-lib/actions/setup-r`. With `sign`, it runs
+     `ci/setup-signing.sh`, which puts both certificates in a temporary keychain (first
+     in the search list; deleted at the end of the job), checks that they give valid
+     identities, and hands `RAVE_SIGN_APP`, `RAVE_SIGN_INSTALLER`, `RAVE_SIGN_KEYCHAIN`
+     and the notary key's variables to the next steps. It runs `build.sh` with every
+     stage in `$RUNNER_TEMP/rave-installer`, and moves the pkg aside with its SHA-256.
+     Right after `build.sh` it uploads `build-logs` (`logs/`, also when the build
+     fails), before B+1 writes its own `info`, `app` and `pkg` logs over the build's.
+     Then it builds B+1 (the build id with `N + 1`) unsigned from the same roots
+     (`--stages info,app,pkg --no-sign`), for `test-replace`; when B+1 fails, it uploads
+     `logs/` again as `build-logs-next`. It uploads the artifacts `pkg` (the pkg and its
+     `.sha256`, kept 14 days), `pkg-next` (3 days) and `facts` (`BUILD`, `LOCK` and
+     `state/*.dcf`).
+  2. Four test jobs after `build`, each on a fresh runner, where it runs a script of
+     `installer/macos/ci/` as the runner's account (an administrator with `sudo` and no
+     password):
+     - `test-install`: with `notarize`, `spctl` must accept the pkg as notarized. It adds
+       a standard account, `ravetest`, and cuts the network of `root` (which runs the
+       installer) and `ravetest` with a `pf` rule: their TCP and UDP to every interface
+       but `lo0` is refused. The runner's own account keeps its network, which the
+       runner needs to report to GitHub. Both accounts must fail to reach
+       `cloud.r-project.org`. Then `sudo installer -pkg`, offline. `rave --version` must
+       name the build, and the profile, the app and `current -> r<x.y>` must be there.
+       `rave start` must answer HTTP 200 for the runner's account (port 8799), and then,
+       offline, for `ravetest` (port 8798, through `sudo su -l ravetest`, a login shell:
+       `sudo -u` would set `SUDO_USER`, which `rave` refuses); `ravetest`'s start must
+       change nothing under `/Applications/rave` outside `data/` and `R/threeBrain`.
+       `ravetest`'s `rave update` must say it needs an administrator, and `sudo rave
+       update` that RAVE doesn't run under sudo. Plain R must have no `/Applications/rave`
+       path in `.libPaths()`, load ravemanager from R's own library, and be the pkg's R
+       minor. Last, `uninstall.sh --yes`: R still runs, `data/` and `profiles/` stay, and
+       the build, `current`, the app, the link and the receipts are gone.
+     - `test-other-r`: R of another minor first (`oldrel` when the pkg's R has the
+       release's minor, otherwise `release`). A silent install goes ahead; R is then the
+       pkg's minor, and `rave --version` names the build.
+     - `test-replace`: installs B; sets `paths/data` in `rave.dcf` and adds a file to the
+       build's library; installs B+1. `BUILD` must then say B+1, the added file and
+       `.replaced-r<x.y>` must be gone, `rave.dcf` must keep the edit, and RAVE must
+       start.
+     - `test-official-rave`: R of the pkg's version, with ravemanager and praise in R's
+       default personal library, a RAVE settings file under
+       `~/Library/Preferences/org.R-project.R` and a file in `~/rave_data`. After the
+       install those files must be unchanged, `.libPaths()[1]` must still be the personal
+       library, and praise must still load from it.
+  3. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
+     when every job above passed: a draft GitHub release, `macos-installer-<BuildId>`, of
+     the workflow's commit, with the pkg, its `.sha256` and `LOCK` (as
+     `RAVE-<BuildId>-R<x.y>-arm64-LOCK.dcf`), and the SHA-256 and `BUILD` in its notes. A
+     maintainer publishes the draft. Only this job may write to the repository
+     (`contents: write`); the others can only read it.
+
+  The scripts in `ci/` stop at once anywhere but on GitHub's own runners
+  (`ci_require_runner`: `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`),
+  because they install the pkg, add an account and change the firewall. Don't run them on
+  your own Mac.
 
 ### Files
 
@@ -1149,43 +1642,81 @@ In `installer/macos/`:
 | File | Role |
 | --- | --- |
 | `build.sh` | options, stage runner, hermetic environment, R-minor guard |
-| `pins.dcf` | the pinned pandoc version, repositories and templates |
+| `pins.dcf` | the pinned pandoc version, repositories, templates, libraries for compiling and gfortran pkg |
 | `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 6 |
-| `steps/app.sh`, `steps/buildtools.sh`, `steps/sign.sh`, `steps/pkg.sh`, `steps/notarize.sh` | stages 7 to 11 (not written yet) |
+| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 7, 8 and 10 |
+| `steps/sign.R`, `steps/notarize.sh` | stages 9 and 11 |
+| `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
+| `ci/setup-signing.sh` | CI job `build`: the certificates and the notary key, from the repository's secrets |
+| `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names |
 | `R/helpers.R` | build helpers |
 | `payload/bin/rave` | the pkg's `rave` command |
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
-| `app/RAVE.applescript` (or a small Swift app), `app/Info.plist.in` | the app |
-| `Distribution.xml.in`, `components-app.plist` | the product definition; the app component's settings |
+| `scripts/app/preinstall` | the app component's script |
+| `app/RAVE.applescript`, `app/rave-app.sh` | the app: the applet's script and its helper |
+| `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
-| `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` |
+| `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` |
 | `.gitignore` | ignores `build/` |
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
 support), with tests in `tests/testthat/test-profile-dcf.R` and
-`tests/testthat/test-profile-pkg.R`; and the workflow
-`.github/workflows/macos-installer.yaml`.
+`tests/testthat/test-profile-pkg.R`; RAVE's logo, `installer/rave-logo.icns` (the app's
+icon); and the workflows `.github/workflows/macos-installer.yaml` and
+`.github/workflows/macos-installer-tests.yaml` (see "CI").
 
 ### Tests
 
 - ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`.
 - Installer: `env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/<file>", stop_on_failure = TRUE)'`
-  for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R` and `test-scripts.R`.
+  for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` and
+  `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all on GitHub (see
+  "CI").
 - Tests use temporary roots, a scratch `HOME` and the dead proxy `http://127.0.0.1:9`.
   They never touch the real `~/rave_data`, `/Applications/rave`, `/usr/local/bin`, R's
   library, or `/tmp/tmp-rave-cache-*`.
 - `test-build.R` is offline. It runs `build.sh` in a clean environment for the options,
   the guard (with a stand-in Rscript), the stage runner and the hermetic environment (with
   stand-in steps from `RAVE_BUILD_STEPS`, in a build folder whose path has a space and
-  parentheses), and the real `info` stage on prepared state. It
+  parentheses), and the real `info`, `app` and `pkg` stages on prepared state. For `pkg`
+  the state has small roots (with extended attributes and a `.DS_Store`), a stand-in for
+  CRAN's R pkg made with `pkgbuild` and `productbuild` in CRAN's shape, and, in one test,
+  a stand-in for gfortran's pkg made with `productbuild --package`, which writes the
+  Distribution in the real one's shape. It expands the product and checks the components,
+  `PackageInfo`, `Bom` owners, payloads, scripts and Distribution. It runs the
+  Distribution's installation check with `osascript -l JavaScript`. It
   tests the helpers of the other stages without running those stages: the link check on
   copies of jsonlite's library (one changed with `install_name_tool`), the load check on
   tiny packages it installs into temporary libraries, the pipelines' package check on a
   made-up pipelines folder, the smoke layout and its before-and-after comparison (with
   writes made by the test), and the smoke start with a stand-in `rave`
-  that serves HTTP 200 on `127.0.0.1` with httpuv (skipped when httpuv is not installed).
-  It never runs the `r`, `library`, `assets` or `pandoc` stages, or the real smoke start.
+  that serves HTTP 200 on `127.0.0.1` with httpuv (skipped when httpuv is not installed),
+  and the libraries for compiling: the repository choice and the `BuiltWith` closure on
+  a made-up index, and unpacking on tarballs it makes. It never runs the `r`, `library`,
+  `assets`, `pandoc` or `buildtools` stages, or the real smoke start. It runs the real
+  `sign` stage with the ad hoc identity (`RAVE_SIGN_APP=-`) on a program and a library it
+  compiles with `cc` (skipped without Apple's developer tools), and `sign_roots()` with a
+  stand-in `codesign` that records its `HOME` and fails the first tries; the `pkg`
+  stage's signing checks (with a made-up Installer identity, which `productbuild` then
+  cannot find), and its tries and `HOME` with a stand-in `productbuild`
+  (`RAVE_BUILD_PRODUCTBUILD`); and the real `notarize` stage with stand-ins for `xcrun`
+  and `spctl` (`RAVE_BUILD_XCRUN`, `RAVE_BUILD_SPCTL`) that answer as Apple's tools do,
+  record `xcrun`'s `HOME`, and fail the first staples when told to. The tests set
+  `RAVE_BUILD_RETRY_WAIT=0`. Nothing signs with a Developer ID or reaches Apple.
+- `test-scripts.R` runs the build's preinstall and postinstall, the app's preinstall and
+  `uninstall.sh` against temporary roots (not as root, so no owners change and no receipt
+  is forgotten), and the app's helper `rave-app.sh` with a stand-in `rave` that serves
+  HTTP with httpuv.
+- `test-ci.R` checks the CI files without running them (they change the Mac): every
+  script in `ci/` passes `bash -n` and calls `ci_require_runner` before anything else;
+  the functions of `ci/lib.sh` that only read text (`ci_require_runner`,
+  `ci_identity_name`, `ci_expect_refusal`, `ci_build_fact`), in an environment with only
+  `PATH` and `HOME`; and both workflows, read with the yaml package: inputs, jobs,
+  outputs, secrets, triggers and paths, every run block under `bash -n`, every file and
+  stage a run block names, that `build.sh` passes on the variables `setup-signing.sh`
+  hands over, and that the build job uploads the build's logs before build B+1 writes
+  over some of them.
 - `test_file()` leaves an empty `installer/macos/tests/_snaps` folder behind; git doesn't
   track empty folders, so it can be deleted.
 - A real install of a new build is tested on a clean Mac or a macOS VM, because the pkg
@@ -1194,13 +1725,63 @@ support), with tests in `tests/testthat/test-profile-dcf.R` and
 
 ### Not decided yet
 
-- The app technology: an AppleScript stay-open applet built with `osacompile`, or a small
-  Swift app, as long as the app behaves as described and notarizes.
-- The exact `Distribution.xml` JavaScript and ACL strings.
-- The exact library list for "Libraries for compiling".
-- How CI blocks the network for the offline test, and how it handles the App Store Connect
-  key.
 - Whether to wrap the pkg in a DMG.
+
+## For users
+
+- Install: open the pkg and follow the Installer. It installs R too, and needs no
+  network. When a build replaces an older one, quit RAVE in every account first.
+- Start RAVE: open `/Applications/RAVE.app` (RAVE opens in the web browser; quitting the
+  app stops RAVE), or run `rave start` in Terminal (`rave --help` lists the commands).
+- Subject data goes to `/Applications/rave/data/` by default (`data_dir`, `raw_dir`,
+  `bids_dir`), shared by every account on the Mac. An administrator moves the folders for
+  everyone in `/Applications/rave/profiles/rave.dcf` (`paths/data`, `paths/raw`,
+  `paths/bids`); RAVE reads that file at every start. To use other folders in one
+  account, copy the file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
+  or in `~/.Renviron` (see "Choosing the profile").
+- Deleting `/Applications/rave` by hand deletes the default subject folders too; the
+  uninstaller keeps them.
+- Plain R (R.app, RStudio, Positron) uses this RAVE after
+  `ravemanager::use_profile("/Applications/rave/profiles/rave.dcf")`.
+- RAVE's runtime folder (its tensor cache and sessions) is `/tmp/tmp-rave-cache-<id>`,
+  where `<id>` is what `md5 -q -s "$USER" | cut -c1-8` prints.
+- Updates: an administrator runs `rave update` (it needs the network) or installs a newer
+  pkg; `rave install r-<name>` adds a package to RAVE's library. Both change RAVE for
+  every account, so standard accounts are refused.
+- Don't use this RAVE and a RAVE installed with `ravemanager::install()` in the same
+  account: they share RAVE's settings file, so starting one switches the other's folders
+  (decision 13). Don't install the pkg on a Mac that has the Homebrew RAVE (`rave-ieeg`).
+
+## For IT
+
+- Silent install, also with no one logged in (MDM, Jamf):
+  `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`. It goes ahead when the
+  Mac's R is another minor, and R `<x.y>` then becomes the Mac's R (the Installer app
+  warns first).
+- Choices: R GUI is ticked; Tcl/Tk, Texinfo and "Libraries for compiling" are not (see
+  "Installer components"). To change them, list the choices with
+  `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
+  `attributeSetting` 1 (ticked) or 0, and install with
+  `sudo installer -applyChoiceChangesXML <file> -pkg <pkg> -target /`.
+- Uninstall: `sudo /Applications/rave/r<x.y>/uninstall.sh --yes` (`--dry-run` lists what
+  it would remove). It keeps R, `/Applications/rave/data`, `/Applications/rave/profiles`,
+  the libraries for compiling, and each account's R settings, caches and logs; Uninstall
+  says how to remove each.
+- One pkg per R minor, for Apple silicon only. Every account on the Mac uses the same
+  RAVE, and only administrators can change its packages.
+- Before deploying a pkg: `pkgutil --check-signature <pkg>` shows its Developer ID
+  Installer signature, and `spctl --assess --type install -vv <pkg>` must say
+  `source=Notarized Developer ID`. The release lists its SHA-256.
+
+## Licenses and sources
+
+The License screen (see "Screens") lists every component with its license and where its
+source is: ravemanager (`LICENSE.md`); R (GPL 2 or 3; CRAN and mac.r-project.org); each
+package of the build's library with its version, license and repository (CRAN and its
+archive, r-universe, GitHub); the pipelines' and snippets' commits on GitHub, and the
+templates; pandoc (GPL-2.0-or-later, `jgm/pandoc` on GitHub); and the libraries for
+compiling (mac.r-project.org, `R-macos/recipes`) and GNU Fortran, when included. The pkg
+ships no sources archive (decision 20).
 
 ## Why it is built this way
 
@@ -1232,8 +1813,11 @@ Decisions:
   Why: the maintainer requires it. Package binaries are built for one R minor and link to
   that R's `libR.dylib` by its full path, so a RAVE library works only with the R it was
   built for, and R can't be moved out of its framework folder.
-  - Implementation choice (open to change): CRAN's own defaults for its four components,
-    with only the framework required, the same as CRAN's installer.
+  - Implementation choice (open to change): CRAN's own choices for its four components,
+    with only the framework required. CRAN's installer selects all four by default; here
+    Tcl/Tk and Texinfo start unticked, because they install into `/opt/R/arm64` and
+    decision 3 says a default install writes nothing to `/opt` (see Installer
+    components).
 - **S2. The pkg and the Homebrew RAVE (cask `rave-ieeg`) are never installed together**
   and don't need to be compatible. Decisions made for the Homebrew version don't carry
   over, and neither does the state of the maintainer's own Mac.
@@ -1249,6 +1833,9 @@ Decisions:
 - **3. "Libraries for compiling" is optional and unticked.** A default install writes
   nothing to `/opt`.
   Why: the compile libraries only matter for building packages from source.
+  - Implementation choice (open to change): the libraries are hdf5, fftw and pkgconfig
+    with what they were built with, and GNU Fortran joins the same choice when its pkg is
+    Developer ID signed and Gatekeeper accepts it.
 - **4. The build's ravemanager also goes into R's own library**, replacing a copy already
   there.
   Why: so plain R (R.app, RStudio, Positron) can apply the profile with
@@ -1387,7 +1974,14 @@ Other implementation choices (open to change):
 
 - The library folder is named `library` (see Other layout rules).
 - Uninstall removes everything under `/Applications/rave` except `data/` and `profiles/`,
-  and keeps R and the compile libraries.
+  and keeps R and the compile libraries. It forgets every `org.rave-ieeg.rave.*` receipt,
+  that of the compile libraries included.
+- The app is an AppleScript stay-open applet with a bash helper (see The app). Its
+  preinstall removes an earlier RAVE.app, because Installer never removes files and a
+  signed app with an extra file fails its signature check.
+- RAVE's components are made by hand (`mkbom`, `cpio`, `pkgutil --flatten`) rather than
+  with `pkgbuild`, so no extended attribute of the build Mac reaches a payload as a `._`
+  entry (see stage `pkg`).
 - The build id is `YYYY.MM.N`, kept in `BUILD` and in the receipts. The build is staged,
   and a local build only works for the installed R minor.
 - A real install of a new build is tested on a clean Mac or a macOS VM.
