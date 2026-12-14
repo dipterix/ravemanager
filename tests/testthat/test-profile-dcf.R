@@ -59,6 +59,26 @@ design_fields <- function(root, build = file.path(root, "current")) {
   )
 }
 
+# The fields for Python, Node.js and the bin folder, as the installer's profile
+# has them since phase 2: conda's folder, the conda environment's prefix, and
+# the folder of links that goes first on PATH
+python_fields <- function(root) {
+  c(
+    "paths/conda" = file.path(root, "ExternBin", "conda"),
+    "paths/bin" = file.path(root, "bin"),
+    "conda/env_prefix" = "rave"
+  )
+}
+
+# A stand-in for the installer's conda, <root>/ExternBin/conda/condabin/conda.
+# Nothing runs it. Returns its path.
+fake_conda <- function(root) {
+  program <- file.path(root, "ExternBin", "conda", "condabin", "conda")
+  dir.create(dirname(program), recursive = TRUE, showWarnings = FALSE)
+  writeLines(c("#!/bin/sh", "exit 1"), program)
+  program
+}
+
 test_that("read_profile() reads the installer's DCF profile", {
   root <- file.path(tempfile("rave-profile-"), "apps rave")
   path <- write_test_profile(file.path(root, "profiles", "rave.dcf"), design_fields(root))
@@ -357,6 +377,133 @@ test_that("merge_profile_fields() adds what the profile lacks and keeps its valu
   before <- tools::md5sum(target)
   expect_identical(merge_profile_fields(template, target), character())
   expect_identical(tools::md5sum(target), before)
+})
+
+test_that("pkg_profile_env() points rpymat at the conda that paths/conda names", {
+  fx <- new_test_root()
+  program <- fake_conda(fx$root)
+  conda_root <- file.path(fx$root, "ExternBin", "conda")
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
+  path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
+
+  env <- pkg_profile_env(path)
+  expect_identical(env[["R_RPYMAT_CONDA_EXE"]], program)
+  expect_identical(env[["R_RPYMAT_CONDA_PREFIX"]], file.path(conda_root, "envs", "rave"))
+
+  # paths/conda may also name conda's program, as it does in the profiles
+  # make_profile() writes
+  fields[["paths/conda"]] <- program
+  by_program <- pkg_profile_env(write_test_profile(path, fields))
+  conda_vars <- c("R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX")
+  expect_identical(by_program[conda_vars], env[conda_vars])
+
+  # rpymat finds the environment the installer ships
+  skip_if_not_installed("rpymat")
+  environment <- file.path(conda_root, "envs", "rave-rpymat-conda-env")
+  dir.create(environment, recursive = TRUE)
+  found <- with_envvars(env[conda_vars], asNamespace("rpymat")$env_path())
+  expect_identical(found, normalizePath(environment))
+})
+
+test_that("pkg_profile_env() unsets rpymat's conda when the profile's conda isn't there", {
+  fx <- new_test_root()
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
+  conda_vars <- c("R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX")
+  elsewhere <- c(
+    R_RPYMAT_CONDA_EXE = "/elsewhere/condabin/conda",
+    R_RPYMAT_CONDA_PREFIX = "/elsewhere/envs/lab"
+  )
+
+  # Python for RAVE isn't installed: values set before don't count
+  path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
+  env <- with_envvars(elsewhere, pkg_profile_env(path))
+  expect_identical(env[conda_vars], c(R_RPYMAT_CONDA_EXE = NA_character_, R_RPYMAT_CONDA_PREFIX = NA_character_))
+
+  # A profile made before the installer shipped Python has no paths/conda
+  old <- write_test_profile(path, design_fields(fx$root, fx$build))
+  env <- with_envvars(elsewhere, pkg_profile_env(old))
+  expect_identical(env[conda_vars], c(R_RPYMAT_CONDA_EXE = NA_character_, R_RPYMAT_CONDA_PREFIX = NA_character_))
+})
+
+test_that("a personal copy keeps the profile's conda/env_prefix; without one the file name gives it", {
+  fx <- new_test_root()
+  fake_conda(fx$root)
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
+  installer <- pkg_profile_env(
+    write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
+  )
+  lab <- pkg_profile_env(write_test_profile(file.path(tempfile("home-"), "lab.dcf"), fields))
+  expect_identical(lab[["R_RPYMAT_CONDA_PREFIX"]], installer[["R_RPYMAT_CONDA_PREFIX"]])
+
+  # As before the installer shipped Python: the file name without `-`
+  no_prefix <- fields[names(fields) != "conda/env_prefix"]
+  old_lab <- pkg_profile_env(write_test_profile(file.path(tempfile("home-"), "my-lab.dcf"), no_prefix))
+  expect_identical(
+    old_lab[["R_RPYMAT_CONDA_PREFIX"]],
+    file.path(fx$root, "ExternBin", "conda", "envs", "mylab")
+  )
+})
+
+test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and sets what `rave` sets", {
+  fx <- new_test_root()
+  bin <- file.path(fx$root, "bin")
+  dir.create(file.path(fx$root, "ExternBin", "pandoc"), recursive = TRUE)
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
+  path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
+
+  # No bin folder: PATH is left alone
+  env <- with_envvars(c(PATH = "/usr/bin:/bin"), pkg_profile_env(path))
+  expect_false("PATH" %in% names(env))
+
+  dir.create(bin)
+  env <- with_envvars(c(PATH = paste("/usr/bin", bin, "/bin", sep = ":")), pkg_profile_env(path))
+  expect_identical(env[["PATH"]], paste(bin, "/usr/bin", "/bin", sep = ":"))
+  # Applied again, PATH stays the same
+  again <- with_envvars(c(PATH = env[["PATH"]]), pkg_profile_env(path))
+  expect_identical(again[["PATH"]], env[["PATH"]])
+
+  # What `rave` passes to use_profile() leaves R's config and cache folders alone
+  expect_setequal(names(env), c(
+    "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "R_RPYMAT_CONDA_EXE",
+    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH"
+  ))
+  library_path <- normalizePath(file.path(fx$build, "library"))
+  expect_identical(unname(env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]), rep(library_path, 3))
+  expect_identical(
+    env[["R_USER_DATA_DIR"]],
+    file.path(normalizePath(fx$root), "UserPreferences", "shared", "data")
+  )
+  expect_identical(
+    env[["RSTUDIO_PANDOC"]],
+    file.path(normalizePath(fx$root), "ExternBin", "pandoc")
+  )
+})
+
+test_that("profile_problems() checks the shape of a pkg profile's conda and bin fields only", {
+  fx <- new_test_root()
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
+  config <- read_profile(write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields))
+  # Python and Node.js are optional, so their folders may be missing
+  expect_false(dir.exists(config$paths$conda))
+  expect_false(dir.exists(config$paths$bin))
+  expect_identical(profile_problems(config), character())
+
+  bad <- config
+  bad$paths$conda <- "./ExternBin/conda"
+  bad$paths$bin <- ""
+  bad$conda$env_prefix <- "my lab/env"
+  problems <- profile_problems(bad)
+  expect_length(problems, 3)
+  expect_match(problems[[1]], "`config.paths.conda`", fixed = TRUE)
+  expect_match(problems[[2]], "`config.paths.bin`", fixed = TRUE)
+  expect_identical(
+    problems[[3]],
+    "Configuration `config.conda.env_prefix` is invalid: use only letters, digits, `.`, `_` and `-`"
+  )
+
+  # Other profiles keep their own conda values, which may be empty
+  bad$build <- NULL
+  expect_identical(profile_problems(bad), character())
 })
 
 test_that("ensure_runtime_dir() makes a missing folder with mode 0775, less the umask", {

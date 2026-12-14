@@ -116,8 +116,10 @@ write_lock <- function(path, lock) {
   .write_dcf(as.matrix(lock[, .lock_fields, drop = FALSE]), path)
 }
 
-# Write the pkg's profile template (the nine fields of the design's rave.dcf,
+# Write the pkg's profile template (the twelve fields of the design's rave.dcf,
 # in order). `{user_md5}` and `{user}` stay literal tokens in the file.
+# paths/conda, paths/bin and conda/env_prefix name the optional Python and
+# Node.js items; their folders may be missing.
 write_installer_profile <- function(path, root = "/Applications/rave",
                                     runtime_root = "/tmp/tmp-rave-cache-{user_md5}") {
   vals <- c(
@@ -128,6 +130,9 @@ write_installer_profile <- function(path, root = "/Applications/rave",
     "paths/bids" = paste0(root, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
+    "paths/conda" = paste0(root, "/ExternBin/conda"),
+    "paths/bin" = paste0(root, "/bin"),
+    "conda/env_prefix" = "rave",
     "threeBrain/ensure_templates" = "cvs_avg35_inMNI152, fsaverage, N27",
     "build/root" = paste0(root, "/current")
   )

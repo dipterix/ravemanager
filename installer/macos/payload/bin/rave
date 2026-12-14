@@ -25,7 +25,7 @@ RAVE_REPO="https://rave-ieeg.r-universe.dev"
 # RAVE.app may start this script without LANG
 export LANG="${LANG:-en_US.UTF-8}"
 
-PYTHON_MESSAGE="Python isn't part of this RAVE installer yet; a later RAVE installer will add it."
+PYTHON_PACKAGE_MESSAGE="rave install adds R packages only; RAVE's Python packages come with the RAVE installer."
 DONE_MESSAGE="Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
 
 usage() {
@@ -33,14 +33,16 @@ usage() {
 RAVE command-line interface (RAVE installer)
 
 Usage:
-  rave start [options]       Open RAVE
-  rave update                Update RAVE's packages and pipelines
-                             (administrators only; needs the internet)
-  rave install r-<name>...   Add R packages to RAVE
-                             (administrators only; needs the internet)
-  rave configure python      Not part of this RAVE installer yet
-  rave -h | --help           Show this screen
-  rave --version             Show version
+  rave start [options]          Open RAVE
+  rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
+                                R, Python, Node.js and pandoc come first
+  rave update                   Update RAVE's packages and pipelines
+                                (administrators only; needs the internet)
+  rave install r-<name>...      Add R packages to RAVE
+                                (administrators only; needs the internet)
+  rave configure python         Check RAVE's Python (no internet needed)
+  rave -h | --help              Show this screen
+  rave --version                Show version
 
 Run `rave start --help` to see the options for `rave start`.
 EOF
@@ -84,6 +86,11 @@ LIBRARY="$BUILD_DIR/library"
 export R_LIBS="$LIBRARY"
 export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"
 
+# The installer's optional items, which `rave --version` names when they are
+# installed
+PYTHON_PROGRAM="$ROOT_DIR/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python"
+NODE_PROGRAM="$ROOT_DIR/ExternBin/nodejs/bin/node"
+
 # A field of <build>/BUILD (DCF, one record), or nothing
 build_field() {
   [ -f "$BUILD_DIR/BUILD" ] || return 0
@@ -119,6 +126,14 @@ rm(.rave_profile)
 withCallingHandlers(ravemanager:::warn_foreign_namespaces($LIBRARY_R), warning = .rave_warn)
 rm(.rave_warn)"
 
+# For `rave run`: the variables the profile sets, as `rave start` gets them,
+# from an R that reads no ~/.Rprofile or ~/.Renviron (--vanilla), so nothing
+# they print or set gets in. They come as NUL-terminated records (see
+# write_env_records()) on R's standard output, which is a pipe, never the
+# program's.
+CODE_RUN_ENV="$CODE_LIBRARY
+ravemanager:::write_env_records(ravemanager:::pkg_profile_env(ravemanager:::pkg_profile_path()))"
+
 # Before every command but --help: the build is complete, R is there, and R's
 # minor is the build's. The probe runs with --vanilla, so nothing from
 # ~/.Rprofile gets into its answer; every other R process reads ~/.Rprofile.
@@ -130,7 +145,9 @@ check_build() {
   if [ ! -f "$RSCRIPT" ] || [ ! -x "$RSCRIPT" ]; then
     fail "R is not installed. Run the RAVE installer again; it installs R $R_MINOR."
   fi
-  found=$("$RSCRIPT" --vanilla -e 'cat(R.version$major, ".", strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]], "\n", sep = "")' | tail -n 1)
+  # No R process this script starts before `exec` reads its standard input:
+  # under `rave run` it belongs to the program
+  found=$("$RSCRIPT" --vanilla -e 'cat(R.version$major, ".", strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]], "\n", sep = "")' </dev/null | tail -n 1)
   case "$found" in
     "$R_MINOR") ;;
     [0-9]*.[0-9]*)
@@ -187,10 +204,80 @@ source($LAUNCHER_R)" start "$@"
 }
 
 show_version() {
+  local version
   check_build
   printf 'RAVE installer build %s (R %s)\n' "$BUILD_ID" "${R_VERSION:-$R_MINOR}"
+  # Python prints "Python <x.y.z>", Node.js "v<version>"
+  if [ -x "$PYTHON_PROGRAM" ] && version=$("$PYTHON_PROGRAM" --version 2>/dev/null </dev/null) &&
+    [ -n "$version" ]; then
+    printf "%s (RAVE's environment)\n" "$version"
+  fi
+  if [ -x "$NODE_PROGRAM" ] && version=$("$NODE_PROGRAM" --version 2>/dev/null </dev/null) &&
+    [ -n "$version" ]; then
+    printf 'Node.js %s\n' "${version#v}"
+  fi
   exec "$RSCRIPT" -e "$CODE_LIBRARY
 source($LAUNCHER_R)" --version
+}
+
+# `rave run <program> [args...]`: the program becomes this process, with
+# R_LIBS and RAVE_PKG_PROFILE (exported above) and the variables the profile
+# sets, PATH included: RAVE's bin folder first, once. Its standard input,
+# output and error are this script's, and its exit status is this script's;
+# the script itself never writes to standard output. A record list without its
+# end means R stopped (it has said why on standard error), so the program
+# doesn't run.
+run_program() {
+  local record name ended=""
+  if [ $# -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+  esac
+
+  refuse_sudo
+  check_build
+
+  while IFS= read -r -d '' record; do
+    if [ -n "$ended" ]; then
+      ended=""
+      break
+    fi
+    name="${record%%=*}"
+    case "$name" in
+      "" | [!A-Za-z_]* | *[!A-Za-z0-9_]*)
+        break
+        ;;
+    esac
+    case "$record" in
+      RAVE_RUN_END) ended=yes ;;
+      *=*) export "$record" ;;
+      *) unset "$record" ;;
+    esac
+  done < <("$RSCRIPT" --vanilla -e "$CODE_RUN_ENV" </dev/null)
+  [ -n "$ended" ] || fail "rave run: RAVE's profile could not be applied."
+
+  # Only programs: not this script's functions, and not bash's builtins
+  if ! type -P -- "$1" >/dev/null 2>&1; then
+    printf 'rave run: %s: command not found\n' "$1" >&2
+    exit 127
+  fi
+  exec "$@"
+}
+
+# `rave configure python`: applies the profile, then checks the installer's
+# Python offline (ravemanager:::check_pkg_python()).
+check_python() {
+  refuse_sudo
+  check_build
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+if (!ravemanager:::check_pkg_python()) { quit(save = 'no', status = 1L) }" </dev/null
 }
 
 install_packages() {
@@ -206,7 +293,7 @@ install_packages() {
         exit 0
         ;;
       r-?*) ;;
-      py-?*) fail "$PYTHON_MESSAGE" ;;
+      py-?*) fail "$PYTHON_PACKAGE_MESSAGE" ;;
       r- | py-) fail "\`$name\` needs a package name after it." ;;
       *) fail "Package names start with r-, as in r-$name." ;;
     esac
@@ -292,6 +379,9 @@ case "$command" in
   start)
     start_rave "$@"
     ;;
+  run)
+    run_program "$@"
+    ;;
   --version)
     show_version
     ;;
@@ -304,8 +394,7 @@ case "$command" in
   configure)
     case "${1:-}" in
       python)
-        check_build
-        fail "$PYTHON_MESSAGE"
+        check_python
         ;;
       *)
         usage >&2

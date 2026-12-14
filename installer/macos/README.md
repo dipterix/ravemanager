@@ -346,6 +346,9 @@ paths/raw: /Applications/rave/data/raw_dir
 paths/bids: /Applications/rave/data/bids_dir
 paths/runtime_root: /tmp/tmp-rave-cache-{user_md5}
 paths/pandoc: /Applications/rave/ExternBin/pandoc
+paths/conda: /Applications/rave/ExternBin/conda
+paths/bin: /Applications/rave/bin
+conda/env_prefix: rave
 threeBrain/ensure_templates: cvs_avg35_inMNI152, fsaverage, N27
 build/root: /Applications/rave/current
 ```
@@ -359,6 +362,9 @@ build/root: /Applications/rave/current
 | `paths/bids` | RAVE's `bids_data_dir` setting, for a pkg profile. (For other profiles `use_profile()` only checks the path, as before.) |
 | `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/shared`) and session folder (`<runtime_root>/sessions/<user>`). |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
+| `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. |
+| `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
+| `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
 | `threeBrain/ensure_templates` | The templates RAVE expects. The pkg ships all three; a pkg profile never downloads them. |
 | `build/root` | Marks a pkg profile (see below). Points at the build through `current`. |
 
@@ -427,6 +433,10 @@ same folder, unless the second can't write to it and so falls back to a folder o
     a pkg profile, so the R-minor check, the runtime-folder check, `bids_data_dir` and the
     snippets are skipped.
   - `paths/pandoc`: the shipped pandoc.
+  - `paths/conda`, `paths/bin` and `conda/env_prefix`: the shipped Python and the folder of
+    RAVE's programs. A copy made before the installer shipped Python lacks them: RAVE then
+    uses the account's own Python and leaves `PATH` alone. Copy the three lines from
+    `rave.dcf`.
   Later installs merge new fields only into `/Applications/rave/profiles/rave.dcf`, never
   into a copy: a field that a later build adds must be copied by hand.
 
@@ -470,6 +480,12 @@ Problems that `check_profile()` and `profile_problems()` report:
 - `build/root <p> has a BUILD file that cannot be read: <error>`, and
   `build/root <p> has a BUILD file without RMinor`;
 - `this RAVE build is for R <RMinor>, but this is R <x.y>`;
+- in a pkg profile only, the shape of the Python and bin fields: `paths/conda` and
+  `paths/bin` get the path checks the other paths get, and a `conda/env_prefix` other
+  than letters, digits, `.`, `_` and `-` gives
+  ``Configuration `config.conda.env_prefix` is invalid: use only letters, digits, `.`, `_` and `-` ``.
+  Their folders may be missing, since Python and Node.js are optional. Other profiles keep
+  their own conda values unchecked, as before;
 - from `pkg_profile_path()` only (both for `RAVE_PROFILE_PATH` and the pkg's profile):
   `paths/library is missing; a profile for the RAVE installer must name its library`.
   Without `paths/library`, `use_profile()` would switch to `<share_root>/Library/...` and
@@ -495,6 +511,9 @@ It sets:
 | `RAVE_LIB_PATH`, `R_LIBS`, `R_LIBS_USER` | `paths/library`, so child R processes and `rave install` use the same single library |
 | `R_USER_DATA_DIR` | `<share_root>/UserPreferences/shared/data` |
 | `RSTUDIO_PANDOC` | `paths/pandoc` |
+| `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
+| `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
+| `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
 | option `threeBrain.template_dir` | `tools::R_user_dir("threeBrain", "data")`, which is `/Applications/rave/UserPreferences/shared/data/R/threeBrain` |
 | RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/shared`, `<runtime_root>/sessions/<user>` |
 | RAVE settings `data_dir`, `raw_data_dir`, `bids_data_dir` | `paths/data`, `paths/raw`, `paths/bids` |
@@ -503,6 +522,14 @@ It sets:
 RAVE's settings are saved to its settings file (`settings.yaml` in
 `tools::R_user_dir("raveio", "config")`), because RAVE's pipelines run in separate R
 processes, which read the saved file. Environment variables reach child R processes too.
+
+The environment variables come from one internal function, `profile_env()`, for every
+profile. `pkg_profile_env()` gives what it returns with the arguments the `rave` command
+passes, and `rave run` sets exactly those for its program, so `rave run` and `rave start`
+can't drift apart. Profiles without `build/root` keep their earlier values: conda from
+`paths/conda` (the program), `PATH` or the usual places, the environment under
+`<share_root>/UserPreferences/shared/data/r-rpymat`, the prefix from the file name, and
+`PATH` unchanged.
 
 It leaves `R_USER_CONFIG_DIR` and `R_USER_CACHE_DIR` alone, so R's config and cache folders
 stay at R's defaults (decision 13), even when `set_config_dir` or `set_cache_dir` is `TRUE`
@@ -540,8 +567,9 @@ Nothing else is written outside the user's own folders and RAVE's settings.
 3. `pkg_profile_path()` picks the profile, and `use_profile()` applies it.
 4. Packages load from `paths/library`. Pipelines are found under `R_USER_DATA_DIR`
    (`R/raveio/...`), templates through `threeBrain.template_dir` (`R/threeBrain/<name>`),
-   pandoc through `RSTUDIO_PANDOC`, and the subject and runtime folders through RAVE's
-   saved settings.
+   pandoc through `RSTUDIO_PANDOC`, Python through rpymat's `R_RPYMAT_CONDA_EXE` and
+   `R_RPYMAT_CONDA_PREFIX`, programs such as `node` through `paths/bin` on `PATH`, and the
+   subject and runtime folders through RAVE's saved settings.
 5. Child R processes inherit the environment variables and read the saved settings.
 
 ### ravemanager functions involved
@@ -558,6 +586,10 @@ of them by name, so renaming one means changing those scripts too.
 | `profile_problems()`, `check_profile()` | List the problems; empty when the profile is fine. |
 | `validate_profile()` | Stops with the problems, one per line. |
 | `pkg_profile_path()` | Picks the profile for the `rave` command. |
+| `profile_env()`, `apply_env()` | The environment variables a profile sets, and setting them (`NA` unsets). |
+| `pkg_profile_env()` | The variables the `rave` command gets from a profile; `rave run` sets them. |
+| `write_env_records()` | Writes those variables for `rave run`, as NUL-terminated records. |
+| `check_pkg_python()` | The check behind `rave configure python`. |
 | `merge_profile_fields()` | Adds missing fields at install time. |
 | `ensure_runtime_dir()` | Makes the runtime folder, or picks the fallback. |
 | `seed_build_profile()` | Unpacks the snippets. |
@@ -581,21 +613,25 @@ Around every command:
 - Before any command except `--help`, it checks that R exists, that R's minor equals
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
-- `start`, `install` and `update` refuse to run under `sudo` (when `SUDO_USER` is set).
-  They apply the profile, which saves RAVE's settings and unpacks snippets into the
-  account's R folders. Under `sudo`, R runs as another account (usually root) and may keep
-  the caller's `HOME`, so those files would belong to that account, and the caller's own
-  RAVE could not change them afterwards. Root without `sudo` (MDM scripts) is not refused,
-  and administrators don't need `sudo`: they can write the library. `--version`, `--help`
-  and `configure python` still run under `sudo`, because they apply no profile. The
-  maintainer's decision (decision 6).
-- Every R process it starts reads `~/.Rprofile` as usual (decision 15).
+- `start`, `run`, `install`, `update` and `configure python` refuse to run under `sudo`
+  (when `SUDO_USER` is set). All but `run` apply the profile, which saves RAVE's settings
+  and unpacks snippets into the account's R folders; the program `run` starts may do the
+  same. Under `sudo`, R runs as another account (usually root) and may keep the caller's
+  `HOME`, so those files would belong to that account, and the caller's own RAVE could not
+  change them afterwards. Root without `sudo` (MDM scripts) is not refused, and
+  administrators don't need `sudo`: they can write the library. `--version` and `--help`
+  still run under `sudo`, because they apply no profile. The maintainer's decision
+  (decision 6, and answer M5 for `run` and `configure python`).
+- Every R process it starts reads `~/.Rprofile` as usual (decision 15), except the R-minor
+  probe and the one that gives `rave run` its variables, which run with `--vanilla`. No R
+  process it starts reads its standard input, which under `rave run` belongs to the
+  program.
 - It exports `R_LIBS=<build>/library` and `RAVE_PKG_PROFILE=<root>/profiles/rave.dcf`
   (`/Applications/rave/profiles/rave.dcf` when installed). Its R code starts with
   `.libPaths(c("<build>/library", .libPaths()))`, with the path written into the code,
   because `~/.Renviron` overrides variables the shell set, `R_LIBS` included.
-- The commands that apply the profile (`start`, `install`, `update`) run
-  `pkg_profile_path()`, then
+- The commands that apply the profile (`start`, `install`, `update`, `configure python`)
+  run `pkg_profile_path()`, then
   `use_profile(p, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE)`,
   then `warn_foreign_namespaces("<build>/library")`. When `RAVE_WARNING_FILE` names a
   file, each warning of these three calls is also appended to it, one per line; RAVE.app
@@ -613,11 +649,12 @@ Commands:
 | Command | What it does |
 | --- | --- |
 | `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given. The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. |
-| `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then the launcher's version line. Doesn't apply the profile. |
+| `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
+| `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
-| `rave install r-<name> ...` | Admins only. Applies the profile, then runs `ravemanager::add_r_package()` into `<build>/library` for each name, in place (decision 6b). `py-<name>` gives the Python message; other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the one shared library, so it can replace packages a running RAVE has loaded. |
+| `rave install r-<name> ...` | Admins only. Applies the profile, then runs `ravemanager::add_r_package()` into `<build>/library` for each name, in place (decision 6b). `py-<name>` gives the Python-packages message (Python packages come with the installer, P11); other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the one shared library, so it can replace packages a running RAVE has loaded. |
 | `rave update` | Admins only; needs the network. First, in an R process of its own, installs a newer ravemanager from r-universe into `<build>/library` when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<build>/library", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then refreshes the ravemanager in R's library if that copy still has its marker. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
-| `rave configure python` | Prints the Python message; exit status 1. |
+| `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
 | anything else | Prints the usage; exit status 1. |
 
 Messages:

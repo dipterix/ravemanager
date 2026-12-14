@@ -26,6 +26,25 @@ message_sudo <- function(command) {
     "sudo:", command
   )
 }
+message_no_python <- paste(
+  "Python for RAVE isn't installed. Run the RAVE installer again and keep",
+  '"Python for RAVE" ticked.'
+)
+
+# A ~/.Rprofile that replaces ravemanager's validate_python() with a stand-in
+# returning `missing`, so `rave configure python` needs no real Python
+stand_in_validate_python <- function(fx, missing) {
+  writeLines(c(
+    "setHook(packageEvent('ravemanager', 'onLoad'), function(...) {",
+    "  ns <- asNamespace('ravemanager')",
+    "  unlockBinding('validate_python', ns)",
+    sprintf(paste0(
+      "  assign('validate_python', function(...) { message('STAND-IN validate_python'); ",
+      "invisible(%s) }, envir = ns)"
+    ), paste(deparse(missing), collapse = "")),
+    "})"
+  ), file.path(fx$home, ".Rprofile"))
+}
 
 output_lines <- function(res) {
   strsplit(res$output, "\n", fixed = TRUE)[[1]]
@@ -73,11 +92,30 @@ test_that("--version prints the build, then the launcher's version line", {
   expect_match(res$output, sprintf("RAVE 2.0 (manager=v%s)", version), fixed = TRUE)
 })
 
+test_that("--version names RAVE's Python and Node.js when they are installed", {
+  fx <- new_fake_root()
+  res <- run_rave(fx, "--version")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(any(grepl("^(Python|Node[.]js) ", output_lines(res))), info = res$output)
+
+  fake_root_python(fx, version = "3.11.9")
+  fake_root_node(fx, version = "22.12.0")
+  res <- run_rave(fx, "--version")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(output_lines(res)[1:3], c(
+    sprintf("RAVE installer build %s (R %s)", fx$build_id,
+            paste(R.version$major, R.version$minor, sep = ".")),
+    "Python 3.11.9 (RAVE's environment)",
+    "Node.js 22.12.0"
+  ))
+  expect_match(res$output, "manager=v", fixed = TRUE)
+})
+
 test_that("--help lists the commands, and needs no R", {
   fx <- new_fake_root()
   res <- run_rave(fx, "--help")
   expect_identical(res$status, 0L, info = res$output)
-  for (command in c("start", "install", "update")) {
+  for (command in c("start", "run", "install", "update", "configure python")) {
     expect_match(res$output, paste("rave", command), fixed = TRUE)
   }
 
@@ -143,16 +181,137 @@ test_that("the script stops when R isn't there", {
   )
 })
 
-test_that("configure python says Python comes later", {
+test_that("configure python checks RAVE's Python and names its version and folder", {
   fx <- new_fake_root()
+  environment <- fake_root_python(fx, version = "3.11.9")
+  # What a complete environment reports: configure_python() never installs
+  # these two, but validate_python() checks them
+  stand_in_validate_python(fx, c("nipy", "antspynet"))
+
   res <- run_rave(fx, c("configure", "python"))
-  expect_false(res$status == 0L)
-  expect_match(res$output, "isn't part of this RAVE installer", fixed = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "STAND-IN validate_python", fixed = TRUE)
+  expect_match(res$output, paste("Loaded profile from:", normalizePath(fx$profile)), fixed = TRUE)
+  expect_identical(
+    output_lines(res)[[length(output_lines(res))]],
+    sprintf("Python for RAVE works: Python 3.11.9 in %s", normalizePath(environment))
+  )
+})
+
+test_that("configure python fails when a package RAVE's Python ships cannot be imported", {
+  fx <- new_fake_root()
+  fake_root_python(fx)
+  stand_in_validate_python(fx, c("mne", "h5py", "nipy", "antspynet"))
+
+  res <- run_rave(fx, c("configure", "python"))
+  expect_identical(res$status, 1L, info = res$output)
   expect_match(
     res$output,
-    "Python isn't part of this RAVE installer yet; a later RAVE installer will add it.",
+    "Python for RAVE is incomplete: mne, h5py cannot be imported. Run the RAVE installer again.",
     fixed = TRUE
   )
+  expect_false(grepl("Python for RAVE works", res$output, fixed = TRUE))
+})
+
+test_that("configure python says Python isn't installed, and never looks further", {
+  fx <- new_fake_root()
+  # validate_python() would try to make an environment, online
+  stand_in_validate_python(fx, character())
+
+  res <- run_rave(fx, c("configure", "python"))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_no_python, fixed = TRUE)
+  expect_false(grepl("STAND-IN validate_python", res$output, fixed = TRUE))
+})
+
+test_that("install refuses Python packages: they come with the RAVE installer", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  res <- run_rave(fx, c("install", "py-numpy"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_identical(
+    res$output,
+    "rave install adds R packages only; RAVE's Python packages come with the RAVE installer."
+  )
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+# ---- rave run -------------------------------------------------------------------
+
+test_that("run puts RAVE's bin folder first on PATH, once, and leaves the rest of PATH as it was", {
+  fx <- new_fake_root()
+  bin <- file.path(fx$root, "bin")
+  rest <- c(fx$stub_bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+  for (path in list(rest, c(rest[1:2], bin, rest[-(1:2)]))) {
+    res <- run_rave(fx, c("run", "printenv", "PATH"),
+                    env = c(PATH = paste(path, collapse = ":")), split = TRUE)
+    expect_identical(res$status, 0L, info = res$output)
+    expect_identical(res$stdout, paste0(paste(c(bin, rest), collapse = ":"), "\n"))
+  }
+})
+
+test_that("run passes stdin, stdout and the exit status through, and writes nothing of its own on stdout", {
+  fx <- new_fake_root()
+  # Only the program may write to stdout: an MCP server talks over it
+  writeLines('cat("RPROFILE ON STDOUT\\n")', file.path(fx$home, ".Rprofile"))
+
+  res <- run_rave(fx, c("run", "printf", "x"), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, "x")
+
+  input <- file.path(fx$tmp, "input.txt")
+  writeBin(charToRaw("line one\nline two"), input)
+  res <- run_rave(fx, c("run", "cat"), split = TRUE, stdin = input)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, "line one\nline two")
+
+  res <- run_rave(fx, c("run", "sh", "-c", "exit 7"), split = TRUE)
+  expect_identical(res$status, 7L, info = res$output)
+  expect_identical(res$stdout, "")
+})
+
+test_that("run gives the program rpymat's variables from the profile, and unsets them without RAVE's Python", {
+  fx <- new_fake_root()
+  elsewhere <- c(R_RPYMAT_CONDA_PREFIX = "/elsewhere/envs/lab")
+  res <- run_rave(fx, c("run", "printenv", "R_RPYMAT_CONDA_PREFIX"), env = elsewhere, split = TRUE)
+  # printenv exits 1 for a variable that isn't set
+  expect_identical(res$status, 1L, info = res$output)
+  expect_identical(res$stdout, "")
+
+  fake_root_python(fx)
+  res <- run_rave(fx, c("run", "printenv", "R_RPYMAT_CONDA_PREFIX"), env = elsewhere, split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, paste0(file.path(fx$root, "ExternBin", "conda", "envs", "rave"), "\n"))
+
+  # The rest of what `rave start` gets from the profile
+  res <- run_rave(fx, c("run", "printenv", "RSTUDIO_PANDOC"), split = TRUE)
+  expect_identical(res$stdout, paste0(normalizePath(file.path(fx$root, "ExternBin", "pandoc")), "\n"))
+})
+
+test_that("run reports a program it cannot find, or a missing program, on stderr", {
+  fx <- new_fake_root()
+  res <- run_rave(fx, c("run", "rave-test-no-such-program", "--flag"), split = TRUE)
+  expect_identical(res$status, 127L, info = res$output)
+  expect_identical(res$stdout, "")
+  expect_identical(res$stderr, "rave run: rave-test-no-such-program: command not found\n")
+
+  res <- run_rave(fx, "run", split = TRUE)
+  expect_false(res$status == 0L)
+  expect_identical(res$stdout, "")
+  expect_match(res$stderr, "Usage:", fixed = TRUE)
+  expect_match(res$stderr, "rave run <program>", fixed = TRUE)
+})
+
+test_that("run stops on stderr, without running the program, when the profile has problems", {
+  fx <- new_fake_root()
+  unlink(fx$profile)
+  marker <- file.path(fx$tmp, "the program ran")
+  res <- run_rave(fx, c("run", "touch", marker), split = TRUE)
+  expect_false(res$status == 0L)
+  expect_identical(res$stdout, "")
+  expect_match(res$stderr, "The RAVE installer's profile has problems", fixed = TRUE)
+  expect_match(res$stderr, "rave run: RAVE's profile could not be applied.", fixed = TRUE)
+  expect_false(file.exists(marker))
 })
 
 test_that("an unknown command prints the usage", {
@@ -223,14 +382,15 @@ test_that("install refuses while a RAVE of this build runs, and names the comman
   expect_false(dir.exists(fx$runtime))
 })
 
-test_that("start, install and update refuse under sudo, before anything else runs", {
+test_that("start, run, install, update and configure python refuse under sudo, before anything else runs", {
   fx <- new_fake_root()
   # A stand-in Rscript records every call: none may happen
   rscript <- fake_rscript(fx)
   sudo <- c(SUDO_USER = "someone", RAVE_RSCRIPT = rscript)
   before <- library_listing(fx)
 
-  for (args in list("update", c("install", "r-praise", "r-foo"), c("start", "--no-browser"))) {
+  for (args in list("update", c("install", "r-praise", "r-foo"), c("start", "--no-browser"),
+                    c("run", "printenv", "PATH"), c("configure", "python"))) {
     res <- run_rave(fx, args, env = sudo)
     expect_false(res$status == 0L)
     expect_match(res$output, message_sudo(paste(c("rave", args), collapse = " ")), fixed = TRUE)

@@ -141,8 +141,11 @@ fake_root_sources <- function() {
 #   <tmp>/apps rave/current -> r<x.y>
 #   <tmp>/apps rave/UserPreferences/shared/data/R/threeBrain/
 #   <tmp>/apps rave/ExternBin/pandoc/
+#   <tmp>/apps rave/bin/ (empty: the folder RAVE puts first on PATH)
 #   <tmp>/apps rave/profiles/rave.dcf, from write_installer_profile(), with the
 #     runtime folder <tmp>/runtime/tmp-rave-cache-{user_md5}
+# Python and Node.js are not there; fake_root_python() and fake_root_node()
+# add stand-ins.
 #   <tmp>/apps rave/data/{data_dir,raw_dir,bids_dir}
 # and, next to the root, a scratch HOME, TMPDIR and RAVE_RLIB, and a `conda`
 # that always fails (so use_profile() never looks for conda in /opt).
@@ -190,6 +193,7 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     file.path(build, c("bin", "library", "share")),
     file.path(root, "UserPreferences", "shared", "data", "R", "threeBrain"),
     file.path(root, "ExternBin", "pandoc"),
+    file.path(root, "bin"),
     file.path(root, "data", c("data_dir", "raw_dir", "bids_dir")),
     file.path(root, "profiles"),
     fx$home, fx$tmpdir, fx$rlib, fx$stub_bin
@@ -250,13 +254,40 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
   fx
 }
 
+# A stand-in for the installer's Python: conda's program and the environment
+# RAVE uses, whose `python --version` prints "Python <version>". Nothing runs
+# the conda. Returns the environment's folder.
+fake_root_python <- function(fx, version = "3.11.9") {
+  conda <- file.path(fx$root, "ExternBin", "conda")
+  environment <- file.path(conda, "envs", "rave-rpymat-conda-env")
+  dir.create(file.path(conda, "condabin"), recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(environment, "bin"), recursive = TRUE, showWarnings = FALSE)
+  programs <- c(file.path(conda, "condabin", "conda"), file.path(environment, "bin", "python"))
+  writeLines(c("#!/bin/sh", "exit 1"), programs[[1]])
+  writeLines(c("#!/bin/sh", sprintf("echo 'Python %s'", version)), programs[[2]])
+  Sys.chmod(programs, "0755", use_umask = FALSE)
+  environment
+}
+
+# A stand-in for the installer's Node.js, whose `node --version` prints
+# "v<version>"
+fake_root_node <- function(fx, version = "22.12.0") {
+  node <- file.path(fx$root, "ExternBin", "nodejs", "bin", "node")
+  dir.create(dirname(node), recursive = TRUE, showWarnings = FALSE)
+  writeLines(c("#!/bin/sh", sprintf("echo 'v%s'", version)), node)
+  Sys.chmod(node, "0755", use_umask = FALSE)
+  node
+}
+
 # Runs the script (or `command`, for example a link to it) with `args`, in a
 # clean environment: only the variables below, plus `env` (an NA value removes
 # a variable). Returns the exit status, the output (stdout and stderr), and the
 # process id the script started with: every step of the script execs, so for
-# `start` it is also R's.
+# `start` it is also R's. With `split = TRUE` it also returns stdout and
+# stderr apart, byte for byte; `stdin` then names a file for the script's
+# standard input.
 run_rave <- function(fx, args = character(), env = character(),
-                     command = fx$script, timeout = 600) {
+                     command = fx$script, timeout = 600, split = FALSE, stdin = "") {
   user <- Sys.info()[["user"]]
   vars <- c(
     HOME = fx$home,
@@ -274,18 +305,44 @@ run_rave <- function(fx, args = character(), env = character(),
   vars <- vars[!is.na(vars)]
 
   pid_file <- tempfile("pid-", tmpdir = fx$tmp)
+  bash_args <- c(
+    "-c", shQuote('echo "$$" > "$0"; exec "$@"'), shQuote(pid_file),
+    "/usr/bin/env", "-i", shQuote(paste0(names(vars), "=", vars)),
+    shQuote(command), shQuote(args)
+  )
+  read_pid <- function() {
+    suppressWarnings(as.integer(readLines(pid_file, warn = FALSE)[1]))
+  }
+
+  if (split) {
+    files <- tempfile(c("stdout-", "stderr-"), tmpdir = fx$tmp)
+    status <- suppressWarnings(system2(
+      "/bin/bash", bash_args, stdout = files[[1]], stderr = files[[2]],
+      stdin = stdin, timeout = timeout
+    ))
+    read_all <- function(path) {
+      size <- if (file.exists(path)) file.size(path) else 0
+      if (size == 0) "" else readChar(path, size, useBytes = TRUE)
+    }
+    out <- read_all(files[[1]])
+    err <- read_all(files[[2]])
+    return(list(
+      status = as.integer(status),
+      stdout = out,
+      stderr = err,
+      output = paste0(out, err),
+      pid = read_pid()
+    ))
+  }
+
   output <- suppressWarnings(system2(
-    "/bin/bash",
-    c("-c", shQuote('echo "$$" > "$0"; exec "$@"'), shQuote(pid_file),
-      "/usr/bin/env", "-i", shQuote(paste0(names(vars), "=", vars)),
-      shQuote(command), shQuote(args)),
-    stdout = TRUE, stderr = TRUE, timeout = timeout
+    "/bin/bash", bash_args, stdout = TRUE, stderr = TRUE, timeout = timeout
   ))
   status <- attr(output, "status")
   list(
     status = if (is.null(status)) 0L else as.integer(status),
     output = paste(output, collapse = "\n"),
-    pid = suppressWarnings(as.integer(readLines(pid_file, warn = FALSE)[1]))
+    pid = read_pid()
   )
 }
 

@@ -83,7 +83,10 @@ fixture_library <- function() {
 # A temporary root laid out like /Applications/rave, with the installer's
 # profile in profiles/rave.dcf and a runtime folder inside the temporary folder.
 # With `build = FALSE` the profile has no build/root, so it is not a pkg profile.
-new_pkg_root <- function(build = TRUE) {
+# The profile names conda's folder and the bin folder, as the installer's does;
+# `conda = TRUE` puts a stand-in conda and an empty environment there (nothing
+# runs them), and `bin = TRUE` makes the bin folder.
+new_pkg_root <- function(build = TRUE, conda = FALSE, bin = FALSE) {
   library_path <- fixture_library()
   minor <- pkg_r_minor()
   base <- tempfile("rave-pkg-")
@@ -116,9 +119,21 @@ new_pkg_root <- function(build = TRUE) {
     dir.create(folder, recursive = TRUE)
   }
   # A conda that always fails, so finding conda never looks elsewhere
-  conda <- file.path(folders$stub_bin, "conda")
-  writeLines(c("#!/bin/sh", "exit 1"), conda)
-  Sys.chmod(conda, "0755")
+  stub_conda <- file.path(folders$stub_bin, "conda")
+  writeLines(c("#!/bin/sh", "exit 1"), stub_conda)
+  Sys.chmod(stub_conda, "0755")
+
+  conda_root <- file.path(root, "ExternBin", "conda")
+  conda_program <- file.path(conda_root, "condabin", "conda")
+  if (conda) {
+    dir.create(dirname(conda_program), recursive = TRUE)
+    file.copy(stub_conda, conda_program)
+    dir.create(file.path(conda_root, "envs", "rave-rpymat-conda-env"), recursive = TRUE)
+  }
+  bin_dir <- file.path(root, "bin")
+  if (bin) {
+    dir.create(bin_dir)
+  }
 
   fields <- c(
     "paths/share_root" = root,
@@ -128,6 +143,9 @@ new_pkg_root <- function(build = TRUE) {
     "paths/bids" = folders$bids_dir,
     "paths/runtime_root" = file.path(base, "runtime-{user_md5}"),
     "paths/pandoc" = file.path(root, "ExternBin", "pandoc"),
+    "paths/conda" = conda_root,
+    "paths/bin" = bin_dir,
+    "conda/env_prefix" = "rave",
     "threeBrain/ensure_templates" = "cvs_avg35_inMNI152, fsaverage, N27"
   )
   if (build) {
@@ -139,13 +157,22 @@ new_pkg_root <- function(build = TRUE) {
     base = base,
     root = root,
     profile = profile,
+    fields = fields,
+    conda = conda_root,
+    conda_program = conda_program,
+    bin = bin_dir,
+    # The child's PATH, as run_profile_child() sets it
+    path = paste(c(folders$stub_bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"), collapse = ":"),
     runtime = file.path(base, paste0("runtime-", user_md5(Sys.info()[["user"]])))
   ))
 }
 
 # The child R: any download or install prints a line the tests look for. A
 # plain trace() of download.file covers `utils::download.file`, calls through
-# the search path and packages loaded later.
+# the search path and packages loaded later. It applies the profile
+# RAVE_TEST_TIMES times (default once). With RAVE_TEST_COMPARE=true it first
+# saves what pkg_profile_env() gives for the profile, and afterwards the values
+# of those variables.
 child_script <- c(
   "args <- commandArgs(trailingOnly = TRUE)",
   "profile <- args[[1]]",
@@ -159,16 +186,22 @@ child_script <- c(
   "  invisible(trace(fn, tracer = quote(cat('INSTALL ATTEMPTED\\n')),",
   "    where = asNamespace('ravemanager'), print = FALSE))",
   "}",
+  "expected <- NULL",
+  "if (identical(Sys.getenv('RAVE_TEST_COMPARE'), 'true')) {",
+  "  expected <- ravemanager:::pkg_profile_env(profile)",
+  "}",
   "warned <- character()",
-  "applied <- withCallingHandlers(switch(",
-  "  how,",
-  "  pkg = ravemanager::use_profile(profile, auto_install = FALSE,",
-  "    set_config_dir = FALSE, set_cache_dir = FALSE),",
-  "  defaults = ravemanager::use_profile(profile, auto_install = FALSE),",
-  "  auto_install = ravemanager::use_profile(profile)",
-  "), warning = function(w) {",
-  "  warned <<- c(warned, conditionMessage(w))",
-  "})",
+  "for (i in seq_len(as.integer(Sys.getenv('RAVE_TEST_TIMES', '1')))) {",
+  "  applied <- withCallingHandlers(switch(",
+  "    how,",
+  "    pkg = ravemanager::use_profile(profile, auto_install = FALSE,",
+  "      set_config_dir = FALSE, set_cache_dir = FALSE),",
+  "    defaults = ravemanager::use_profile(profile, auto_install = FALSE),",
+  "    auto_install = ravemanager::use_profile(profile)",
+  "  ), warning = function(w) {",
+  "    warned <<- c(warned, conditionMessage(w))",
+  "  })",
+  "}",
   "settings_file <- file.path(",
   "  asNamespace('ravepipeline')$ravepipeline_config_dir(), 'settings.yaml')",
   "saveRDS(list(",
@@ -178,19 +211,24 @@ child_script <- c(
   "  libpaths = .libPaths(),",
   "  r_library = normalizePath(.Library),",
   "  env = Sys.getenv(c('RAVE_LIB_PATH', 'R_LIBS', 'R_LIBS_USER', 'R_USER_DATA_DIR',",
-  "    'R_USER_CONFIG_DIR', 'R_USER_CACHE_DIR', 'RSTUDIO_PANDOC'), unset = NA),",
+  "    'R_USER_CONFIG_DIR', 'R_USER_CACHE_DIR', 'RSTUDIO_PANDOC', 'R_RPYMAT_CONDA_EXE',",
+  "    'R_RPYMAT_CONDA_PREFIX', 'PATH'), unset = NA),",
+  "  expected = expected,",
+  "  applied_env = if (length(expected)) Sys.getenv(names(expected), unset = NA, names = TRUE),",
+  "  env_path = if (requireNamespace('rpymat', quietly = TRUE)) asNamespace('rpymat')$env_path(),",
   "  runtime_exists = dir.exists(runtime),",
   "  snippet_dir = file.path(tools::R_user_dir('raveio', 'cache'), 'rave-gists-main')",
   "), result_file)"
 )
 
-# Runs use_profile() on the root's profile in a fresh Rscript. `how` is "pkg"
-# (what the installer's `rave` passes), "defaults" (only auto_install = FALSE)
-# or "auto_install" (every argument at its default).
-run_profile_child <- function(fx, how) {
+# Runs use_profile() on the root's profile (or `profile`) in a fresh Rscript.
+# `how` is "pkg" (what the installer's `rave` passes), "defaults" (only
+# auto_install = FALSE) or "auto_install" (every argument at its default).
+# `env` adds environment variables, set last.
+run_profile_child <- function(fx, how, env = character(), profile = fx$profile) {
   script <- file.path(fx$base, "child.R")
   writeLines(child_script, script)
-  result_file <- file.path(fx$base, sprintf("result-%s.rds", how))
+  result_file <- tempfile(sprintf("result-%s-", how), tmpdir = fx$base, fileext = ".rds")
   unset <- c(
     "R_USER_CACHE_DIR", "R_USER_DATA_DIR", "RAVE_LIB_PATH", "RSTUDIO_PANDOC",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "R_PROFILE_USER",
@@ -206,11 +244,12 @@ run_profile_child <- function(fx, how) {
     sprintf("R_LIBS_SITE=%s", file.path(fx$base, "no site library")),
     sprintf("R_USER_CONFIG_DIR=%s", fx$marker),
     sprintf("TMPDIR=%s", fx$tmp),
-    sprintf("PATH=%s:/usr/bin:/bin:/usr/sbin:/sbin", fx$stub_bin),
+    sprintf("PATH=%s", fx$path),
     sprintf("%s=%s", c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
                        "ALL_PROXY", "all_proxy"), dead_proxy),
+    sprintf("%s=%s", names(env), env),
     file.path(R.home("bin"), "Rscript"), "--vanilla", script,
-    fx$profile, how, fx$runtime, result_file
+    profile, how, fx$runtime, result_file
   )
   output <- suppressWarnings(system2(
     "/usr/bin/env", shQuote(args), stdout = TRUE, stderr = TRUE
@@ -331,6 +370,79 @@ test_that("with every argument at its default, a pkg profile installs nothing an
   expect_identical(res$result$env[["R_USER_CONFIG_DIR"]], fx$marker)
   expect_true(is.na(res$result$env[["R_USER_CACHE_DIR"]]))
   expect_false(dir.exists(file.path(fx$root, "UserPreferences", Sys.info()[["user"]])))
+})
+
+test_that("a pkg profile sets exactly what pkg_profile_env() gives, the shipped Python and bin included", {
+  fx <- new_pkg_root(conda = TRUE, bin = TRUE)
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_COMPARE = "true"))
+  expect_nothing_fetched(res)
+  out <- res$result
+
+  expect_identical(out$applied_env, out$expected)
+  expect_identical(out$env[["R_RPYMAT_CONDA_EXE"]], fx$conda_program)
+  expect_identical(out$env[["R_RPYMAT_CONDA_PREFIX"]], file.path(fx$conda, "envs", "rave"))
+  expect_identical(out$env[["PATH"]], paste(fx$bin, fx$path, sep = ":"))
+  # rpymat uses the environment the installer ships
+  skip_if_not_installed("rpymat")
+  expect_identical(out$env_path, normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env")))
+})
+
+test_that("without the shipped conda, a pkg profile unsets rpymat's conda, even values set before", {
+  fx <- new_pkg_root()
+  res <- run_profile_child(fx, "pkg", env = c(
+    RAVE_TEST_COMPARE = "true",
+    R_RPYMAT_CONDA_EXE = "/elsewhere/condabin/conda",
+    R_RPYMAT_CONDA_PREFIX = "/elsewhere/envs/lab"
+  ))
+  expect_nothing_fetched(res)
+  out <- res$result
+
+  expect_identical(out$applied_env, out$expected)
+  expect_true(is.na(out$env[["R_RPYMAT_CONDA_EXE"]]))
+  expect_true(is.na(out$env[["R_RPYMAT_CONDA_PREFIX"]]))
+  # No bin folder: PATH is as it was
+  expect_identical(out$env[["PATH"]], fx$path)
+})
+
+test_that("applied twice, a pkg profile has its bin folder on PATH once, first", {
+  fx <- new_pkg_root(bin = TRUE)
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
+  expect_nothing_fetched(res)
+  expect_identical(res$result$env[["PATH"]], paste(fx$bin, fx$path, sep = ":"))
+})
+
+test_that("a YAML profile keeps today's conda values and PATH, whatever conda and bin fields it has", {
+  skip_if_not_installed("yaml")
+  fx <- new_pkg_root(build = FALSE, conda = TRUE, bin = TRUE)
+  stub_conda <- file.path(fx$stub_bin, "conda")
+  fields <- as.list(fx$fields)
+  config <- list(
+    paths = list(
+      share_root = fields[["paths/share_root"]],
+      library = fields[["paths/library"]],
+      data = fields[["paths/data"]],
+      raw = fields[["paths/raw"]],
+      bids = fields[["paths/bids"]],
+      runtime_root = fields[["paths/runtime_root"]],
+      conda = stub_conda,
+      bin = fx$bin
+    ),
+    conda = list(env_prefix = "rave")
+  )
+  # The file name gives the environment's prefix: "labprofile"
+  profile <- file.path(fx$base, "lab-profile.yaml")
+  yaml::write_yaml(config, profile)
+
+  res <- run_profile_child(fx, "defaults", profile = profile)
+  expect_nothing_fetched(res)
+  out <- res$result
+  expect_identical(out$applied, normalizePath(profile))
+  expect_identical(out$env[["R_RPYMAT_CONDA_EXE"]], stub_conda)
+  expect_identical(
+    out$env[["R_RPYMAT_CONDA_PREFIX"]],
+    file.path(normalizePath(fx$shared_data), "r-rpymat", "miniconda", "envs", "labprofile")
+  )
+  expect_identical(out$env[["PATH"]], fx$path)
 })
 
 test_that("foreign_namespaces() lists a package loaded from another library", {

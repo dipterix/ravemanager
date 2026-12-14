@@ -161,6 +161,145 @@ validate_profile <- function(config) {
   config
 }
 
+# The account name a profile's `{user}` stands for, or "shared"
+profile_user <- function() {
+  user <- Sys.info()[["user"]]
+  if (!length(user) || is.na(user) || !nzchar(user)) {
+    user <- "shared"
+  }
+  user
+}
+
+# The environment variables `use_profile()` sets for a profile, as a named
+# character vector; NA means the variable is unset. `config` is the profile
+# with its paths expanded and checked; `profile_name` is the name or path
+# `use_profile()` was given. It changes nothing and makes no folder.
+#
+# A profile made by the RAVE installer (one with `build/root`) uses the conda
+# that `paths/conda` names, either conda's folder or its program, with the
+# environment `<conda>/envs/<conda/env_prefix>`; without that conda, rpymat's
+# variables are unset, so rpymat uses the account's own conda. Its `paths/bin`,
+# when the folder exists, goes first on PATH, once. Other profiles take conda
+# from `paths/conda` (the program), PATH or the usual places, with the
+# environment under `share_root`, and leave PATH alone. The environment's
+# prefix comes from the profile's file name, except in an installer's profile
+# that has `conda/env_prefix`.
+profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, user) {
+  is_string <- function(x) {
+    is.character(x) && length(x) == 1 && !is.na(x) && nzchar(x)
+  }
+  is_build_profile <- is.list(config$build) && length(config$build$root) > 0
+  paths <- config$paths
+
+  rave_root <- normalize_path(paths$share_root, mustWork = FALSE)
+  # Data such as pipeline templates can be shared
+  r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
+
+  env_prefix <- if (is.list(config$conda)) config$conda$env_prefix
+  if (!is_build_profile || !is_string(env_prefix)) {
+    env_prefix <- gsub("-", "", gsub("\\.(yaml|dcf)$", "", tolower(basename(profile_name))))
+  }
+
+  if (is_build_profile) {
+    conda_path <- NA_character_
+    conda_env_path <- NA_character_
+    # The paths stay as the profile writes them
+    if (is_string(paths$conda)) {
+      program <- paths$conda
+      if (dir.exists(program)) {
+        program <- file.path(program, "condabin", "conda")
+      }
+      if (file.exists(program) && !dir.exists(program)) {
+        conda_path <- program
+        conda_env_path <- file.path(dirname(dirname(program)), "envs", env_prefix)
+      }
+    }
+  } else {
+    conda_path <- paths$conda
+    if (length(conda_path) != 1 || is.na(conda_path) || !nzchar(conda_path)) {
+      conda_path <- Sys.which("conda")
+
+      if (!nzchar(conda_path)) {
+        conda_path <- "/opt/homebrew/anaconda3/bin/conda"
+        if (!file.exists(conda_path)) {
+          conda_path <- file.path(
+            tools::R_user_dir("rpymat", which = "data"),
+            "miniconda", "condabin", "conda")
+        }
+      }
+    }
+    conda_env_path <- file.path(r_data_path, "r-rpymat", "miniconda", "envs", env_prefix)
+    conda_env_path <- normalize_path(conda_env_path, winslash = "/", mustWork = FALSE)
+    conda_env_path <- gsub("[/]{0,}$", "", conda_env_path)
+  }
+
+  quarto_path <- paths$quarto
+  if (length(quarto_path) != 1 || !file.exists(quarto_path)) {
+    quarto_path <- Sys.which("quarto")
+  } else {
+    quarto_path <- normalizePath(quarto_path, winslash = "/")
+  }
+
+  # A profile with `paths/library` names the only RAVE library
+  library_path <- paths$library
+  if (length(library_path)) {
+    rave_lib_path <- normalizePath(library_path, winslash = "/", mustWork = TRUE)
+  } else {
+    version <- sprintf("%s.%s", R.version$major, gsub("\\..*$", "", R.version$minor))
+    lib_name <- sprintf("%s-%s-%s", get_os(), version, R.version$arch)
+    rave_lib_path <- file.path(rave_root, "Library", lib_name, "R")
+  }
+
+  value <- function(x) {
+    as.character(unname(x))
+  }
+  env <- c(
+    RAVE_LIB_PATH = value(rave_lib_path),
+    R_USER_DATA_DIR = value(r_data_path),
+    R_RPYMAT_CONDA_EXE = value(conda_path),
+    R_RPYMAT_CONDA_PREFIX = value(conda_env_path),
+    QUARTO_PATH = value(quarto_path)
+  )
+
+  # R's config and cache folders are each account's own
+  if (isTRUE(set_config_dir)) {
+    env[["R_USER_CONFIG_DIR"]] <- file.path(rave_root, "UserPreferences", user, "config")
+  }
+  if (isTRUE(set_cache_dir)) {
+    env[["R_USER_CACHE_DIR"]] <- file.path(rave_root, "UserPreferences", user, "cache")
+  }
+
+  # Child R processes (and installs) use the same single library
+  if (length(library_path)) {
+    env[["R_LIBS"]] <- rave_lib_path
+    env[["R_LIBS_USER"]] <- rave_lib_path
+  }
+
+  # rmarkdown and RAVE find pandoc through RSTUDIO_PANDOC
+  if (is_string(paths$pandoc)) {
+    env[["RSTUDIO_PANDOC"]] <- normalizePath(paths$pandoc, winslash = "/", mustWork = FALSE)
+  }
+
+  # RAVE's own programs come first, once, however often the profile is applied
+  if (is_build_profile && is_string(paths$bin) && dir.exists(paths$bin)) {
+    path <- strsplit(Sys.getenv("PATH"), .Platform$path.sep, fixed = TRUE)[[1]]
+    env[["PATH"]] <- paste(c(paths$bin, path[path != paths$bin]), collapse = .Platform$path.sep)
+  }
+  env
+}
+
+# Sets the variables of `env` that have a value and unsets the ones that are NA
+apply_env <- function(env) {
+  unset <- is.na(env)
+  if (any(!unset)) {
+    do.call(Sys.setenv, as.list(env[!unset]))
+  }
+  if (any(unset)) {
+    Sys.unsetenv(names(env)[unset])
+  }
+  invisible(env)
+}
+
 #' @rdname rave-profile
 #' @param set_config_dir whether to set the environment variable
 #' `R_USER_CONFIG_DIR` to a folder for the current user under the profile's
@@ -190,14 +329,9 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
     add_r_package("yaml")
   }
 
-  whoami <- Sys.info()[["user"]]
-  if (!length(whoami) || !nzchar(whoami)) {
-    whoami <- "shared"
-  }
+  whoami <- profile_user()
 
   config <- expand_profile_paths(read_profile(profile_path), user = whoami)
-
-  config$conda$env_prefix <- gsub("-", "", gsub("\\.(yaml|dcf)$", "", tolower(basename(profile_name))))
 
   validate_profile(config)
 
@@ -220,76 +354,19 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   old_opt <- options(timeout = 3600)
   on.exit(options(old_opt))
 
-  rave_root <- dir_create2(config$paths$share_root)
-  r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
+  dir_create2(config$paths$share_root)
 
-  conda_path <- config$paths$conda
-  if (length(conda_path) != 1 || is.na(conda_path) || !nzchar(conda_path)) {
-    conda_path <- Sys.which("conda")
-
-    if (!nzchar(conda_path)) {
-      conda_path <- "/opt/homebrew/anaconda3/bin/conda"
-      if (!file.exists(conda_path)) {
-        conda_path <- file.path(
-          tools::R_user_dir("rpymat", which = "data"),
-          "miniconda", "condabin", "conda")
-      }
-    }
-  }
-
-  conda_env_path <- file.path(r_data_path, "r-rpymat", "miniconda", "envs", config$conda$env_prefix)
-  conda_env_path <- normalize_path(conda_env_path, winslash = "/", mustWork = FALSE)
-  conda_env_path <- gsub("[/]{0,}$", "", conda_env_path)
-
-  quarto_path <- config$paths$quarto
-  if (length(quarto_path) != 1 || !file.exists(quarto_path)) {
-    quarto_path <- Sys.which("quarto")
-  } else {
-    quarto_path <- normalizePath(quarto_path, winslash = "/")
-  }
-
-  version <- sprintf("%s.%s", R.version$major, gsub("\\..*$", "", R.version$minor))
-  lib_name <- sprintf("%s-%s-%s", get_os(), version, R.version$arch)
+  # R's folders, the library, conda, quarto, pandoc and PATH: all in one place,
+  # so that `rave run` (pkg_profile_env()) gets the same values
+  profile_vars <- profile_env(
+    config, profile_name = profile_name, set_config_dir = set_config_dir,
+    set_cache_dir = set_cache_dir, user = whoami
+  )
+  apply_env(profile_vars)
 
   # A profile with `paths/library` names the only RAVE library
   library_path <- config$paths$library
-  if (length(library_path)) {
-    rave_lib_path <- normalizePath(library_path, winslash = "/", mustWork = TRUE)
-  } else {
-    rave_lib_path <- file.path(rave_root, "Library", lib_name, "R")
-  }
-
-  # set R_user_dir & conda
-  Sys.setenv(
-    RAVE_LIB_PATH = rave_lib_path,
-    # data like pipeline templates can be shared
-    R_USER_DATA_DIR = r_data_path,
-
-    R_RPYMAT_CONDA_EXE = conda_path,
-    R_RPYMAT_CONDA_PREFIX = conda_env_path,
-
-    QUARTO_PATH = quarto_path
-  )
-
-  # config and cache are user-specific
-  if (isTRUE(set_config_dir)) {
-    Sys.setenv(R_USER_CONFIG_DIR = file.path(rave_root, "UserPreferences", whoami, "config"))
-  }
-  if (isTRUE(set_cache_dir)) {
-    Sys.setenv(R_USER_CACHE_DIR = file.path(rave_root, "UserPreferences", whoami, "cache"))
-  }
-
-  # Child R processes (and installs) use the same single library
-  if (length(library_path)) {
-    Sys.setenv(R_LIBS = rave_lib_path, R_LIBS_USER = rave_lib_path)
-  }
-
-  # rmarkdown and RAVE find pandoc through RSTUDIO_PANDOC
-  pandoc_path <- config$paths$pandoc
-  if (length(pandoc_path) == 1 && is.character(pandoc_path) &&
-      !is.na(pandoc_path) && nzchar(pandoc_path)) {
-    Sys.setenv(RSTUDIO_PANDOC = normalizePath(pandoc_path, winslash = "/", mustWork = FALSE))
-  }
+  rave_lib_path <- profile_vars[["RAVE_LIB_PATH"]]
 
   # Copilot settings
   chat_provider <- config$shidashi$chat_provider

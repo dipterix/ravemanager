@@ -194,6 +194,26 @@ test_that("an edited rave.dcf keeps its values and gains only missing fields; a 
   expect_identical(unname(merged[1, "paths/pandoc"]), unname(template[1, "paths/pandoc"]))
 })
 
+test_that("a rave.dcf from before the installer shipped Python gains paths/conda, paths/bin and conda/env_prefix", {
+  fx <- install_root()
+  dir.create(file.path(fx$root, "profiles"))
+  profile <- file.path(fx$root, "profiles", "rave.dcf")
+  added <- c("paths/conda", "paths/bin", "conda/env_prefix")
+  template <- read.dcf(fx$template, keep.white = colnames(read.dcf(fx$template)))
+  old <- template[, setdiff(colnames(template), added), drop = FALSE]
+  write.dcf(old, profile, width = 10000, keep.white = colnames(old))
+
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  merged <- read.dcf(profile, keep.white = colnames(template))
+  expect_identical(colnames(merged), c(colnames(old), added))
+  expect_identical(merged[1, added], c(
+    "paths/conda" = file.path(fx$root, "ExternBin", "conda"),
+    "paths/bin" = file.path(fx$root, "bin"),
+    "conda/env_prefix" = "rave"
+  ))
+})
+
 test_that("preinstall moves the old build aside, and postinstall removes it", {
   fx <- install_root()
   writeLines("from rave update", file.path(fx$lib, "extra.txt"))

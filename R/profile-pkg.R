@@ -217,6 +217,24 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
 
   build_root <- section("build")$root
   if (!is.null(build_root)) {
+    # The installer's optional Python and Node.js: only the shape is checked,
+    # since their folders may be missing. Other profiles keep their own conda
+    # values, which may be empty.
+    for (key in c("conda", "bin")) {
+      if (!is.null(paths[[key]])) {
+        problems <- c(problems, path_problem(paths[[key]], paste0("config.paths.", key)))
+      }
+    }
+    env_prefix <- section("conda")$env_prefix
+    if (!is.null(env_prefix) &&
+        !(is.character(env_prefix) && length(env_prefix) == 1 &&
+          isTRUE(grepl("^[A-Za-z0-9._-]+$", env_prefix)))) {
+      problems <- c(problems, paste(
+        "Configuration `config.conda.env_prefix` is invalid:",
+        "use only letters, digits, `.`, `_` and `-`"
+      ))
+    }
+
     problem <- path_problem(build_root, "config.build.root")
     build_file <- file.path(build_root, "BUILD")
     if (length(problem)) {
@@ -298,6 +316,75 @@ pkg_profile_path <- function(env = Sys.getenv("RAVE_PROFILE_PATH"),
     ), collapse = "\n"), call. = FALSE)
   }
   resolve_profile_path(default)
+}
+
+# The environment variables the installer's `rave` command gets from a
+# profile, such as the one pkg_profile_path() picks: what `use_profile()` sets
+# with the arguments `rave` passes (set_config_dir = FALSE and set_cache_dir =
+# FALSE), as a named character vector where NA means unset. `rave run` gives
+# them to the program it runs. It reads the profile and changes nothing.
+pkg_profile_env <- function(path) {
+  path <- normalize_path(path, mustWork = TRUE)
+  user <- profile_user()
+  config <- validate_profile(expand_profile_paths(read_profile(path), user = user))
+  profile_env(
+    config, profile_name = path, set_config_dir = FALSE, set_cache_dir = FALSE, user = user
+  )
+}
+
+# For `rave run`: writes `env` (from pkg_profile_env()) to `con`, by default
+# this process's standard output, as records that each end with a NUL byte:
+# "NAME=value" sets a variable and a bare "NAME" unsets it. The last record is
+# RAVE_RUN_END, so `rave run` can tell a complete list from one an error cut
+# short.
+write_env_records <- function(env, con = NULL) {
+  if (is.null(con)) {
+    con <- file("/dev/stdout", open = "wb", raw = TRUE)
+    on.exit(close(con), add = TRUE)
+  }
+  records <- ifelse(is.na(env), names(env), paste0(names(env), "=", env))
+  for (record in c(records, "RAVE_RUN_END")) {
+    writeBin(c(charToRaw(enc2utf8(record)), as.raw(0L)), con)
+  }
+  invisible(records)
+}
+
+# Packages validate_python() checks that configure_python() never installs
+# (ANTsPyNet comes with rave-ants, later), so a complete environment lacks them
+python_unshipped_packages <- c("nipy", "antspynet")
+
+# For `rave configure python`, once use_profile() has applied the RAVE
+# installer's profile: checks the installer's Python offline with
+# validate_python(), then says whether it works. Returns TRUE when it does.
+# Without the installer's Python it says so and never calls validate_python(),
+# which would try to make an environment online.
+check_pkg_python <- function() {
+  environment <- ""
+  if (nzchar(Sys.getenv("R_RPYMAT_CONDA_EXE")) && is_installed("rpymat")) {
+    environment <- asNamespace("rpymat")$env_path()
+  }
+  if (!nzchar(environment) || !dir.exists(environment)) {
+    message("Python for RAVE isn't installed. Run the RAVE installer again ",
+            "and keep \"Python for RAVE\" ticked.")
+    return(FALSE)
+  }
+
+  broken <- setdiff(validate_python(), python_unshipped_packages)
+  if (length(broken)) {
+    message(sprintf(
+      "Python for RAVE is incomplete: %s cannot be imported. Run the RAVE installer again.",
+      paste(broken, collapse = ", ")
+    ))
+    return(FALSE)
+  }
+
+  version <- suppressWarnings(tryCatch(
+    system2(file.path(environment, "bin", "python"), "--version",
+            stdout = TRUE, stderr = TRUE)[[1]],
+    error = function(e) "Python"
+  ))
+  cat(sprintf("Python for RAVE works: %s in %s\n", version, environment))
+  TRUE
 }
 
 # Adds the fields of `template` that `target` lacks to the end of `target`.
