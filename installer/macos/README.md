@@ -36,8 +36,8 @@ installer package (below, "the pkg"), one per R minor version, arm64 only, named
 
 - CRAN's R `<x.y.z>`, which becomes the Mac's R;
 - a prebuilt RAVE under `/Applications/rave`: about 235 R packages as binaries, with their
-  C libraries (HDF5, FFTW, ...) built in, plus RAVE's pipelines, three 3D brain templates
-  and pandoc;
+  C libraries (HDF5, FFTW, ...) built in, plus RAVE's pipelines, one 3D brain template
+  (`cvs_avg35_inMNI152`, the default template brain) and pandoc;
 - two optional items, ticked by default: Python for RAVE (Miniforge's conda and RAVE's
   Python environment, with every package `ravemanager::configure_python()` installs) and
   Node.js (for the RAVE agents' MCP servers and threeBrain's viewer hub);
@@ -396,7 +396,8 @@ paths/pandoc: /Applications/rave/ExternBin/pandoc
 paths/conda: /Applications/rave/ExternBin/conda
 paths/bin: /Applications/rave/bin
 conda/env_prefix: rave
-threeBrain/ensure_templates: cvs_avg35_inMNI152, fsaverage, N27
+threeBrain/ensure_templates: cvs_avg35_inMNI152
+threeBrain/template_subject: cvs_avg35_inMNI152
 build/root: /Applications/rave/current
 ```
 
@@ -412,7 +413,8 @@ build/root: /Applications/rave/current
 | `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
 | `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
-| `threeBrain/ensure_templates` | The templates RAVE expects. The pkg ships all three; a pkg profile never downloads them. |
+| `threeBrain/ensure_templates` | The templates RAVE expects. The pkg ships them; a pkg profile never downloads them. A `rave.dcf` from an earlier install still lists `fsaverage` and `N27`, since the merge adds fields but never changes one; for a pkg profile the field changes nothing. |
+| `threeBrain/template_subject` | The template brain RAVE uses by default, one the pkg ships. `use_profile()` makes it the account's (RAVE's setting `threeBrain_template_subject`) when the account's own isn't installed in the template folder, `<share_root>/UserPreferences/shared/data/R/threeBrain`; an account that chose another installed template keeps it. RAVE's own fallback is `N27`, which the pkg doesn't ship. Any profile may have this field. |
 | `build/root` | Marks a pkg profile (see below). Points at the build through `current`. |
 
 ### DCF rules
@@ -468,7 +470,8 @@ same folder, unless the second can't write to it and so falls back to a folder o
   it at every start (decision 11), so a folder changed inside RAVE lasts until the next
   start.
 - A standard account that wants other folders copies the file, edits the copy, and sets
-  `RAVE_PROFILE_PATH` to the copy, in the shell or in `~/.Renviron`.
+  `RAVE_PROFILE_PATH` to the copy, in the shell or in `~/.Renviron`, or names the copy for
+  one command with `rave <command> --profile <copy>`.
 - In a personal copy, change only `paths/data`, `paths/raw`, `paths/bids` and, if needed,
   `paths/runtime_root` (it must be a folder only that account can open; see the
   runtime-folder check). Keep the other fields as shipped:
@@ -492,6 +495,10 @@ same folder, unless the second can't write to it and so falls back to a folder o
 `pkg_profile_path()` decides which profile the `rave` command uses (decision 10). The
 `rave` command sets `RAVE_PKG_PROFILE` to the pkg's profile.
 
+- `rave <command> --profile <file>` names the profile for one command: the script sets
+  `RAVE_PROFILE_PATH` to the file (as an absolute path) and `RAVE_PROFILE_STRICT=true`
+  (see `--profile` in "The `rave` command"). The rules below apply, except that a
+  profile with problems stops the command.
 - `RAVE_PROFILE_PATH` unset: the pkg's profile.
 - Set, and the profile has no problems: that profile.
 - Set, and the profile has problems: a warning, then the pkg's profile:
@@ -500,6 +507,15 @@ same folder, unless the second can't write to it and so falls back to a folder o
   RAVE_PROFILE_PATH is invalid: <value>
     - <problem>
   Using the RAVE installer's profile instead: /Applications/rave/profiles/rave.dcf
+  ```
+
+- Given with `--profile` (`RAVE_PROFILE_STRICT=true`), and the profile has problems: RAVE
+  stops, without falling back to the pkg's profile:
+
+  ```
+  The profile given with --profile has problems: <path>
+    - <problem>
+  Fix it, or leave --profile out to use the RAVE installer's profile.
   ```
 
 - The pkg's own profile has problems: RAVE stops, because there is nothing left to fall
@@ -561,7 +577,8 @@ It sets:
 | `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
 | `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
 | `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
-| option `threeBrain.template_dir` | `tools::R_user_dir("threeBrain", "data")`, which is `/Applications/rave/UserPreferences/shared/data/R/threeBrain` |
+| option `threeBrain.template_dir` | `tools::R_user_dir("threeBrain", "data")`, which is `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, set before any RAVE setting is saved: saving one checks the account's template brain in that folder, and resets it to `N27` when it isn't there |
+| RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, when the account's own template brain isn't installed (see Fields) |
 | RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/shared`, `<runtime_root>/sessions/<user>` |
 | RAVE settings `data_dir`, `raw_data_dir`, `bids_data_dir` | `paths/data`, `paths/raw`, `paths/bids` |
 | RAVE setting `max_worker` | as before: the number of cores, at most 12 |
@@ -657,6 +674,17 @@ as `<build>/bin/rave`, and reached from `/usr/local/bin/rave` through
 
 Around every command:
 
+- `--profile <file>` or `--profile=<file>` names the profile for this command (the
+  maintainer's request, 2026-12-14). It comes before the command or among the command's own
+  arguments; for `rave run`, only before the program, since what follows the program is
+  the program's. The script takes it out of the arguments, so neither R nor the launcher
+  sees it, and makes the path absolute (a relative path is taken from the working folder,
+  and a leading `~/` is the home folder). The file must exist. The script then exports
+  `RAVE_PROFILE_PATH=<path>` and `RAVE_PROFILE_STRICT=true`, so every R process it starts,
+  and the program under `rave run` with its children, use that profile, and a profile with
+  problems stops the command instead of falling back to the pkg's profile (see "Choosing
+  the profile"). Given twice, the last one counts. `--version` and `--help` take it too,
+  and apply no profile.
 - Before any command except `--help`, it checks that R exists, that R's minor equals
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
@@ -695,7 +723,7 @@ Commands:
 
 | Command | What it does |
 | --- | --- |
-| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given. The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. |
+| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given (without `--profile`). The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. |
 | `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
 | `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
@@ -706,6 +734,11 @@ Commands:
 
 Messages:
 
+- `--profile` with no file after it, an empty one, or an option in its place (as in
+  `rave start --profile --no-browser`):
+  `rave: --profile needs a profile file after it.`
+- `--profile` naming something that isn't a file (`<path>` is the absolute path):
+  `rave: no profile file at <path>.`
 - R's minor isn't `RMinor`:
   `RAVE build <BuildId> needs R <RMinor>, but this Mac has R <x.y>. Run the RAVE installer again; it installs R <RMinor>.`
 - No R: `R is not installed. Run the RAVE installer again; it installs R <RMinor>.`
@@ -759,8 +792,8 @@ Other messages:
 Every message is printed alone on its line, on stderr, and the command exits with status 1
 (except that last warning, and `rave run`'s "command not found", which exits 127).
 
-Order of checks: usage and name errors first, so `rave install --help`, `rave run --help`
-and a bare `rave run` need no R; then, for `start`, `run`, `install`, `update` and
+Order of checks: `--profile` first; then usage and name errors, so `rave install --help`,
+`rave run --help` and a bare `rave run` need no R; then, for `start`, `run`, `install`, `update` and
 `configure python`, the `sudo` check; then the R checks; then, for `install` and
 `update`, the writable-library check and the running check. `rave run` then reads the
 profile's variables, and only then looks for the program. Unknown commands skip the
@@ -877,7 +910,8 @@ package script that runs longer than its limit (`SIGKILL`; pkgbuild(1),
 install then fails. RAVE's scripts only move, link and delete files, and set access. The
 longest is the build's postinstall, whose access step now also walks `ExternBin/conda`
 (1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the seven
-took 5 minutes or more (see "CI").
+took 5 minutes or more, and so does test-replace for a newer build installed over an older
+one, which moves the old Python and Node.js aside and deletes them (see "CI").
 
 Python and Node.js preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`) exists, it is
 moved to `ExternBin/.replaced-conda` (or `.replaced-nodejs`); a leftover from an earlier
@@ -1149,7 +1183,7 @@ R too):
 | `NodeSHA256` | that tarball's SHA-256, from the release's `SHASUMS256.txt` |
 | `PipelinesRepo` | `rave-ieeg/rave-pipelines` |
 | `GistsRepo` | `rave-ieeg/rave-gists` |
-| `Templates` | `cvs_avg35_inMNI152, fsaverage, N27` |
+| `Templates` | `cvs_avg35_inMNI152`, the template brain the profile makes RAVE's default (`threeBrain/template_subject`). `fsaverage` and `N27` (431M unpacked, build 2026.12.0) are left out to save space, the maintainer's call (2026-12-14). Online, an account can add one with `threeBrain::download_template_subject("fsaverage")`: the template folder is writable by every account. |
 | `BuildtoolsLibraries` | `hdf5, fftw, pkgconfig`: mac.r-project.org libraries for "Libraries for compiling", by name; the versions, and the libraries they were built with, come from the repository's `PACKAGES` at build time |
 | `GfortranPkg` | `gfortran-14.2-universal.pkg`: GNU Fortran's installer, in `https://mac.r-project.org/tools/` |
 
@@ -1307,7 +1341,10 @@ already there is used again. The log has every downloaded file's SHA-256.
      URL asks api.github.com. Each is kept as
      `downloads/templates/<name>-<first 12 hex characters of the URL's MD5>.zip`
      (`template_zip_path()`), so a zip an earlier run left is used again only for the same
-     URL: a new template release is downloaded, not shipped from an older zip.
+     URL: a new template release is downloaded, not shipped from an older zip. The other
+     zips in `downloads/templates`, of templates the pins no longer name or of older
+     releases, are removed (`remove_stale_template_zips()`), so a build folder that the CI
+     cache keeps doesn't carry them along.
 
    Then it goes offline (every proxy variable set to `http://127.0.0.1:9`) and:
    - checks, with `pipeline_missing_packages()`, that every package the pipelines declare
@@ -1734,7 +1771,8 @@ For the steps:
   `checkout_commit()`;
 - stage `library`, with the CI cache: `library_extras(lib, keep)` (the packages in `lib`
   outside the hard-dependency closure of `keep`);
-- stage `assets`: `pipeline_missing_packages()`, `template_zip_path()`;
+- stage `assets`: `pipeline_missing_packages()`, `template_zip_path()`,
+  `remove_stale_template_zips()`;
 - stage `python`: `same_length_stage(final)`, `rewrite_prefix(dir, from, to)` (returns the
   files it changed), `adhoc_resign()`, `prefix_leftovers(dir, strings)`,
   `python_lock()` and `write_python_lock(conda_root, path)`;
@@ -1792,7 +1830,7 @@ Measured with `du -sh` (binary units: 1M is 1 MiB) for build 2026.12.0, R 4.6.2:
 | Folder | Size | What |
 | --- | --- | --- |
 | `roots/build` | 957M | the library, 225 packages (955M); the snippets zip (1.5M) |
-| `roots/shared` | 726M | the templates (690M: `fsaverage` 362M, `cvs_avg35_inMNI152` 259M, `N27` 69M), unpacked, without their zips; the pipelines (35M); shidashi's `bslib-bare` (616K) |
+| `roots/shared` | 726M | the templates (690M: `fsaverage` 362M, `cvs_avg35_inMNI152` 259M, `N27` 69M), unpacked, without their zips; the pipelines (35M); shidashi's `bslib-bare` (616K). With `cvs_avg35_inMNI152` alone (2026-12-14) it would be about 295M (computed from these sizes, not measured) |
 | `roots/pandoc` | 180M | pandoc 3.7.0.2 |
 | `cran/` | 202M | CRAN's R pkg, wrapped into the product unchanged |
 
@@ -1940,12 +1978,14 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        but `lo0` is refused. The runner's own account keeps its network, which the
        runner needs to report to GitHub. Both accounts must fail to reach
        `cloud.r-project.org`. Then `sudo installer -pkg`, offline, with every item: it
-       must add nothing but `rave` to `/usr/local/bin`, and each of RAVE's seven install
-       scripts must have taken under 5 minutes, by the lines they log in this install's
-       part of `/var/log/install.log` (Installer stops a script at 10). `rave --version`
-       must name the build, Python's version (`(RAVE's environment)`) and Node.js's; the
-       profile, the app and `current -> r<x.y>` must be there; and `/Applications/rave/bin`
-       must hold exactly the 13 links of "RAVE's bin folder", each resolving.
+       must add `rave` to `/usr/local/bin` and nothing else there but `R` and `Rscript`
+       (CRAN's `postflight` links them on a runner without R), and each of RAVE's seven
+       install scripts must have taken under 5 minutes, by the lines they log in this
+       install's part of `/var/log/install.log` (Installer stops a script at 10).
+       `rave --version` must name the build, Python's version (`(RAVE's environment)`)
+       and Node.js's; the profile, the app and `current -> r<x.y>` must be there; and
+       `/Applications/rave/bin` must hold exactly the 13 links of "RAVE's bin folder",
+       each resolving.
 
        Then Python, Node.js and `rave run`, first for the runner's account (with every
        proxy variable on a closed port, since `pf` can't cut its network), then for
@@ -1962,7 +2002,8 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        two, the runner's account runs `ravemanager::configure_python()` under `rave run`,
        offline: it must succeed and change no file or link under `ExternBin/conda` (size,
        modification time and path, leaving out `pkgs/` and `__pycache__`), which shows
-       that the shipped environment is complete.
+       that the shipped environment is complete. `ravetest`'s checks must write nothing
+       into `ExternBin` or `bin` (no file there newer than a stamp made just before them).
 
        `rave start` must answer HTTP 200 for the runner's account (port 8799), and then,
        offline, for `ravetest` (port 8798); `ravetest`'s start must change nothing under
@@ -1985,11 +2026,13 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        `rave start` must answer.
      - `test-replace`: installs B; sets `paths/data` in `rave.dcf`, and adds a file to the
        build's library, one to the environment's `site-packages` and one to
-       `ExternBin/nodejs`; installs B+1. `BUILD` must then say B+1; the three added files
-       must be gone, and so must every folder moved aside (`.replaced-r<x.y>`,
-       `ExternBin/.replaced-conda`, `ExternBin/.replaced-nodejs`); `rave configure python`
-       and `rave run node --version` must work; `rave.dcf` must keep the edit, and RAVE
-       must start.
+       `ExternBin/nodejs`; installs B+1, whose seven RAVE install scripts must each have
+       taken under 5 minutes, by this install's part of `/var/log/install.log` (the
+       heaviest install: the old Python and Node.js are moved aside and deleted). `BUILD`
+       must then say B+1; the three added files must be gone, and so must every folder
+       moved aside (`.replaced-r<x.y>`, `ExternBin/.replaced-conda`,
+       `ExternBin/.replaced-nodejs`); `rave configure python` and `rave run node
+       --version` must work; `rave.dcf` must keep the edit, and RAVE must start.
      - `test-official-rave`: R of the pkg's version, with ravemanager and praise in R's
        default personal library, a RAVE settings file under
        `~/Library/Preferences/org.R-project.R` and a file in `~/rave_data`. After the
@@ -2000,7 +2043,15 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      `test-replace` fails, `pkg-next` stays, 3 days, to look into. It is the only job that
      may change the run's artifacts (`actions: write`), and it runs nothing from the
      checkout; when the deletion fails, it warns and the artifact expires on its own.
-  5. `notarize`, only with `sign` and `notarize`, and only once `build`, `unit-tests` and
+  5. `purge-cache`, on `ubuntu-latest`, once `build` passed (which saved this run's cache
+     entry): removes the older build caches of the same R version on the same branch
+     (keys `macos-installer-<R version>-*` other than this run's), through GitHub's REST
+     API (`gh api`, `repos/<repo>/actions/caches`), since no run restores them again (see
+     "CI cache"). It may change the repository's caches (`actions: write`) and runs
+     nothing from the checkout. When it can't list the caches, doesn't find this run's
+     entry, or can't delete one, it warns and leaves the rest; GitHub still drops the least
+     recently used entries past the repository's limit.
+  6. `notarize`, only with `sign` and `notarize`, and only once `build`, `unit-tests` and
      the four test jobs passed, so Apple sees only a pkg that passed every test. It
      installs the pkg's R, checks the pkg against its `.sha256`, puts the build's
      `state/*.dcf` (from `facts`) and the pkg into a new build folder, runs
@@ -2010,7 +2061,7 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      Stapling adds the ticket to the pkg file only; the signed contents stay the ones the
      tests installed. It uploads `notarize-logs` (`logs/`, also when it fails) and
      `pkg-notarized` (the stapled pkg and its `.sha256`, kept 14 days).
-  6. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
+  7. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
      when `notarize` passed: a draft GitHub release, `macos-installer-<BuildId>`, of the
      workflow's commit, with the notarized pkg, its `.sha256` and `LOCK` (as
      `RAVE-<BuildId>-R<x.y>-arm64-LOCK.dcf`), and the SHA-256 and `BUILD` in its notes. A
@@ -2039,8 +2090,10 @@ seconds.
   The R version is the input `r_version`, or for `release` the version the Inputs step
   reads from CRAN's `VERSION-INFO.dcf`. Each run restores the newest entry of its R
   version and, when the build passes, saves a new one: an entry can't change, which is
-  why the run id is in the key. GitHub drops the least recently used entries past the
-  repository's cache limit. A rerun of the same run has the same run id, so when the first
+  why the run id is in the key. Job `purge-cache` then removes the older entries of that
+  R version on the same branch, so one entry per R version and branch stays (the
+  maintainer's request, 2026-12-14); other R versions' entries stay until GitHub drops the
+  least recently used entries past the repository's cache limit. A rerun of the same run has the same run id, so when the first
   attempt saved, the rerun's save finds the key taken and saves nothing (actions/cache
   logs that, and the step passes).
 - What it holds, in `$RUNNER_TEMP/rave-installer`, which is the build folder of every run
@@ -2061,7 +2114,8 @@ seconds.
   shipped needs are removed. Stage `python` uses the base again when its Miniforge and
   Python minor are the pinned ones, `configure_python()` installs only what is missing,
   and its gates and the offline completeness check run as in a fresh build. A template
-  zip is used again only for the same URL.
+  zip is used again only for the same URL, and stage `assets` removes the zips the pins
+  no longer name, so an entry doesn't carry them.
 - The cached roots were saved after stage `sign`, so with `sign` their files carry the
   last run's signatures. Stage `sign` keeps a signature that is already what it makes and
   signs every other file again, so the pkg is signed as a fresh build's would be.
@@ -2186,11 +2240,11 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   checkout, upload-artifact, download-artifact and cache must be their newest majors. In
   a git checkout, git must ignore nothing under `installer/` but `installer/macos/build/`.
   For phase 2 it runs the functions of `ci/lib.sh` that need no `sudo` (`ci_untick`,
-  whose file must pass `plutil -lint`; `ci_list`; `ci_bin_links`; `ci_tree_snapshot`;
-  `ci_check_durations`) on temporary folders; checks that the install test scripts
-  contain the checks "CI" lists (their text, without comments); and checks the build
-  cache's steps: restore after the Inputs step and before the build, unless `rebuild`;
-  save after the build; the same key and paths in both.
+  whose file must pass `plutil -lint`; `ci_list`; `ci_bin_links`; `ci_only_added`;
+  `ci_tree_snapshot`; `ci_check_durations`) on temporary folders; checks that the install
+  test scripts contain the checks "CI" lists (their text, without comments); and checks
+  the build cache's steps: restore after the Inputs step and before the build, unless
+  `rebuild`; save after the build; the same key and paths in both.
 - `test-build.R` also runs stage `pkg` from a copy of `installer/macos` that lacks one of
   the components' install scripts, which must stop the stage and name the file, and stage
   `notarize` alone on the records of a build made with `--no-notarize`, as CI's job
@@ -2228,7 +2282,8 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   everyone in `/Applications/rave/profiles/rave.dcf` (`paths/data`, `paths/raw`,
   `paths/bids`); RAVE reads that file at every start. To use other folders in one
   account, copy the file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
-  or in `~/.Renviron` (see "Choosing the profile").
+  or in `~/.Renviron`, or name it for one command with `--profile`, as in
+  `rave start --profile ~/my-rave.dcf` (see "Choosing the profile").
 - Deleting `/Applications/rave` by hand deletes the default subject folders too; the
   uninstaller keeps them.
 - Plain R (R.app, RStudio, Positron) uses this RAVE after
@@ -2395,6 +2450,10 @@ Decisions:
   Why: a typo must not stop RAVE, but the user must see it.
   - Implementation choice (open to change): a broken `rave.dcf` stops RAVE, because there
     is nothing left to fall back to.
+  - Implementation choice (open to change): a profile given with `--profile` (the
+    maintainer's request, 2026-12-14) stops the command when it has problems, instead of
+    falling back: it was named for that one command, while `RAVE_PROFILE_PATH` may sit
+    forgotten in `~/.Renviron`.
 - **11. Subject folders change in the profile file, which wins at every start**, as
   `use_profile()` does today.
   Why: that is what `use_profile()` already does, and admins change folders in one place.
@@ -2456,8 +2515,10 @@ Decisions:
 - **16. The profile check covers the file's fields only**, not whether the data folders
   exist.
   Why: the maintainer chose to check fields only.
-- **17. Pipelines and the three templates come ready in the pkg.** Template folders are
-  writable by every account. Snippets are unpacked per user at first start.
+- **17. Pipelines and the template brain come ready in the pkg.** Template folders are
+  writable by every account. Phase 1 shipped three templates; since 2026-12-14 the pkg
+  ships `cvs_avg35_inMNI152` only, as RAVE's default template brain, and leaves out
+  `fsaverage` and `N27` to save space (the maintainer's call). Snippets are unpacked per user at first start.
   Why: the first start must work offline, so pipelines and templates ship ready. Template
   folders are writable because threeBrain writes cache files inside a template's own
   folder (`RAVE/*.json`, `*.digest`) when they are missing or out of date, and creates

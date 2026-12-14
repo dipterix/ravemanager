@@ -42,7 +42,13 @@ sudo /usr/bin/touch "$site/added-by-test-replace.py"
 sudo /usr/bin/touch "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"
 
 ci_step "Install build $BUILD_NEXT over it"
+log_lines=$(sudo /usr/bin/wc -l /var/log/install.log | /usr/bin/awk '{print $1}')
 ci_install "$PKG_NEXT"
+# The heaviest install (the old Python and Node.js are moved aside and
+# deleted): each RAVE script in its part of the install log, under 5 minutes
+replace_install="$RUNNER_TEMP/install-replace.log"
+sudo /usr/bin/tail -n +"$((log_lines + 1))" /var/log/install.log >"$replace_install"
+ci_check_durations "$replace_install" 7 300
 ci_check "BUILD says $BUILD_NEXT" test "$(ci_build_fact BuildId)" = "$BUILD_NEXT"
 ci_check "the file added to the old library is gone" test ! -e "$build/library/added-by-test-replace.txt"
 ci_check ".replaced-r$R_MINOR is gone" test ! -e "$RAVE_ROOT/.replaced-r$R_MINOR"

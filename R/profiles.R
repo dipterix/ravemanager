@@ -424,6 +424,13 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
     rave_runtime <- normalizePath(config$paths$runtime_root, mustWork = FALSE)
   }
 
+  # set 3D viewer: before any RAVE setting is saved, since saving one checks
+  # the account's template brain in this folder (and resets it to N27 when it
+  # is not there)
+  rave_viewerdir <- tools::R_user_dir("threeBrain", "data")
+  if (!dir.exists(rave_viewerdir)) { dir_create2(rave_viewerdir) }
+  options("threeBrain.template_dir" = normalizePath(rave_viewerdir, winslash = "/"))
+
   # set cache & session dir
   ravepipeline <- asNamespace("ravepipeline")
   ravepipeline$raveio_setopt(key = "tensor_temp_path", value = file.path(rave_runtime, "shared"))
@@ -452,11 +459,6 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
     )
   }
 
-  # set 3D viewer
-  rave_viewerdir <- tools::R_user_dir("threeBrain", "data")
-  if (!dir.exists(rave_viewerdir)) { dir_create2(rave_viewerdir) }
-  options("threeBrain.template_dir" = normalizePath(rave_viewerdir, winslash = "/"))
-
   if (auto_install) {
     for (subj in config$threeBrain$ensure_templates) {
       template_subjpath <- file.path(rave_viewerdir, subj)
@@ -465,6 +467,20 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
           asNamespace("threeBrain")$download_template_subject(subject_code = subj, template_dir = rave_viewerdir)
         }, error = function(e) {})
       }
+    }
+  }
+
+  # The profile's template brain (`threeBrain/template_subject`) becomes the
+  # account's when the account's own is not installed. RAVE would otherwise
+  # fall back to N27, which the RAVE installer does not ship
+  template_subject <- config$threeBrain$template_subject
+  if (is.character(template_subject) && length(template_subject) == 1 &&
+      !is.na(template_subject) && nzchar(template_subject) &&
+      dir.exists(file.path(rave_viewerdir, template_subject))) {
+    current <- ravepipeline$raveio_getopt("threeBrain_template_subject", default = NA)
+    if (!(is.character(current) && length(current) == 1 && !is.na(current) &&
+          nzchar(current) && dir.exists(file.path(rave_viewerdir, current)))) {
+      ravepipeline$raveio_setopt(key = "threeBrain_template_subject", value = template_subject)
     }
   }
 

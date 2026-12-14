@@ -4,7 +4,8 @@
 # (macos-installer-tests.yaml), notarizes it only once every test passed, and
 # can put it on a draft GitHub release. The build job starts from a cache of
 # its R version (downloads, the R library, the Python environment) and saves a
-# new one; input rebuild starts from nothing.
+# new one, and job purge-cache removes the older ones of that R version; input
+# rebuild starts from nothing.
 # installer/macos/README.md ("CI") describes the jobs and the secrets.
 # Start it from the Actions tab: macos-installer, Run workflow.
 name: macos-installer
@@ -355,6 +356,48 @@ jobs:
           else
             echo "::warning::Could not remove artifact pkg-next ($id); it expires 3 days after the build."
           fi
+
+  # One build cache per R version: once the build passed and saved this run's
+  # entry, the older entries of its R version (this branch's) are removed, since
+  # no run restores them again (a run restores the newest). Like
+  # remove-pkg-next, it may change the repository's caches (actions: write) and
+  # runs nothing from the checkout. A failure only warns: GitHub still drops
+  # the least recently used entries past the repository's limit.
+  purge-cache:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the older build caches of this R version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: macos-installer-${{ needs.build.outputs.r_version }}-
+          KEY: macos-installer-${{ needs.build.outputs.r_version }}-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! entries=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$PREFIX" \
+            -f ref="$GITHUB_REF" -f per_page=100 --paginate --jq '.actions_caches[] | "\(.id) \(.key)"'); then
+            echo "::warning::Could not list the build caches $PREFIX*; the older ones stay until GitHub drops them."
+            exit 0
+          fi
+          if ! printf '%s\n' "$entries" | awk -v key="$KEY" '$2 == key { found = 1 } END { exit !found }'; then
+            echo "::warning::This run's build cache $KEY is not listed; the older ones of this R version stay."
+            exit 0
+          fi
+          printf '%s\n' "$entries" | while read -r id key; do
+            case "$key" in
+              "$KEY" | "") continue ;;
+              "$PREFIX"*) ;;
+              *) continue ;;
+            esac
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null; then
+              echo "Removed build cache $key ($id): this run saved a newer one."
+            else
+              echo "::warning::Could not remove build cache $key ($id); GitHub drops it once unused."
+            fi
+          done
 
   # Only a pkg that passed every test goes to Apple. Stage notarize staples
   # Apple's ticket to the pkg file (the signed contents stay the ones the

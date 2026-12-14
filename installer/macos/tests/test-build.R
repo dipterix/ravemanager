@@ -649,7 +649,14 @@ test_that("pins.dcf holds the pins, one record and no comment lines", {
   expect_identical(pins$NodeSHA256, "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406")
   expect_identical(pins$PipelinesRepo, "rave-ieeg/rave-pipelines")
   expect_identical(pins$GistsRepo, "rave-ieeg/rave-gists")
-  expect_identical(pins$Templates, c("cvs_avg35_inMNI152", "fsaverage", "N27"))
+  # One template brain, RAVE's default for pkg profiles; fsaverage and N27
+  # (431M unpacked) are left out to save space
+  expect_identical(pins$Templates, "cvs_avg35_inMNI152")
+  # The installer's profile names a template brain the pkg ships
+  profile <- tempfile(fileext = ".dcf")
+  on.exit(unlink(profile), add = TRUE)
+  write_installer_profile(profile)
+  expect_true(read.dcf(profile)[1, "threeBrain/template_subject"] %in% pins$Templates)
   expect_identical(pins$BuildtoolsLibraries, c("hdf5", "fftw", "pkgconfig"))
   expect_identical(pins$GfortranPkg, "gfortran-14.2-universal.pkg")
   # read.dcf() skips '#' lines only from R 4.6.0; CI builds older R too
@@ -3092,6 +3099,30 @@ test_that("template zips are named by their URL, so a new release downloads agai
   expect_identical(a, template_zip_path("/b/downloads", "N27", sprintf(url, "1.0.0")))
   expect_identical(dirname(a), "/b/downloads/templates")
   expect_match(basename(a), "^N27-[0-9a-f]{12}[.]zip$")
+})
+
+test_that("stage assets removes the template zips the pins no longer name, older releases included", {
+  downloads <- file.path(build_test_scratch(), "downloads")
+  dir.create(file.path(downloads, "templates"), recursive = TRUE)
+  url <- "https://github.com/dipterix/threeBrain-sample/releases/download/%s/%s_fs.zip"
+  keep <- template_zip_path(downloads, "cvs_avg35_inMNI152", sprintf(url, "1.0.1", "cvs_avg35_inMNI152"))
+  stale <- c(
+    template_zip_path(downloads, "cvs_avg35_inMNI152", sprintf(url, "1.0.0", "cvs_avg35_inMNI152")),
+    template_zip_path(downloads, "N27", sprintf(url, "1.0.0", "N27")),
+    template_zip_path(downloads, "fsaverage", sprintf(url, "1.0.0", "fsaverage"))
+  )
+  file.create(c(keep, stale))
+  expect_setequal(remove_stale_template_zips(downloads, keep), stale)
+  expect_identical(list.files(file.path(downloads, "templates"), full.names = TRUE), keep)
+  expect_identical(remove_stale_template_zips(downloads, keep), character())
+  expect_identical(remove_stale_template_zips(file.path(downloads, "none"), keep), character())
+
+  # The stage calls it with the zips it just downloaded, before going offline
+  assets <- readLines(file.path(build_test_installer, "steps", "assets.R"))
+  at <- function(pattern) grep(pattern, assets, fixed = TRUE)[1]
+  expect_false(is.na(at("remove_stale_template_zips(ctx$downloads, zips)")))
+  expect_lt(at("download_https(urls[[name]], zips[[name]])"), at("remove_stale_template_zips(ctx$downloads, zips)"))
+  expect_lt(at("remove_stale_template_zips(ctx$downloads, zips)"), at("build_go_offline()"))
 })
 
 test_that("the completeness check names what a second configure_python() changed, outside pkgs/", {

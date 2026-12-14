@@ -90,6 +90,10 @@ local({
     zips[[name]] <- template_zip_path(ctx$downloads, name, urls[[name]])
     download_https(urls[[name]], zips[[name]])
   }
+  # Zips of templates the pins no longer name, or of older releases
+  for (stale in remove_stale_template_zips(ctx$downloads, zips)) {
+    build_say("Removed ", stale)
+  }
 
   # ---- Offline from here ----
   build_go_offline()

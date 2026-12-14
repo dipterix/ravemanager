@@ -136,6 +136,29 @@ ci_bin_links() {
   printf 'ok: %s/bin holds the links %s\n' "$RAVE_ROOT" "$want"
 }
 
+# ci_only_added <folder> <before> "<must>" "<may>": what an install added to
+# the folder (the names ci_list gives now, less <before>, what ci_list gave
+# before the install) holds every name in <must>, and no name outside <must>
+# and <may>
+ci_only_added() {
+  local added name
+  added=$(LC_ALL=C /usr/bin/comm -13 <(printf '%s\n' "$2") <(ci_list "$1") | /usr/bin/tr '\n' ' ')
+  printf 'Added to %s: %s\n' "$1" "$added"
+  for name in $3; do
+    case " $added " in
+      *" $name "*) ;;
+      *) ci_fail "The install did not add $name to $1" ;;
+    esac
+  done
+  for name in $added; do
+    case " $3 $4 " in
+      *" $name "*) ;;
+      *) ci_fail "The install added $name to $1, which is none of: $3 $4" ;;
+    esac
+  done
+  printf 'ok: the install added %s to %s, and nothing else but %s\n' "$3" "$1" "$4"
+}
+
 # ci_tree_snapshot <folder>: one line per file and link under the folder (not
 # folders): "<size> <modification time> <path>", sorted by path. conda's
 # package cache (pkgs/) and Python's byte-code caches (__pycache__) are left

@@ -309,6 +309,38 @@ test_that("pkg_profile_path() uses RAVE_PROFILE_PATH only when it is valid", {
   expect_identical(chosen, default)
 })
 
+test_that("given with --profile (strict), a profile with problems stops pkg_profile_path() instead of falling back", {
+  fx <- new_test_root()
+  default <- write_test_profile(
+    file.path(fx$root, "profiles", "rave.dcf"), design_fields(fx$root, fx$build)
+  )
+  personal_fields <- design_fields(fx$root, fx$build)
+  personal_fields[["paths/data"]] <- file.path(tempdir(), "my rave data")
+  personal <- write_test_profile(file.path(tempfile("home-"), "rave.dcf"), personal_fields)
+  expect_identical(pkg_profile_path(env = personal, default = default, strict = TRUE), personal)
+
+  typo <- file.path(fx$root, "profiles", "rvae.dcf")
+  error <- expect_error(
+    pkg_profile_path(env = typo, default = default, strict = TRUE),
+    paste("The profile given with --profile has problems:", typo), fixed = TRUE
+  )
+  expect_match(conditionMessage(error), "\n  - profile not found\n", fixed = TRUE)
+  # The installer's profile is not used instead
+  expect_false(grepl(default, conditionMessage(error), fixed = TRUE))
+
+  # The rave command asks for it through RAVE_PROFILE_STRICT
+  old <- Sys.getenv("RAVE_PROFILE_STRICT", unset = NA)
+  on.exit(if (is.na(old)) Sys.unsetenv("RAVE_PROFILE_STRICT") else Sys.setenv(RAVE_PROFILE_STRICT = old),
+          add = TRUE)
+  Sys.setenv(RAVE_PROFILE_STRICT = "true")
+  expect_error(pkg_profile_path(env = typo, default = default), "given with --profile", fixed = TRUE)
+  Sys.unsetenv("RAVE_PROFILE_STRICT")
+  expect_warning(
+    expect_identical(pkg_profile_path(env = typo, default = default), default),
+    "RAVE_PROFILE_PATH is invalid", fixed = TRUE
+  )
+})
+
 test_that("pkg_profile_path() needs a profile that names its library", {
   fx <- new_test_root()
   fields <- design_fields(fx$root, fx$build)

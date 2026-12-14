@@ -290,13 +290,23 @@ check_profile <- function(profile_name, require_library = FALSE) {
 
 # The profile the installer's `rave` command uses: RAVE_PROFILE_PATH when it is
 # set and has no problems, otherwise the installer's own profile. Both must
-# name their library (paths/library).
+# name their library (paths/library). With `strict`, which the command's
+# --profile option asks for (RAVE_PROFILE_STRICT=true), a RAVE_PROFILE_PATH
+# with problems stops instead: the profile was named for this command.
 pkg_profile_path <- function(env = Sys.getenv("RAVE_PROFILE_PATH"),
-                             default = Sys.getenv("RAVE_PKG_PROFILE")) {
+                             default = Sys.getenv("RAVE_PKG_PROFILE"),
+                             strict = identical(Sys.getenv("RAVE_PROFILE_STRICT"), "true")) {
   if (length(env) == 1 && !is.na(env) && nzchar(env)) {
     problems <- check_profile(env, require_library = TRUE)
     if (!length(problems)) {
       return(resolve_profile_path(env))
+    }
+    if (isTRUE(strict)) {
+      stop(paste(c(
+        sprintf("The profile given with --profile has problems: %s", env),
+        sprintf("  - %s", problems),
+        "Fix it, or leave --profile out to use the RAVE installer's profile."
+      ), collapse = "\n"), call. = FALSE)
     }
     warning(paste(c(
       sprintf("RAVE_PROFILE_PATH is invalid: %s", env),

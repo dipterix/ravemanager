@@ -413,18 +413,23 @@ fake_root_foreign_library <- function(fx) {
 }
 
 # A stand-in for Rscript, for RAVE_RSCRIPT: it records the arguments of each
-# call (one folder per call, one file per argument), prints the fake root's R
-# minor for the R-minor probe (a call with --vanilla), and otherwise succeeds
-# without doing anything. fake_rscript_calls() reads the calls back.
+# call (one folder per call, one file per argument) and the profile variables
+# it got, prints the fake root's R minor for the R-minor probe (a call with
+# --vanilla), and otherwise succeeds without doing anything.
+# fake_rscript_calls() and fake_rscript_envs() read them back.
 fake_rscript <- function(fx) {
   calls <- file.path(fx$tmp, "rscript calls")
+  envs <- file.path(fx$tmp, "rscript envs")
   dir.create(calls, showWarnings = FALSE)
+  dir.create(envs, showWarnings = FALSE)
   path <- file.path(fx$tmp, "fake-rscript")
   writeLines(c(
     "#!/bin/bash",
     sprintf("calls=%s", shQuote(calls)),
+    sprintf("envs=%s", shQuote(envs)),
     'call="$calls/$(printf "%03d" "$(ls "$calls" | wc -l)")"',
     'mkdir "$call"',
+    'printf "%s\\n%s\\n" "${RAVE_PROFILE_PATH-<unset>}" "${RAVE_PROFILE_STRICT-<unset>}" > "$envs/${call##*/}"',
     "i=0",
     'for arg in "$@"; do',
     '  printf "%s" "$arg" > "$call/$i"',
@@ -437,6 +442,14 @@ fake_rscript <- function(fx) {
   ), path)
   Sys.chmod(path, "0755", use_umask = FALSE)
   structure(path, calls = calls)
+}
+
+# For each call: RAVE_PROFILE_PATH and RAVE_PROFILE_STRICT, "<unset>" when unset
+fake_rscript_envs <- function(rscript) {
+  envs <- sub("calls$", "envs", attr(rscript, "calls"))
+  lapply(sort(list.files(envs, full.names = TRUE)), function(f) {
+    stats::setNames(readLines(f), c("RAVE_PROFILE_PATH", "RAVE_PROFILE_STRICT"))
+  })
 }
 
 fake_rscript_calls <- function(rscript) {

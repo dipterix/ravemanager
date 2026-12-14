@@ -6,6 +6,6 @@ NodeVersion: 26.15.0
 NodeSHA256: 6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406
 PipelinesRepo: rave-ieeg/rave-pipelines
 GistsRepo: rave-ieeg/rave-gists
-Templates: cvs_avg35_inMNI152, fsaverage, N27
+Templates: cvs_avg35_inMNI152
 BuildtoolsLibraries: hdf5, fftw, pkgconfig
 GfortranPkg: gfortran-14.2-universal.pkg

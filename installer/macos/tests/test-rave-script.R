@@ -446,6 +446,142 @@ test_that("a bad RAVE_PROFILE_PATH warns and falls back to the installer's profi
   expect_true(dir.exists(fx$runtime))
 })
 
+# A copy of the fake root's profile in its temporary folder, with `fields`
+# changed and the fields named in `drop` left out
+personal_profile <- function(fx, fields = character(), drop = character(),
+                             name = "my profile.dcf") {
+  x <- read.dcf(fx$profile)
+  for (field in names(fields)) {
+    x[1, field] <- fields[[field]]
+  }
+  x <- x[, setdiff(colnames(x), drop), drop = FALSE]
+  path <- file.path(fx$tmp, name)
+  write.dcf(x, path, width = 10000L, keep.white = colnames(x))
+  path
+}
+
+test_that("--profile names the profile for start, install, update and configure python, and R never sees the option", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  personal <- personal_profile(fx)
+  # --profile wins over RAVE_PROFILE_PATH
+  env <- c(RAVE_RSCRIPT = rscript, RAVE_PROFILE_PATH = file.path(fx$tmp, "from the environment.dcf"))
+  cases <- list(
+    list(args = c("--profile", personal, "start", "--port=8799"), r_args = c("start", "--port=8799")),
+    list(args = c("start", paste0("--profile=", personal), "--no-browser"), r_args = c("start", "--no-browser")),
+    list(args = c("install", "r-praise", "--profile", personal), r_args = c("names", "praise")),
+    list(args = c("update", "--profile", personal), r_args = character()),
+    list(args = c("configure", "python", "--profile", personal), r_args = character()),
+    list(args = c("--profile", personal, "configure", "python"), r_args = character())
+  )
+  seen <- 0L
+  for (case in cases) {
+    res <- run_rave(fx, case$args, env = env)
+    label <- paste(case$args, collapse = " ")
+    expect_identical(res$status, 0L, info = paste(label, res$output, sep = "\n"))
+    calls <- fake_rscript_calls(rscript)
+    envs <- fake_rscript_envs(rscript)
+    new <- setdiff(seq_along(calls), seq_len(seen))
+    seen <- length(calls)
+    # The probe, then the command's R processes
+    expect_gte(length(new), 2L, label = label)
+    if (length(new) < 2L) next
+    # Every R process but the probe gets the profile, as --profile gives it
+    for (i in new[-1]) {
+      expect_identical(envs[[i]][["RAVE_PROFILE_PATH"]], personal, label = label)
+      expect_identical(envs[[i]][["RAVE_PROFILE_STRICT"]], "true", label = label)
+      expect_false(any(grepl("--profile", calls[[i]], fixed = TRUE)), label = label)
+    }
+    expect_identical(calls[[new[[length(new)]]]][-(1:2)], case$r_args, label = label)
+  }
+
+  # Without it, RAVE_PROFILE_PATH stays as it was, and not strict
+  res <- run_rave(fx, c("configure", "python"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  last <- fake_rscript_envs(rscript)[[length(fake_rscript_calls(rscript))]]
+  expect_identical(unname(last), c(env[["RAVE_PROFILE_PATH"]], "<unset>"))
+})
+
+test_that("--profile takes a path relative to the working folder, or under ~", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  personal <- personal_profile(fx)
+  in_home <- file.path(fx$home, "lab.dcf")
+  file.copy(personal, in_home)
+  old_wd <- setwd(fx$tmp)
+  on.exit(setwd(old_wd), add = TRUE)
+
+  last_profile <- function() {
+    envs <- fake_rscript_envs(rscript)
+    if (length(envs)) envs[[length(envs)]][["RAVE_PROFILE_PATH"]] else NA_character_
+  }
+  res <- run_rave(fx, c("update", "--profile", "my profile.dcf"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(last_profile(), file.path(normalizePath(fx$tmp), "my profile.dcf"))
+
+  res <- run_rave(fx, c("update", "--profile=~/lab.dcf"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(last_profile(), in_home)
+})
+
+test_that("--profile without a file, or naming no file, stops before R runs", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list(c("start", "--profile"), c("start", "--profile="), c("--profile", "", "update"),
+                    c("start", "--profile", "--no-browser"))) {
+    res <- run_rave(fx, args, env = env, split = TRUE)
+    label <- paste(args, collapse = " ")
+    expect_identical(res$status, 1L, label = label)
+    expect_identical(res$stdout, "", label = label)
+    expect_identical(res$stderr, "rave: --profile needs a profile file after it.\n", label = label)
+  }
+  missing <- file.path(fx$tmp, "no such profile.dcf")
+  res <- run_rave(fx, c("install", "r-praise", "--profile", missing), env = env, split = TRUE)
+  expect_identical(res$status, 1L)
+  expect_identical(res$stderr, sprintf("rave: no profile file at %s.\n", missing))
+  res <- run_rave(fx, c("--profile", fx$tmp, "start"), env = env, split = TRUE)
+  expect_identical(res$status, 1L)
+  expect_identical(res$stderr, sprintf("rave: no profile file at %s.\n", fx$tmp))
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("run takes --profile before the program; after it, the option is the program's", {
+  fx <- new_fake_root()
+  pandoc <- file.path(fx$tmp, "my pandoc")
+  personal <- personal_profile(fx, c("paths/pandoc" = pandoc))
+
+  # macOS's printenv prints only its first name
+  res <- run_rave(fx, c("run", "--profile", personal, "/bin/sh", "-c",
+                        'printf "%s\\n%s\\n" "$RSTUDIO_PANDOC" "$RAVE_PROFILE_PATH"'),
+                  split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, paste0(pandoc, "\n", personal, "\n"))
+
+  res <- run_rave(fx, c("run", "echo", "--profile", personal), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, paste0("--profile ", personal, "\n"))
+})
+
+test_that("a profile given with --profile that has problems stops the command: no fallback to the installer's", {
+  fx <- new_fake_root()
+  broken <- personal_profile(fx, drop = "paths/library", name = "broken.dcf")
+  marker <- file.path(fx$tmp, "the program ran")
+  res <- run_rave(fx, c("run", "--profile", broken, "touch", marker), split = TRUE)
+  expect_false(res$status == 0L)
+  expect_identical(res$stdout, "")
+  expect_match(res$stderr, paste("The profile given with --profile has problems:", broken), fixed = TRUE)
+  expect_match(res$stderr, "paths/library is missing", fixed = TRUE)
+  expect_false(grepl("Using the RAVE installer's profile instead", res$stderr, fixed = TRUE))
+  expect_match(res$stderr, "rave run: RAVE's profile could not be applied.", fixed = TRUE)
+  expect_false(file.exists(marker))
+
+  res <- run_rave(fx, c("configure", "python", "--profile", broken))
+  expect_false(res$status == 0L)
+  expect_match(res$output, "The profile given with --profile has problems", fixed = TRUE)
+  expect_false(grepl("Loaded profile from", res$output, fixed = TRUE))
+})
+
 test_that("R processes read ~/.Rprofile, all but the R-minor probe", {
   fx <- new_fake_root()
   writeLines(c(

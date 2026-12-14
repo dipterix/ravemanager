@@ -146,7 +146,8 @@ new_pkg_root <- function(build = TRUE, conda = FALSE, bin = FALSE) {
     "paths/conda" = conda_root,
     "paths/bin" = bin_dir,
     "conda/env_prefix" = "rave",
-    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152, fsaverage, N27"
+    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152",
+    "threeBrain/template_subject" = "cvs_avg35_inMNI152"
   )
   if (build) {
     fields[["build/root"]] <- file.path(root, "current")
@@ -161,6 +162,10 @@ new_pkg_root <- function(build = TRUE, conda = FALSE, bin = FALSE) {
     conda = conda_root,
     conda_program = conda_program,
     bin = bin_dir,
+    # The template folders, under the shared data as the installer ships them
+    three_brain = file.path(folders$shared_data, "R", "threeBrain"),
+    # RAVE's settings file for the account (R_USER_CONFIG_DIR is the marker)
+    settings_file = file.path(folders$marker, "R", "raveio", "settings.yaml"),
     # The child's PATH, as run_profile_child() sets it
     path = paste(c(folders$stub_bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"), collapse = ":"),
     runtime = file.path(base, paste0("runtime-", user_md5(Sys.info()[["user"]])))
@@ -208,6 +213,7 @@ child_script <- c(
   "  applied = applied,",
   "  warnings = warned,",
   "  settings = if (file.exists(settings_file)) yaml::read_yaml(settings_file),",
+  "  template_option = getOption('threeBrain.template_subject'),",
   "  libpaths = .libPaths(),",
   "  r_library = normalizePath(.Library),",
   "  env = Sys.getenv(c('RAVE_LIB_PATH', 'R_LIBS', 'R_LIBS_USER', 'R_USER_DATA_DIR',",
@@ -409,6 +415,41 @@ test_that("applied twice, a pkg profile has its bin folder on PATH once, first",
   res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
   expect_nothing_fetched(res)
   expect_identical(res$result$env[["PATH"]], paste(fx$bin, fx$path, sep = ":"))
+})
+
+# Template folders as stage assets ships them; RAVE only checks the folder
+make_template_folders <- function(fx, names) {
+  for (name in names) {
+    dir.create(file.path(fx$three_brain, name), recursive = TRUE)
+  }
+}
+
+test_that("a pkg profile makes its template brain the account's when the account has none installed", {
+  fx <- new_pkg_root()
+  make_template_folders(fx, "cvs_avg35_inMNI152")
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  # RAVE's own fallback would be N27, which the installer does not ship
+  expect_identical(res$result$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
+  expect_identical(res$result$template_option, "cvs_avg35_inMNI152")
+})
+
+test_that("a pkg profile keeps the account's own template brain when it is installed, at every start", {
+  skip_if_not_installed("yaml")
+  fx <- new_pkg_root()
+  make_template_folders(fx, c("cvs_avg35_inMNI152", "fsaverage"))
+  dir.create(dirname(fx$settings_file), recursive = TRUE)
+  yaml::write_yaml(list(threeBrain_template_subject = "fsaverage"), fx$settings_file)
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
+  expect_nothing_fetched(res)
+  expect_identical(res$result$settings$threeBrain_template_subject, "fsaverage")
+  expect_identical(res$result$template_option, "fsaverage")
+
+  # An account's template brain that is not installed gives way to the profile's
+  yaml::write_yaml(list(threeBrain_template_subject = "N27"), fx$settings_file)
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  expect_identical(res$result$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
 })
 
 test_that("a YAML profile keeps today's conda values and PATH, whatever conda and bin fields it has", {

@@ -444,9 +444,21 @@ test_that("test-install checks Python, Node.js, rave run and RAVE's bin folder, 
   expect_match(code, 'BIN_LINKS="R Rscript conda dcm2niix jupyter node npm npx pandoc pip python python3 rave"',
                fixed = TRUE)
   expect_match(code, 'ci_bin_links "$BIN_LINKS"', fixed = TRUE)
-  # Nothing but rave goes into /usr/local/bin
+  # rave goes into /usr/local/bin, and nothing else but R and Rscript, which
+  # CRAN's R postflight (inside the pkg) links there on a runner without R
   expect_match(code, "usr_local_before=$(ci_list /usr/local/bin)", fixed = TRUE)
-  expect_match(code, 'ci_check "the install added only rave to /usr/local/bin"', fixed = TRUE)
+  expect_match(code, 'ci_only_added /usr/local/bin "$usr_local_before" rave "R Rscript"', fixed = TRUE)
+  # The standard account's checks write nothing into ExternBin or bin: a stamp
+  # just before them, and a find just after
+  at <- function(text) {
+    where <- regexpr(text, code, fixed = TRUE)[[1]]
+    expect_gt(where, 0L, label = text)
+    where
+  }
+  expect_match(code, 'sudo /usr/bin/find "$RAVE_ROOT/ExternBin" "$RAVE_ROOT/bin" -newer "$items_stamp"',
+               fixed = TRUE)
+  expect_lt(at('/usr/bin/touch "$items_stamp"'), at("check_items as_standard"))
+  expect_lt(at("check_items as_standard"), at('-newer "$items_stamp"'))
   # Every RAVE install script in this install's log, each under 5 minutes
   expect_match(code, 'ci_check_durations "$this_install" 7 300', fixed = TRUE)
   # After the uninstall: no ExternBin, no bin folder
@@ -478,6 +490,18 @@ test_that("test-replace adds files to the installed Python and Node.js, and the 
                fixed = TRUE)
   expect_match(code, 'test ! -e "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"', fixed = TRUE)
   expect_match(code, "-name '.replaced-*'", fixed = TRUE)
+  # B+1's install is the heaviest (it moves the old Python and Node.js aside and
+  # deletes them): each of its seven RAVE scripts, from its part of the install
+  # log, took under 5 minutes
+  at <- function(text) {
+    where <- regexpr(text, code, fixed = TRUE)[[1]]
+    expect_gt(where, 0L, label = text)
+    where
+  }
+  expect_match(code, 'ci_check_durations "$replace_install" 7 300', fixed = TRUE)
+  expect_lt(at('ci_install "$PKG_B"'), at("/usr/bin/wc -l /var/log/install.log"))
+  expect_lt(at("/usr/bin/wc -l /var/log/install.log"), at('ci_install "$PKG_NEXT"'))
+  expect_lt(at('ci_install "$PKG_NEXT"'), at('ci_check_durations "$replace_install" 7 300'))
 })
 
 test_that("ci_bin_links wants exactly the named links in RAVE's bin folder, each resolving; ci_list lists a folder", {
@@ -513,6 +537,36 @@ test_that("ci_bin_links wants exactly the named links in RAVE's bin folder, each
   unlink(file.path(bin, "pandoc"))
   writeLines("not a link", file.path(bin, "pandoc"))
   expect_identical(run('ci_bin_links "R pandoc rave"')$status, 1L)
+})
+
+test_that("ci_only_added wants the named entries added to a folder, and allows no others but the ones named", {
+  # A folder that holds git before the install; the install adds `add`
+  check <- function(add) {
+    dir <- tempfile("usr-local-bin-")
+    dir.create(dir)
+    on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+    file.create(file.path(dir, "git"))
+    ci_test_bash(c(
+      sprintf("dir=%s", shQuote(dir)),
+      'before=$(ci_list "$dir")',
+      sprintf('/usr/bin/touch "$dir/%s"', add),
+      'ci_only_added "$dir" "$before" rave "R Rscript"'
+    ))
+  }
+  # rave alone (R was there before), or with R and Rscript (CRAN's postflight)
+  for (add in list("rave", c("R", "Rscript", "rave"))) {
+    ok <- check(add)
+    expect_identical(ok$status, 0L, label = paste(ok$output, collapse = "\n"))
+  }
+  # rave missing, or nothing added at all
+  no_rave <- check(c("R", "Rscript"))
+  expect_identical(no_rave$status, 1L)
+  expect_true(any(grepl("::error::.*did not add rave", no_rave$output)))
+  expect_identical(check(character())$status, 1L)
+  # A name outside the two lists, such as node
+  node <- check(c("node", "rave"))
+  expect_identical(node$status, 1L)
+  expect_true(any(grepl("::error::.*added node", node$output)))
 })
 
 # ---- The workflows ---------------------------------------------------------------
@@ -630,7 +684,8 @@ test_that("the installer workflow has its inputs, jobs, outputs and secrets, and
   expect_identical(workflow$permissions, list(contents = "read"))
   jobs <- workflow$jobs
   tests <- c("test-install", "test-other-r", "test-replace", "test-official-rave")
-  expect_named(jobs, c("build", "unit-tests", tests, "remove-pkg-next", "notarize", "release"))
+  expect_named(jobs, c("build", "unit-tests", tests, "remove-pkg-next", "purge-cache", "notarize",
+                       "release"))
   for (job in c("build", tests, "notarize")) {
     expect_identical(jobs[[job]][["runs-on"]], "macos-15", label = job)
   }
@@ -651,7 +706,7 @@ test_that("the installer workflow has its inputs, jobs, outputs and secrets, and
   expect_true(is.null(remove[["if"]]) || identical(remove[["if"]], "success()"))
   expect_identical(remove[["runs-on"]], "ubuntu-latest")
   expect_identical(remove$permissions, list(actions = "write"))
-  for (job in setdiff(names(jobs), "remove-pkg-next")) {
+  for (job in setdiff(names(jobs), c("remove-pkg-next", "purge-cache"))) {
     expect_null(jobs[[job]]$permissions$actions, label = sprintf("job %s actions permission", job))
   }
   expect_false(any(vapply(remove$steps, function(step) !is.null(step$uses), logical(1))))
@@ -759,6 +814,108 @@ test_that("the installer workflow has its inputs, jobs, outputs and secrets, and
                           " +")[[1]]
   expect_true(all(written %in% passthrough),
               label = paste("not passed through:", paste(setdiff(written, passthrough), collapse = ", ")))
+})
+
+# Runs job purge-cache's one step with a stand-in gh, which logs each call and
+# lists `entries` ("<id> <key>" lines) unless `list_fails`; a DELETE of an id
+# in `refused` fails. Returns the status, the output and gh's calls.
+ci_test_purge <- function(entries, list_fails = FALSE, refused = character()) {
+  job <- ci_test_read_workflow(ci_test_workflow)$jobs[["purge-cache"]]
+  tmp <- tempfile("purge-")
+  dir.create(file.path(tmp, "bin"), recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  writeLines(entries, file.path(tmp, "entries"))
+  writeLines(c(
+    "#!/bin/bash",
+    'printf "%s\\n" "$*" >> "$GH_LOG"',
+    'case " $* " in',
+    '  *" DELETE "*)',
+    '    for id in $GH_REFUSED; do',
+    '      case "$*" in *"/actions/caches/$id") exit 1 ;; esac',
+    '    done',
+    '    exit 0 ;;',
+    'esac',
+    '[ "$GH_LIST_FAILS" = 1 ] && exit 1',
+    'cat "$GH_ENTRIES"'
+  ), file.path(tmp, "bin", "gh"))
+  Sys.chmod(file.path(tmp, "bin", "gh"), "0755")
+  script <- file.path(tmp, "step.sh")
+  writeLines(job$steps[[1]]$run, script)
+  env <- c(
+    PATH = paste0(file.path(tmp, "bin"), ":/usr/bin:/bin"), HOME = tmp, GH_TOKEN = "token",
+    GITHUB_REPOSITORY = "owner/repo", GITHUB_REF = "refs/heads/main",
+    PREFIX = "macos-installer-4.6.2-", KEY = "macos-installer-4.6.2-300",
+    GH_LOG = file.path(tmp, "gh.log"), GH_ENTRIES = file.path(tmp, "entries"),
+    GH_LIST_FAILS = if (list_fails) "1" else "0", GH_REFUSED = paste(refused, collapse = " ")
+  )
+  output <- suppressWarnings(system2(
+    "/usr/bin/env", c("-i", shQuote(paste0(names(env), "=", env)), "/bin/bash", shQuote(script)),
+    stdout = TRUE, stderr = TRUE
+  ))
+  status <- attr(output, "status")
+  log <- file.path(tmp, "gh.log")
+  list(status = if (is.null(status)) 0L else as.integer(status), output = output,
+       calls = if (file.exists(log)) readLines(log) else character())
+}
+
+test_that("job purge-cache keeps one build cache per R version: it removes the older entries once the build saved its own", {
+  skip_if_not_installed("yaml")
+  jobs <- ci_test_read_workflow(ci_test_workflow)$jobs
+  purge <- jobs[["purge-cache"]]
+  expect_false(is.null(purge))
+  skip_if(is.null(purge))
+  # After the build passed, which saved this run's entry; may change the
+  # repository's caches (actions: write) and runs nothing from the checkout
+  expect_identical(purge$needs, "build")
+  expect_true(is.null(purge[["if"]]) || identical(purge[["if"]], "success()"))
+  expect_identical(purge[["runs-on"]], "ubuntu-latest")
+  expect_identical(purge$permissions, list(actions = "write"))
+  expect_length(purge$steps, 1L)
+  expect_null(purge$steps[[1]]$uses)
+  # The keys of the build job's cache steps
+  env <- purge$steps[[1]]$env
+  expect_identical(env$GH_TOKEN, "${{ github.token }}")
+  expect_identical(env$PREFIX, "macos-installer-${{ needs.build.outputs.r_version }}-")
+  expect_identical(env$KEY, "macos-installer-${{ needs.build.outputs.r_version }}-${{ github.run_id }}")
+  save <- Filter(function(step) identical(step$uses, "actions/cache/save@v6"), jobs$build$steps)
+  expect_identical(sub("steps.inputs.outputs", "needs.build.outputs", save[[1]]$with$key, fixed = TRUE),
+                   env$KEY)
+  # The step reads only its own env: no expression in the bash itself
+  expect_false(grepl("${{", purge$steps[[1]]$run, fixed = TRUE))
+
+  entries <- c("101 macos-installer-4.6.2-100", "102 macos-installer-4.6.2-200",
+               "103 macos-installer-4.6.2-300", "104 macos-installer-4.6.20-50", "105 other-key")
+  deletes <- function(res) sub("^.*/actions/caches/", "", grep("DELETE", res$calls, value = TRUE))
+
+  # Lists this branch's entries whose keys start with the prefix, and removes
+  # all of them but this run's; a key outside the prefix is never removed
+  res <- ci_test_purge(entries)
+  expect_identical(res$status, 0L, info = paste(res$output, collapse = "\n"))
+  expect_identical(deletes(res), c("101", "102"))
+  list_call <- grep("DELETE", res$calls, value = TRUE, invert = TRUE)
+  expect_length(list_call, 1L)
+  expect_match(list_call, "repos/owner/repo/actions/caches", fixed = TRUE)
+  expect_match(list_call, "key=macos-installer-4.6.2-", fixed = TRUE)
+  expect_match(list_call, "ref=refs/heads/main", fixed = TRUE)
+  expect_match(list_call, "--paginate", fixed = TRUE)
+  expect_true(any(grepl("macos-installer-4.6.2-100 (101)", res$output, fixed = TRUE)))
+
+  # Without this run's entry (not saved, or not listed yet), nothing goes
+  res <- ci_test_purge(entries[c(1, 2)])
+  expect_identical(res$status, 0L)
+  expect_identical(deletes(res), character())
+  expect_true(any(grepl("^::warning::.*macos-installer-4[.]6[.]2-300", res$output)))
+
+  # A failure only warns: GitHub still drops the least recently used entries
+  res <- ci_test_purge(entries, list_fails = TRUE)
+  expect_identical(res$status, 0L)
+  expect_identical(deletes(res), character())
+  expect_true(any(grepl("^::warning::", res$output)))
+  res <- ci_test_purge(entries, refused = "101")
+  expect_identical(res$status, 0L)
+  expect_identical(deletes(res), c("101", "102"))
+  expect_true(any(grepl("^::warning::.*macos-installer-4[.]6[.]2-100 [(]101[)]", res$output)))
+  expect_true(any(grepl("^Removed .*macos-installer-4[.]6[.]2-200 [(]102[)]", res$output)))
 })
 
 test_that("the build job uploads the build's logs before build B+1 rewrites some of them, and B+1's when it fails", {

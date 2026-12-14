@@ -145,11 +145,10 @@ ci_install "$PKG"
 this_install="$RUNNER_TEMP/install-this.log"
 sudo /usr/bin/tail -n +"$((log_lines + 1))" /var/log/install.log >"$this_install"
 ci_check_durations "$this_install" 7 300
-usr_local_after=$(ci_list /usr/local/bin)
-added=$(LC_ALL=C /usr/bin/comm -13 <(printf '%s\n' "$usr_local_before") <(printf '%s\n' "$usr_local_after") |
-  /usr/bin/tr '\n' ' ')
-printf 'Added to /usr/local/bin: %s\n' "$added"
-ci_check "the install added only rave to /usr/local/bin" test "$added" = "rave "
+# The pkg adds only rave to /usr/local/bin; CRAN's R inside it links R and
+# Rscript there too, when the runner has no R yet (its postflight; README.md,
+# "CRAN's R components")
+ci_only_added /usr/local/bin "$usr_local_before" rave "R Rscript"
 
 ci_step "The installed build"
 version=$("$RAVE_LINK" --version)
@@ -187,7 +186,18 @@ if ! /usr/bin/cmp -s "$RUNNER_TEMP/conda-before.txt" "$RUNNER_TEMP/conda-after.t
 fi
 printf 'ok: nothing changed in %s (%s files and links)\n' "$CONDA" "$(/usr/bin/wc -l <"$RUNNER_TEMP/conda-after.txt" | /usr/bin/tr -d ' ')"
 
+# The standard account's checks write nothing into ExternBin or bin (both
+# admin-controlled; Python can't write its byte-code caches there)
+items_stamp="$RUNNER_TEMP/before-standard-items"
+/usr/bin/touch "$items_stamp"
+sleep 1
 check_items as_standard
+written=$(sudo /usr/bin/find "$RAVE_ROOT/ExternBin" "$RAVE_ROOT/bin" -newer "$items_stamp" -print)
+if [ -n "$written" ]; then
+  printf '%s\n' "$written" | /usr/bin/head -n 100
+  ci_fail "The standard account's checks wrote into $RAVE_ROOT/ExternBin or $RAVE_ROOT/bin"
+fi
+printf 'ok: the standard account wrote nothing into ExternBin or bin\n'
 
 ci_step "rave start, as the runner's administrator account"
 ci_start 8799 "$RUNNER_TEMP/rave-start-admin.log"

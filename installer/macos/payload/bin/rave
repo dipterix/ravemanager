@@ -44,6 +44,11 @@ Usage:
   rave -h | --help              Show this screen
   rave --version                Show version
 
+Every command takes --profile <file> (or --profile=<file>): a RAVE profile to
+use instead of the installer's, as RAVE_PROFILE_PATH does, except that a
+profile with problems stops the command. For `rave run`, it comes before the
+program.
+
 Run `rave start --help` to see the options for `rave start`.
 EOF
 }
@@ -371,7 +376,58 @@ if (!isTRUE(ravemanager::update_rave(lib_path = $LIBRARY_R, python = FALSE))) { 
   printf '%s\n' "$DONE_MESSAGE"
 }
 
+# --profile <file> or --profile=<file>: the profile to use instead of the
+# installer's, for this command. It comes before the command or among the
+# command's own arguments; for `run`, only before the program, since what
+# follows the program is the program's. It becomes RAVE_PROFILE_PATH (an
+# absolute path), so every R process, and the program under `rave run`, gets
+# it, with RAVE_PROFILE_STRICT=true: a profile with problems then stops the
+# command instead of falling back to the installer's profile
+# (ravemanager:::pkg_profile_path()). Sets ARGS to the arguments without it.
+take_profile_option() {
+  local command="" in_program="" profile="" given=""
+  ARGS=()
+  while [ $# -gt 0 ]; do
+    if [ -z "$in_program" ]; then
+      case "$1" in
+        --profile)
+          [ $# -ge 2 ] || fail "rave: --profile needs a profile file after it."
+          given=yes
+          profile="$2"
+          shift 2
+          continue
+          ;;
+        --profile=*)
+          given=yes
+          profile="${1#--profile=}"
+          shift
+          continue
+          ;;
+      esac
+    fi
+    if [ -z "$command" ]; then
+      command="$1"
+    elif [ "$command" = run ]; then
+      in_program=yes
+    fi
+    ARGS+=("$1")
+    shift
+  done
+  [ -n "$given" ] || return 0
+  case "$profile" in
+    "" | -*) fail "rave: --profile needs a profile file after it." ;;
+    "~/"*) profile="${HOME:-}/${profile#"~/"}" ;;
+    /*) ;;
+    *) profile="$PWD/$profile" ;;
+  esac
+  [ -f "$profile" ] || fail "rave: no profile file at $profile."
+  export RAVE_PROFILE_PATH="$profile" RAVE_PROFILE_STRICT=true
+}
+
 COMMAND_LINE="$*"
+take_profile_option "$@"
+# An empty array is "unbound" to bash 3.2 under set -u
+set -- ${ARGS[@]+"${ARGS[@]}"}
 command="${1:-}"
 [ $# -eq 0 ] || shift
 

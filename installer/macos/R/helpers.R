@@ -123,10 +123,11 @@ write_lock <- function(path, lock) {
   .write_dcf(as.matrix(lock[, .lock_fields, drop = FALSE]), path)
 }
 
-# Write the pkg's profile template (the twelve fields of the design's rave.dcf,
-# in order). `{user_md5}` and `{user}` stay literal tokens in the file.
-# paths/conda, paths/bin and conda/env_prefix name the optional Python and
-# Node.js items; their folders may be missing.
+# Write the pkg's profile template (the thirteen fields of the design's
+# rave.dcf, in order). `{user_md5}` and `{user}` stay literal tokens in the
+# file. paths/conda, paths/bin and conda/env_prefix name the optional Python
+# and Node.js items; their folders may be missing. threeBrain/template_subject
+# is the template brain RAVE uses by default, one of pins.dcf's Templates.
 write_installer_profile <- function(path, root = "/Applications/rave",
                                     runtime_root = "/tmp/tmp-rave-cache-{user_md5}") {
   vals <- c(
@@ -140,7 +141,8 @@ write_installer_profile <- function(path, root = "/Applications/rave",
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),
     "conda/env_prefix" = "rave",
-    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152, fsaverage, N27",
+    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152",
+    "threeBrain/template_subject" = "cvs_avg35_inMNI152",
     "build/root" = paste0(root, "/current")
   )
   .write_dcf(matrix(vals, nrow = 1L, dimnames = list(NULL, names(vals))), path)
@@ -2298,4 +2300,16 @@ template_zip_path <- function(downloads, name, url) {
   writeBin(charToRaw(enc2utf8(url)), text)
   file.path(downloads, "templates",
             sprintf("%s-%s.zip", name, substr(unname(tools::md5sum(text)), 1L, 12L)))
+}
+
+# Removes the template zips in <downloads>/templates other than `keep` (the
+# pins' templates at their current URLs): templates the pins no longer name,
+# and older releases. A build folder reused through the CI cache would carry
+# them along otherwise. Returns the paths removed.
+remove_stale_template_zips <- function(downloads, keep) {
+  folder <- file.path(downloads, "templates")
+  stale <- file.path(folder, setdiff(list.files(folder, all.files = TRUE, no.. = TRUE),
+                                     basename(keep)))
+  unlink(stale, recursive = TRUE)
+  stale
 }
