@@ -1,7 +1,10 @@
 # Builds the RAVE installer for macOS (Apple silicon): a pkg that installs
-# CRAN's R and a prebuilt RAVE. Signs it, tests it on fresh runners while the
-# unit tests run (macos-installer-tests.yaml), notarizes it only once every
-# test passed, and can put it on a draft GitHub release.
+# CRAN's R and a prebuilt RAVE, with Python for RAVE and Node.js as optional
+# items. Signs it, tests it on fresh runners while the unit tests run
+# (macos-installer-tests.yaml), notarizes it only once every test passed, and
+# can put it on a draft GitHub release. The build job starts from a cache of
+# its R version (downloads, the R library, the Python environment) and saves a
+# new one; input rebuild starts from nothing.
 # installer/macos/README.md ("CI") describes the jobs and the secrets.
 # Start it from the Actions tab: macos-installer, Run workflow.
 name: macos-installer
@@ -30,6 +33,11 @@ on:
         type: boolean
       release:
         description: "Put the signed, notarized pkg on a draft GitHub release when every test passes"
+        required: true
+        default: false
+        type: boolean
+      rebuild:
+        description: "Ignore the build cache: download and install everything again (the result becomes the newest cache)"
         required: true
         default: false
         type: boolean
@@ -97,6 +105,27 @@ jobs:
         with:
           r-version: ${{ steps.inputs.outputs.r_version }}
 
+      # The build cache (installer/macos/README.md, "CI cache"): the newest
+      # entry of this R version. The stages reuse what it holds and update
+      # RAVE's packages. The paths must be the same as in the save step.
+      - name: Restore the build cache
+        if: ${{ !inputs.rebuild }}
+        uses: actions/cache/restore@v6
+        with:
+          key: macos-installer-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: macos-installer-${{ steps.inputs.outputs.r_version }}-
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.pkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/downloads/macos-libs
+            ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/python.dcf
+
       - name: Signing credentials
         if: inputs.sign
         env:
@@ -125,6 +154,25 @@ jobs:
           path: ${{ runner.temp }}/rave-installer/logs/
           retention-days: 14
           if-no-files-found: ignore
+
+      # A new entry of the build cache, when the build passed (an entry cannot
+      # change, so each run saves its own; GitHub drops the least recently used
+      # ones past the repository's limit). Also after a rebuild.
+      - name: Save the build cache
+        uses: actions/cache/save@v6
+        with:
+          key: macos-installer-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.pkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/downloads/macos-libs
+            ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/python.dcf
 
       - name: Keep build ${{ inputs.build_id }}
         id: keep

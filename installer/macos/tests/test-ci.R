@@ -32,8 +32,8 @@ ci_test_tests_workflow <- file.path(ci_test_checkout, ".github", "workflows",
                                     "macos-installer-tests.yaml")
 ci_test_workflows <- list.files(file.path(ci_test_checkout, ".github", "workflows"),
                                 pattern = "[.]ya?ml$", full.names = TRUE)
-ci_test_stages <- c("r", "library", "assets", "pandoc", "info", "check", "app",
-                    "buildtools", "sign", "pkg", "notarize")
+ci_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "info", "check",
+                    "app", "buildtools", "sign", "pkg", "notarize")
 # The build job's secrets (the certificates), then job notarize's (the
 # notary key)
 ci_test_signing_secrets <- c("MACOS_DEVID_APP_P12", "MACOS_DEVID_INSTALLER_P12", "MACOS_P12_PASSWORD")
@@ -194,6 +194,20 @@ ci_test_ignored <- function(dir) {
   ignored[!startsWith(ignored, "installer/macos/build/") & !grepl("(^|/)[.]DS_Store$", ignored)]
 }
 
+# A CI script's lines without comments and blank lines, trimmed, as one text
+ci_test_code <- function(script) {
+  lines <- trimws(readLines(file.path(ci_test_ci, script)))
+  paste(lines[nzchar(lines) & !startsWith(lines, "#")], collapse = "\n")
+}
+
+# The CI cache's folders and files, inside the build folder
+# (installer/macos/README.md, "CI cache")
+ci_test_cache_paths <- paste0("${{ runner.temp }}/rave-installer/", c(
+  "cran/*.pkg", "downloads/pandoc-*.zip", "downloads/node-v*-darwin-arm64.tar.gz",
+  "downloads/Miniforge3-*-MacOSX-arm64.sh", "downloads/templates", "downloads/macos-libs",
+  "downloads/tools", "roots/build/library", "roots/conda", "state/python.dcf"
+))
+
 # ---- The checkout ----------------------------------------------------------------
 
 test_that("git ignores nothing under installer/ but the build folder, so CI's checkout has every file", {
@@ -301,6 +315,206 @@ test_that("ci_expect_refusal passes only a command that fails with the text, and
   expect_identical(result$output, c("4.6", "2026.12.0", "end"))
 })
 
+test_that("ci_untick writes choice changes that untick choices, as installer -applyChoiceChangesXML reads them", {
+  skip_if_not_installed("jsonlite")
+  xml <- tempfile("choices-", fileext = ".xml")
+  on.exit(unlink(xml), add = TRUE)
+  result <- ci_test_bash(sprintf("ci_untick %s org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs",
+                                 shQuote(xml)))
+  expect_identical(result$status, 0L)
+  lint <- suppressWarnings(system2("/usr/bin/plutil", c("-lint", shQuote(xml)), stdout = TRUE, stderr = TRUE))
+  expect_null(attr(lint, "status"), label = paste(lint, collapse = " "))
+  json <- system2("/usr/bin/plutil", c("-convert", "json", "-o", "-", shQuote(xml)), stdout = TRUE)
+  changes <- jsonlite::fromJSON(paste(json, collapse = ""), simplifyVector = FALSE)
+  # man installer, CHOICE CHANGES FILE: an array of dictionaries; selected, 0
+  expect_length(changes, 2L)
+  expect_identical(vapply(changes, function(x) x$choiceIdentifier, ""),
+                   c("org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs"))
+  expect_identical(vapply(changes, function(x) x$choiceAttribute, ""), c("selected", "selected"))
+  expect_identical(lapply(changes, function(x) x$attributeSetting), list(0L, 0L))
+  expect_setequal(unique(unlist(lapply(changes, names))),
+                  c("choiceIdentifier", "choiceAttribute", "attributeSetting"))
+})
+
+test_that("ci_tree_snapshot lists every file and link with its size and time, without pkgs/ and __pycache__", {
+  dir <- tempfile("tree-")
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  lib <- file.path(dir, "envs", "lib")
+  dir.create(file.path(lib, "__pycache__"), recursive = TRUE)
+  dir.create(file.path(dir, "pkgs", "cache"), recursive = TRUE)
+  dir.create(file.path(dir, "empty folder"))
+  writeLines("a", file.path(lib, "a.py"))
+  file.symlink("a.py", file.path(lib, "b.py"))
+  writeLines("pyc", file.path(lib, "__pycache__", "a.cpython-311.pyc"))
+  writeLines("index", file.path(dir, "pkgs", "cache", "x.json"))
+  snapshot <- function() {
+    result <- ci_test_bash(sprintf("ci_tree_snapshot %s", shQuote(dir)))
+    expect_identical(result$status, 0L)
+    result$output
+  }
+  first <- snapshot()
+  # "<size> <modification time> <path>", for a.py and the link b.py only
+  expect_length(first, 2L)
+  expect_match(first[[1]], sprintf("^2 [0-9]+ %s$", file.path(lib, "a.py")))
+  expect_match(first[[2]], sprintf("^4 [0-9]+ %s$", file.path(lib, "b.py")))
+
+  # What conda and Python write as caches changes nothing
+  writeLines("pyc", file.path(lib, "__pycache__", "b.cpython-311.pyc"))
+  writeLines("index", file.path(dir, "pkgs", "cache", "y.json"))
+  expect_identical(snapshot(), first)
+  # A new file, a changed time and a removed file do
+  writeLines("c", file.path(lib, "c.py"))
+  expect_length(snapshot(), 3L)
+  unlink(file.path(lib, "c.py"))
+  expect_identical(snapshot(), first)
+  Sys.setFileTime(file.path(lib, "a.py"), Sys.time() + 3600)
+  expect_false(identical(snapshot(), first))
+  unlink(file.path(lib, "b.py"))
+  expect_length(snapshot(), 1L)
+})
+
+test_that("ci_check_durations wants every install script's duration in the log, each under the limit", {
+  log <- tempfile("install-log-")
+  on.exit(unlink(log), add = TRUE)
+  lines <- c(
+    "2026-12-14 10:00:00-08 runner package_script_service[1]: ./preinstall: RAVE conda preinstall: took 2 s",
+    "2026-12-14 10:00:09-08 runner installd[2]: PackageKit: Writing receipt for org.rave-ieeg.rave.python",
+    "2026-12-14 10:01:00-08 runner package_script_service[1]: ./postinstall: RAVE postinstall: took 41 s",
+    "2026-12-14 10:01:00-08 runner package_script_service[1]: ./postinstall: RAVE postinstall: Removed x"
+  )
+  check <- function(count, extra = character()) {
+    writeLines(c(lines, extra), log)
+    ci_test_bash(sprintf("ci_check_durations %s %d 300", shQuote(log), count))
+  }
+  ok <- check(2L)
+  expect_identical(ok$status, 0L, label = paste(ok$output, collapse = "\n"))
+  expect_true(all(c("RAVE conda preinstall: took 2 s", "RAVE postinstall: took 41 s") %in% ok$output))
+  expect_true(any(grepl("ok: 2 install scripts, each under 300 s", ok$output, fixed = TRUE)))
+
+  slow <- check(3L, "2026-12-14 10:07:00-08 runner package_script_service[1]: ./preinstall: RAVE preinstall: took 300 s")
+  expect_identical(slow$status, 1L)
+  expect_true(any(grepl("::error::.*RAVE preinstall: took 300 s", slow$output)))
+
+  # A script that said nothing: one line too few
+  short <- check(3L)
+  expect_identical(short$status, 1L)
+  expect_true(any(grepl("::error::Expected 3 ", short$output, fixed = TRUE)))
+})
+
+test_that("ci_install passes the choice changes to installer when it is given some", {
+  lib <- ci_test_code("lib.sh")
+  expect_match(lib, 'sudo /usr/sbin/installer -pkg "$1" -target / -applyChoiceChangesXML "$2"', fixed = TRUE)
+})
+
+# ---- What the install tests check -------------------------------------------------
+
+test_that("test-install checks Python, Node.js, rave run and RAVE's bin folder, as the administrator and the standard account", {
+  code <- ci_test_code("test-install.sh")
+  # The same checks for both accounts: the standard account offline (pf), the
+  # administrator with the dead proxy (its account keeps the runner's network)
+  expect_match(code, "check_items as_admin", fixed = TRUE)
+  expect_match(code, "check_items as_standard", fixed = TRUE)
+  expect_match(code, 'sudo /usr/bin/su -l "$ACCOUNT" -c "$1"', fixed = TRUE)
+  for (proxy in c(ci_test_proxies, toupper(ci_test_proxies))) {
+    expect_match(code, sprintf("%s=http://127.0.0.1:9", proxy), fixed = TRUE, label = proxy)
+  }
+  for (text in c(
+    "$RAVE_LINK configure python",
+    "Python for RAVE works: Python $python_version in $ENVIRONMENT",
+    "$RAVE_LINK run python -c 'import sys, ants, mne; print(sys.prefix)'",
+    "$RAVE_LINK run jupyter --version",
+    "$RAVE_LINK run jupyter kernelspec list",
+    "$RAVE_LINK run node --version",
+    "$RAVE_LINK run npx --version",
+    # Inside bash's double quotes, as the script writes them
+    r"[$RAVE_LINK run node -e 'process.stdout.write(\"x\")']",
+    r"[$RAVE_LINK run Rscript -e 'cat(find.package(\"rave\"))']",
+    "$RAVE_LINK run printenv PATH"
+  )) {
+    expect_match(code, text, fixed = TRUE, label = text)
+  }
+  # rave --version names the two items
+  expect_match(code, "Python $python_version (RAVE's environment)", fixed = TRUE)
+  expect_match(code, "Node.js $node_version", fixed = TRUE)
+  # configure_python() as the administrator changes nothing in the shipped
+  # environment: snapshots before and after
+  expect_match(code, "$RAVE_LINK run Rscript -e 'ravemanager::configure_python()'", fixed = TRUE)
+  expect_true(lengths(regmatches(code, gregexpr('ci_tree_snapshot "$CONDA"', code, fixed = TRUE))) == 2L)
+  # RAVE's bin folder holds exactly these links, each resolving
+  expect_match(code, 'BIN_LINKS="R Rscript conda dcm2niix jupyter node npm npx pandoc pip python python3 rave"',
+               fixed = TRUE)
+  expect_match(code, 'ci_bin_links "$BIN_LINKS"', fixed = TRUE)
+  # Nothing but rave goes into /usr/local/bin
+  expect_match(code, "usr_local_before=$(ci_list /usr/local/bin)", fixed = TRUE)
+  expect_match(code, 'ci_check "the install added only rave to /usr/local/bin"', fixed = TRUE)
+  # Every RAVE install script in this install's log, each under 5 minutes
+  expect_match(code, 'ci_check_durations "$this_install" 7 300', fixed = TRUE)
+  # After the uninstall: no ExternBin, no bin folder
+  expect_match(code, 'ci_check "ExternBin is gone" test ! -e "$RAVE_ROOT/ExternBin"', fixed = TRUE)
+  expect_match(code, 'ci_check "bin/ is gone" test ! -e "$RAVE_ROOT/bin"', fixed = TRUE)
+})
+
+test_that("test-other-r installs without Python and Node.js, and RAVE works without them", {
+  code <- ci_test_code("test-other-r.sh")
+  expect_match(code, 'ci_untick "$choices" org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs', fixed = TRUE)
+  expect_match(code, 'ci_install "$PKG" "$choices"', fixed = TRUE)
+  expect_match(code, 'ci_check "no Python" test ! -e "$RAVE_ROOT/ExternBin/conda"', fixed = TRUE)
+  expect_match(code, 'ci_check "no Node.js" test ! -e "$RAVE_ROOT/ExternBin/nodejs"', fixed = TRUE)
+  expect_match(code, 'ci_bin_links "R Rscript pandoc rave"', fixed = TRUE)
+  # rave run node finds the runner's own node, outside RAVE's root
+  expect_match(code, '"$RAVE_LINK" run node -p process.execPath', fixed = TRUE)
+  expect_match(code, "ci_expect_refusal \"Python for RAVE isn't installed\" \"$RAVE_LINK\" configure python",
+               fixed = TRUE)
+  expect_match(code, "ci_start 8799", fixed = TRUE)
+  expect_match(code, "ci_wait_http 8799", fixed = TRUE)
+})
+
+test_that("test-replace adds files to the installed Python and Node.js, and the next build leaves none of them", {
+  code <- ci_test_code("test-replace.sh")
+  expect_match(code, "lib/python3.*/site-packages", fixed = TRUE)
+  expect_match(code, 'sudo /usr/bin/touch "$site/added-by-test-replace.py"', fixed = TRUE)
+  expect_match(code, 'sudo /usr/bin/touch "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"', fixed = TRUE)
+  expect_match(code, 'ci_check "the file added to Python is gone" test ! -e "$site/added-by-test-replace.py"',
+               fixed = TRUE)
+  expect_match(code, 'test ! -e "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"', fixed = TRUE)
+  expect_match(code, "-name '.replaced-*'", fixed = TRUE)
+})
+
+test_that("ci_bin_links wants exactly the named links in RAVE's bin folder, each resolving; ci_list lists a folder", {
+  root <- tempfile("root-")
+  bin <- file.path(root, "bin")
+  dir.create(bin, recursive = TRUE)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  target <- file.path(root, "target")
+  writeLines("x", target)
+  for (name in c("rave", "R", "pandoc")) {
+    file.symlink(target, file.path(bin, name))
+  }
+  # lib.sh sets RAVE_ROOT; the test's root replaces it
+  run <- function(code) ci_test_bash(sprintf("RAVE_ROOT=%s; %s", shQuote(root), code))
+  ok <- run('ci_bin_links "rave pandoc R"')
+  expect_identical(ok$status, 0L, label = paste(ok$output, collapse = "\n"))
+  # One link too many, or one missing
+  expect_identical(run('ci_bin_links "R rave"')$status, 1L)
+  expect_identical(run('ci_bin_links "R node pandoc rave"')$status, 1L)
+  expect_identical(run(sprintf("ci_list %s", shQuote(bin)))$output, c("R", "pandoc", "rave"))
+  # A folder that is not there lists nothing, and a missing bin folder fails
+  # with a message
+  missing <- run(sprintf("ci_list %s", shQuote(file.path(root, "none"))))
+  expect_identical(missing$status, 0L)
+  expect_identical(missing$output, character())
+  no_bin <- ci_test_bash(sprintf('RAVE_ROOT=%s; ci_bin_links "R rave"', shQuote(file.path(root, "none"))))
+  expect_identical(no_bin$status, 1L)
+  expect_true(any(grepl("::error::.*/none/bin should hold exactly: R rave", no_bin$output)))
+  # A link that does not resolve, and a file that is not a link
+  unlink(target)
+  expect_identical(run('ci_bin_links "R pandoc rave"')$status, 1L)
+  writeLines("x", target)
+  unlink(file.path(bin, "pandoc"))
+  writeLines("not a link", file.path(bin, "pandoc"))
+  expect_identical(run('ci_bin_links "R pandoc rave"')$status, 1L)
+})
+
 # ---- The workflows ---------------------------------------------------------------
 
 test_that("the run-block check finds bad bash, missing files and unknown stages", {
@@ -340,20 +554,55 @@ test_that("no env block of any workflow has a name twice when case is ignored, w
   }
 })
 
-test_that("every workflow uses the newest majors of GitHub's checkout and artifact actions", {
+test_that("every workflow uses the newest majors of GitHub's checkout, artifact and cache actions", {
   # Their older majors run on Node.js 20, which GitHub's runners warn is
-  # deprecated
+  # deprecated. actions/cache has the sub-actions actions/cache/restore and
+  # actions/cache/save, of the same version.
   skip_if_not_installed("yaml")
   newest <- c("actions/checkout" = "v7", "actions/upload-artifact" = "v7",
-              "actions/download-artifact" = "v8")
+              "actions/download-artifact" = "v8", "actions/cache" = "v6")
   for (file in ci_test_workflows) {
     uses <- ci_test_uses(ci_test_read_workflow(file))
     for (action in names(newest)) {
-      found <- unique(uses[startsWith(uses, paste0(action, "@"))])
-      expect_identical(found, if (length(found)) paste0(action, "@", newest[[action]]) else character(),
+      found <- unique(uses[startsWith(uses, paste0(action, "@")) | startsWith(uses, paste0(action, "/"))])
+      expect_identical(unique(sub("^[^@]*@", "", found)), if (length(found)) newest[[action]] else character(),
                        label = sprintf("%s in %s", action, basename(file)))
     }
   }
+})
+
+test_that("the build job restores the newest cache of its R version unless rebuild is ticked, and saves one after a build", {
+  skip_if_not_installed("yaml")
+  steps <- ci_test_read_workflow(ci_test_workflow)$jobs$build$steps
+  uses <- vapply(steps, function(step) ci_test_or(step$uses, ""), "")
+  names <- vapply(steps, function(step) ci_test_or(step$name, ""), "")
+  ids <- vapply(steps, function(step) ci_test_or(step$id, ""), "")
+  restore <- which(uses == "actions/cache/restore@v6")
+  save <- which(uses == "actions/cache/save@v6")
+  build <- which(names == "Build")
+  inputs <- which(ids == "inputs")
+  expect_length(restore, 1L)
+  expect_length(save, 1L)
+  skip_if(length(restore) != 1L || length(save) != 1L || length(build) != 1L || length(inputs) != 1L)
+  # After the step that reads the R version, before the build; saved after
+  # the build, once its logs are uploaded, and only when it passed
+  expect_true(inputs < restore && restore < build && build < save)
+  expect_identical(steps[[restore]][["if"]], "${{ !inputs.rebuild }}")
+  expect_null(steps[[save]][["if"]])
+  # One cache per R version: a new entry per run (an entry cannot change),
+  # and each run restores the newest of its R version
+  key <- "macos-installer-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}"
+  expect_identical(steps[[restore]]$with$key, key)
+  expect_identical(steps[[restore]]$with[["restore-keys"]], "macos-installer-${{ steps.inputs.outputs.r_version }}-")
+  expect_identical(steps[[save]]$with$key, key)
+  # The same paths in both, which actions/cache needs to find the entry
+  paths <- function(step) strsplit(trimws(step$with$path), "\n", fixed = TRUE)[[1]]
+  expect_identical(paths(steps[[restore]]), ci_test_cache_paths)
+  expect_identical(paths(steps[[save]]), ci_test_cache_paths)
+  # The build folder is the one the cache's paths name
+  run <- paste(vapply(Filter(function(step) !is.null(step$run), steps), function(step) step$run, ""),
+               collapse = "\n")
+  expect_match(run, 'echo "BUILD_DIR=$RUNNER_TEMP/rave-installer" >> "$GITHUB_ENV"', fixed = TRUE)
 })
 
 test_that("the installer workflow has its inputs, jobs, outputs and secrets, and runs only what exists", {
@@ -363,15 +612,15 @@ test_that("the installer workflow has its inputs, jobs, outputs and secrets, and
   text <- readLines(ci_test_workflow)
   all_text <- paste(text, collapse = "\n")
 
-  # Started by hand, with five inputs
+  # Started by hand, with six inputs
   expect_named(workflow$triggers, "workflow_dispatch")
   inputs <- workflow$triggers$workflow_dispatch$inputs
-  expect_named(inputs, c("r_version", "build_id", "sign", "notarize", "release"))
+  expect_named(inputs, c("r_version", "build_id", "sign", "notarize", "release", "rebuild"))
   expect_identical(inputs$r_version$default, "release")
   expect_true(isTRUE(inputs$build_id$required))
-  expect_identical(c(inputs$sign$default, inputs$notarize$default, inputs$release$default),
-                   c(TRUE, TRUE, FALSE))
-  for (name in c("sign", "notarize", "release")) {
+  expect_identical(c(inputs$sign$default, inputs$notarize$default, inputs$release$default,
+                     inputs$rebuild$default), c(TRUE, TRUE, FALSE, FALSE))
+  for (name in c("sign", "notarize", "release", "rebuild")) {
     expect_identical(inputs[[name]]$type, "boolean")
   }
 

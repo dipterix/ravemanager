@@ -74,14 +74,96 @@ ci_build_fact() {
   /usr/bin/sed -n "s/^$1:[[:space:]]*//p" "${2:-$RAVE_ROOT/current/BUILD}" | /usr/bin/head -n 1
 }
 
-# ci_install <pkg>: what an administrator's silent install does (MDM, or
-# Terminal); the end of the install log when it fails
+# ci_install <pkg> [<choice changes>]: what an administrator's silent install
+# does (MDM, or Terminal), with the choices a choice changes file (ci_untick)
+# changes, when one is given; the end of the install log when it fails
 ci_install() {
-  if ! sudo /usr/sbin/installer -pkg "$1" -target /; then
+  local status=0
+  if [ -n "${2:-}" ]; then
+    sudo /usr/sbin/installer -pkg "$1" -target / -applyChoiceChangesXML "$2" || status=$?
+  else
+    sudo /usr/sbin/installer -pkg "$1" -target / || status=$?
+  fi
+  if [ "$status" -ne 0 ]; then
     sudo /usr/bin/tail -n 80 /var/log/install.log || true
     ci_fail "installer -pkg $1 failed"
   fi
   printf 'ok: installed %s\n' "$1"
+}
+
+# ci_untick <file> <choice id>...: writes a choice changes file that unticks
+# those choices (man installer, CHOICE CHANGES FILE: an array of dictionaries;
+# attribute selected, setting 0)
+ci_untick() {
+  local file=$1 id
+  shift
+  {
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+      '<plist version="1.0">' '<array>'
+    for id in "$@"; do
+      printf '  <dict>\n'
+      printf '    <key>choiceIdentifier</key>\n    <string>%s</string>\n' "$id"
+      printf '    <key>choiceAttribute</key>\n    <string>selected</string>\n'
+      printf '    <key>attributeSetting</key>\n    <integer>0</integer>\n'
+      printf '  </dict>\n'
+    done
+    printf '%s\n' '</array>' '</plist>'
+  } >"$file"
+}
+
+# ci_list <folder>: the names in a folder, hidden ones too, one per line,
+# sorted bytewise; nothing for a folder that is not there
+ci_list() {
+  [ -e "$1" ] || return 0
+  /bin/ls -A "$1" | LC_ALL=C /usr/bin/sort
+}
+
+# ci_bin_links "<names>": RAVE's bin folder holds exactly these entries, each
+# a link that resolves
+ci_bin_links() {
+  local want found name
+  # shellcheck disable=SC2086 # the names, one per word
+  want=$(printf '%s\n' $1 | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')
+  found=$(ci_list "$RAVE_ROOT/bin" | /usr/bin/tr '\n' ' ')
+  printf '%s/bin: %s\n' "$RAVE_ROOT" "$found"
+  [ "$found" = "$want" ] || ci_fail "$RAVE_ROOT/bin should hold exactly: $want"
+  for name in $1; do
+    [ -L "$RAVE_ROOT/bin/$name" ] || ci_fail "$RAVE_ROOT/bin/$name is not a link"
+    [ -e "$RAVE_ROOT/bin/$name" ] ||
+      ci_fail "$RAVE_ROOT/bin/$name links to $(/usr/bin/readlink "$RAVE_ROOT/bin/$name"), which is not there"
+  done
+  printf 'ok: %s/bin holds the links %s\n' "$RAVE_ROOT" "$want"
+}
+
+# ci_tree_snapshot <folder>: one line per file and link under the folder (not
+# folders): "<size> <modification time> <path>", sorted by path. conda's
+# package cache (pkgs/) and Python's byte-code caches (__pycache__) are left
+# out: conda and Python write them on their own.
+ci_tree_snapshot() {
+  /usr/bin/find "$1" \( -path "$1/pkgs" -o -name __pycache__ \) -prune -o ! -type d -print0 |
+    /usr/bin/xargs -0 /usr/bin/stat -f '%z %m %N' | LC_ALL=C /usr/bin/sort -k 3
+}
+
+# ci_check_durations <log> <count> <seconds>: the lines "RAVE ...: took <n> s"
+# that RAVE's install scripts print, as an install log holds them: <count> of
+# them, each under <seconds> (Installer stops a script at its time limit, 10
+# minutes unless the package sets another)
+ci_check_durations() {
+  local log=$1 count=$2 limit=$3 lines line n found=0
+  lines=$(/usr/bin/grep -Eo 'RAVE [^:]*: took [0-9]+ s' "$log" || true)
+  [ -z "$lines" ] || printf '%s\n' "$lines"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    found=$((found + 1))
+    n=${line##*: took }
+    n=${n% s}
+    [ "$n" -lt "$limit" ] || ci_fail "An install script took $limit s or longer: $line"
+  done <<EOF
+$lines
+EOF
+  [ "$found" -eq "$count" ] || ci_fail "Expected $count durations of RAVE's install scripts in $log, found $found"
+  printf 'ok: %s install scripts, each under %s s\n' "$count" "$limit"
 }
 
 # ci_start <port> <log> [<account>]: starts `rave start --no-browser --port

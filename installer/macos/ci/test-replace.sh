@@ -3,11 +3,14 @@
 # CI job test-replace (.github/workflows/macos-installer.yaml), on a fresh
 # runner: a new build of the same R minor replaces the installed one.
 # Usage: test-replace.sh <pkg of build B> <pkg of build B+1> <B> <B+1>
-#   1. install B; an administrator edits paths/data in rave.dcf, and a file
-#      appears in B's library (as `rave update` would change it)
+#   1. install B; an administrator edits paths/data in rave.dcf, and files
+#      appear in B's library (as `rave update` would change it), in RAVE's
+#      Python environment (as pip would add a package) and in Node.js
 #   2. install B+1
-#   3. BUILD says B+1, the file is gone, and so is .replaced-r<x.y>; rave.dcf
-#      keeps the edit; RAVE starts
+#   3. BUILD says B+1; the added files are gone, and so are the folders moved
+#      aside (.replaced-r<x.y>, ExternBin/.replaced-conda and
+#      ExternBin/.replaced-nodejs); Python and Node.js work; rave.dcf keeps
+#      the edit; RAVE starts
 
 set -euo pipefail
 here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -32,12 +35,24 @@ sudo /bin/mkdir -p "$data"
 sudo /usr/bin/sed -i '' "s|^paths/data:.*\$|paths/data: $data|" "$RAVE_ROOT/profiles/rave.dcf"
 ci_check "rave.dcf has the new paths/data" /usr/bin/grep -qx "paths/data: $data" "$RAVE_ROOT/profiles/rave.dcf"
 sudo /usr/bin/touch "$build/library/added-by-test-replace.txt"
+site=$(/bin/ls -d "$RAVE_ROOT"/ExternBin/conda/envs/rave-rpymat-conda-env/lib/python3.*/site-packages 2>/dev/null |
+  /usr/bin/head -n 1) || true
+[ -d "$site" ] || ci_fail "RAVE's Python environment has no site-packages folder"
+sudo /usr/bin/touch "$site/added-by-test-replace.py"
+sudo /usr/bin/touch "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"
 
 ci_step "Install build $BUILD_NEXT over it"
 ci_install "$PKG_NEXT"
 ci_check "BUILD says $BUILD_NEXT" test "$(ci_build_fact BuildId)" = "$BUILD_NEXT"
 ci_check "the file added to the old library is gone" test ! -e "$build/library/added-by-test-replace.txt"
 ci_check ".replaced-r$R_MINOR is gone" test ! -e "$RAVE_ROOT/.replaced-r$R_MINOR"
+ci_check "the file added to Python is gone" test ! -e "$site/added-by-test-replace.py"
+ci_check "the file added to Node.js is gone" test ! -e "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"
+leftovers=$(/usr/bin/find "$RAVE_ROOT" "$RAVE_ROOT/ExternBin" -maxdepth 1 -name '.replaced-*')
+[ -z "$leftovers" ] || ci_fail "Folders moved aside are left: $leftovers"
+printf 'ok: no folder moved aside is left\n'
+ci_check "Python for RAVE works" "$RAVE_LINK" configure python
+ci_check "Node.js runs" "$RAVE_LINK" run node --version
 ci_check "rave.dcf keeps the administrator's paths/data" /usr/bin/grep -qx "paths/data: $data" "$RAVE_ROOT/profiles/rave.dcf"
 
 ci_step "RAVE starts"
