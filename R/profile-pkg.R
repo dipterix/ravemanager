@@ -1,11 +1,11 @@
 # Profiles in DCF files, and profiles made by the RAVE installer for macOS
 #
-# A DCF profile is one record of `<section>/<key>: value` fields read with a
-# plain `read.dcf()`, so it can be read and checked with base R alone. A
-# profile with `build/root` comes from the RAVE installer (a "pkg profile"): it
-# never installs or downloads anything, and its runtime folder is private to
-# each account. Everything here is internal: `use_profile()` and the
-# installer's `rave` command use it.
+# A DCF profile is one record of `<section>/<key>: value` fields read with
+# `read.dcf()` once its `#` comment lines are dropped, so it can be read and
+# checked with base R alone. A profile with `build/root` comes from the RAVE
+# installer (a "pkg profile"): it never installs or downloads anything, and its
+# runtime folder is private to each account. Everything here is internal:
+# `use_profile()` and the installer's `rave` command use it.
 
 # The running R as "<major>.<minor>", for example "4.6"
 running_r_minor <- function() {
@@ -46,9 +46,14 @@ resolve_profile_path <- function(profile_name) {
 }
 
 # The fields of a DCF file that must hold exactly one record, as a named
-# character vector
+# character vector. Lines starting with `#` are comments and are dropped
+# first: `read.dcf()` skips them itself only from R 4.6.0 on, and an older
+# `read.dcf()` stops at them.
 read_dcf_record <- function(path) {
-  records <- read.dcf(path)
+  lines <- readLines(path, warn = FALSE)
+  con <- textConnection(lines[!startsWith(lines, "#")])
+  on.exit(close(con), add = TRUE)
+  records <- read.dcf(con)
   if (nrow(records) != 1) {
     stop(sprintf("%s must hold one record, but it holds %d", path, nrow(records)),
          call. = FALSE)

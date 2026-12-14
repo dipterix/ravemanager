@@ -364,12 +364,12 @@ build/root: /Applications/rave/current
 - A DCF profile is one record. A field `<section>/<key>` becomes `config[[section]][[key]]`;
   `true` and `false` (any case) become logical; `*/ensure_templates` is split on commas
   and trimmed. A field without `/` is an error that names the field.
-- Reading needs only base R: a plain `read.dcf()`. Every `write.dcf()` passes
+- Reading needs only base R: `read.dcf()`. Every `write.dcf()` passes
   `width = 10000` and `keep.white` set to every field. Without that, `write.dcf()` wraps
   long values and squeezes spaces, and paths with spaces don't read back unchanged.
-- Comment lines (starting with `#`) are read as comments only from R 4.6.0 on, the first R
-  whose `read.dcf()` skips them. In a build for an older R, a comment line makes the profile
-  unreadable, so `rave` stops with the profile's problems.
+- Lines starting with `#` are comments, in every R: ravemanager drops them before calling
+  `read.dcf()`, as `read.dcf()` itself does from R 4.6.0 on. (An older `read.dcf()`, called
+  directly, stops at them.)
 - Finding the file: an existing path is used as given. A name without `.yaml` or `.dcf`
   tries `.yaml` and then `.dcf`, each as a path and then in `profile_root()` (ravemanager's
   profile folder). YAML profiles without the new fields, used without the new arguments,

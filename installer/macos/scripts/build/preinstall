@@ -1,0 +1,56 @@
+#!/bin/bash
+
+# The preinstall of the RAVE installer's build component
+# (org.rave-ieeg.rave.r<x.y>). Installer runs it as root before it puts the
+# build's payload in /Applications/rave/r<x.y>:
+#   preinstall <package path> <install location> <target volume> <startup volume>
+# The install location ($2) is the build folder.
+#
+# A build folder already there (an earlier build for the same R minor, maybe
+# changed since by `rave update`) is moved aside to
+# /Applications/rave/.replaced-r<x.y>, so the payload lands in an empty folder
+# and never mixes with what was there. The postinstall removes the folder
+# moved aside. A .replaced-r<x.y> left by an earlier install that failed is
+# removed first. installer/macos/README.md ("Install, replace and uninstall")
+# describes both scripts.
+#
+# For tests: RAVE_ROOT replaces /Applications/rave.
+#
+# bash 3.2, the bash macOS ships.
+
+set -u
+unset CDPATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+log() {
+  printf 'RAVE preinstall: %s\n' "$*"
+}
+
+fail() {
+  printf 'RAVE preinstall: %s\n' "$*" >&2
+  exit 1
+}
+
+ROOT="${RAVE_ROOT:-/Applications/rave}"
+ROOT="${ROOT%/}"
+BUILD="${2:-}"
+BUILD="${BUILD%/}"
+NAME=$(basename "$BUILD" 2>/dev/null)
+
+if ! printf '%s\n' "$NAME" | grep -Eq '^r[0-9]+[.][0-9]+$' ||
+  [ "$(dirname "$BUILD")" != "$ROOT" ]; then
+  fail "The install location must be $ROOT/r<x.y>, but it is: ${BUILD:-(none)}"
+fi
+
+ASIDE="$ROOT/.replaced-$NAME"
+if [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; then
+  rm -rf "$ASIDE" || fail "Cannot remove $ASIDE, left by an earlier install."
+  log "Removed $ASIDE, left by an earlier install."
+fi
+
+if [ -e "$BUILD" ] || [ -L "$BUILD" ]; then
+  mv "$BUILD" "$ASIDE" || fail "Cannot move the earlier build $BUILD aside to $ASIDE."
+  log "Moved the earlier build aside: $BUILD -> $ASIDE"
+fi
+exit 0

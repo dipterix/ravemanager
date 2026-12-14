@@ -89,6 +89,20 @@ test_that("read_profile() names a field that has no section", {
   expect_error(read_profile(path), "`library`", fixed = TRUE)
 })
 
+test_that("read_profile() skips lines starting with #, in every R", {
+  # read.dcf() itself skips them only from R 4.6.0 on
+  path <- write_test_profile(tempfile(fileext = ".dcf"), c(
+    "paths/data" = "/rave/data", "paths/raw" = "/rave/raw"
+  ))
+  lines <- readLines(path)
+  writeLines(c("# Edited by the lab", lines[[1]], "# paths/raw: /old/raw", lines[[2]]), path)
+
+  expect_identical(
+    read_profile(path),
+    list(paths = list(data = "/rave/data", raw = "/rave/raw"))
+  )
+})
+
 test_that("a long DCF path with spaces reads back unchanged", {
   value <- paste0("/Volumes/lab share/rave   data/", strrep("x", 104), "/sub folder/end")
   expect_identical(nchar(value), 150L)

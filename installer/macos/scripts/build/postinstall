@@ -1,0 +1,295 @@
+#!/bin/bash
+
+# The postinstall of the RAVE installer's build component
+# (org.rave-ieeg.rave.r<x.y>). Installer runs it as root after it has put the
+# build's payload in /Applications/rave/r<x.y>, and after the shared-data and
+# pandoc components, which come first in the Distribution:
+#   postinstall <package path> <install location> <target volume> <startup volume>
+# The install location ($2) is the build folder. The steps, which
+# installer/macos/README.md ("Install, replace and uninstall") describes:
+#   1. the root and profiles/ are admin-controlled; data/{data_dir,raw_dir,
+#      bids_dir} are made writable by every account when they are missing
+#      (folders already there keep their owner, mode and contents)
+#   2. the build, UserPreferences and ExternBin are admin-controlled, and
+#      UserPreferences/shared/data/R/threeBrain is writable by every account
+#   3. current -> r<x.y>, a relative link, replaced in one step
+#   4. profiles/rave.dcf is copied from the build's profile.dcf when missing;
+#      otherwise ravemanager adds the fields it lacks, and if that fails, the
+#      file stays as it was
+#   5. /usr/local/bin/rave -> /Applications/rave/current/bin/rave, when it is
+#      missing or already links into /Applications/rave; anything else there
+#      is left alone
+#   6. ravemanager in R's own library is replaced with the build's, with the
+#      marker file RAVE-INSTALLER holding the build id
+#   7. the build moved aside by the preinstall, and the builds for other R
+#      minors (folders r<a.b> that hold a BUILD file), are removed, and the
+#      receipts of those builds forgotten
+# Only what RAVE cannot start without fails the install (exit 1): the build,
+# the root, current, and the profile when there is none. Any other step that
+# goes wrong is logged, and the install goes on.
+#
+# Admin-controlled: owner root, group admin, group-writable, and ADMIN_ACE on
+# every folder. What is made in a folder later inherits the entry, so what one
+# administrator makes (for example with `rave update`) stays changeable by the
+# others; without it, the default umask (022) leaves new files read-only to
+# them. Writable by every account: group staff, group-writable, and STAFF_ACE.
+#
+# For tests, these replace the real paths: RAVE_ROOT (/Applications/rave),
+# RAVE_LINK_DIR (/usr/local/bin), RAVE_RLIB (R's own library) and RAVE_RSCRIPT
+# (CRAN's Rscript). Run by an account other than root, it changes no owners
+# and forgets no receipts.
+#
+# bash 3.2, the bash macOS ships.
+
+set -u
+unset CDPATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 022
+
+ADMIN_ACE="group:admin allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit"
+STAFF_ACE="group:staff allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit"
+
+log() {
+  printf 'RAVE postinstall: %s\n' "$*"
+}
+
+fail() {
+  printf 'RAVE postinstall: %s\n' "$*" >&2
+  exit 1
+}
+
+ROOT="${RAVE_ROOT:-/Applications/rave}"
+ROOT="${ROOT%/}"
+LINK_DIR="${RAVE_LINK_DIR:-/usr/local/bin}"
+LINK_DIR="${LINK_DIR%/}"
+RSCRIPT="${RAVE_RSCRIPT:-/Library/Frameworks/R.framework/Resources/bin/Rscript}"
+BUILD="${2:-}"
+BUILD="${BUILD%/}"
+NAME=$(basename "$BUILD" 2>/dev/null)
+
+if ! printf '%s\n' "$NAME" | grep -Eq '^r[0-9]+[.][0-9]+$' ||
+  [ "$(dirname "$BUILD")" != "$ROOT" ]; then
+  fail "The install location must be $ROOT/r<x.y>, but it is: ${BUILD:-(none)}"
+fi
+[ -f "$BUILD/BUILD" ] || fail "The build is incomplete: $BUILD/BUILD is missing."
+
+if [ "$(id -u)" = 0 ]; then
+  IS_ROOT=true
+else
+  IS_ROOT=false
+fi
+
+# A field of the build's BUILD file (DCF, one record), or nothing
+build_field() {
+  sed -n "s/^$1:[[:space:]]*//p" "$BUILD/BUILD" | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+BUILD_ID=$(build_field BuildId)
+FRAMEWORK_DIR=$(build_field FrameworkDir)
+if [ -z "$BUILD_ID" ] || [ -z "$FRAMEWORK_DIR" ]; then
+  fail "The build is incomplete: $BUILD/BUILD has no BuildId or FrameworkDir."
+fi
+R_LIBRARY="${RAVE_RLIB:-/Library/Frameworks/R.framework/Versions/$FRAMEWORK_DIR/Resources/library}"
+R_LIBRARY="${R_LIBRARY%/}"
+
+# A folder RAVE's administrators control: made when missing, then owner
+# root:admin, mode 775 and ADMIN_ACE (a second +a adds no second entry)
+admin_folder() {
+  mkdir -p "$1" || return 1
+  if [ "$IS_ROOT" = true ]; then
+    chown root:admin "$1" || return 1
+  fi
+  chmod 775 "$1" && chmod +a "$ADMIN_ACE" "$1"
+}
+
+# A tree RAVE's administrators control: owner root:admin and group-writable
+# throughout, and ADMIN_ACE on every folder. Links are never followed (-R
+# without -L, and find without -L).
+admin_tree() {
+  [ -d "$1" ] || return 0
+  if [ "$IS_ROOT" = true ]; then
+    chown -R root:admin "$1" || return 1
+  fi
+  chmod -R g+w "$1" && find "$1" -type d -exec chmod +a "$ADMIN_ACE" {} +
+}
+
+# A tree every account can write in: owner root:staff and group-writable
+# throughout (every account is in group staff), and STAFF_ACE on every folder,
+# so what one account makes there stays changeable by the others
+staff_tree() {
+  [ -d "$1" ] || return 0
+  if [ "$IS_ROOT" = true ]; then
+    chown -R root:staff "$1" || return 1
+  fi
+  chmod -R g+w "$1" && find "$1" -type d -exec chmod +a "$STAFF_ACE" {} +
+}
+
+# ---- 1. The root, profiles and the subject data folders -------------------------
+
+admin_folder "$ROOT" || fail "Cannot set up $ROOT."
+admin_folder "$ROOT/profiles" || fail "Cannot set up $ROOT/profiles."
+if [ ! -d "$ROOT/data" ]; then
+  admin_folder "$ROOT/data" || log "Cannot set up $ROOT/data."
+fi
+for folder in data_dir raw_dir bids_dir; do
+  folder="$ROOT/data/$folder"
+  if [ -e "$folder" ] || [ -L "$folder" ]; then
+    continue
+  fi
+  if mkdir -p "$folder" && staff_tree "$folder"; then
+    log "Made $folder, writable by every account."
+  else
+    log "Cannot make $folder, writable by every account."
+  fi
+done
+
+# ---- 2. Access ------------------------------------------------------------------
+
+for tree in "$BUILD" "$ROOT/UserPreferences" "$ROOT/ExternBin"; do
+  admin_tree "$tree" || log "Cannot make $tree admin-controlled."
+done
+THREE_BRAIN="$ROOT/UserPreferences/shared/data/R/threeBrain"
+if mkdir -p "$THREE_BRAIN" && staff_tree "$THREE_BRAIN"; then
+  log "$THREE_BRAIN is writable by every account."
+else
+  log "Cannot make $THREE_BRAIN writable by every account."
+fi
+
+# ---- 3. current -> r<x.y> -------------------------------------------------------
+
+if [ -d "$ROOT/current" ] && [ ! -L "$ROOT/current" ]; then
+  fail "$ROOT/current is a folder, not RAVE's link; move it elsewhere, then run the RAVE installer again."
+fi
+NEW_CURRENT="$ROOT/.current-new-$$"
+rm -f "$NEW_CURRENT"
+if ln -s "$NAME" "$NEW_CURRENT" && mv -fh "$NEW_CURRENT" "$ROOT/current"; then
+  log "$ROOT/current -> $NAME"
+else
+  rm -f "$NEW_CURRENT"
+  fail "Cannot point $ROOT/current at $NAME."
+fi
+
+# ---- 4. The profile -------------------------------------------------------------
+
+PROFILE="$ROOT/profiles/rave.dcf"
+TEMPLATE="$BUILD/profile.dcf"
+[ -f "$TEMPLATE" ] || fail "The build is incomplete: $TEMPLATE is missing."
+if [ ! -e "$PROFILE" ] && [ ! -L "$PROFILE" ]; then
+  NEW_PROFILE="$PROFILE.new-$$"
+  if cp "$TEMPLATE" "$NEW_PROFILE" && chmod 664 "$NEW_PROFILE" &&
+    mv -f "$NEW_PROFILE" "$PROFILE"; then
+    log "Made $PROFILE from $TEMPLATE."
+  else
+    rm -f "$NEW_PROFILE"
+    fail "Cannot make $PROFILE."
+  fi
+  if [ "$IS_ROOT" = true ]; then
+    chown root:admin "$PROFILE" || log "Cannot make $PROFILE owned by root:admin."
+  fi
+else
+  # merge_profile_fields() never changes a value that is there, and leaves the
+  # file as it was when anything goes wrong
+  if said=$("$RSCRIPT" --vanilla -e '
+args <- commandArgs(TRUE)
+ns <- loadNamespace("ravemanager", lib.loc = args[[1]])
+added <- ns$merge_profile_fields(args[[2]], args[[3]])
+cat(if (length(added)) paste("added", paste(added, collapse = ", ")) else "it has every field", "\n")' \
+    "$BUILD/library" "$TEMPLATE" "$PROFILE" 2>&1); then
+    log "Kept $PROFILE; $(printf '%s' "$said" | tail -n 1)"
+  else
+    log "Kept $PROFILE as it was: the fields it lacks could not be added. R said:"
+    printf '%s\n' "$said"
+  fi
+fi
+
+# ---- 5. The command link --------------------------------------------------------
+
+LINK="$LINK_DIR/rave"
+WANT="$ROOT/current/bin/rave"
+
+place_link() {
+  local new="$LINK_DIR/.rave-new-$$"
+  if mkdir -p "$LINK_DIR" && rm -f "$new" && ln -s "$WANT" "$new" && mv -fh "$new" "$LINK"; then
+    log "$LINK -> $WANT"
+    return 0
+  fi
+  rm -f "$new"
+  log "Cannot make the link $LINK -> $WANT."
+}
+
+if [ -L "$LINK" ]; then
+  target=$(readlink "$LINK")
+  case "$target" in
+    "$ROOT"/*) place_link ;;
+    *) log "Left $LINK alone: it links to $target, which is not RAVE's. RAVE's command is $WANT." ;;
+  esac
+elif [ -e "$LINK" ]; then
+  log "Left $LINK alone: it is not RAVE's link. RAVE's command is $WANT."
+else
+  place_link
+fi
+
+# ---- 6. ravemanager in R's own library ------------------------------------------
+
+copy_ravemanager() {
+  local target="$R_LIBRARY/ravemanager"
+  local new="$R_LIBRARY/.ravemanager-new-$$" old="$R_LIBRARY/.ravemanager-old-$$"
+  if [ ! -d "$R_LIBRARY" ]; then
+    log "R's library $R_LIBRARY is missing; plain R will not find ravemanager."
+    return 0
+  fi
+  rm -rf "$new" "$old"
+  if cp -RH "$BUILD/library/ravemanager" "$new" &&
+    printf '%s\n' "$BUILD_ID" >"$new/RAVE-INSTALLER" &&
+    { [ "$IS_ROOT" != true ] || chown -R root:admin "$new"; } &&
+    chmod -R g+w "$new"; then
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      if ! mv "$target" "$old"; then
+        rm -rf "$new"
+        log "Cannot replace $target; plain R keeps the ravemanager it had."
+        return 0
+      fi
+    fi
+    if mv "$new" "$target"; then
+      rm -rf "$old"
+      log "Put the build's ravemanager into R's library: $target"
+      return 0
+    fi
+    if [ -e "$old" ]; then
+      mv "$old" "$target"
+    fi
+  fi
+  rm -rf "$new"
+  log "Cannot put the build's ravemanager into R's library ($target); plain R keeps what it had."
+}
+
+copy_ravemanager
+
+# ---- 7. Earlier builds ----------------------------------------------------------
+
+for aside in "$ROOT"/.replaced-r*; do
+  [ -e "$aside" ] || [ -L "$aside" ] || continue
+  if rm -rf "$aside"; then
+    log "Removed the earlier build $aside."
+  else
+    log "Cannot remove the earlier build $aside."
+  fi
+done
+
+for other in "$ROOT"/r*; do
+  [ "$other" != "$BUILD" ] || continue
+  other_name=$(basename "$other")
+  printf '%s\n' "$other_name" | grep -Eq '^r[0-9]+[.][0-9]+$' || continue
+  [ -d "$other" ] && [ ! -L "$other" ] && [ -f "$other/BUILD" ] || continue
+  if rm -rf "$other"; then
+    log "Removed the build for another R minor: $other"
+    if [ "$IS_ROOT" = true ] && pkgutil --forget "org.rave-ieeg.rave.$other_name" >/dev/null 2>&1; then
+      log "Forgot the receipt org.rave-ieeg.rave.$other_name."
+    fi
+  else
+    log "Cannot remove the build for another R minor: $other"
+  fi
+done
+
+exit 0
