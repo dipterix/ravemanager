@@ -1,10 +1,12 @@
 #!/bin/bash
 
 # CI job test-install (.github/workflows/macos-installer.yaml), on a fresh
-# runner. Usage: test-install.sh <pkg> <build id> <notarized: true or false>
-#   1. a new standard account; no network for it or for root, which runs the
+# runner, with the pkg before it is notarized (job notarize runs only once
+# every test passed, and asks Gatekeeper then).
+# Usage: test-install.sh <pkg> <build id> <signed: true or false>
+#   1. (signed pkgs) the pkg is signed with a Developer ID Installer identity
+#   2. a new standard account; no network for it or for root, which runs the
 #      installer
-#   2. (notarized pkgs) Gatekeeper accepts the pkg as notarized
 #   3. the silent install, offline
 #   4. rave --version, the profile, the app
 #   5. rave start answers, for the runner's administrator account, then for
@@ -24,18 +26,18 @@ ci_require_runner
 
 PKG=$1
 BUILD_ID=$2
-NOTARIZED=$3
+SIGNED=$3
 ACCOUNT=ravetest
 trap ci_restore_network EXIT
 
-if [ "$NOTARIZED" = true ]; then
-  ci_step "Gatekeeper accepts the pkg as notarized"
-  /usr/sbin/pkgutil --check-signature "$PKG"
-  gatekeeper=$(/usr/sbin/spctl --assess --type install -vv "$PKG" 2>&1) || true
-  printf '%s\n' "$gatekeeper"
-  case $gatekeeper in
-    *": accepted"*"source=Notarized Developer ID"*) printf 'ok: notarized\n' ;;
-    *) ci_fail "Gatekeeper does not accept $PKG as a notarized Developer ID pkg" ;;
+if [ "$SIGNED" = true ]; then
+  ci_step "The pkg is signed with a Developer ID Installer identity"
+  signature=$(/usr/sbin/pkgutil --check-signature "$PKG") ||
+    ci_fail "pkgutil --check-signature refuses $PKG"
+  printf '%s\n' "$signature"
+  case $signature in
+    *"Developer ID Installer: "*) printf 'ok: signed\n' ;;
+    *) ci_fail "$PKG is not signed with a Developer ID Installer identity" ;;
   esac
 fi
 

@@ -1,6 +1,7 @@
 # Builds the RAVE installer for macOS (Apple silicon): a pkg that installs
-# CRAN's R and a prebuilt RAVE. Signs and notarizes it, tests it on fresh
-# runners, and can put it on a draft GitHub release.
+# CRAN's R and a prebuilt RAVE. Signs it, tests it on fresh runners while the
+# unit tests run (macos-installer-tests.yaml), notarizes it only once every
+# test passed, and can put it on a draft GitHub release.
 # installer/macos/README.md ("CI") describes the jobs and the secrets.
 # Start it from the Actions tab: macos-installer, Run workflow.
 name: macos-installer
@@ -23,7 +24,7 @@ on:
         default: true
         type: boolean
       notarize:
-        description: "Notarize with Apple (secrets NOTARY_*); needs sign"
+        description: "Notarize with Apple (secrets NOTARY_*) once every test passed; needs sign"
         required: true
         default: true
         type: boolean
@@ -48,7 +49,6 @@ jobs:
     env:
       BUILD_ID: ${{ inputs.build_id }}
       SIGN: ${{ inputs.sign }}
-      NOTARIZE: ${{ inputs.sign && inputs.notarize }}
     outputs:
       r_version: ${{ steps.inputs.outputs.r_version }}
       other_r: ${{ steps.inputs.outputs.other_r }}
@@ -56,7 +56,7 @@ jobs:
       pkg: ${{ steps.keep.outputs.pkg }}
       next_pkg: ${{ steps.next.outputs.next_pkg }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Inputs
         id: inputs
@@ -97,30 +97,28 @@ jobs:
         with:
           r-version: ${{ steps.inputs.outputs.r_version }}
 
-      - name: Signing and notary credentials
+      - name: Signing credentials
         if: inputs.sign
         env:
           MACOS_DEVID_APP_P12: ${{ secrets.MACOS_DEVID_APP_P12 }}
           MACOS_DEVID_INSTALLER_P12: ${{ secrets.MACOS_DEVID_INSTALLER_P12 }}
           MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
-          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
-        run: bash installer/macos/ci/setup-signing.sh "$NOTARIZE"
+        run: bash installer/macos/ci/setup-signing.sh sign
 
-      # Every stage; when signing, build.sh runs stage check after stage sign
+      # Every stage, but stage notarize runs with --no-notarize: job notarize
+      # runs it once every test passed. When signing, build.sh runs stage
+      # check after stage sign.
       - name: Build
         run: |
           set -euo pipefail
-          flags=()
+          flags=(--no-notarize)
           if [ "$SIGN" != true ]; then flags+=(--no-sign); fi
-          if [ "$NOTARIZE" != true ]; then flags+=(--no-notarize); fi
           bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
-            ${flags[@]+"${flags[@]}"}
+            "${flags[@]}"
 
       # The build's logs, also when it fails; before build B+1 writes its own
       # logs/info.log, app.log and pkg.log over them
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: build-logs
@@ -157,7 +155,7 @@ jobs:
           df -h "$RUNNER_TEMP"
 
       # The logs once more, with B+1's, when B+1 fails
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure() && steps.next.outcome == 'failure'
         with:
           name: build-logs-next
@@ -165,7 +163,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg
           path: ${{ runner.temp }}/artifacts/pkg/
@@ -173,7 +171,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-next
           path: ${{ runner.temp }}/artifacts/next/
@@ -181,7 +179,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: facts
           path: ${{ runner.temp }}/artifacts/facts/
@@ -192,15 +190,22 @@ jobs:
         if: always() && inputs.sign
         run: |
           if [ -n "${RAVE_SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$RAVE_SIGN_KEYCHAIN" || true; fi
-          rm -rf "$RUNNER_TEMP/rave-notary"
+
+  # The installer's and ravemanager's own tests (the pkg ships this
+  # checkout's ravemanager), beside the build. The run id keeps a push's
+  # tests from cancelling them (the tests workflow's concurrency group).
+  unit-tests:
+    uses: ./.github/workflows/macos-installer-tests.yaml
+    with:
+      caller_run: ${{ github.run_id }}
 
   test-install:
     needs: build
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkg
           path: ${{ runner.temp }}/pkg
@@ -208,8 +213,8 @@ jobs:
         env:
           PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
           BUILD_ID: ${{ inputs.build_id }}
-          NOTARIZED: ${{ inputs.sign && inputs.notarize }}
-        run: bash installer/macos/ci/test-install.sh "$PKG" "$BUILD_ID" "$NOTARIZED"
+          SIGNED: ${{ inputs.sign }}
+        run: bash installer/macos/ci/test-install.sh "$PKG" "$BUILD_ID" "$SIGNED"
       - name: The install log
         if: always()
         run: sudo tail -n 300 /var/log/install.log || true
@@ -219,11 +224,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: ${{ needs.build.outputs.other_r }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pkg
           path: ${{ runner.temp }}/pkg
@@ -238,12 +243,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkg
           path: ${{ runner.temp }}/pkg
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pkg-next
           path: ${{ runner.temp }}/next
@@ -260,11 +265,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: ${{ needs.build.outputs.r_version }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: pkg
           path: ${{ runner.temp }}/pkg
@@ -273,19 +278,99 @@ jobs:
           PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
         run: bash installer/macos/ci/test-official-rave.sh "$PKG"
 
+  # Only a pkg that passed every test goes to Apple. Stage notarize staples
+  # Apple's ticket to the pkg file (the signed contents stay the ones the
+  # tests installed) and asks Gatekeeper, which must accept the pkg as
+  # notarized.
+  notarize:
+    needs: [build, unit-tests, test-install, test-other-r, test-replace, test-official-rave]
+    if: inputs.sign && inputs.notarize
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      R_VERSION: ${{ needs.build.outputs.r_version }}
+      PKG: ${{ needs.build.outputs.pkg }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.build.outputs.r_version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/pkg
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: facts
+          path: ${{ runner.temp }}/facts
+
+      - name: Notary credentials
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash installer/macos/ci/setup-signing.sh notarize
+
+      # The build's records (state/*.dcf) and its pkg, where stage notarize
+      # finds them; then that stage alone
+      - name: Notarize build ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+          build_dir="$RUNNER_TEMP/rave-installer"
+          (cd "$RUNNER_TEMP/pkg" && shasum -a 256 -c "$PKG.sha256")
+          mkdir -p "$build_dir/state"
+          cp "$RUNNER_TEMP"/facts/*.dcf "$build_dir/state/"
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$build_dir/state/pkg.dcf")
+          if [ "$(basename "$pkg")" != "$PKG" ]; then
+            echo "::error::state/pkg.dcf names $pkg, but the build job kept $PKG"
+            exit 1
+          fi
+          mkdir -p "$build_dir/$(dirname "$pkg")"
+          mv "$RUNNER_TEMP/pkg/$PKG" "$build_dir/$pkg"
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$build_dir" \
+            --stages notarize
+          mkdir -p "$RUNNER_TEMP/artifacts/notarized"
+          mv "$build_dir/$pkg" "$RUNNER_TEMP/artifacts/notarized/$PKG"
+          (cd "$RUNNER_TEMP/artifacts/notarized" && shasum -a 256 "$PKG" > "$PKG.sha256")
+          cat "$RUNNER_TEMP/artifacts/notarized/$PKG.sha256" "$build_dir/state/notarize.dcf"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: notarize-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-notarized
+          path: ${{ runner.temp }}/artifacts/notarized/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the notary key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/rave-notary"
+
   release:
-    needs: [build, test-install, test-other-r, test-replace, test-official-rave]
+    needs: [build, notarize]
     if: inputs.release && inputs.sign && inputs.notarize
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: pkg
+          name: pkg-notarized
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: facts
           path: facts

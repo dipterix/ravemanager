@@ -346,10 +346,11 @@ test_that("merge_profile_fields() adds what the profile lacks and keeps its valu
   added <- expect_invisible(merge_profile_fields(template, target))
   expect_identical(added, "paths/pandoc")
 
-  merged <- read.dcf(target)
-  expect_identical(nrow(merged), 1L)
-  expect_identical(unname(merged[1, "paths/pandoc"]), template_fields[["paths/pandoc"]])
-  expect_identical(unname(merged[1, "paths/data"]), "/Volumes/lab/rave  data")
+  # read_dcf_record() skips the comment line in every R (read.dcf() does so
+  # only from R 4.6.0 on), and stops unless the file holds one record
+  merged <- read_dcf_record(target)
+  expect_identical(unname(merged[["paths/pandoc"]]), template_fields[["paths/pandoc"]])
+  expect_identical(unname(merged[["paths/data"]]), "/Volumes/lab/rave  data")
   expect_identical(readLines(target)[[1]], "# Edited by the lab")
 
   # Nothing missing: the file is not written

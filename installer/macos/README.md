@@ -11,9 +11,12 @@ script (`installer/macos/build.sh`) and its stages 1 to 8 and 10 (`r`, `library`
 the smoke start), and stage `pkg` made an unsigned `RAVE-2026.12.0-R4.6-arm64.pkg` of
 1.21 GiB (see "Size"). Since then, stage `app` gives the app RAVE's logo, and the app
 opens the browser with `/usr/bin/open`; both are tested offline, not yet in a built pkg.
-Written, with offline tests only, and not run for real yet: stages 9 and 11 (`sign` and
-`notarize`; the tests sign ad hoc and stand in for Apple's notary tools) and CI (see
-"CI"). Not tried yet: a real install. The install scripts, the app and the uninstaller
+Stages 9 and 11 (`sign` and `notarize`) have offline tests (they sign ad hoc and stand in
+for Apple's notary tools) and ran for real once, in CI: run 49161971127 built, signed and
+notarized a pkg, but three of its install tests failed, because a `.gitignore` line had
+kept the build component's scripts out of git (fixed; stage `pkg` now stops when a
+component's script is missing). CI now notarizes only once every test passed (see "CI");
+it hasn't run that way yet. Not tried yet: a real install outside CI. The install scripts, the app and the uninstaller
 have run only in tests, against temporary folders.
 
 This folder holds the macOS installer for RAVE. This README is the reference for how the
@@ -872,7 +875,7 @@ change). To remove those too:
 `installer/macos/build.sh` builds the pkg, locally or in CI (the workflow
 `.github/workflows/macos-installer.yaml`, runner `macos-15`, arm64; see "CI"). Run
 `bash installer/macos/build.sh --help` for its usage. Every stage is written; stages 9 and
-11 (`sign` and `notarize`) have run only in tests so far.
+11 (`sign` and `notarize`) have run for real once, in CI.
 
 The build is staged: every component is assembled under `$BUILD/roots/<component>/`, and
 stage `pkg` makes each root a component whose install location is its real path. Nothing
@@ -1549,24 +1552,33 @@ A default install writes about 2.0 GiB; with every choice ticked, about 2.9 GiB.
 
 Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
 
-- `.github/workflows/macos-installer-tests.yaml` runs the offline tests (see "Tests") on
-  pushes and pull requests that change `installer/`, ravemanager's `R/` or `inst/shell/`,
-  `DESCRIPTION`, `.Rbuildignore` or these workflows, and when started by hand. It installs
-  testthat, withr, httpuv, yaml, docopt and rave first, and fails if one is missing,
-  because the tests would skip without them.
-- `.github/workflows/macos-installer.yaml` builds a pkg, tests it on fresh runners, and
-  can put it on a draft release. It runs only when started by hand (Actions,
-  macos-installer, Run workflow), with these inputs:
+- `.github/workflows/macos-installer-tests.yaml` runs the installer's offline tests and
+  ravemanager's own tests (see "Tests") on pushes and pull requests that change
+  `installer/`, ravemanager's `R/` or `inst/shell/`, `DESCRIPTION`, `.Rbuildignore` or
+  these workflows, and when started by hand. The installer workflow also calls it (job
+  `unit-tests`), because the pkg ships this checkout's ravemanager. It installs testthat,
+  withr, httpuv, yaml, docopt and rave first, and fails if one is missing, because the
+  tests would skip without them. Both test steps run offline: the dead proxy is in the
+  step's `env:` as `http_proxy`, `https_proxy` and `all_proxy`, and the step exports the
+  upper-case names from them. GitHub takes `env:` names case-insensitively, and refuses the
+  whole workflow when one block has both `http_proxy` and `HTTP_PROXY` ("'HTTP_PROXY' is
+  already defined"). A push cancels the run of an earlier push to the same branch, but
+  never a called run: its concurrency group has the caller's run id (input `caller_run`).
+- `.github/workflows/macos-installer.yaml` builds and signs a pkg, tests it on fresh
+  runners, notarizes it only once every test passed, and can put it on a draft release.
+  It runs only when started by hand (Actions, macos-installer, Run workflow), with these
+  inputs:
 
   | Input | Default | Meaning |
   | --- | --- | --- |
   | `r_version` | `release` | the R the pkg installs: `release` (the `Release:` field of CRAN's `VERSION-INFO.dcf`) or a full version such as `4.6.2` |
   | `build_id` | (required) | the build id, `YYYY.MM.N` |
   | `sign` | true | sign with the Developer ID certificates |
-  | `notarize` | true | notarize with Apple; only with `sign` |
+  | `notarize` | true | notarize with Apple, once every test passed; only with `sign` |
   | `release` | false | put the pkg on a draft GitHub release when every test passes; only with `sign` and `notarize` |
 
-  Its secrets (Settings, Secrets and variables, Actions), needed with `sign`:
+  Its secrets (Settings, Secrets and variables, Actions): the first three with `sign`
+  (job `build`), the last three with `notarize` (job `notarize`):
 
   | Secret | What |
   | --- | --- |
@@ -1580,22 +1592,27 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   Its jobs:
 
   1. `build`: installs that R with `r-lib/actions/setup-r`. With `sign`, it runs
-     `ci/setup-signing.sh`, which puts both certificates in a temporary keychain (first
-     in the search list; deleted at the end of the job), checks that they give valid
-     identities, and hands `RAVE_SIGN_APP`, `RAVE_SIGN_INSTALLER`, `RAVE_SIGN_KEYCHAIN`
-     and the notary key's variables to the next steps. It runs `build.sh` with every
-     stage in `$RUNNER_TEMP/rave-installer`, and moves the pkg aside with its SHA-256.
-     Right after `build.sh` it uploads `build-logs` (`logs/`, also when the build
+     `ci/setup-signing.sh sign`, which puts both certificates in a temporary keychain
+     (first in the search list; deleted at the end of the job), checks that they give
+     valid identities, and hands `RAVE_SIGN_APP`, `RAVE_SIGN_INSTALLER` and
+     `RAVE_SIGN_KEYCHAIN` to the next steps. It runs `build.sh` with every stage in
+     `$RUNNER_TEMP/rave-installer`, always with `--no-notarize` (stage `notarize` records
+     `Notarized: false`; job `notarize` runs it later), and moves the pkg aside with its
+     SHA-256. Right after `build.sh` it uploads `build-logs` (`logs/`, also when the build
      fails), before B+1 writes its own `info`, `app` and `pkg` logs over the build's.
      Then it builds B+1 (the build id with `N + 1`) unsigned from the same roots
      (`--stages info,app,pkg --no-sign`), for `test-replace`; when B+1 fails, it uploads
-     `logs/` again as `build-logs-next`. It uploads the artifacts `pkg` (the pkg and its
-     `.sha256`, kept 14 days), `pkg-next` (3 days) and `facts` (`BUILD`, `LOCK` and
-     `state/*.dcf`).
-  2. Four test jobs after `build`, each on a fresh runner, where it runs a script of
+     `logs/` again as `build-logs-next`. It uploads the artifacts `pkg` (the signed pkg
+     and its `.sha256`, kept 14 days), `pkg-next` (3 days) and `facts` (`BUILD`, `LOCK`
+     and `state/*.dcf`).
+  2. `unit-tests`, at once, beside `build`: the workflow `macos-installer-tests.yaml`
+     (above), called with this run's id.
+  3. Four test jobs after `build`, each on a fresh runner, where it runs a script of
      `installer/macos/ci/` as the runner's account (an administrator with `sudo` and no
-     password):
-     - `test-install`: with `notarize`, `spctl` must accept the pkg as notarized. It adds
+     password). They install the pkg before it is notarized: `installer -pkg` doesn't ask
+     Gatekeeper.
+     - `test-install`: with `sign`, `pkgutil --check-signature` must find a Developer ID
+       Installer signature. It adds
        a standard account, `ravetest`, and cuts the network of `root` (which runs the
        installer) and `ravetest` with a `pf` rule: their TCP and UDP to every interface
        but `lo0` is refused. The runner's own account keeps its network, which the
@@ -1623,12 +1640,27 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        `~/Library/Preferences/org.R-project.R` and a file in `~/rave_data`. After the
        install those files must be unchanged, `.libPaths()[1]` must still be the personal
        library, and praise must still load from it.
-  3. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
-     when every job above passed: a draft GitHub release, `macos-installer-<BuildId>`, of
-     the workflow's commit, with the pkg, its `.sha256` and `LOCK` (as
+  4. `notarize`, only with `sign` and `notarize`, and only once `build`, `unit-tests` and
+     the four test jobs passed, so Apple sees only a pkg that passed every test. It
+     installs the pkg's R, checks the pkg against its `.sha256`, puts the build's
+     `state/*.dcf` (from `facts`) and the pkg into a new build folder, runs
+     `ci/setup-signing.sh notarize` (the API key, removed at the end of the job), and
+     runs `build.sh --stages notarize`: Apple's notary service, the ticket stapled to the
+     pkg, `stapler validate`, and Gatekeeper, which must accept the pkg as notarized.
+     Stapling adds the ticket to the pkg file only; the signed contents stay the ones the
+     tests installed. It uploads `notarize-logs` (`logs/`, also when it fails) and
+     `pkg-notarized` (the stapled pkg and its `.sha256`, kept 14 days).
+  5. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
+     when `notarize` passed: a draft GitHub release, `macos-installer-<BuildId>`, of the
+     workflow's commit, with the notarized pkg, its `.sha256` and `LOCK` (as
      `RAVE-<BuildId>-R<x.y>-arm64-LOCK.dcf`), and the SHA-256 and `BUILD` in its notes. A
-     maintainer publishes the draft. Only this job may write to the repository
+     maintainer publishes the draft. A GitHub release takes files under 2 GiB only, which
+     is why stage `pkg` stops above that. Only this job may write to the repository
      (`contents: write`); the others can only read it.
+
+  Every workflow uses `actions/checkout@v7`, `actions/upload-artifact@v7` and
+  `actions/download-artifact@v8`; their older majors run on Node.js 20, which GitHub's
+  runners warn is deprecated.
 
   The scripts in `ci/` stop at once anywhere but on GitHub's own runners
   (`ci_require_runner`: `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`),
@@ -1647,7 +1679,7 @@ In `installer/macos/`:
 | `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 7, 8 and 10 |
 | `steps/sign.R`, `steps/notarize.sh` | stages 9 and 11 |
 | `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
-| `ci/setup-signing.sh` | CI job `build`: the certificates and the notary key, from the repository's secrets |
+| `ci/setup-signing.sh` | CI jobs `build` (`sign`: the certificates) and `notarize` (`notarize`: the notary key), from the repository's secrets |
 | `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names |
 | `R/helpers.R` | build helpers |
 | `payload/bin/rave` | the pkg's `rave` command |
@@ -1658,7 +1690,7 @@ In `installer/macos/`:
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
 | `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` |
-| `.gitignore` | ignores `build/` |
+| `.gitignore` | ignores `/build/`, the folder `installer/macos/build/` only; a plain `build/` also hid `scripts/build/`, so CI's checkout lacked the build component's scripts |
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
 support), with tests in `tests/testthat/test-profile-dcf.R` and
@@ -1671,8 +1703,8 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
 - ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`.
 - Installer: `env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/<file>", stop_on_failure = TRUE)'`
   for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` and
-  `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all on GitHub (see
-  "CI").
+  `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all, and ravemanager's
+  tests, on GitHub, offline (see "CI").
 - Tests use temporary roots, a scratch `HOME` and the dead proxy `http://127.0.0.1:9`.
   They never touch the real `~/rave_data`, `/Applications/rave`, `/usr/local/bin`, R's
   library, or `/tmp/tmp-rave-cache-*`.
@@ -1712,11 +1744,21 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   script in `ci/` passes `bash -n` and calls `ci_require_runner` before anything else;
   the functions of `ci/lib.sh` that only read text (`ci_require_runner`,
   `ci_identity_name`, `ci_expect_refusal`, `ci_build_fact`), in an environment with only
-  `PATH` and `HOME`; and both workflows, read with the yaml package: inputs, jobs,
-  outputs, secrets, triggers and paths, every run block under `bash -n`, every file and
-  stage a run block names, that `build.sh` passes on the variables `setup-signing.sh`
-  hands over, and that the build job uploads the build's logs before build B+1 writes
-  over some of them.
+  `PATH` and `HOME`; and both workflows, read with the yaml package: inputs, jobs and
+  their order (notarize only after `build`, `unit-tests` and the four test jobs; the build
+  always with `--no-notarize`; release with the notarized pkg), outputs, each job's
+  secrets, triggers, paths and the tests workflow's concurrency group, every run block
+  under `bash -n`, every file and stage a run block names, that `build.sh` passes on the
+  variables `setup-signing.sh` hands over, that the build job uploads the build's logs
+  before build B+1 writes over some of them, and that both test steps run offline with the
+  lower-case proxy names and export the upper-case ones. In every workflow of
+  `.github/workflows`, no `env:` block may have a name twice when case is ignored, and
+  checkout, upload-artifact and download-artifact must be their newest majors. In a git
+  checkout, git must ignore nothing under `installer/` but `installer/macos/build/`.
+- `test-build.R` also runs stage `pkg` from a copy of `installer/macos` that lacks one of
+  the components' install scripts, which must stop the stage and name the file, and stage
+  `notarize` alone on the records of a build made with `--no-notarize`, as CI's job
+  `notarize` does.
 - `test_file()` leaves an empty `installer/macos/tests/_snaps` folder behind; git doesn't
   track empty folders, so it can be deleted.
 - A real install of a new build is tested on a clean Mac or a macOS VM, because the pkg
@@ -1797,6 +1839,9 @@ Earlier requirements:
   (R can't be moved out of its framework folder); an online bootstrapper (fails offline).
 - **Signed and notarized.** Developer ID Application and Installer certificates exist. The
   secrets may live in this repository's GitHub Actions.
+- **Notarized only after every test passed.** CI's job `notarize` runs only once the unit
+  tests and the four install tests passed on the signed pkg, so a run that fails a test
+  sends nothing to Apple.
 - **R release by default.** The build accepts any R version; only release is tested.
 - **The pkg's RAVE is a ravemanager profile** that base R can read (DCF, `read.dcf()`). The
   pkg's `rave` calls `use_profile()` on `Sys.getenv("RAVE_PROFILE_PATH", <pkg profile>)`,

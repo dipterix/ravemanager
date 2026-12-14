@@ -122,9 +122,18 @@ work="${TMPDIR:-/tmp}/rave-pkg"
 # ---- RAVE's components ---------------------------------------------------------------
 
 # make_component <root> <identifier> <install location> <file> <scripts folder, or -> <overwrite-permissions>
+#   [<script>...]
+# The scripts named last (preinstall, postinstall) must be in the scripts
+# folder: a missing one stops the stage. CI builds from a git checkout, which
+# lacks every file git ignores, and a component without its scripts installs
+# broken.
 make_component() {
   local root=$1 id=$2 location=$3 file=$4 scripts=$5 overwrite=$6
   local dir="$work/parts/$file" tmp="$work/parts/$file.tmp" count kbytes script
+  shift 6
+  for script in "$@"; do
+    [ -f "$scripts/$script" ] || fail "Cannot make $file: $scripts/$script is missing."
+  done
   /bin/mkdir -p "$dir" "$tmp" || return 1
   # Bom: every entry but .DS_Store, owned by root:admin
   /usr/bin/mkbom "$root" "$tmp/raw.bom" || return 1
@@ -140,11 +149,9 @@ make_component() {
   kbytes=$(/usr/bin/du -sk "$root" | /usr/bin/cut -f 1) || return 1
   if [ "$scripts" != - ]; then
     /bin/mkdir "$dir/Scripts" || return 1
-    for script in preinstall postinstall; do
-      if [ -f "$scripts/$script" ]; then
-        /bin/cp -X "$scripts/$script" "$dir/Scripts/$script" || return 1
-        /bin/chmod 755 "$dir/Scripts/$script" || return 1
-      fi
+    for script in "$@"; do
+      /bin/cp -X "$scripts/$script" "$dir/Scripts/$script" || return 1
+      /bin/chmod 755 "$dir/Scripts/$script" || return 1
     done
   fi
   {
@@ -173,9 +180,9 @@ make_component "$ROOTS/shared" org.rave-ieeg.rave.shared-data /Applications/rave
 make_component "$ROOTS/pandoc" org.rave-ieeg.rave.pandoc /Applications/rave/ExternBin/pandoc \
   rave-pandoc.pkg - true || fail "Cannot make rave-pandoc.pkg"
 make_component "$ROOTS/build" "org.rave-ieeg.rave.r$MINOR" "/Applications/rave/r$MINOR" \
-  "rave-r$MINOR.pkg" "$INSTALLER/scripts/build" true || fail "Cannot make rave-r$MINOR.pkg"
+  "rave-r$MINOR.pkg" "$INSTALLER/scripts/build" true preinstall postinstall || fail "Cannot make rave-r$MINOR.pkg"
 make_component "$ROOTS/app/RAVE.app" org.rave-ieeg.rave.app /Applications/RAVE.app \
-  rave-app.pkg "$INSTALLER/scripts/app" true || fail "Cannot make rave-app.pkg"
+  rave-app.pkg "$INSTALLER/scripts/app" true preinstall || fail "Cannot make rave-app.pkg"
 make_component "$ROOTS/buildtools" org.rave-ieeg.rave.buildtools /opt/R/arm64 \
   rave-buildtools.pkg - false || fail "Cannot make rave-buildtools.pkg"
 

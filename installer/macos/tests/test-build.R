@@ -54,10 +54,10 @@ build_test_scratch <- function(env = parent.frame()) {
   normalizePath(tmp)
 }
 
-# Runs build.sh with `args` in a clean environment: only the variables below,
-# plus `env` (an NA value removes a variable). stdout and stderr are kept
-# apart.
-run_build <- function(tmp, args = character(), env = character()) {
+# Runs build.sh (or `script`, a copy of it) with `args` in a clean
+# environment: only the variables below, plus `env` (an NA value removes a
+# variable). stdout and stderr are kept apart.
+run_build <- function(tmp, args = character(), env = character(), script = build_test_script) {
   user <- Sys.info()[["user"]]
   vars <- c(
     HOME = file.path(tmp, "home"),
@@ -75,7 +75,7 @@ run_build <- function(tmp, args = character(), env = character()) {
   status <- suppressWarnings(system2(
     "/usr/bin/env",
     c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
-      shQuote(build_test_script), shQuote(args)),
+      shQuote(script), shQuote(args)),
     stdout = out, stderr = err, timeout = 900
   ))
   list(
@@ -1978,6 +1978,39 @@ test_that("the pkg stage refuses roots from another build id or an older payload
   expect_identical(list.files(file.path(b, "out")), character())
 })
 
+test_that("the pkg stage stops when an install script of a component is missing, and names it", {
+  # CI builds from a git checkout. One lacked scripts/build/ (a .gitignore
+  # line hid it), and its pkg went out without the build component's
+  # scripts: every install of it was broken (run 49161971127).
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_pkg_build(tmp, b, r)
+  # A copy of installer/macos, in a checkout of its own (with the LICENSE.md
+  # the License screen shows), outside the build folder
+  dir.create(file.path(tmp, "checkout", "installer"), recursive = TRUE)
+  expect_true(file.copy(build_test_installer, file.path(tmp, "checkout", "installer"), recursive = TRUE))
+  expect_true(file.copy(file.path(build_test_checkout, "LICENSE.md"), file.path(tmp, "checkout")))
+  copy <- file.path(tmp, "checkout", "installer", basename(build_test_installer))
+  expect_true(file.exists(file.path(copy, "build.sh")))
+
+  components <- c("build/postinstall" = sprintf("rave-r%s.pkg", r$minor),
+                  "build/preinstall" = sprintf("rave-r%s.pkg", r$minor),
+                  "app/preinstall" = "rave-app.pkg")
+  for (script in names(components)) {
+    path <- file.path(copy, "scripts", script)
+    expect_true(file.rename(path, paste0(path, ".away")))
+    res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+                     script = file.path(copy, "build.sh"))
+    expect_identical(res$status, 1L, info = script)
+    expect_match(paste(res$stderr, collapse = "\n"),
+                 sprintf("Cannot make %s: %s is missing.", components[[script]], path), fixed = TRUE,
+                 info = script)
+    expect_identical(list.files(file.path(b, "out")), character(), info = script)
+    expect_true(file.rename(paste0(path, ".away"), path))
+  }
+})
+
 # ---- The sign and notarize stages -------------------------------------------------------
 #
 # Offline: stage sign signs ad hoc (RAVE_SIGN_APP=-, with the hardened runtime
@@ -2490,6 +2523,31 @@ test_that("the notarize stage sends the signed pkg, staples Apple's ticket and r
   calls <- build_test_xcrun_calls(xcrun2)
   expect_match(calls[[1]], " --key /keys/AuthKey_ABC.p8 --key-id ABC --issuer issuer-uuid --wait ", fixed = TRUE)
   expect_false(grepl("--keychain", calls[[1]], fixed = TRUE))
+})
+
+test_that("stage notarize, run alone on the records of a build made with --no-notarize, notarizes its pkg", {
+  # CI's job notarize: the build job ran every stage with --no-notarize; its
+  # state/*.dcf and pkg go into a new build folder, and build.sh runs stage
+  # notarize alone there
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  pkg <- build_test_notarize_build(b)
+  build_state_write(b, "notarize", list(Notarized = "false"))
+  writeLines(c("Sign: true", "Notarize: false"), file.path(b, "state", "run.dcf"))
+  xcrun <- build_test_fake_xcrun(tmp)
+  res <- run_build(tmp, c("--stages", "notarize", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_BUILD_XCRUN = xcrun, RAVE_BUILD_SPCTL = build_test_fake_spctl(tmp),
+                           RAVE_NOTARY_KEY = "/keys/AuthKey_ABC.p8", RAVE_NOTARY_KEY_ID = "ABC",
+                           RAVE_NOTARY_ISSUER = "issuer-uuid"))
+  log <- readLines(file.path(b, "logs", "notarize.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  expect_identical(sub(" .*$", "", sub("^(notarytool|stapler) ", "", build_test_xcrun_calls(xcrun))),
+                   c("submit", "log", "staple", "validate"))
+  expect_identical(readLines(pkg), c("a signed product", "ticket"))
+  expect_identical(unname(read.dcf(file.path(b, "state", "notarize.dcf"))[1, c("Notarized", "NotaryId")]),
+                   c("true", "11111111-2222-3333-4444-555555555555"))
+  expect_identical(unname(read.dcf(file.path(b, "state", "run.dcf"))[1, c("Sign", "Notarize")]), c("true", "true"))
 })
 
 test_that("the notarize stage stops on Apple's or Gatekeeper's no, and skips or refuses what it cannot send", {
