@@ -1,23 +1,26 @@
 # RAVE macOS installer
 
-Status: partly built. Done, with tests: profile support in ravemanager (`R/profile-pkg.R`,
-`use_profile()`), the build helpers (`installer/macos/R/helpers.R`), the pkg's `rave`
-command (`installer/macos/payload/bin/rave`), the install scripts
-(`installer/macos/scripts/`), the uninstaller (`installer/macos/payload/uninstall.sh`) and
-the app (`installer/macos/app/`). Written, with offline tests, and run for real: the build
-script (`installer/macos/build.sh`) and its stages 1 to 8 and 10 (`r`, `library`,
-`assets`, `pandoc`, `info`, `check`, `app`, `buildtools`, `pkg`). Build 2026.12.0 for R
-4.6.2 passed every check of stage `check` (links, loads, ravemanager's version, pandoc,
-the smoke start), and stage `pkg` made an unsigned `RAVE-2026.12.0-R4.6-arm64.pkg` of
-1.21 GiB (see "Size"). Since then, stage `app` gives the app RAVE's logo, and the app
-opens the browser with `/usr/bin/open`; both are tested offline, not yet in a built pkg.
-Stages 9 and 11 (`sign` and `notarize`) have offline tests (they sign ad hoc and stand in
-for Apple's notary tools) and ran for real once, in CI: run 49161971127 built, signed and
-notarized a pkg, but three of its install tests failed, because a `.gitignore` line had
-kept the build component's scripts out of git (fixed; stage `pkg` now stops when a
-component's script is missing). CI now notarizes only once every test passed (see "CI");
-it hasn't run that way yet. Not tried yet: a real install outside CI. The install scripts, the app and the uninstaller
-have run only in tests, against temporary folders.
+Status (2026-12-14): phase 1 works in CI; phase 2 is written and tested offline, but not
+yet built into a pkg.
+
+- Phase 1, R and a prebuilt RAVE: every part is written with offline tests (ravemanager's
+  profile support, the build helpers, the build script and its stages, the `rave` command,
+  the install scripts, the uninstaller and the app). Build 2026.12.0 for R 4.6.2, made on a
+  Mac, passed every check of stage `check`, and its unsigned pkg was 1.21 GiB (see "Size").
+  In CI, run 49161971127 signed and notarized a pkg, but three install tests failed (a
+  `.gitignore` line had kept the build component's scripts out of git; fixed, and stage
+  `pkg` now stops when a component's script is missing). Run 49227240096 (commit 5140c9c)
+  then passed the build, the unit tests and the four install tests on fresh runners; its
+  notarize and release jobs were skipped. CI notarizes only once every test passed (see
+  "CI").
+- Phase 2, Python for RAVE, Node.js, `rave run`, RAVE's bin folder and the CI cache:
+  written, with offline tests. Stages `python` and `nodejs` ran for real once (build
+  2026.12.1 in a scratch folder, with the network), and stage `check` passed on their roots
+  (Python 3.11.18 with 7 modules importing and `pip check` passing, Node.js 26.15.0; the
+  entitlements gate runs only on signed roots). Not yet: a pkg that holds them, signed and
+  installed. The next CI run makes and tests one.
+- Not tried yet: a real install outside CI. The install scripts, the app and the
+  uninstaller have run in tests against temporary folders, and in CI's install tests.
 
 This folder holds the macOS installer for RAVE. This README is the reference for how the
 installer is put together: what it installs where, how RAVE finds its files at run time,
@@ -35,12 +38,17 @@ installer package (below, "the pkg"), one per R minor version, arm64 only, named
 - a prebuilt RAVE under `/Applications/rave`: about 235 R packages as binaries, with their
   C libraries (HDF5, FFTW, ...) built in, plus RAVE's pipelines, three 3D brain templates
   and pandoc;
-- `/Applications/RAVE.app` and the `rave` command (`/usr/local/bin/rave`).
+- two optional items, ticked by default: Python for RAVE (Miniforge's conda and RAVE's
+  Python environment, with every package `ravemanager::configure_python()` installs) and
+  Node.js (for the RAVE agents' MCP servers and threeBrain's viewer hub);
+- `/Applications/RAVE.app` and the `rave` command (`/usr/local/bin/rave`), with `rave run
+  <program>` to run a program with RAVE's resources, for example `rave run python` or
+  `rave run node`.
 
-RAVE then starts offline and without Terminal. Standard (non-admin) accounts can use RAVE
-and share subject data. An admin can upgrade RAVE in place with `rave update`, or install a
-newer pkg, which replaces the old build. A silent install works:
-`sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`.
+RAVE then starts offline and without Terminal, and its Python works offline too.
+Standard (non-admin) accounts can use RAVE and share subject data. An admin can upgrade
+RAVE in place with `rave update`, or install a newer pkg, which replaces the old build. A
+silent install works: `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`.
 
 Why it exists (all four apply):
 
@@ -60,8 +68,9 @@ Other ways to install RAVE on a Mac:
 
 Not in this version:
 
-- Node.js (for MCP) and Python. They come later, as optional, unticked items under
-  `/Applications/rave/ExternBin`.
+- rave-ants (ANTsPyNet), which `configure_antspynet()` would add to Python: a later phase.
+- Adding Python packages with `rave` (no `rave install py-<name>`): admins can use the
+  shipped conda or pip by hand, and a newer pkg replaces the environment (P11).
 - Quarto: not needed.
 - Intel Macs; demo data; several builds installed at once.
 - Switching profiles inside one running R session.
@@ -114,6 +123,11 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/current` | link to `r4.6` | admins | postinstall |
 | `/Applications/rave/UserPreferences/shared/data/` | `R_USER_DATA_DIR`: pipelines (`R/raveio/...`), templates (`R/threeBrain/<name>`), shared by builds | admins; `R/threeBrain` every account | shared-data component |
 | `/Applications/rave/ExternBin/pandoc/` | pandoc | admins | pandoc component |
+| `/Applications/rave/ExternBin/conda/` | Python for RAVE: Miniforge's conda (the base) | admins | python component (optional) |
+| `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
+| `.../conda/LOCK` | every package in it, conda's and pip's: version, source, license | admins | python component |
+| `/Applications/rave/ExternBin/nodejs/` | Node.js: `bin/node`, `npm`, `npx` | admins | nodejs component (optional) |
+| `/Applications/rave/bin/` | links to RAVE's programs; the one folder `rave run` puts on `PATH` | admins | postinstall, at every install |
 | `/Applications/rave/data/{data_dir,raw_dir,bids_dir}` | default subject folders | every account | postinstall, if missing |
 | `/Applications/rave/profiles/rave.dcf` | the pkg's profile | admins | postinstall (made if missing, else missing fields added) |
 | `/Applications/RAVE.app` | the app | admins | app component |
@@ -175,8 +189,12 @@ so none of them change when the build changes.
   `<share_root>/Library`). Mac system volumes are case-insensitive: `library` and `Library`
   in one folder are the same folder. The name is an implementation choice (open to
   change).
-- `/Applications/rave` has no spaces, which conda needs. Node.js and conda will go into
-  `ExternBin/nodejs` and `ExternBin/conda`, as optional items.
+- `/Applications/rave` has no spaces, which conda needs. The path
+  `/Applications/rave/ExternBin/conda` is written into the environment's files at build
+  time (see stage `python`), so the environment works only there.
+- Nothing named node, npm, npx, python or conda goes into `/usr/local/bin`: RAVE's Node.js
+  and Python are reached through `rave run`, or through `/Applications/rave/bin` for those
+  who put it on their `PATH` (P6, P7).
 - Deleting `/Applications/rave` by hand also deletes the default subject folders in
   `data/`.
 
@@ -193,13 +211,33 @@ choices, in `choices-outline` order:
 | 1 | Texinfo (CRAN's `texinfo`) | `org.r-project.arm64.texinfo` | `/` (all of it in `/opt/R/arm64`) | no; unticked |
 | 2 | shared data | `org.rave-ieeg.rave.shared-data` | `/Applications/rave/UserPreferences/shared/data` | yes |
 | 3 | pandoc | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` | yes |
-| 4 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
-| 5 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
-| 6 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
+| 4 | "Python for RAVE (Python `<x.y.z>`)" | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` | no; ticked (`start_selected="true"`) |
+| 5 | "Node.js `<version>`" | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` | no; ticked |
+| 6 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
+| 7 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
+| 8 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
 
-- Of RAVE's components, the build has a `preinstall` and a `postinstall`, and the app a
-  `preinstall` (see Install, replace and uninstall). CRAN's `R-fw` keeps its own
-  `postflight`.
+- Of RAVE's components, the build has a `preinstall` and a `postinstall`, the app a
+  `preinstall`, and Python and Node.js a `preinstall` and a `postinstall` each (see
+  Install, replace and uninstall). CRAN's `R-fw` keeps its own `postflight`.
+- Python for RAVE and Node.js are optional and ticked by default, so a silent `installer
+  -pkg` installs both. Either can be unticked under Customize, or in a silent install with
+  a choice changes file (`installer -applyChoiceChangesXML <file>`; `man installer`,
+  CHOICE CHANGES FILE), which test-other-r uses:
+
+  ```xml
+  <array>
+    <dict>
+      <key>choiceIdentifier</key><string>org.rave-ieeg.rave.python</string>
+      <key>choiceAttribute</key><string>selected</string>
+      <key>attributeSetting</key><integer>0</integer>
+    </dict>
+  </array>
+  ```
+
+  (inside the usual plist header, `<plist version="1.0">`). Without Python, RAVE uses each
+  account's own Python (`~/Library/r-rpymat`, made online by `configure_python()`), as a
+  `ravemanager::install()` RAVE does (P8).
 - Each RAVE component's version is the build id. CRAN's four components, and gfortran's,
   are wrapped again unchanged: their `Bom`, `PackageInfo` and `Payload` stay byte for byte.
 - Of CRAN's choices, the framework is required, R GUI stays as CRAN made it (selected by
@@ -248,10 +286,14 @@ As read from CRAN's R 4.6.2 arm64 installer:
 
 - Title: `RAVE <BuildId> (R <x.y.z>)`.
 - Welcome: what gets installed (R, the number of RAVE's packages, the pipelines and the
-  templates by name, pandoc, the app and the `rave` command); it works offline; quit RAVE
+  templates by name, pandoc, the app and the `rave` command; the two optional items,
+  Python for RAVE and Node.js, with their versions, ticked unless unticked under
+  Customize); it works offline; quit RAVE
   in every account first, since a build for the same R minor is replaced, while `data/`
   and `profiles/` stay; R `<x.y>` becomes the Mac's R.
-- ReadMe: starting RAVE; where things are; using other folders for subject data (admins
+- ReadMe: starting RAVE; where things are (Python's, Node.js's and the bin folder
+  included); Python and Node.js (`rave run <program>`, `rave configure python`, and how to
+  remove either); using other folders for subject data (admins
   edit `paths/data`, `paths/raw` and `paths/bids` in `rave.dcf`; one account copies the
   file and sets `RAVE_PROFILE_PATH`, for example in `~/.Renviron`); who can change what;
   updating RAVE (`rave update`, `rave install r-<name>`); other RAVEs on this Mac (don't
@@ -262,8 +304,11 @@ As read from CRAN's R 4.6.2 arm64 installer:
   files LGPL 2.1; source on CRAN and mac.r-project.org), a table of every package in the
   library with its version, license and repository (from its `DESCRIPTION`), the
   pipelines' and snippets' commits and the templates, pandoc (GPL-2.0-or-later, GitHub),
-  the compile libraries (mac.r-project.org and `R-macos/recipes`) and GNU Fortran
-  (included or not).
+  Python for RAVE (Miniforge, BSD-3-Clause; Python, PSF License; then a table of every
+  package in its `LOCK`, conda's and pip's, with version, license and source), Node.js
+  (MIT, followed by its whole `LICENSE` file, which lists the code it includes), the
+  compile libraries (mac.r-project.org and `R-macos/recipes`) and GNU Fortran (included or
+  not).
 - Conclusion: RAVE is installed; open RAVE in Applications (it opens in the web browser;
   quitting the app in the Dock stops RAVE); `rave start` and `rave --help` in Terminal;
   where subject data goes; the log, `~/Library/Logs/RAVE/rave.log`, if RAVE does not
@@ -273,10 +318,12 @@ The screens are HTML templates, `installer/macos/resources/{welcome,readme,licen
 Their `@NAME@` placeholders are filled by `build_resources()` in stage `pkg`: the build's
 facts, escaped as HTML (`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@`, `@TEMPLATES@`,
 `@PANDOC_VERSION@`, `@PACKAGE_COUNT@`, `@RAVEMANAGER_VERSION@`, `@PIPELINES_COMMIT@`,
-`@GISTS_COMMIT@`, `@BUILDTOOLS_REPO@`, `@BUILDTOOLS_LIBRARIES@`), and HTML made by the
-build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`). A placeholder
-without a value stops the stage. They use the system font and follow the Mac's light or
-dark appearance.
+`@GISTS_COMMIT@`, `@BUILDTOOLS_REPO@`, `@BUILDTOOLS_LIBRARIES@`, `@PYTHON_VERSION@`,
+`@MINIFORGE_VERSION@`, `@NODE_VERSION@`, `@PYTHON_PACKAGE_COUNT@`), and HTML made by the
+build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`,
+`@PYTHON_PACKAGE_ROWS@` from the Python `LOCK`, `@NODE_LICENSE@` from Node.js's
+`LICENSE`). A placeholder without a value stops the stage. They use the system font and
+follow the Mac's light or dark appearance.
 
 ### Checks before installing
 
@@ -305,8 +352,8 @@ dark appearance.
 `Distribution.xml` is made by `build_distribution()` in stage `pkg` from
 `Distribution.xml.in`. Its placeholders are the build's facts, escaped (`@BUILD_ID@`,
 `@R_VERSION@`, `@R_MINOR@`, `@MIN_MACOS@`, `@TEMPLATES@`, `@PANDOC_VERSION@`,
-`@PACKAGE_COUNT@`, `@BUILDTOOLS_DESCRIPTION@`), and parts of other Distributions, as they
-are:
+`@PACKAGE_COUNT@`, `@BUILDTOOLS_DESCRIPTION@`, `@PYTHON_VERSION@`, `@NODE_VERSION@`), and
+parts of other Distributions, as they are:
 
 - `@CRAN_LINES@`, `@CRAN_CHOICES@` and `@CRAN_PKG_REFS@`: CRAN's own outline lines,
   choices and pkg-refs (`distribution_parts()`), with the framework's choice made
@@ -809,13 +856,37 @@ Known limits:
 ### Preinstall and postinstall
 
 The build component (`org.rave-ieeg.rave.r<x.y>`) carries a preinstall and a postinstall
-(`installer/macos/scripts/build/`), and the app component (`org.rave-ieeg.rave.app`) a
-preinstall (`installer/macos/scripts/app/preinstall`). Installer runs them as root with
-the install location as `$2`, and logs their output to `/var/log/install.log`. They are
-bash 3.2 scripts (the bash macOS ships), with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+(`installer/macos/scripts/build/`), the app component (`org.rave-ieeg.rave.app`) a
+preinstall (`installer/macos/scripts/app/preinstall`), and the Python and Node.js
+components (`org.rave-ieeg.rave.python`, `org.rave-ieeg.rave.nodejs`) share a preinstall
+and a postinstall (`installer/macos/scripts/externbin/`). Installer runs them as root with
+the install location as `$2`, and logs their output to `/var/log/install.log`, one line per
+line, as `package_script_service[<pid>]: ./postinstall: RAVE postinstall: ...`. They are
+bash 3.2 scripts (the bash macOS ships), with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. A
+full install runs seven of them; the shared data, pandoc and the libraries for compiling
+have none.
 
-The components install in `choices-outline` order, so the shared data and pandoc are in
-place before the build's postinstall runs, and the app comes after it.
+The components install in `choices-outline` order, so the shared data, pandoc, Python and
+Node.js are in place before the build's postinstall runs, and the app comes after it.
+
+Each script ends by logging how long it took (`RAVE postinstall: took 12 s`, `RAVE conda
+preinstall: took 0 s`, and so on), from an `EXIT` trap, so the line is there however the
+script ends. The reason is Installer's time limit: since macOS 15, Installer kills a
+package script that runs longer than its limit (`SIGKILL`; pkgbuild(1),
+`BundleInstallScriptTimeout`), 10 minutes unless the package sets another, and the whole
+install then fails. RAVE's scripts only move, link and delete files, and set access. The
+longest is the build's postinstall, whose access step now also walks `ExternBin/conda`
+(1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the seven
+took 5 minutes or more (see "CI").
+
+Python and Node.js preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`) exists, it is
+moved to `ExternBin/.replaced-conda` (or `.replaced-nodejs`); a leftover from an earlier
+failed install is removed first. So the payload lands in an empty folder, as the build's
+does: packages an admin added by hand are gone after a newer pkg installs (P13). It stops
+the install when the install location isn't `<root>/ExternBin/conda` or
+`<root>/ExternBin/nodejs`, or when it can't remove the leftover or move the folder aside.
+Their postinstall removes the folder moved aside; a failure is logged, and the install
+goes on.
 
 Build preinstall: if `/Applications/rave/r<x.y>` exists, it is moved to
 `/Applications/rave/.replaced-r<x.y>`; a leftover from an earlier failed install is removed
@@ -853,21 +924,52 @@ logged, and the install goes on.
    says which. If that fails, the file stays as it was, and the log has R's output.
 5. Links `/usr/local/bin/rave` to `/Applications/rave/current/bin/rave` if it is missing or
    already a link into `/Applications/rave/` (making `/usr/local/bin` if needed). Any
-   other file or link there is left alone and logged.
-6. Replaces `ravemanager` in the R library of the build's R,
+   other file or link there is left alone and logged. This is the only thing the pkg puts
+   in `/usr/local/bin` (CRAN's `postflight` adds `R` and `Rscript`).
+6. Makes `/Applications/rave/bin` (admin-controlled; a link or file of that name is removed
+   first) and fills it with links to RAVE's programs (see "RAVE's bin folder"). Each link
+   is made only when its target exists, under a temporary name, then moved into place
+   (`mv -fh`), and only when it doesn't already point there. Anything else in the folder
+   is removed, so an item that isn't installed leaves no link. The log lists the links.
+   A failure here is logged, and the install goes on.
+7. Replaces `ravemanager` in the R library of the build's R,
    `/Library/Frameworks/R.framework/Versions/<FrameworkDir>/Resources/library`, with the
    build's copy plus the marker file `RAVE-INSTALLER`, which holds the build id. The copy
    is made next to it under a temporary name, owned `root:admin` and group-writable like
    the rest of R, and then swapped in; if the swap fails, the old copy is put back. A
    missing R library is logged.
-7. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
+8. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
    `/Applications/rave/r<a.b>` that is a folder holding a `BUILD` file, forgetting that
    build's receipt (`pkgutil --forget org.rave-ieeg.rave.r<a.b>`).
 
 For tests, `RAVE_ROOT`, `RAVE_LINK_DIR`, `RAVE_RLIB` and `RAVE_RSCRIPT` override the paths
 (`/Applications/rave`, `/usr/local/bin`, R's library and CRAN R's `Rscript`). Owner
 changes are skipped, and no receipt is forgotten, when not run as root.
-`installer/macos/tests/test-scripts.R` runs the three scripts against temporary folders.
+`installer/macos/tests/test-scripts.R` runs the five scripts against temporary folders.
+
+### RAVE's bin folder
+
+`/Applications/rave/bin` holds links to RAVE's programs, so one folder on `PATH` reaches all
+of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the profile's
+`paths/bin`). Nobody's own `PATH` gets it unless they add it (see "For users").
+
+| Link | Points to | Present when |
+| --- | --- | --- |
+| `rave` | `../current/bin/rave` | always |
+| `R`, `Rscript` | the R that `rave` uses: CRAN's R framework (`RAVE_RSCRIPT` in tests) | always |
+| `pandoc` | `../ExternBin/pandoc/pandoc` | always |
+| `node`, `npm`, `npx` | `../ExternBin/nodejs/bin/<name>` | Node.js is installed |
+| `conda` | `../ExternBin/conda/condabin/conda` | Python for RAVE is installed |
+| `python`, `python3`, `pip`, `jupyter`, `dcm2niix` | `../ExternBin/conda/envs/rave-rpymat-conda-env/bin/<name>` | Python for RAVE is installed |
+
+- Links to RAVE's own files are relative (`../current/...`, `../ExternBin/...`), as
+  `current` is.
+- `python` through the link still uses its environment: CPython resolves the link to find
+  its prefix (test-install checks `sys.prefix`).
+- `npm` and `npx` start with `#!/usr/bin/env node`, so under `rave run` they run on RAVE's
+  node.
+- When Python or Node.js isn't installed, its programs have no link, and `rave run` finds
+  the Mac's own program, if there is one (P22).
 
 ### What a new build replaces
 
@@ -876,6 +978,17 @@ changes are skipped, and no receipt is forgotten, when not run as root.
 | a build of the same R minor | The old `r<x.y>` is moved aside and deleted once the new one is in place, so packages that `rave install` or `rave update` changed are gone. `rave.dcf` keeps its edits and gains only missing fields. `data/` is untouched. |
 | a build of another R minor | Installer warns first (decision 2). CRAN's R of the new minor becomes the Mac's R. `current` points at the new build; the old `r<a.b>` (it holds a `BUILD` file) is deleted and its receipt forgotten. `data/` and `profiles/` stay. |
 
+- Python for RAVE and Node.js, when ticked, are replaced whole, whatever the R minor: the
+  old folder is moved aside and deleted, so packages an admin added to them by hand are
+  gone (P13).
+- An item unticked in a later install keeps its earlier folder: Installer never removes
+  what an unticked choice installed before. To remove Python for RAVE, as the ReadMe
+  screen says: `sudo rm -rf /Applications/rave/ExternBin/conda
+  /Applications/rave/bin/{conda,python,python3,pip,jupyter,dcm2niix}`; for Node.js,
+  `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`.
+  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`) then forgets its
+  receipt. Links left behind lead nowhere, so `rave run` looks further along `PATH`, and
+  the next install removes them.
 - Only one build is installed at a time. A folder `r<a.b>` without a `BUILD` file is left
   alone.
 - Reinstalling the pkg is the way back to the shipped package versions.
@@ -896,15 +1009,17 @@ question, and `--dry-run` only lists, without `sudo`. Without `sudo` (and withou
 It removes:
 
 - everything in `/Applications/rave` except `data/` and `profiles/`, hidden entries
-  included: the build folders, `current`, `UserPreferences` and `ExternBin`;
+  included: the build folders, `current`, `bin`, `UserPreferences` and `ExternBin` (pandoc,
+  and Python for RAVE and Node.js when installed);
 - `/Applications/RAVE.app`, if its bundle id is `org.rave-ieeg.RAVE`;
 - `/usr/local/bin/rave`, if it links into `/Applications/rave/`;
 - ravemanager in the library of every installed R
   (`/Library/Frameworks/R.framework/Versions/*/Resources/library`), where it still has its
   marker file `RAVE-INSTALLER`;
-- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`): afterwards
-  `pkgutil --pkgs | grep rave-ieeg` prints nothing. That includes the receipt of the
-  libraries for compiling, although their files stay.
+- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`), Python's and Node.js's
+  included: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing. That includes the
+  receipt of the libraries for compiling, although their files stay. (`RAVE_PKGUTIL`
+  replaces `pkgutil` in tests.)
 
 It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and each
 account's R settings, caches and logs. What it keeps is an implementation choice (open to
@@ -931,8 +1046,9 @@ change). To remove those too:
 
 `installer/macos/build.sh` builds the pkg, locally or in CI (the workflow
 `.github/workflows/macos-installer.yaml`, runner `macos-15`, arm64; see "CI"). Run
-`bash installer/macos/build.sh --help` for its usage. Every stage is written; stages 9 and
-11 (`sign` and `notarize`) have run for real once, in CI.
+`bash installer/macos/build.sh --help` for its usage. Every stage is written. Stages
+`sign` and `notarize` have run for real in CI; stages `python` and `nodejs` have run for
+real once, on a Mac (STOP H), not yet in CI.
 
 The build is staged: every component is assembled under `$BUILD/roots/<component>/`, and
 stage `pkg` makes each root a component whose install location is its real path. Nothing
@@ -1001,8 +1117,9 @@ passes:
 1. The options. An unknown option prints `Unknown option: <option>` and then the usage; an
    option without its value prints `Option <option> needs a value.` and then the usage.
 2. The build id: `--build-id must be YYYY.MM.N, for example 2026.12.0 (got: <id>).`
-3. The stages: `Unknown stage: <name>. Valid stages: r, library, assets, pandoc, info,
-   check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at least one stage.`
+3. The stages: `Unknown stage: <name>. Valid stages: r, library, assets, pandoc, python,
+   nodejs, info, check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at
+   least one stage.`
 4. The build folder, compared without regard to case after resolving links: `The build
    folder must be outside the ravemanager checkout, because R CMD build copies the
    checkout: <folder>`
@@ -1025,6 +1142,11 @@ R too):
 | Field | Value |
 | --- | --- |
 | `PandocVersion` | `3.7.0.2`: the asset `pandoc-<v>-arm64-macOS.zip` of `https://github.com/jgm/pandoc/releases/download/<v>/` |
+| `PythonVersion` | `3.11`: the Python minor of RAVE's environment, `configure_python()`'s default (P2) |
+| `MiniforgeVersion` | `26.9.4-2`: the asset `Miniforge3-<v>-MacOSX-arm64.sh` of `https://github.com/conda-forge/miniforge/releases/download/<v>/` |
+| `MiniforgeSHA256` | that installer's SHA-256 |
+| `NodeVersion` | `26.15.0`, the newest Node.js LTS when it was pinned (2026-12-14): `https://nodejs.org/dist/v<v>/node-v<v>-darwin-arm64.tar.gz` |
+| `NodeSHA256` | that tarball's SHA-256, from the release's `SHASUMS256.txt` |
 | `PipelinesRepo` | `rave-ieeg/rave-pipelines` |
 | `GistsRepo` | `rave-ieeg/rave-gists` |
 | `Templates` | `cvs_avg35_inMNI152, fsaverage, N27` |
@@ -1041,7 +1163,7 @@ and recorded in the state and in `BUILD`.
 | `logs/<stage>.log` | each stage's output; `logs/check-smoke.log` is the smoke start's |
 | `state/<stage>.dcf` | the facts each stage records for later stages (below) |
 | `cran/` | CRAN's R pkg, expanded, and its R-fw `Bom` listing |
-| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips, pandoc's zip; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
+| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips (`templates/`), pandoc's zip, Miniforge's installer, Node.js's tarball; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
 | `cache/` | pak's cache (`R_PKG_CACHE_DIR`), so a rerun downloads nothing again |
 | `tools-lib/` | pak, for the build only |
 | `roots/` | the components (below) |
@@ -1055,6 +1177,8 @@ and recorded in the state and in `BUILD`.
 | `roots/build` | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` |
 | `roots/shared` | `org.rave-ieeg.rave.shared-data` | `/Applications/rave/UserPreferences/shared/data` |
 | `roots/pandoc` | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` |
+| `roots/conda` | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` |
+| `roots/nodejs` | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` |
 | `roots/app` | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` (the payload is rooted at the bundle) |
 | `roots/buildtools` | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` (gfortran, when kept, is its own pkg's component, not a root) |
 
@@ -1069,10 +1193,12 @@ only these variables: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `HOME=$BUILD/home`,
 `RAVE_BUILD_DIR`, `RAVE_BUILD_ID`, `RAVE_BUILD_R_VERSION`, `RAVE_BUILD_R_MINOR`,
 `RAVE_BUILD_INSTALLER`, `RAVE_BUILD_CHECKOUT`, `RAVE_BUILD_HELPERS` (`R/helpers.R`),
 `RAVE_BUILD_RSCRIPT`, `RAVE_BUILD_SIGN`, `RAVE_BUILD_NOTARIZE`, `RAVE_BUILD_STAGE`,
-`RAVE_BUILD_LOG` and `RAVE_BUILD_USER_HOME` (the `HOME` that `build.sh` was given, for
-Apple's signing tools; see Inputs). The `library` stage adds `R_LIBS=$BUILD/tools-lib`;
-the `assets` stage adds `R_LIBS=$BUILD/roots/build/library` and
-`R_USER_DATA_DIR=$BUILD/roots/shared`. Passed on when set: the proxy variables
+`RAVE_BUILD_LOG`, `RAVE_BUILD_PINS` (the pins file: `installer/macos/pins.dcf`, or
+`RAVE_BUILD_PINS` when tests set it) and `RAVE_BUILD_USER_HOME` (the `HOME` that
+`build.sh` was given, for Apple's signing tools; see Inputs). The `library` stage adds
+`R_LIBS=$BUILD/tools-lib`; the `assets` stage adds `R_LIBS=$BUILD/roots/build/library` and
+`R_USER_DATA_DIR=$BUILD/roots/shared`, and the `python` stage
+`R_LIBS=$BUILD/roots/build/library`. Passed on when set: the proxy variables
 (`http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `all_proxy`,
 `no_proxy`, `NO_PROXY`), `RAVE_PIPELINES_COMMIT`, `RAVE_GISTS_COMMIT`, the signing and
 notary variables of Inputs (`build.sh` gives `RAVE_SIGN_KEYCHAIN` its default when it is
@@ -1107,7 +1233,7 @@ step.
 A run that signs (no `--no-sign`) and runs both `sign` and `pkg` runs `check` right after
 `sign`, and only there, whether or not `--stages` names it, and says so: `Stage check runs
 after stage sign, on the signed roots.` Stage `pkg` signs only roots that passed stage
-`check` after stage `sign` signed them (stage 10), and `check` comes before `sign` in the
+`check` after stage `sign` signed them (stage 12), and `check` comes before `sign` in the
 order. So a full signed build runs `r` to `info`, then `app`, `buildtools`, `sign`,
 `check`, `pkg` and `notarize`. A run of `sign` without `pkg` leaves `check` to a later
 run, and stage `pkg` says so.
@@ -1151,17 +1277,23 @@ already there is used again. The log has every downloaded file's SHA-256.
    link. It never installs R; CI installs it on the runner beforehand.
 2. `library`: needs `FrameworkDir` from `r`, and checks the installed R as `r` does. It
    installs pak from CRAN (binary) into `tools-lib/` when it is not there yet. Then it
-   empties `roots/build/library`, and pak, with the repositories
+   takes the `roots/build/library` an earlier run left (the CI cache restores one; see
+   "CI cache"), without its packages built for another R minor, or starts a new one; and
+   pak, with the repositories
    `rave = https://rave-ieeg.r-universe.dev` and `CRAN = https://cloud.r-project.org`,
    installs into it the same packages `ravemanager::install()` installs (`rave_depends`,
    `rave`, `rave_packages` and `rave_suggests`, read from the checkout's `R/aaa.R`, which
    include `docopt`; not `rave_devops`), plus `pak` and `docopt`, with their hard
-   dependencies (`dependencies = NA`), binaries when there are. Then ravemanager from this
+   dependencies, binaries when there are, as `install()` does (`upgrade = FALSE`,
+   `dependencies = NA`): the packages named get their newest versions, and other packages
+   are upgraded only when a package needs a newer one. Then ravemanager from this
    checkout: `R CMD build --no-build-vignettes --no-manual` in `$BUILD/tmp`, and
-   `R CMD INSTALL` of that tarball into the library. It checks that every package asked for
-   is there, writes `roots/build/LOCK` (below) and records `RavemanagerCommit`: the
-   checkout's `git rev-parse HEAD`, with `-dirty` when `git status --porcelain` lists
-   anything (the tarball holds the working tree as it is).
+   `R CMD INSTALL` of that tarball into the library. Then it removes the packages outside
+   the hard-dependency closure (`Depends`, `Imports`, `LinkingTo`) of what ships
+   (`library_extras()`), so a kept library ships the packages a new one would. It checks
+   that every package asked for is there, writes `roots/build/LOCK` (below) and records
+   `RavemanagerCommit`: the checkout's `git rev-parse HEAD`, with `-dirty` when
+   `git status --porcelain` lists anything (the tarball holds the working tree as it is).
 3. `assets`: empties `roots/shared` and, with `R_USER_DATA_DIR=$BUILD/roots/shared` and
    `options(threeBrain.template_dir = <roots/shared>/R/threeBrain)`, does its downloads
    first:
@@ -1172,7 +1304,10 @@ already there is used again. The log has every downloaded file's SHA-256.
      pipelines, `zip/<commit>` for the snippets), not through api.github.com;
    - the template zips, from the release URLs threeBrain knows
      (`threeBrain:::DEFAULT_TEMPLATES`), because `download_template_subject()` without a
-     URL asks api.github.com.
+     URL asks api.github.com. Each is kept as
+     `downloads/templates/<name>-<first 12 hex characters of the URL's MD5>.zip`
+     (`template_zip_path()`), so a zip an earlier run left is used again only for the same
+     URL: a new template release is downloaded, not shipped from an older zip.
 
    Then it goes offline (every proxy variable set to `http://127.0.0.1:9`) and:
    - checks, with `pipeline_missing_packages()`, that every package the pipelines declare
@@ -1206,16 +1341,74 @@ already there is used again. The log has every downloaded file's SHA-256.
    (mode 755) with the zip's license files (`COPYING*`, `COPYRIGHT*`, `LICENSE*`) if it has
    any, checks that `roots/pandoc/pandoc --version` reports the pin, and records
    `PandocVersion`.
-5. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
+5. `python`: makes `roots/conda`, which the pkg installs as
+   `/Applications/rave/ExternBin/conda`: Miniforge's conda (the base) and RAVE's Python
+   environment, `envs/rave-rpymat-conda-env`, made by the build library's
+   `ravemanager::configure_python()` as for `ravemanager::install()` users (nothing of
+   rave-ants). It runs with `R_LIBS=$BUILD/roots/build/library`, so stage `library` comes
+   first.
+
+   conda writes its folder's path into scripts and binaries, and a signed file can't
+   change. So the stage works in a folder whose path is exactly as long as
+   `/Applications/rave/ExternBin/conda` (34 characters),
+   `/private/tmp/rave-conda-<10 random letters and digits>` (`same_length_stage()`). At
+   the end it writes the final path in place of that one, byte for byte, in every file
+   and link target (`rewrite_prefix()`, which keeps each file's mode and modification
+   time; binaries keep their layout because the two paths have the same length), and
+   signs the programs and libraries it changed again, ad hoc (`adhoc_resign()`), as conda
+   does after its own path rewrite: Apple silicon refuses to run a Mach-O file whose
+   signature no longer matches. This folder is the one place a build writes outside
+   `$BUILD`: it becomes `roots/conda`, or is removed when the stage fails (P14).
+
+   1. Before anything is made or downloaded, it checks the pins `MiniforgeVersion`,
+      `MiniforgeSHA256` and `PythonVersion`, and that the build library has ravemanager,
+      rpymat and jsonlite.
+   2. The base: the `roots/conda` an earlier run left, when its Miniforge and Python minor
+      are the pinned ones (`state/python.dcf`; the CI cache restores both), moved back to a
+      stage folder with that folder's path in place of the final one; otherwise
+      `Miniforge3-<MiniforgeVersion>-MacOSX-arm64.sh` from github.com/conda-forge/miniforge,
+      checked against `MiniforgeSHA256` and installed into the stage folder.
+   3. In a new R, online: `ravemanager::configure_python(python_ver = <PythonVersion>)`,
+      with `R_RPYMAT_CONDA_EXE=<stage>/condabin/conda`,
+      `R_RPYMAT_CONDA_PREFIX=<stage>/envs/rave` and a scratch `HOME`; it installs what is
+      missing. Then `validate_python()` must import everything but nipy and antspynet
+      (not in this installer), and Jupyter's R kernel is registered inside the environment
+      (`rpymat::jupyter_register_R(sys_prefix = TRUE)`; `configure_python()` registers it
+      only for the account that runs it).
+   4. The same again, offline (every proxy variable on a closed port): it must succeed and
+      change nothing outside `pkgs/`, which shows that the environment is complete, so
+      nothing needs the internet after the install.
+   5. Every package must come from conda-forge or PyPI, none from Anaconda's own channels,
+      which `configure_python()`'s fallback (Miniconda) would use.
+   6. `conda clean --all`, then `pkgs/` (conda's package cache) is removed: nothing needs
+      it, and it would push the pkg past 2 GiB.
+   7. `LOCK` (`write_python_lock()`): one DCF record per conda and pip package of the base
+      and the environment, with `Environment`, `Package`, `Version`, `Repository`
+      (`conda-forge`, `PyPI`, or where else it came from) and `License`.
+   8. The final path in place of the stage folder's; then no file or link may hold the
+      stage folder's name, the build folder or the scratch `HOME` (`prefix_leftovers()`).
+
+   It records `PythonVersion` (`x.y.z`), `MiniforgeVersion` and `MiniforgeSHA256`.
+6. `nodejs`: downloads the Node.js project's release for Apple silicon,
+   `https://nodejs.org/dist/v<NodeVersion>/node-v<NodeVersion>-darwin-arm64.tar.gz`,
+   checks its SHA-256 against `NodeSHA256`, unpacks it, and checks that its `bin/node`
+   reports the pin. Only then does it make `roots/nodejs`: the release's folder as it is
+   (`bin/node`, `npm` and `npx` with their links, `lib/node_modules`, `include`, `share`,
+   `LICENSE`, ...). It records `NodeVersion`, `NodeSHA256` (of the tarball) and
+   `NodeSigner` (the first `Authority` of `bin/node`'s signature, or `none`); whether that
+   signature is kept is stage `sign`'s call.
+7. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
    the run, `Date` today, `Arch` `arm64`); it stops with `stage r recorded R <x>, but this
    build is for R <y>; run stage r again.` when the state is from another R version.
    Writes `roots/build/profile.dcf` with `write_installer_profile()` (the default root,
    `/Applications/rave`), copies `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
    and copies `payload/uninstall.sh` to `roots/build/uninstall.sh` when it exists (until
    then the log says the build has none). It downloads nothing.
-6. `check`: each of these fails the build if it fails:
-   - (a) the link allowlist (below) holds for every Mach-O under `roots/build` and
-     `roots/pandoc`, for the `FrameworkDir` of stage `r`; Mach-O files are found by their
+8. `check`: each of these fails the build if it fails:
+   - (a) the link allowlist (below) holds for every Mach-O under `roots/build`,
+     `roots/pandoc`, `roots/nodejs` and `roots/conda`, for the `FrameworkDir` of stage `r`;
+     under `roots/conda`, links into `/Applications/rave/ExternBin/conda/` are allowed too
+     (conda's own libraries, as stage `python` wrote them); Mach-O files are found by their
      first bytes, not their names;
    - (b) every package folder in `roots/build/library` loads (`loadNamespace()`) in one
      fresh `Rscript --vanilla` whose only libraries are that library and R's own; then
@@ -1223,7 +1416,8 @@ already there is used again. The log has every downloaded file's SHA-256.
      package from R's own library;
    - (c) the library's ravemanager has the checkout's `DESCRIPTION` version;
    - (d) `roots/pandoc/pandoc --version` runs and reports `PandocVersion`;
-   - (e) the smoke start answers, run only when (a) to (d) pass. `$BUILD/smoke/rave` is
+   - (e) the smoke start answers, run only when (a) to (d) pass ((f) to (h) don't decide
+     it: the smoke root has no Python or Node.js). `$BUILD/smoke/rave` is
      laid out like `/Applications/rave` from clones (`cp -c`) of the roots: `r<x.y>` (a
      real folder), `current` linking to it, `UserPreferences/shared/data`,
      `ExternBin/pandoc`, `data/{data_dir,raw_dir,bids_dir}`, and `profiles/rave.dcf` from
@@ -1249,6 +1443,17 @@ already there is used again. The log has every downloaded file's SHA-256.
      gets `R/zzz.R`). In a real install those copies belong to the account and are
      writable; copies of read-only files would not be, and the start would fail for a
      reason a real install does not have.
+   - (f) Python: the environment's `bin/python`, run isolated (`python -I`) and offline,
+     imports numpy, scipy.optimize, h5py, nibabel, mne, pynwb and ants
+     (`python_check_modules`); `pip check` passes, so no package lacks a dependency; and
+     Jupyter's R kernel is registered inside the environment (`python_env_problems()`);
+   - (g) Node.js: `roots/nodejs/bin/node --version` reports `NodeVersion`
+     (`node_version_problem()`);
+   - (h) entitlements, only when the roots are signed (state `Signed: true`): every program
+     under `roots/conda` and `roots/nodejs` carries the JIT and library-validation
+     entitlements (`entitlement_problems()`, reading `codesign -d --entitlements`). It is a
+     static check, because GitHub's runners may not enforce those rules when the programs
+     run.
 
    The check log ends with one line per check:
 
@@ -1258,12 +1463,17 @@ already there is used again. The log has every downloaded file's SHA-256.
    loaded: <n>/<n>
    pandoc: <version>
    smoke: HTTP 200
+   python: <x.y.z>, <n> modules import, pip check passes, R kernel registered
+   node: v<version>
+   entitlements: <n> programs
    ```
 
-   When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
-   a check that fails leaves none, and a stage `pkg` that signs then stops (stage 10).
+   (`entitlements: skipped, the roots are not signed` for unsigned roots.)
 
-7. `app`: needs `MinMacOS` from `r`. In its work folder, `osacompile -s` compiles
+   When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
+   a check that fails leaves none, and a stage `pkg` that signs then stops (stage 12).
+
+9. `app`: needs `MinMacOS` from `r`. In its work folder, `osacompile -s` compiles
    `app/RAVE.applescript` into a stay-open applet, `app/rave-app.sh` goes into
    `Contents/Resources` (mode 755), and `plutil` sets `CFBundleIdentifier`
    (`org.rave-ieeg.RAVE`), `CFBundleName` and `CFBundleDisplayName` (`RAVE`),
@@ -1275,72 +1485,84 @@ already there is used again. The log has every downloaded file's SHA-256.
    built, and must pass `codesign --verify --strict`; stage `sign` signs it again with the
    Developer ID. Only the finished app replaces `roots/app/RAVE.app`. The log shows the
    `Info.plist` and the app's files. It downloads nothing and records nothing.
-8. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
-   - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
-     `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
-     mac.r-project.org's `install.libs()` does: `darwin23/arm64` for macOS 14.0. macOS
-     versions map to Darwin versions by a table in `macos_darwin_major()` (10.x to x + 4,
-     11 to 15 to 20 to 24, 26 to 25); a macOS the table lacks stops the stage.
-   - That repository's `PACKAGES` index gives the libraries named in
-     `BuildtoolsLibraries`, and `buildtools_resolve()` adds what each was built with
-     (`BuiltWith`, followed until nothing new comes), as `install.libs()` does. Bundles
-     are followed but not installed. A name the index lacks, or a library without
-     `Binary-SHA256`, stops the stage. `REPOS` and `PACKAGES` are downloaded again at
-     every run.
-   - Each library's tarball must have the index's SHA-256. A tarball already downloaded
-     is used again when it matches; otherwise it is downloaded again, and a second
-     mismatch stops the stage.
-   - `buildtools_unpack()` lists every tarball first, and stops if any entry is outside
-     `opt/R/arm64` (or has a `..` part or a leading `/`). Then it unpacks them all with
-     `tar` (bsdtar) without extended attributes, ACLs, file flags, Mac metadata or owners,
-     deletes `._*` files, and puts the unpacked `opt/R/arm64` in place of
-     `roots/buildtools`.
-   - gfortran's pkg (`GfortranPkg`, from `https://mac.r-project.org/tools/`) goes into
-     `downloads/tools/` and is kept when it passes the checks stage `r` applies to CRAN's
-     R pkg (`pkg_signature_check()`): `pkgutil --check-signature` reports `signed by a
-     developer certificate issued by Apple` with a `Developer ID Installer` certificate
-     first in the chain, and then `spctl --assess --type install` accepts it. Otherwise it
-     is left out, and the log says why.
+10. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
+    - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
+      `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
+      mac.r-project.org's `install.libs()` does: `darwin23/arm64` for macOS 14.0. macOS
+      versions map to Darwin versions by a table in `macos_darwin_major()` (10.x to x + 4,
+      11 to 15 to 20 to 24, 26 to 25); a macOS the table lacks stops the stage.
+    - That repository's `PACKAGES` index gives the libraries named in
+      `BuildtoolsLibraries`, and `buildtools_resolve()` adds what each was built with
+      (`BuiltWith`, followed until nothing new comes), as `install.libs()` does. Bundles
+      are followed but not installed. A name the index lacks, or a library without
+      `Binary-SHA256`, stops the stage. `REPOS` and `PACKAGES` are downloaded again at
+      every run.
+    - Each library's tarball must have the index's SHA-256. A tarball already downloaded
+      is used again when it matches; otherwise it is downloaded again, and a second
+      mismatch stops the stage.
+    - `buildtools_unpack()` lists every tarball first, and stops if any entry is outside
+      `opt/R/arm64` (or has a `..` part or a leading `/`). Then it unpacks them all with
+      `tar` (bsdtar) without extended attributes, ACLs, file flags, Mac metadata or owners,
+      deletes `._*` files, and puts the unpacked `opt/R/arm64` in place of
+      `roots/buildtools`.
+    - gfortran's pkg (`GfortranPkg`, from `https://mac.r-project.org/tools/`) goes into
+      `downloads/tools/` and is kept when it passes the checks stage `r` applies to CRAN's
+      R pkg (`pkg_signature_check()`): `pkgutil --check-signature` reports `signed by a
+      developer certificate issued by Apple` with a `Developer ID Installer` certificate
+      first in the chain, and then `spctl --assess --type install` accepts it. Otherwise it
+      is left out, and the log says why.
 
-   It records `BuildtoolsRepo`, `BuildtoolsLibraries`, `Gfortran`, `GfortranFile` and
-   `GfortranSigner`.
-9. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
-   `RAVE_SIGN_APP` (`Set RAVE_SIGN_APP to the Developer ID Application identity, or build
-   with --no-sign.`), and signs the code of `roots/build`, `roots/shared`, `roots/pandoc`
-   and `roots/buildtools` (every Mach-O file, found by its first bytes) and, last,
-   `roots/app/RAVE.app` as a bundle (`sign_roots()`):
-   - It stops first if those roots hold any other bundle (`.app`, `.framework`,
-     `.bundle`, `.plugin`, `.xpc`, `.appex` or `.kext`), which it would leave unsigned:
-     `Stage sign signs RAVE.app as a bundle, but no other bundle; these would be left
-     unsigned: <paths>`.
-   - It deletes every `*.dSYM` folder (debug symbols; build 2026.12.0's library had 104,
-     350 MiB). Their DWARF files are Mach-O files that `codesign` signs only as plain
-     files, with the signature in extended attributes, which the pkg's payload leaves out
-     (stage 10), so they would ship unsigned. R and RAVE don't use them.
-   - A file keeps its signature when it already has what Apple notarizes: a Developer ID
-     Application signature with a secure timestamp and the hardened runtime, as pandoc's
-     own release has. Every other one is signed with
-     `codesign --force --sign <identity> --options runtime --timestamp --keychain <RAVE_SIGN_KEYCHAIN>`,
-     50 files a call, with `HOME=$RAVE_BUILD_USER_HOME` (see Inputs). A call that fails
-     is made again, up to 3 times in all, `RAVE_BUILD_RETRY_WAIT` seconds times the tries
-     so far apart (`--force` makes that safe; the timestamp service can fail for a
-     moment); the log says `codesign failed; trying again (<n> of 3).` After the third
-     failure the stage stops with `codesign could not sign with <identity> (keychain
-     <keychain>; ...) (tried 3 times):` and `codesign`'s output. In build 2026.12.0, 153
-     files outside the `.dSYM` folders carried only the linker's ad hoc signature, among
-     them the 25 programs in `roots/buildtools/bin` (`h5*`, `pkg-config`, `cjpeg`,
-     `fftw-wisdom`, ...).
-   - Then every file and the app must pass `codesign --verify --strict` and carry such a
-     signature; otherwise it stops and lists them.
-   - It writes `roots/build/LOCK` again, because the signatures change the package
-     folders' tree hashes (`SHA256`).
+    It records `BuildtoolsRepo`, `BuildtoolsLibraries`, `Gfortran`, `GfortranFile` and
+    `GfortranSigner`.
+11. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
+    `RAVE_SIGN_APP` (`Set RAVE_SIGN_APP to the Developer ID Application identity, or build
+    with --no-sign.`), and signs the code of `roots/build`, `roots/shared`, `roots/pandoc`,
+    `roots/buildtools`, `roots/conda` and `roots/nodejs` (every Mach-O file, found by its
+    first bytes, except object files, Mach-O type 1, which `codesign` doesn't sign; the
+    STOP H environment had none, so this is a guard) and, last, `roots/app/RAVE.app` as a
+    bundle (`sign_roots()`):
+    - It stops first if those roots hold any other bundle (`.app`, `.framework`,
+      `.bundle`, `.plugin`, `.xpc`, `.appex` or `.kext`), which it would leave unsigned:
+      `Stage sign signs RAVE.app as a bundle, but no other bundle; these would be left
+      unsigned: <paths>`.
+    - It deletes every `*.dSYM` folder (debug symbols; build 2026.12.0's library had 104,
+      350 MiB). Their DWARF files are Mach-O files that `codesign` signs only as plain
+      files, with the signature in extended attributes, which the pkg's payload leaves out
+      (stage 12), so they would ship unsigned. R and RAVE don't use them.
+    - Programs (Mach-O type 2) under `roots/conda` get the entitlements in
+      `installer/macos/entitlements/conda.plist`: `allow-jit`,
+      `allow-unsigned-executable-memory`, `disable-library-validation` and
+      `allow-dyld-environment-variables` (`com.apple.security.cs.*`), which are R's own set
+      plus unsigned executable memory for JIT code such as numba's (P15). Under the
+      hardened runtime without them, Python could load only libraries signed by the same
+      team (not those of packages an admin adds later), and could not run JIT code.
+      Libraries get none.
+    - A file keeps its signature when it already has what Apple notarizes: a Developer ID
+      Application signature with a secure timestamp and the hardened runtime, as pandoc's
+      and Node.js's own releases have (P16), and, for a program that gets entitlements,
+      every one of them. A `node` not signed as the Node.js project signs it is signed with
+      `entitlements/node.plist`, Node's own set. Every other file is signed with
+      `codesign --force --sign <identity> --options runtime --timestamp --keychain <RAVE_SIGN_KEYCHAIN>`,
+      50 files a call, with `HOME=$RAVE_BUILD_USER_HOME` (see Inputs). A call that fails
+      is made again, up to 3 times in all, `RAVE_BUILD_RETRY_WAIT` seconds times the tries
+      so far apart (`--force` makes that safe; the timestamp service can fail for a
+      moment); the log says `codesign failed; trying again (<n> of 3).` After the third
+      failure the stage stops with `codesign could not sign with <identity> (keychain
+      <keychain>; ...) (tried 3 times):` and `codesign`'s output. In build 2026.12.0, 153
+      files outside the `.dSYM` folders carried only the linker's ad hoc signature, among
+      them the 25 programs in `roots/buildtools/bin` (`h5*`, `pkg-config`, `cjpeg`,
+      `fftw-wisdom`, ...).
+    - Then every file and the app must pass `codesign --verify --strict` and carry such a
+      signature; otherwise it stops and lists them.
+    - It writes `roots/build/LOCK` again, because the signatures change the package
+      folders' tree hashes (`SHA256`).
 
-   It records `Signed`, `SignIdentity`, `SignedFiles`, `KeptFiles`, `RemovedDebugFolders`
-   and `SignedAt`. `RAVE_SIGN_APP=-` signs ad hoc, without a timestamp, for tests: Apple
-   doesn't notarize that, and stage `notarize` refuses it. CRAN's R has the entitlement
-   `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
-   team signed them.
-10. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
+    It records `Signed`, `SignIdentity`, `SignedFiles`, `KeptFiles`, `RemovedDebugFolders`
+    and `SignedAt`. `RAVE_SIGN_APP=-` signs ad hoc, without a timestamp, for tests: Apple
+    doesn't notarize that, and stage `notarize` refuses it. CRAN's R has the entitlement
+    `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
+    team signed them.
+12. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
     run's build id, and `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
     files in `payload/` (else `... run stage info again.`); every root must be there.
     Signing (without `--no-sign`) needs `RAVE_SIGN_INSTALLER` (`Set RAVE_SIGN_INSTALLER
@@ -1356,7 +1578,7 @@ already there is used again. The log has every downloaded file's SHA-256.
     ```
 
     Then, in its work folder:
-    - RAVE's five components are made by hand, not with `pkgbuild`. `pkgbuild` stores
+    - RAVE's seven components are made by hand, not with `pkgbuild`. `pkgbuild` stores
       every extended attribute of a root as an AppleDouble `._` entry in the payload, and
       every file made on this Mac has `com.apple.provenance` (a build folder in Dropbox
       adds Dropbox's). Here `mkbom` writes the `Bom`, with every entry owned by
@@ -1366,7 +1588,9 @@ already there is used again. The log has every downloaded file's SHA-256.
       `relocatable="false"`, an empty `<relocate/>` (so RAVE.app stays where it is
       installed), the build id as version, and `overwrite-permissions` `true` (`false`
       for the libraries for compiling). The build component gets the scripts of
-      `scripts/build/`, the app those of `scripts/app/`. `pkgutil --flatten` makes each
+      `scripts/build/`, the app those of `scripts/app/`, and the Python and Node.js
+      components those of `scripts/externbin/`; a script a component must carry that is
+      missing stops the stage. `pkgutil --flatten` makes each
       component.
     - CRAN's R pkg, and gfortran's when kept, are expanded (`pkgutil --expand`), and each
       component is flattened again unchanged. Two components with the same file name stop
@@ -1385,7 +1609,7 @@ already there is used again. The log has every downloaded file's SHA-256.
       with its `pkgutil --check-signature`.
 
     It records `Pkg`, `PkgSHA256`, `PkgBytes` and `PkgSigned`, and downloads nothing.
-11. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
+13. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
     nothing. Otherwise it needs the pkg of stage `pkg`, signed (`PkgSigned: true`), roots
     signed with a Developer ID rather than ad hoc, and notary credentials:
     `RAVE_NOTARY_PROFILE` (with `--keychain "$RAVE_SIGN_KEYCHAIN"`), or `RAVE_NOTARY_KEY`,
@@ -1448,6 +1672,9 @@ notarized, and are wrapped unchanged.
 | `GistsCommit` | the snippets' commit |
 | `PandocVersion` | the shipped pandoc version |
 | `Templates` | the shipped templates, comma-separated |
+| `PythonVersion` | the Python of RAVE's environment, `x.y.z` (stage `python`) |
+| `MiniforgeVersion` | the Miniforge the base came from |
+| `NodeVersion` | the shipped Node.js version |
 
 `LOCK` is DCF, one record per package folder of the library, sorted by name, with fields
 `Package`, `Version`, `Repository` (the `DESCRIPTION`'s `RemoteRepos`, else its
@@ -1470,7 +1697,10 @@ Every Mach-O may link only to:
 - `/System/Library/`;
 - `/Library/Frameworks/R.framework/Versions/<FrameworkDir>/Resources/lib/`;
 - `@rpath/`, `@loader_path/` and `@executable_path/`;
-- the file's own install name.
+- the file's own install name;
+- under `roots/conda` only, `/Applications/rave/ExternBin/conda/`: conda's libraries name
+  each other by their installed path, as stage `python` wrote it
+  (`check_links(..., extra = )`).
 
 `link_violations()` reads `otool -L` output and lists every other dependency; on its own
 it takes a dependency with the file's own base name for the file's install name.
@@ -1502,11 +1732,18 @@ For the steps:
 - stage `library`: `rave_package_sets()` (the package sets of `R/aaa.R`, without running
   the rest of it), `shipped_packages()`, `package_tree_sha256()`, `library_lock()`,
   `checkout_commit()`;
-- stage `assets`: `pipeline_missing_packages()`;
+- stage `library`, with the CI cache: `library_extras(lib, keep)` (the packages in `lib`
+  outside the hard-dependency closure of `keep`);
+- stage `assets`: `pipeline_missing_packages()`, `template_zip_path()`;
+- stage `python`: `same_length_stage(final)`, `rewrite_prefix(dir, from, to)` (returns the
+  files it changed), `adhoc_resign()`, `prefix_leftovers(dir, strings)`,
+  `python_lock()` and `write_python_lock(conda_root, path)`;
 - downloads: `download_https()`, `build_go_offline()`, `file_url()`;
 - stage `check`: `is_macho_file()`, `macho_files()`, `otool_ids()`, `check_links()`,
   `check_loads()`, `smoke_layout()`, `smoke_snapshot()`, `snapshot_changes()`,
-  `smoke_start()`, `http_status()`, `stop_process_tree()`;
+  `smoke_start()`, `http_status()`, `stop_process_tree()`, and for gates (f) to (h)
+  `python_env_problems()` (with `python_check_modules`), `node_version_problem()` and
+  `entitlement_problems()`;
 - stage `buildtools`: `macos_darwin_major()`, `buildtools_repo()`, `buildtools_resolve()`,
   `tar_entries_outside()`, `buildtools_unpack()`, `pkg_signature_check()`;
 - stage `pkg`: `write_pkg_documents()` (the Distribution and the screens, from the state;
@@ -1535,6 +1772,10 @@ By stage:
   release URLs), `codeload.github.com`, and the hosts GitHub release downloads redirect to
   (`objects.githubusercontent.com` or `release-assets.githubusercontent.com`);
 - `pandoc`: `github.com` and the same release download hosts;
+- `python`: `github.com` and its release download hosts (Miniforge's installer), unless
+  the cached base is used; `conda.anaconda.org` (conda-forge's packages); `pypi.org` and
+  `files.pythonhosted.org` (pip's packages). Its second `configure_python()` runs offline;
+- `nodejs`: `nodejs.org`;
 - `info` and `check`: none (`check` uses `127.0.0.1:8799` only, with a dead proxy);
 - `app`: none;
 - `buildtools`: `mac.r-project.org`; `pkgutil` and `spctl` may also ask Apple's
@@ -1555,7 +1796,15 @@ Measured with `du -sh` (binary units: 1M is 1 MiB) for build 2026.12.0, R 4.6.2:
 | `roots/pandoc` | 180M | pandoc 3.7.0.2 |
 | `cran/` | 202M | CRAN's R pkg, wrapped into the product unchanged |
 
-The whole build folder was 4.8G before stages 7 to 10, with pak for the build
+And for phase 2's roots, from STOP H (build 2026.12.1, measured before signing):
+
+| Folder | Size | What |
+| --- | --- | --- |
+| `roots/conda` | 1309M | Python for RAVE: 56,389 files; the environment is 1034M; 387M as `gzip -6` |
+| `roots/nodejs` | 222M | Node.js 26.15.0: 4,744 files; 56M as `gzip -6` |
+| `downloads/` (theirs) | 152M | Miniforge's installer and Node.js's tarball |
+
+The whole build folder was 4.8G before stages `app` to `pkg`, with pak for the build
 (`tools-lib/`, 13M) and the smoke root (`smoke/`, 1.8G as `du` counts it: it counts APFS
 clones in full, though they share their blocks with the roots). `roots/buildtools` is 81M,
 `roots/app` 576K, and gfortran's pkg in `downloads/tools/` 287M.
@@ -1578,7 +1827,11 @@ expanded pkg shows them (the compressed `Payload`, and `installKBytes` from
 | `tcltk.pkg` (CRAN's) | 8.1 MiB | 15.3 MiB | no |
 | `texinfo.pkg` (CRAN's) | 1.9 MiB | 9.8 MiB | no |
 
-A default install writes about 2.0 GiB; with every choice ticked, about 2.9 GiB.
+A default install wrote about 2.0 GiB, and with every choice ticked about 2.9 GiB, before
+phase 2. Python for RAVE and Node.js, ticked by default, add about 1.5 GiB installed (1309
+and 222 MiB), and about 0.43 GiB to the pkg (387 and 56 MiB gzip'd, as stage `pkg`
+compresses), which puts the pkg at about 1.64 GiB, under the 2 GiB limit. These are
+estimates from the roots; the first CI build that holds both gives the real numbers.
 
 ### Building on a Mac
 
@@ -1603,7 +1856,11 @@ A default install writes about 2.0 GiB; with every choice ticked, about 2.9 GiB.
   with the same variables and `--build-id <id> --build-dir <folder> --stages
   sign,pkg,notarize`; `check` runs after `sign` by itself.
 - `--stages` runs part of a build again; each stage reads what earlier stages recorded in
-  `state/`.
+  `state/`. A stage uses again what an earlier run left in the build folder (downloads,
+  the R library, the Python base; see "CI cache"); a new folder gives a fresh build.
+- Stage `python` reaches the internet from a Python that conda just installed in
+  `/private/tmp/rave-conda-<random>`. An outgoing firewall such as LuLu blocks that new
+  program until it is allowed, and the stage then fails at `configure_python()`.
 
 ### CI
 
@@ -1637,6 +1894,7 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   | `sign` | true | sign with the Developer ID certificates |
   | `notarize` | true | notarize with Apple, once every test passed; only with `sign` |
   | `release` | false | put the pkg on a draft GitHub release when every test passes; only with `sign` and `notarize` |
+  | `rebuild` | false | ignore the build cache: download and install everything again; the result becomes the newest cache entry (see "CI cache") |
 
   Its secrets (Settings, Secrets and variables, Actions): the first three with `sign`
   (job `build`), the last three with `notarize` (job `notarize`):
@@ -1656,11 +1914,14 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      `ci/setup-signing.sh sign`, which puts both certificates in a temporary keychain
      (first in the search list; deleted at the end of the job), checks that they give
      valid identities, and hands `RAVE_SIGN_APP`, `RAVE_SIGN_INSTALLER` and
-     `RAVE_SIGN_KEYCHAIN` to the next steps. It runs `build.sh` with every stage in
-     `$RUNNER_TEMP/rave-installer`, always with `--no-notarize` (stage `notarize` records
-     `Notarized: false`; job `notarize` runs it later), and moves the pkg aside with its
-     SHA-256. Right after `build.sh` it uploads `build-logs` (`logs/`, also when the build
-     fails), before B+1 writes its own `info`, `app` and `pkg` logs over the build's.
+     `RAVE_SIGN_KEYCHAIN` to the next steps. Unless `rebuild`, it restores the newest
+     build cache of its R version into `$RUNNER_TEMP/rave-installer` (see "CI cache").
+     It runs `build.sh` with every stage in `$RUNNER_TEMP/rave-installer`, always with
+     `--no-notarize` (stage `notarize` records `Notarized: false`; job `notarize` runs it
+     later), and moves the pkg aside with its SHA-256. Right after `build.sh` it uploads
+     `build-logs` (`logs/`, also when the build fails), before B+1 writes its own `info`,
+     `app` and `pkg` logs over the build's, and then, when the build passed, saves a new
+     cache entry.
      Then it builds B+1 (the build id with `N + 1`) unsigned from the same roots
      (`--stages info,app,pkg --no-sign`), for `test-replace`; when B+1 fails, it uploads
      `logs/` again as `build-logs-next`. It uploads the artifacts `pkg` (the signed pkg
@@ -1678,24 +1939,57 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        installer) and `ravetest` with a `pf` rule: their TCP and UDP to every interface
        but `lo0` is refused. The runner's own account keeps its network, which the
        runner needs to report to GitHub. Both accounts must fail to reach
-       `cloud.r-project.org`. Then `sudo installer -pkg`, offline. `rave --version` must
-       name the build, and the profile, the app and `current -> r<x.y>` must be there.
+       `cloud.r-project.org`. Then `sudo installer -pkg`, offline, with every item: it
+       must add nothing but `rave` to `/usr/local/bin`, and each of RAVE's seven install
+       scripts must have taken under 5 minutes, by the lines they log in this install's
+       part of `/var/log/install.log` (Installer stops a script at 10). `rave --version`
+       must name the build, Python's version (`(RAVE's environment)`) and Node.js's; the
+       profile, the app and `current -> r<x.y>` must be there; and `/Applications/rave/bin`
+       must hold exactly the 13 links of "RAVE's bin folder", each resolving.
+
+       Then Python, Node.js and `rave run`, first for the runner's account (with every
+       proxy variable on a closed port, since `pf` can't cut its network), then for
+       `ravetest` (offline, through `sudo su -l ravetest`, a login shell: `sudo -u` would
+       set `SUDO_USER`, which `rave` refuses): `rave configure python` must say Python
+       works in RAVE's environment; `rave run python` must import ants and mne, with
+       `sys.prefix` the environment; `rave run jupyter --version` must run (pip's scripts
+       name the real path), and `rave run jupyter kernelspec list` must list the
+       environment's `ir` kernel; `rave run node --version` must report the pin, and
+       `rave run npx --version` must run; `rave run node -e
+       'process.stdout.write("x")'` must write exactly `x` (so an MCP server can run under
+       `rave run`); `rave run Rscript` must find `rave` in `<build>/library`; and
+       `rave run printenv PATH` must start with `/Applications/rave/bin`, once. Between the
+       two, the runner's account runs `ravemanager::configure_python()` under `rave run`,
+       offline: it must succeed and change no file or link under `ExternBin/conda` (size,
+       modification time and path, leaving out `pkgs/` and `__pycache__`), which shows
+       that the shipped environment is complete.
+
        `rave start` must answer HTTP 200 for the runner's account (port 8799), and then,
-       offline, for `ravetest` (port 8798, through `sudo su -l ravetest`, a login shell:
-       `sudo -u` would set `SUDO_USER`, which `rave` refuses); `ravetest`'s start must
-       change nothing under `/Applications/rave` outside `data/` and `R/threeBrain`.
+       offline, for `ravetest` (port 8798); `ravetest`'s start must change nothing under
+       `/Applications/rave` outside `data/` and `R/threeBrain`.
        `ravetest`'s `rave update` must say it needs an administrator, and `sudo rave
        update` that RAVE doesn't run under sudo. Plain R must have no `/Applications/rave`
        path in `.libPaths()`, load ravemanager from R's own library, and be the pkg's R
        minor. Last, `uninstall.sh --yes`: R still runs, `data/` and `profiles/` stay, and
-       the build, `current`, the app, the link and the receipts are gone.
+       the build, `current`, `ExternBin`, `bin`, the app, the link and the receipts
+       (Python's and Node.js's included) are gone.
      - `test-other-r`: R of another minor first (`oldrel` when the pkg's R has the
-       release's minor, otherwise `release`). A silent install goes ahead; R is then the
-       pkg's minor, and `rave --version` names the build.
-     - `test-replace`: installs B; sets `paths/data` in `rave.dcf` and adds a file to the
-       build's library; installs B+1. `BUILD` must then say B+1, the added file and
-       `.replaced-r<x.y>` must be gone, `rave.dcf` must keep the edit, and RAVE must
-       start.
+       release's minor, otherwise `release`). The install unticks Python for RAVE and
+       Node.js with a choice changes file (`ci_untick`; `installer -applyChoiceChangesXML`).
+       A silent install goes ahead; R is then the pkg's minor, and `rave --version` names
+       the build, but neither Python nor Node.js. There must be no `ExternBin/conda` or
+       `ExternBin/nodejs`, and `/Applications/rave/bin` must hold only `R`, `Rscript`,
+       `pandoc` and `rave`. `rave run node` must run the runner's own node, outside
+       `/Applications/rave` (on a runner without node, `rave run` must say `command not
+       found`); `rave configure python` must say that Python for RAVE isn't installed; and
+       `rave start` must answer.
+     - `test-replace`: installs B; sets `paths/data` in `rave.dcf`, and adds a file to the
+       build's library, one to the environment's `site-packages` and one to
+       `ExternBin/nodejs`; installs B+1. `BUILD` must then say B+1; the three added files
+       must be gone, and so must every folder moved aside (`.replaced-r<x.y>`,
+       `ExternBin/.replaced-conda`, `ExternBin/.replaced-nodejs`); `rave configure python`
+       and `rave run node --version` must work; `rave.dcf` must keep the edit, and RAVE
+       must start.
      - `test-official-rave`: R of the pkg's version, with ravemanager and praise in R's
        default personal library, a RAVE settings file under
        `~/Library/Preferences/org.R-project.R` and a file in `~/rave_data`. After the
@@ -1724,14 +2018,61 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      is why stage `pkg` stops above that. Only this job may write to the repository
      (`contents: write`); the others can only read it.
 
-  Every workflow uses `actions/checkout@v7`, `actions/upload-artifact@v7` and
-  `actions/download-artifact@v8`; their older majors run on Node.js 20, which GitHub's
-  runners warn is deprecated.
+  Every workflow uses `actions/checkout@v7`, `actions/upload-artifact@v7`,
+  `actions/download-artifact@v8` and `actions/cache@v6` (its sub-actions
+  `actions/cache/restore` and `actions/cache/save`); their older majors run on Node.js 20,
+  which GitHub's runners warn is deprecated.
 
   The scripts in `ci/` stop at once anywhere but on GitHub's own runners
   (`ci_require_runner`: `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`),
   because they install the pkg, add an account and change the firewall. Don't run them on
   your own Mac.
+
+### CI cache
+
+The build job keeps a cache per R version (`actions/cache/restore@v6` and
+`actions/cache/save@v6`), so a run doesn't download and install everything again. Stage
+`python`'s conda and pip installs are what it is mostly for; phase 1's downloads took
+seconds.
+
+- Key `macos-installer-<R version>-<run id>`, restore key `macos-installer-<R version>-`.
+  The R version is the input `r_version`, or for `release` the version the Inputs step
+  reads from CRAN's `VERSION-INFO.dcf`. Each run restores the newest entry of its R
+  version and, when the build passes, saves a new one: an entry can't change, which is
+  why the run id is in the key. GitHub drops the least recently used entries past the
+  repository's cache limit. A rerun of the same run has the same run id, so when the first
+  attempt saved, the rerun's save finds the key taken and saves nothing (actions/cache
+  logs that, and the step passes).
+- What it holds, in `$RUNNER_TEMP/rave-installer`, which is the build folder of every run
+  (actions/cache needs the same paths in the restore and the save):
+  - the downloads that `download_https()` uses again when they are there: CRAN's R pkg
+    (`cran/*.pkg`), pandoc's zip, Node.js's tarball, Miniforge's installer, the template
+    zips (`downloads/templates`, named by URL), and `downloads/macos-libs` and
+    `downloads/tools` (the libraries for compiling, and gfortran's pkg);
+  - the R library, `roots/build/library`;
+  - the Python base and environment, `roots/conda`, with `state/python.dcf`, whose facts
+    stage `python` checks before it uses them again.
+
+  Not the pipelines' and snippets' archives (named by commit, they would pile up), pak's
+  cache or `tools-lib/`.
+- How the stages use it: stage `library` keeps the library and makes the call
+  `ravemanager::install()` makes, so RAVE's packages update from r-universe, other
+  packages are upgraded only when a package needs a newer version, and packages nothing
+  shipped needs are removed. Stage `python` uses the base again when its Miniforge and
+  Python minor are the pinned ones, `configure_python()` installs only what is missing,
+  and its gates and the offline completeness check run as in a fresh build. A template
+  zip is used again only for the same URL.
+- The cached roots were saved after stage `sign`, so with `sign` their files carry the
+  last run's signatures. Stage `sign` keeps a signature that is already what it makes and
+  signs every other file again, so the pkg is signed as a fresh build's would be.
+- `rebuild` skips the restore: the build downloads and installs everything, and its result
+  is saved as the newest entry.
+- Side effect: with the cache, the shipped library's CRAN packages are upgraded only when
+  something needs a newer version, until a run with `rebuild`. A cached build can so ship
+  older CRAN packages than a fresh build would; run with `rebuild` now and then, for
+  example for a release.
+- Local builds follow the same rule: a stage uses what an earlier run left in the build
+  folder, and deleting the folder (as `smoke-test.sh` does) gives a fresh build.
 
 ### Files
 
@@ -1740,10 +2081,11 @@ In `installer/macos/`:
 | File | Role |
 | --- | --- |
 | `build.sh` | options, stage runner, hermetic environment, R-minor guard |
-| `pins.dcf` | the pinned pandoc version, repositories, templates, libraries for compiling and gfortran pkg |
-| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 6 |
-| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 7, 8 and 10 |
-| `steps/sign.R`, `steps/notarize.sh` | stages 9 and 11 |
+| `pins.dcf` | the pinned pandoc, Python, Miniforge and Node.js versions (with the SHA-256 of Miniforge's installer and of Node.js's tarball), repositories, templates, libraries for compiling and gfortran pkg |
+| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 8 |
+| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 9, 10 and 12 |
+| `steps/sign.R`, `steps/notarize.sh` | stages 11 and 13 |
+| `entitlements/conda.plist`, `entitlements/node.plist` | the entitlements stage `sign` gives the programs under `roots/conda`, and a `node` it signs itself |
 | `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
 | `ci/setup-signing.sh` | CI jobs `build` (`sign`: the certificates) and `notarize` (`notarize`: the notary key), from the repository's secrets |
 | `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names |
@@ -1752,6 +2094,7 @@ In `installer/macos/`:
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
 | `scripts/app/preinstall` | the app component's script |
+| `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python and Node.js components' scripts (they share them) |
 | `app/RAVE.applescript`, `app/rave-app.sh` | the app: the applet's script and its helper |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
@@ -1805,10 +2148,28 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   and `spctl` (`RAVE_BUILD_XCRUN`, `RAVE_BUILD_SPCTL`) that answer as Apple's tools do,
   record `xcrun`'s `HOME`, and fail the first staples when told to. The tests set
   `RAVE_BUILD_RETRY_WAIT=0`. Nothing signs with a Developer ID or reaches Apple.
-- `test-scripts.R` runs the build's preinstall and postinstall, the app's preinstall and
-  `uninstall.sh` against temporary roots (not as root, so no owners change and no receipt
-  is forgotten), and the app's helper `rave-app.sh` with a stand-in `rave` that serves
-  HTTP with httpuv.
+- For phase 2, `test-build.R` runs, offline: stage `nodejs` on stand-in tarballs (a wrong
+  SHA-256 is refused, a version mismatch fails); stage `python`'s refusal to start without
+  its pins or the build library, before any download; the conda stage folder's length;
+  `rewrite_prefix()` on a text file, a binary with the path in a NUL-padded string, a link
+  and a `.pyc`-like file (modes and times kept), `prefix_leftovers()`, `adhoc_resign()`
+  and the object-file check (`macho_filetype()`); the Python `LOCK` from a made-up
+  `conda-meta` and pip `dist-info`; the completeness check on a stand-in second
+  `configure_python()`; stage `library` keeping a library it finds, with a stand-in pak,
+  and `library_extras()`; template zip names; stage `sign` with conda's and Node.js's
+  roots (entitlements through a stand-in `codesign`'s arguments, a kept `node`, a skipped
+  object file); and gates (f) to (h) and the link check's extra prefix on stand-ins.
+  Stages `python` and `nodejs` themselves ran for real only at STOP H.
+- `test-scripts.R` runs the build's preinstall and postinstall, the app's preinstall, the
+  Python and Node.js scripts and `uninstall.sh` against temporary roots (not as root, so
+  no owners change and no receipt is forgotten), and the app's helper `rave-app.sh` with a
+  stand-in `rave` that serves HTTP with httpuv. For phase 2 it checks that the Python and
+  Node.js scripts move the old folder aside and remove it, and refuse another install
+  location; that every script logs how long it took, also when it fails; that the build
+  postinstall makes `bin/` with links only to what is installed, relative inside the
+  root, and removes anything else, the same on a second run; that only the `rave` link
+  goes into `/usr/local/bin`; and that the uninstaller forgets Python's and Node.js's
+  receipts (with a stand-in `pkgutil`, `RAVE_PKGUTIL`).
 - `test-ci.R` checks the CI files without running them (they change the Mac): every
   script in `ci/` passes `bash -n` and calls `ci_require_runner` before anything else;
   the functions of `ci/lib.sh` that only read text (`ci_require_runner`,
@@ -1822,8 +2183,14 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   before build B+1 writes over some of them, and that both test steps run offline with the
   lower-case proxy names and export the upper-case ones. In every workflow of
   `.github/workflows`, no `env:` block may have a name twice when case is ignored, and
-  checkout, upload-artifact and download-artifact must be their newest majors. In a git
-  checkout, git must ignore nothing under `installer/` but `installer/macos/build/`.
+  checkout, upload-artifact, download-artifact and cache must be their newest majors. In
+  a git checkout, git must ignore nothing under `installer/` but `installer/macos/build/`.
+  For phase 2 it runs the functions of `ci/lib.sh` that need no `sudo` (`ci_untick`,
+  whose file must pass `plutil -lint`; `ci_list`; `ci_bin_links`; `ci_tree_snapshot`;
+  `ci_check_durations`) on temporary folders; checks that the install test scripts
+  contain the checks "CI" lists (their text, without comments); and checks the build
+  cache's steps: restore after the Inputs step and before the build, unless `rebuild`;
+  save after the build; the same key and paths in both.
 - `test-build.R` also runs stage `pkg` from a copy of `installer/macos` that lacks one of
   the components' install scripts, which must stop the stage and name the file, and stage
   `notarize` alone on the records of a build made with `--no-notarize`, as CI's job
@@ -1844,6 +2211,18 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   network. When a build replaces an older one, quit RAVE in every account first.
 - Start RAVE: open `/Applications/RAVE.app` (RAVE opens in the web browser; quitting the
   app stops RAVE), or run `rave start` in Terminal (`rave --help` lists the commands).
+- RAVE's Python and Node.js (when installed): `rave run python`, `rave run jupyter lab`,
+  `rave run node`, `rave run npx ...` run them with RAVE's setup, offline; `rave configure
+  python` checks the Python. Nothing named python or node goes into `/usr/local/bin`.
+- To have RAVE's programs on your own `PATH` without `rave run` (an optional choice; it
+  puts RAVE's `python`, `node`, `R` and `pandoc` ahead of any others you have), add this
+  line to `~/.zprofile`, then open a new Terminal window:
+
+  ```
+  export PATH="/Applications/rave/bin:$PATH"
+  ```
+
+  Remove the line to undo it. RAVE itself doesn't need it.
 - Subject data goes to `/Applications/rave/data/` by default (`data_dir`, `raw_dir`,
   `bids_dir`), shared by every account on the Mac. An administrator moves the folders for
   everyone in `/Applications/rave/profiles/rave.dcf` (`paths/data`, `paths/raw`,
@@ -1869,8 +2248,10 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`. It goes ahead when the
   Mac's R is another minor, and R `<x.y>` then becomes the Mac's R (the Installer app
   warns first).
-- Choices: R GUI is ticked; Tcl/Tk, Texinfo and "Libraries for compiling" are not (see
-  "Installer components"). To change them, list the choices with
+- Choices: R GUI, Python for RAVE and Node.js are ticked; Tcl/Tk, Texinfo and "Libraries
+  for compiling" are not (see "Installer components"). To change them (for example to
+  leave out Python for RAVE, `org.rave-ieeg.rave.python`, or Node.js,
+  `org.rave-ieeg.rave.nodejs`), list the choices with
   `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
   `attributeSetting` 1 (ticked) or 0, and install with
   `sudo installer -applyChoiceChangesXML <file> -pkg <pkg> -target /`.
@@ -1890,15 +2271,19 @@ The License screen (see "Screens") lists every component with its license and wh
 source is: ravemanager (`LICENSE.md`); R (GPL 2 or 3; CRAN and mac.r-project.org); each
 package of the build's library with its version, license and repository (CRAN and its
 archive, r-universe, GitHub); the pipelines' and snippets' commits on GitHub, and the
-templates; pandoc (GPL-2.0-or-later, `jgm/pandoc` on GitHub); and the libraries for
-compiling (mac.r-project.org, `R-macos/recipes`) and GNU Fortran, when included. The pkg
-ships no sources archive (decision 20).
+templates; pandoc (GPL-2.0-or-later, `jgm/pandoc` on GitHub); Python for RAVE: Miniforge
+and conda (BSD-3-Clause, `conda-forge/miniforge` on GitHub), Python (PSF License), and
+every package of its `LOCK` with its version, license and source (conda-forge, whose
+recipes are its feedstocks on GitHub, and PyPI); Node.js (MIT, with the licenses of the
+code it includes, from its `LICENSE` file; nodejs.org); and the libraries for compiling
+(mac.r-project.org, `R-macos/recipes`) and GNU Fortran, when included. The pkg ships no
+sources archive (decision 20).
 
 ## Why it is built this way
 
 Each entry is a requirement from the maintainer, except the parts labeled "implementation
 choice (open to change)". S1 and S2 are two settled ground rules; decisions 1 to 20 cover
-the rest.
+the rest, and P1 to P24 the choices of phase 2 (Python, Node.js and `rave run`).
 
 Earlier requirements:
 
@@ -2078,19 +2463,83 @@ Decisions:
   folder (`RAVE/*.json`, `*.digest`) when they are missing or out of date, and creates
   `mri/transforms`, `surf` and `RAVE` there.
 - **18. External programs.** Quarto isn't needed and never ships. pandoc ships, in
-  `ExternBin/pandoc`; RAVE and rmarkdown find it through `RSTUDIO_PANDOC`. Node.js (for
-  MCP) and Python come later, as optional, unticked items under `ExternBin`. Demo data
-  stays out.
+  `ExternBin/pandoc`; RAVE and rmarkdown find it through `RSTUDIO_PANDOC`. Python for RAVE
+  and Node.js ship as optional items, ticked by default, in `ExternBin/conda` and
+  `ExternBin/nodejs` (the maintainer's call, 2026-12-13; phase 1 had planned them as
+  unticked items for later). RAVE's programs are linked in `/Applications/rave/bin`, the
+  one folder RAVE puts on `PATH` (the maintainer's comment). Demo data stays out.
   Why: Quarto is not required, because reports use rmarkdown, which finds pandoc through
-  `RSTUDIO_PANDOC`. pandoc is required. Node.js is only for MCP. Python comes later.
-  ravepipeline's `register_pandoc()` looks at `RSTUDIO_PANDOC` first, then its
-  `pandoc_dir` setting, then `PATH`, and saves what it finds as `pandoc_dir`.
+  `RSTUDIO_PANDOC`. pandoc is required. Python is RAVE's Python side (ANTsPy, MNE, NWB,
+  nibabel, mat73, dcm2niix, Jupyter, through rpymat), and must work offline after one
+  double-click like the rest of RAVE, so every conda and pip package is bundled and
+  nothing needs the internet (the maintainer's comment). Node.js runs the RAVE agents' MCP
+  servers and threeBrain's viewer hub. ravepipeline's `register_pandoc()` looks at
+  `RSTUDIO_PANDOC` first, then its `pandoc_dir` setting, then `PATH`, and saves what it
+  finds as `pandoc_dir`.
 - **19. `add_shortcuts()` stays as it is.** On macOS it prints how to start RAVE with the
   Homebrew `rave` command.
   Why: the maintainer chose to leave it as it is.
 - **20. No sources archive.** The license screen points to CRAN, r-universe and the
   upstream projects.
   Why: the license screen links to the upstream sources instead.
+
+Phase 2 (the plan's questions P1 to P24). The maintainer answered P1, P5, P6, P7 and P20
+on 2026-12-13, and gave the calls marked as theirs; the questions left unanswered took the
+plan's picks, which are implementation choices (open to change):
+
+- **P1. The default environment only**: what `configure_python()` installs, without
+  rave-ants (the maintainer's answer; rave-ants is a later phase).
+- **P2. Python 3.11**, `configure_python()`'s default (implementation choice).
+- **P3. Miniforge, conda-forge packages only** (implementation choice). rpymat's Miniconda
+  pulls from Anaconda's own channels, whose terms, as the plan read them (not checked by
+  a lawyer), need a paid license for organizations of 200 or more people and limit
+  redistribution; conda-forge's packages carry only their own licenses. Stage `python`
+  refuses any package from Anaconda's channels.
+- **P4. conda ships with the environment** (implementation choice): rpymat expects
+  `<root>/condabin/conda`, and admins can use it to add packages.
+- **P5. Node.js: the newest LTS, pinned** (the maintainer's answer).
+- **P6 and P7. No links to node or python in `/usr/local/bin`**: RAVE's Node.js and Python
+  are reached through `rave run` (the maintainer's answer, "no breaking userspace except
+  for R.app").
+- **P8. Without the Python item, RAVE uses each account's own Python**, as a
+  `ravemanager::install()` RAVE does (implementation choice).
+- **P9. With the Python item, RAVE uses it even when the account has its own**
+  `~/Library/r-rpymat`, as decision 6b keeps one RAVE library per build (implementation
+  choice).
+- **P10 and P11. `rave configure python` only checks, offline; no `rave install
+  py-<name>`** (implementation choices; see decision 6).
+- **P12. `rave update` leaves Python and Node.js alone** (implementation choice): a newer
+  pkg replaces them.
+- **P13. A newer pkg replaces Python and Node.js whole** (moved aside, then deleted), so
+  they match the build (implementation choice).
+- **P14. The environment is built in a stage folder whose path is as long as the final
+  one, then rewritten** (implementation choice; see stage `python`). It works on any Mac
+  and in CI, and writes nothing to `/Applications`. Building at the real path would need
+  `/Applications/rave` on the build Mac; conda-pack's `--dest-prefix` has open bugs for
+  folder output.
+- **P15. Programs under conda get R's entitlements plus unsigned executable memory**
+  (implementation choice; see stage `sign`).
+- **P16. Node.js keeps the Node.js project's own signature** (implementation choice).
+- **P17. `ExternBin/conda/LOCK` lists every package, and the License screen shows them**
+  (implementation choice).
+- **P18. Stages `python` and `nodejs` ran on a Mac before CI** (STOP H; implementation
+  choice).
+- **P19. The CI fixes came first**, so phase 1's workflow could run again before phase 2
+  (implementation choice).
+- **P20. The newest majors of GitHub's actions** (the maintainer's answer; see "CI").
+- **P21. The other workflows moved to `actions/checkout@v7` too** (implementation choice).
+- **P22. A missing item gets no link in `/Applications/rave/bin`**, so `rave run` finds the
+  Mac's own program (implementation choice).
+- **P23. Notarizing waits for the installer's tests, ravemanager's own tests and the four
+  install tests** (implementation choice), because the pkg ships this checkout's
+  ravemanager.
+- **P24. What `/Applications/rave/bin` links**: the table in "RAVE's bin folder"
+  (implementation choice). Besides node, pandoc and conda, which the maintainer named, it
+  links npm and npx; `rave`, `R` and `Rscript`, so a program started without
+  `/usr/local/bin` on its `PATH` still finds them; and the environment's `python`,
+  `python3`, `pip`, `jupyter` and `dcm2niix`, which "the full RAVE setup" needs.
+- **The CI cache, one per R version, with input `rebuild`** (the maintainer's request,
+  2026-12-14; see "CI cache").
 
 Other implementation choices (open to change):
 
