@@ -381,11 +381,34 @@ test_that("the installer workflow has its inputs, jobs, outputs and secrets, and
   expect_identical(workflow$permissions, list(contents = "read"))
   jobs <- workflow$jobs
   tests <- c("test-install", "test-other-r", "test-replace", "test-official-rave")
-  expect_named(jobs, c("build", "unit-tests", tests, "notarize", "release"))
+  expect_named(jobs, c("build", "unit-tests", tests, "remove-pkg-next", "notarize", "release"))
   for (job in c("build", tests, "notarize")) {
     expect_identical(jobs[[job]][["runs-on"]], "macos-15", label = job)
   }
   job_runs <- function(job) vapply(ci_test_runs(list(jobs = jobs[job])), function(step) step$run, "")
+
+  # Build B+1 (artifact pkg-next) is only for test-replace, the one job that
+  # downloads it. Job remove-pkg-next deletes it once test-replace passed (the
+  # default `if`, success()), so the run offers build B only; when
+  # test-replace fails, it stays (3 days) to look into. That job alone may
+  # change the run's artifacts (actions: write), and it runs nothing from the
+  # checkout.
+  for (job in names(jobs)) {
+    expect_identical("pkg-next" %in% ci_test_artifacts(jobs[[job]], "download"),
+                     identical(job, "test-replace"), label = sprintf("job %s downloads pkg-next", job))
+  }
+  remove <- jobs[["remove-pkg-next"]]
+  expect_identical(remove$needs, "test-replace")
+  expect_true(is.null(remove[["if"]]) || identical(remove[["if"]], "success()"))
+  expect_identical(remove[["runs-on"]], "ubuntu-latest")
+  expect_identical(remove$permissions, list(actions = "write"))
+  for (job in setdiff(names(jobs), "remove-pkg-next")) {
+    expect_null(jobs[[job]]$permissions$actions, label = sprintf("job %s actions permission", job))
+  }
+  expect_false(any(vapply(remove$steps, function(step) !is.null(step$uses), logical(1))))
+  remove_run <- paste(job_runs("remove-pkg-next"), collapse = "\n")
+  expect_match(remove_run, "actions/runs/$GITHUB_RUN_ID/artifacts?name=pkg-next", fixed = TRUE)
+  expect_match(remove_run, 'gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"', fixed = TRUE)
   for (job in tests) {
     expect_identical(jobs[[job]]$needs, "build", label = job)
     expect_true(any(grepl(sprintf("installer/macos/ci/%s.sh", job), job_runs(job), fixed = TRUE)),
@@ -563,9 +586,19 @@ test_that("the tests workflow runs the installer's and ravemanager's tests offli
       expect_identical(step$env[[proxy]], "http://127.0.0.1:9", label = proxy)
       export <- sprintf('export %s="$%s"', toupper(proxy), proxy)
       at <- regexpr(export, step$run, fixed = TRUE)
-      expect_true(at > 0L && at < regexpr("Rscript", step$run, fixed = TRUE),
-                  label = sprintf("step '%s' runs `%s` before Rscript", step$name, export))
+      expect_true(at > 0L && at < regexpr("Rscript|R CMD", step$run),
+                  label = sprintf("step '%s' runs `%s` before R", step$name, export))
     }
+  }
+  # As in R CMD check, the checkout's ravemanager is installed before its
+  # tests run: some tests start R processes of their own (test-launcher.R
+  # runs inst/shell/launcher.R, which calls packageVersion("ravemanager")),
+  # and those find ravemanager only in a library
+  if (length(runs_local) == 1L) {
+    run <- runs_local[[1]]$run
+    at <- regexpr("\nR CMD INSTALL .\n", run, fixed = TRUE)
+    expect_true(at > 0L && at < regexpr("testthat::test_local", run, fixed = TRUE),
+                label = "`R CMD INSTALL .` on a line of its own, before test_local()")
   }
   for (package in c("testthat", "withr", "httpuv", "yaml", "docopt", "rave")) {
     expect_match(paste(runs, collapse = "\n"), sprintf('"%s"', package), fixed = TRUE,

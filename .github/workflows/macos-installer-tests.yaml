@@ -99,7 +99,11 @@ jobs:
           fi
 
       # ravemanager's own tests, offline in the same way: the pkg ships this
-      # checkout's ravemanager
+      # checkout's ravemanager. As in R CMD check, the checkout is installed
+      # first (into the runner's library; it imports only base packages):
+      # some tests start R processes of their own (test-launcher.R runs
+      # inst/shell/launcher.R, which calls packageVersion("ravemanager")),
+      # and those find ravemanager only in a library.
       - name: ravemanager's tests, offline
         env:
           http_proxy: http://127.0.0.1:9
@@ -110,4 +114,5 @@ jobs:
           export HTTP_PROXY="$http_proxy"
           export HTTPS_PROXY="$https_proxy"
           export ALL_PROXY="$all_proxy"
+          R CMD INSTALL .
           Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'

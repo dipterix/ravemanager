@@ -1558,7 +1558,11 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   these workflows, and when started by hand. The installer workflow also calls it (job
   `unit-tests`), because the pkg ships this checkout's ravemanager. It installs testthat,
   withr, httpuv, yaml, docopt and rave first, and fails if one is missing, because the
-  tests would skip without them. Both test steps run offline: the dead proxy is in the
+  tests would skip without them. Before ravemanager's tests it installs the checkout
+  (`R CMD INSTALL .`), as R CMD check does: some tests start R processes of their own
+  (`test-launcher.R` runs `inst/shell/launcher.R`, which calls
+  `packageVersion("ravemanager")`, and `test-rave-cli.R` skips without it), and those find
+  ravemanager only in a library. Both test steps run offline: the dead proxy is in the
   step's `env:` as `http_proxy`, `https_proxy` and `all_proxy`, and the step exports the
   upper-case names from them. GitHub takes `env:` names case-insensitively, and refuses the
   whole workflow when one block has both `http_proxy` and `HTTP_PROXY` ("'HTTP_PROXY' is
@@ -1603,8 +1607,8 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      Then it builds B+1 (the build id with `N + 1`) unsigned from the same roots
      (`--stages info,app,pkg --no-sign`), for `test-replace`; when B+1 fails, it uploads
      `logs/` again as `build-logs-next`. It uploads the artifacts `pkg` (the signed pkg
-     and its `.sha256`, kept 14 days), `pkg-next` (3 days) and `facts` (`BUILD`, `LOCK`
-     and `state/*.dcf`).
+     and its `.sha256`, kept 14 days), `pkg-next` (B+1, for `test-replace` only; see job
+     4) and `facts` (`BUILD`, `LOCK` and `state/*.dcf`).
   2. `unit-tests`, at once, beside `build`: the workflow `macos-installer-tests.yaml`
      (above), called with this run's id.
   3. Four test jobs after `build`, each on a fresh runner, where it runs a script of
@@ -1640,7 +1644,12 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        `~/Library/Preferences/org.R-project.R` and a file in `~/rave_data`. After the
        install those files must be unchanged, `.libPaths()[1]` must still be the personal
        library, and praise must still load from it.
-  4. `notarize`, only with `sign` and `notarize`, and only once `build`, `unit-tests` and
+  4. `remove-pkg-next`, on `ubuntu-latest`, once `test-replace` passed: deletes the
+     artifact `pkg-next`, so the run offers build B only (B+1 is never released). When
+     `test-replace` fails, `pkg-next` stays, 3 days, to look into. It is the only job that
+     may change the run's artifacts (`actions: write`), and it runs nothing from the
+     checkout; when the deletion fails, it warns and the artifact expires on its own.
+  5. `notarize`, only with `sign` and `notarize`, and only once `build`, `unit-tests` and
      the four test jobs passed, so Apple sees only a pkg that passed every test. It
      installs the pkg's R, checks the pkg against its `.sha256`, puts the build's
      `state/*.dcf` (from `facts`) and the pkg into a new build folder, runs
@@ -1650,7 +1659,7 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
      Stapling adds the ticket to the pkg file only; the signed contents stay the ones the
      tests installed. It uploads `notarize-logs` (`logs/`, also when it fails) and
      `pkg-notarized` (the stapled pkg and its `.sha256`, kept 14 days).
-  5. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
+  6. `release`, on `ubuntu-latest`, only with `release`, `sign` and `notarize`, and only
      when `notarize` passed: a draft GitHub release, `macos-installer-<BuildId>`, of the
      workflow's commit, with the notarized pkg, its `.sha256` and `LOCK` (as
      `RAVE-<BuildId>-R<x.y>-arm64-LOCK.dcf`), and the SHA-256 and `BUILD` in its notes. A
@@ -1700,7 +1709,10 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
 
 ### Tests
 
-- ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`.
+- ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The tests
+  that start R processes of their own (`test-launcher.R`, `test-rave-cli.R`) use the
+  ravemanager installed in R's library, so install the checkout first (`R CMD INSTALL .`,
+  as CI does) when the installed one may be older.
 - Installer: `env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/<file>", stop_on_failure = TRUE)'`
   for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` and
   `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all, and ravemanager's

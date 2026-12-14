@@ -171,6 +171,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      # B+1, for test-replace only: job remove-pkg-next deletes it once that passed
       - uses: actions/upload-artifact@v7
         with:
           name: pkg-next
@@ -277,6 +278,35 @@ jobs:
         env:
           PKG: ${{ runner.temp }}/pkg/${{ needs.build.outputs.pkg }}
         run: bash installer/macos/ci/test-official-rave.sh "$PKG"
+
+  # Build B+1 (artifact pkg-next) exists only for test-replace. Once that
+  # passed, it is removed from the run, so the run offers build B only; when
+  # test-replace fails, it stays (3 days) to look into. The only job that may
+  # change the run's artifacts (actions: write); it runs nothing from the
+  # checkout.
+  remove-pkg-next:
+    needs: test-replace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove artifact pkg-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=pkg-next" \
+            --jq '.artifacts[0].id // empty') || id=""
+          if [ -z "$id" ]; then
+            echo "::warning::This run has no artifact pkg-next to remove."
+            exit 0
+          fi
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
+            echo "Removed artifact pkg-next ($id): build B+1 was only for test-replace."
+          else
+            echo "::warning::Could not remove artifact pkg-next ($id); it expires 3 days after the build."
+          fi
 
   # Only a pkg that passed every test goes to Apple. Stage notarize staples
   # Apple's ticket to the pkg file (the signed contents stay the ones the
