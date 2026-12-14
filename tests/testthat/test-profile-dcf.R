@@ -412,6 +412,11 @@ test_that("merge_profile_fields() adds what the profile lacks and keeps its valu
 })
 
 test_that("pkg_profile_env() points rpymat at the conda that paths/conda names", {
+  # Pkg profiles come only from the macOS installer. On Windows the paths
+  # differ in separators, and on GitHub's Windows runner test-installation.R
+  # has already started rpymat, whose env_path() then keeps the name of that
+  # session's environment (RPYMAT~1) instead of rave-rpymat-conda-env
+  skip_on_os("windows")
   fx <- new_test_root()
   program <- fake_conda(fx$root)
   conda_root <- file.path(fx$root, "ExternBin", "conda")
@@ -458,6 +463,9 @@ test_that("pkg_profile_env() unsets rpymat's conda when the profile's conda isn'
 })
 
 test_that("a personal copy keeps the profile's conda/env_prefix; without one the file name gives it", {
+  # Pkg profiles come only from the macOS installer. On Windows the paths
+  # differ in form only (separators)
+  skip_on_os("windows")
   fx <- new_test_root()
   fake_conda(fx$root)
   fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
@@ -477,6 +485,10 @@ test_that("a personal copy keeps the profile's conda/env_prefix; without one the
 })
 
 test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and sets what `rave` sets", {
+  # Pkg profiles come only from the macOS installer. On Windows the paths
+  # differ in form only: separators, and ";" between PATH entries where this
+  # test joins them with ":"
+  skip_on_os("windows")
   fx <- new_test_root()
   bin <- file.path(fx$root, "bin")
   dir.create(file.path(fx$root, "ExternBin", "pandoc"), recursive = TRUE)
