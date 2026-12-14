@@ -56,6 +56,8 @@ function rave_installation_check() {
 @CRAN_LINES@
         <line choice="org.rave-ieeg.rave.shared-data"/>
         <line choice="org.rave-ieeg.rave.pandoc"/>
+        <line choice="org.rave-ieeg.rave.python"/>
+        <line choice="org.rave-ieeg.rave.nodejs"/>
         <line choice="org.rave-ieeg.rave.r@R_MINOR@"/>
         <line choice="org.rave-ieeg.rave.app"/>
         <line choice="org.rave-ieeg.rave.buildtools"/>
@@ -66,6 +68,12 @@ function rave_installation_check() {
     </choice>
     <choice id="org.rave-ieeg.rave.pandoc" title="pandoc @PANDOC_VERSION@" description="pandoc, which RAVE uses to write reports, in /Applications/rave/ExternBin/pandoc." start_selected="true" selected="true" start_enabled="false" enabled="false">
         <pkg-ref id="org.rave-ieeg.rave.pandoc"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.python" title="Python for RAVE (Python @PYTHON_VERSION@)" description="Python @PYTHON_VERSION@ with conda and the Python packages RAVE uses, in /Applications/rave/ExternBin/conda. RAVE uses it without the internet; in Terminal, 'rave run python' runs it. One already there is replaced. Untick it to leave it out: RAVE then uses each account's own Python." start_selected="true">
+        <pkg-ref id="org.rave-ieeg.rave.python"/>
+    </choice>
+    <choice id="org.rave-ieeg.rave.nodejs" title="Node.js @NODE_VERSION@" description="Node.js @NODE_VERSION@, for RAVE's AI agent tools and 3D viewer, in /Applications/rave/ExternBin/nodejs. In Terminal, 'rave run node' runs it; nothing is added to /usr/local/bin. One already there is replaced." start_selected="true">
+        <pkg-ref id="org.rave-ieeg.rave.nodejs"/>
     </choice>
     <choice id="org.rave-ieeg.rave.r@R_MINOR@" title="RAVE for R @R_MINOR@" description="RAVE's @PACKAGE_COUNT@ R packages, the rave command and RAVE's profile, in /Applications/rave/r@R_MINOR@. A RAVE for R @R_MINOR@ already there is replaced; /Applications/rave/data and /Applications/rave/profiles stay as they are." start_selected="true" selected="true" start_enabled="false" enabled="false">
         <pkg-ref id="org.rave-ieeg.rave.r@R_MINOR@"/>
@@ -80,6 +88,8 @@ function rave_installation_check() {
 @CRAN_PKG_REFS@
     <pkg-ref id="org.rave-ieeg.rave.shared-data" version="@BUILD_ID@" onConclusion="none">#rave-shared-data.pkg</pkg-ref>
     <pkg-ref id="org.rave-ieeg.rave.pandoc" version="@BUILD_ID@" onConclusion="none">#rave-pandoc.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.python" version="@BUILD_ID@" onConclusion="none">#rave-python.pkg</pkg-ref>
+    <pkg-ref id="org.rave-ieeg.rave.nodejs" version="@BUILD_ID@" onConclusion="none">#rave-nodejs.pkg</pkg-ref>
     <pkg-ref id="org.rave-ieeg.rave.r@R_MINOR@" version="@BUILD_ID@" onConclusion="none">#rave-r@R_MINOR@.pkg</pkg-ref>
     <pkg-ref id="org.rave-ieeg.rave.app" version="@BUILD_ID@" onConclusion="none">#rave-app.pkg</pkg-ref>
     <pkg-ref id="org.rave-ieeg.rave.buildtools" version="@BUILD_ID@" onConclusion="none">#rave-buildtools.pkg</pkg-ref>

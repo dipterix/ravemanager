@@ -15,7 +15,8 @@ local({
   state <- build_state_read(ctx$dir)
   facts <- build_state_need(state, c(
     "RVersion", "RMinor", "FrameworkDir", "MinMacOS", "RavemanagerCommit",
-    "PipelinesCommit", "GistsCommit", "Templates", "PandocVersion"
+    "PipelinesCommit", "GistsCommit", "Templates", "PandocVersion", "PythonVersion",
+    "MiniforgeVersion", "NodeVersion"
   ))
   if (!identical(facts[["RVersion"]], ctx$r_version)) {
     stop(sprintf("stage r recorded R %s, but this build is for R %s; run stage r again.",
@@ -39,6 +40,9 @@ local({
     PipelinesCommit = facts[["PipelinesCommit"]],
     GistsCommit = facts[["GistsCommit"]],
     PandocVersion = facts[["PandocVersion"]],
+    PythonVersion = facts[["PythonVersion"]],
+    MiniforgeVersion = facts[["MiniforgeVersion"]],
+    NodeVersion = facts[["NodeVersion"]],
     Templates = facts[["Templates"]]
   )
   write_build(file.path(build_root, "BUILD"), fields)

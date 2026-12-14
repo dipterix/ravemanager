@@ -41,22 +41,28 @@ framework_dir_from_payload <- function(paths) {
   dirs
 }
 
+# Where the python component installs conda: the path stage python writes
+# into conda's files (rewrite_prefix()), and the folder conda's own links may
+# name (stage check, gate a)
+rave_conda_path <- "/Applications/rave/ExternBin/conda"
+
 # Dependencies in `otool -L` text that are outside the link allowlist.
 # otool_text may hold several blocks: a header line "<file>:" (not indented)
 # followed by indented dependency lines "<path> (compatibility version ...)".
 # Allowed: /usr/lib/, /System/Library/, R's own lib folder for framework_dir,
-# @rpath/, @loader_path/, @executable_path/, and a file's own install name.
+# @rpath/, @loader_path/, @executable_path/, the `extra` prefixes, and a
+# file's own install name.
 # Own install name rule: otool -L lists a dylib's own id first, so a dependency
 # whose basename equals the inspected file's basename is treated as its own.
 # Returns a data frame with columns file and dependency.
-link_violations <- function(otool_text, framework_dir) {
+link_violations <- function(otool_text, framework_dir, extra = character()) {
   lines <- unlist(strsplit(paste(otool_text, collapse = "\n"), "\n", fixed = TRUE))
   lines <- sub("\r$", "", lines)
   lines <- lines[nzchar(trimws(lines))]
   r_lib <- sprintf("/Library/Frameworks/R.framework/Versions/%s/Resources/lib/",
                    framework_dir)
   prefixes <- c("/usr/lib/", "/System/Library/", r_lib, "@rpath/",
-                "@loader_path/", "@executable_path/")
+                "@loader_path/", "@executable_path/", extra)
   files <- character()
   deps <- character()
   current <- NA_character_
@@ -81,7 +87,8 @@ link_violations <- function(otool_text, framework_dir) {
 
 .build_fields <- c("BuildId", "Date", "RVersion", "RMinor", "FrameworkDir", "Arch",
                    "MinMacOS", "RavemanagerCommit", "PipelinesCommit",
-                   "GistsCommit", "PandocVersion", "Templates")
+                   "GistsCommit", "PandocVersion", "PythonVersion", "MiniforgeVersion",
+                   "NodeVersion", "Templates")
 
 # Write the BUILD file: one DCF record with exactly the BUILD fields.
 # `fields` is a named list or character vector.
@@ -175,6 +182,7 @@ build_context <- function() {
     r_version = get("RAVE_BUILD_R_VERSION"),
     r_minor = get("RAVE_BUILD_R_MINOR"),
     installer = get("RAVE_BUILD_INSTALLER"),
+    pins = get("RAVE_BUILD_PINS"),
     checkout = get("RAVE_BUILD_CHECKOUT"),
     rscript = get("RAVE_BUILD_RSCRIPT"),
     sign = identical(get("RAVE_BUILD_SIGN", FALSE), "true"),
@@ -189,6 +197,8 @@ build_context <- function() {
       build = file.path(roots, "build"),
       shared = file.path(roots, "shared"),
       pandoc = file.path(roots, "pandoc"),
+      conda = file.path(roots, "conda"),
+      nodejs = file.path(roots, "nodejs"),
       app = file.path(roots, "app"),
       buildtools = file.path(roots, "buildtools")
     ),
@@ -205,7 +215,8 @@ build_context <- function() {
   RVersion = "r", RMinor = "r", FrameworkDir = "r", MinMacOS = "r", RPkg = "r",
   RPkgSHA256 = "r", RPkgSigner = "r", RavemanagerCommit = "library",
   PipelinesCommit = "assets", GistsCommit = "assets", Templates = "assets",
-  PandocVersion = "pandoc", BuildtoolsRepo = "buildtools", BuildtoolsLibraries = "buildtools",
+  PandocVersion = "pandoc", PythonVersion = "python", MiniforgeVersion = "python",
+  NodeVersion = "nodejs", BuildtoolsRepo = "buildtools", BuildtoolsLibraries = "buildtools",
   Gfortran = "buildtools", GfortranFile = "buildtools", GfortranSigner = "buildtools"
 )
 
@@ -597,6 +608,79 @@ macho_files <- function(dirs) {
   sort(unique(files[keep]), method = "radix")
 }
 
+# The Mach-O file type of each file: 1 an object file, 2 a program, 6 a
+# library, 8 a bundle (for a universal file, its first architecture's), or NA
+# for a file that isn't Mach-O. codesign can't sign object files, so they are
+# skipped when files are signed.
+macho_filetype <- function(paths) {
+  thin <- function(b) {
+    if (length(b) < 16L) {
+      return(NA_integer_)
+    }
+    b <- as.integer(b)
+    magic <- sum(b[1:4] * c(16777216, 65536, 256, 1))
+    if (magic %in% c(0xFEEDFACE, 0xFEEDFACF)) {
+      return(as.integer(sum(b[13:16] * c(16777216, 65536, 256, 1))))
+    }
+    if (magic %in% c(0xCEFAEDFE, 0xCFFAEDFE)) {
+      return(as.integer(sum(b[13:16] * c(1, 256, 65536, 16777216))))
+    }
+    NA_integer_
+  }
+  one <- function(path) {
+    con <- file(path, "rb")
+    on.exit(close(con))
+    b <- readBin(con, "raw", n = 32L)
+    type <- thin(b)
+    if (!is.na(type) || length(b) < 16L || !is_macho_file(path)) {
+      return(type)
+    }
+    # A universal file: the first architecture's offset, in the byte order
+    # and width of its header
+    x <- as.integer(b)
+    magic <- sum(x[1:4] * c(16777216, 65536, 256, 1))
+    width <- if (magic %in% c(0xCAFEBABF, 0xBFBAFECA)) 8L else 4L
+    if (length(x) < 16L + width) {
+      return(NA_integer_)
+    }
+    w <- 256^((width - 1L):0L)
+    if (magic %in% c(0xBEBAFECA, 0xBFBAFECA)) {
+      w <- rev(w)
+    }
+    seek(con, sum(x[17:(16L + width)] * w))
+    thin(readBin(con, "raw", n = 16L))
+  }
+  vapply(paths, one, NA_integer_, USE.NAMES = FALSE)
+}
+
+# Signs again, ad hoc, the programs, libraries and bundles among `files`
+# (Mach-O types 2, 6 and 8: the code that runs; not object files, which
+# codesign doesn't sign), keeping each file's mode and modification time.
+# After rewrite_prefix() their signatures no longer match their bytes, and
+# Apple silicon refuses to run such code. Returns the files it signed.
+adhoc_resign <- function(files, codesign = "/usr/bin/codesign") {
+  if (!length(files)) {
+    return(character())
+  }
+  files <- files[macho_filetype(files) %in% c(2L, 6L, 8L)]
+  if (!length(files)) {
+    return(character())
+  }
+  info <- file.info(files, extra_cols = FALSE)
+  # codesign writes into the file
+  .chmod("u+w", files[bitwAnd(as.integer(info$mode), 128L) == 0L], recursive = FALSE)
+  for (part in split(files, ceiling(seq_along(files) / 100))) {
+    out <- suppressWarnings(system2(codesign, c("--force", "--sign", "-", shQuote(part)),
+                                    stdout = TRUE, stderr = TRUE))
+    if (!is.null(attr(out, "status"))) {
+      stop(sprintf("codesign could not sign ad hoc:\n%s", paste(out, collapse = "\n")), call. = FALSE)
+    }
+  }
+  Sys.chmod(files, as.octmode(info$mode), use_umask = FALSE)
+  Sys.setFileTime(files, info$mtime)
+  files
+}
+
 # `otool <flag>` output for the files, in batches
 otool_text <- function(files, flag = "-L", otool = "/usr/bin/otool") {
   errors <- tempfile("otool-")
@@ -665,16 +749,17 @@ drop_own_ids <- function(otool_text, ids) {
 }
 
 # The link check: every Mach-O file under `dirs`, and the dependencies outside
-# the allowlist (link_violations()) for R's framework folder `framework_dir`.
+# the allowlist (link_violations()) for R's framework folder `framework_dir`,
+# with the `extra` prefixes allowed too.
 # A file's own install name is read with otool -D, so a dylib whose id is not
 # its file name (a renamed library) does not count as linking itself.
-check_links <- function(dirs, framework_dir) {
+check_links <- function(dirs, framework_dir, extra = character()) {
   files <- macho_files(dirs)
   if (!length(files)) {
     return(list(files = files, violations = link_violations(character(), framework_dir)))
   }
   text <- drop_own_ids(otool_links(files), otool_ids(files))
-  list(files = files, violations = link_violations(text, framework_dir))
+  list(files = files, violations = link_violations(text, framework_dir, extra))
 }
 
 # The code of the load check's own R process: arguments are the library and
@@ -738,6 +823,93 @@ check_loads <- function(lib, rscript, lib_paths = lib, env = character(), timeou
   res <- readRDS(result)
   res$output <- out
   res
+}
+
+# ---- For stage check: Python, Node.js and their entitlements (gates f to h) ---
+
+# The modules gate (f) imports with the shipped Python: those RAVE's modules
+# use, ANTsPy (ants) included
+python_check_modules <- c("numpy", "scipy.optimize", "h5py", "nibabel", "mne", "pynwb", "ants")
+
+# Python code for gate (f): imports each module named in its arguments, prints
+# "<module>: <error>" for each that fails, and fails if any did. Written
+# without single quotes, so shQuote() keeps it as it is.
+.python_import_code <- paste(
+  "import importlib, sys",
+  "bad = []",
+  "for m in sys.argv[1:]:",
+  "    try:",
+  "        importlib.import_module(m)",
+  "    except Exception as e:",
+  "        bad.append(m + \": \" + str(e))",
+  "print(chr(10).join(bad))",
+  "sys.exit(1 if bad else 0)",
+  sep = "\n"
+)
+
+# Gate (f): RAVE's Python environment in `conda_root` (roots/conda), run
+# isolated (python -I: no PYTHON* variables, no user site-packages) with the
+# variables `env` (name = value; stage check gives the dead proxy): it imports
+# `modules`, `pip check` finds every package's requirements, and Jupyter's R
+# kernel is registered inside the environment. Returns the problems, one
+# string each (none: character(0)).
+python_env_problems <- function(conda_root, modules = python_check_modules, env = character()) {
+  environment <- file.path(conda_root, "envs", "rave-rpymat-conda-env")
+  python <- file.path(environment, "bin", "python")
+  if (!file.exists(python)) {
+    return(sprintf("No Python at %s: run stage python first.", python))
+  }
+  vars <- if (length(env)) paste0(names(env), "=", shQuote(env)) else character()
+  run <- function(args) {
+    out <- suppressWarnings(system2(python, args, stdout = TRUE, stderr = TRUE, env = vars))
+    status <- attr(out, "status")
+    list(out = as.character(out), status = if (is.null(status)) 0L else as.integer(status))
+  }
+  problems <- character()
+  imports <- run(c("-I", "-c", shQuote(.python_import_code), shQuote(modules)))
+  if (imports$status != 0L) {
+    problems <- c(problems, paste(c("Python cannot import every module RAVE needs:", imports$out), collapse = "\n"))
+  }
+  pip <- run(c("-I", "-m", "pip", "check"))
+  if (pip$status != 0L) {
+    problems <- c(problems, paste(c("pip check found packages that lack what they need:", pip$out), collapse = "\n"))
+  }
+  kernel <- file.path(environment, "share", "jupyter", "kernels", "ir", "kernel.json")
+  if (!file.exists(kernel)) {
+    problems <- c(problems, sprintf("Jupyter's R kernel is not registered in the environment: %s is missing.",
+                                    kernel))
+  }
+  problems
+}
+
+# Gate (g): "" when `node --version` reports v<version>, else why not
+node_version_problem <- function(node, version) {
+  if (!file.exists(node)) {
+    return(sprintf("No node at %s: run stage nodejs first.", node))
+  }
+  out <- suppressWarnings(system2(node, "--version", stdout = TRUE, stderr = TRUE))
+  got <- if (length(out)) trimws(out[[1]]) else ""
+  if (is.null(attr(out, "status")) && identical(got, paste0("v", version))) {
+    return("")
+  }
+  sprintf("%s --version reports %s, but the pin is v%s.", node, if (nzchar(got)) got else "nothing", version)
+}
+
+# Gate (h): the programs (Mach-O type 2) under `dirs` whose signature lacks
+# one of the entitlements `keys`: the keys each lacks, named by the program,
+# with the number of programs looked at as attribute "programs". A static
+# check, because a runner may not enforce what the entitlements allow.
+entitlement_problems <- function(dirs, keys = c("com.apple.security.cs.allow-jit",
+                                                "com.apple.security.cs.disable-library-validation"),
+                                 codesign = "/usr/bin/codesign") {
+  dirs <- dirs[dir.exists(dirs)]
+  files <- if (length(dirs)) macho_files(dirs) else character()
+  files <- files[macho_filetype(files) %in% 2L]
+  lacking <- vapply(files, function(f) paste(setdiff(keys, code_entitlements(f, codesign)), collapse = ", "),
+                    character(1))
+  out <- lacking[nzchar(lacking)]
+  attr(out, "programs") <- length(files)
+  out
 }
 
 # chmod, recursively by default
@@ -834,16 +1006,22 @@ smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_mino
 # before and after the smoke start: every path under the root, links not
 # followed, except what every account may write in a real install (the inside
 # of the subject data folders and of UserPreferences/shared/data/R/threeBrain)
-# and Finder's .DS_Store files. A named character vector: the names are paths
-# relative to the root ("." is the root itself); a value holds the path's
-# mode and link target, plus size and modification time for a file. A
-# folder's own size and time are left out: they change with its contents.
+# and Finder's .DS_Store files. See tree_snapshot().
 smoke_snapshot <- function(layout) {
-  root <- layout$root
+  tree_snapshot(layout$root, skip = c(layout$data, layout$three_brain))
+}
+
+# Every path under `root`, links not followed, except the inside of the
+# folders in `skip` (the folders themselves stay) and Finder's .DS_Store
+# files. A named character vector: the names are paths relative to the root
+# ("." is the root itself); a value holds the path's mode and link target,
+# plus size and modification time for a file. A folder's own size and time
+# are left out: they change with its contents.
+tree_snapshot <- function(root, skip = character()) {
   paths <- suppressWarnings(system2("/usr/bin/find", c("-P", shQuote(root)),
                                     stdout = TRUE, stderr = FALSE))
   keep <- basename(paths) != ".DS_Store"
-  for (open in paste0(c(layout$data, layout$three_brain), "/")) {
+  for (open in paste0(skip[nzchar(skip)], "/")) {
     keep <- keep & !startsWith(paths, open)
   }
   paths <- paths[keep]
@@ -868,6 +1046,15 @@ snapshot_changes <- function(before, after) {
     sprintf("removed: %s", setdiff(names(before), names(after)))
   )
   sort(changes, method = "radix")
+}
+
+# What `action()` changed under `root` (snapshot_changes() of tree_snapshot()
+# before and after it), outside the folders in `skip`. An error in action()
+# stops here.
+changes_made_by <- function(root, action, skip = character()) {
+  before <- tree_snapshot(root, skip)
+  action()
+  snapshot_changes(before, tree_snapshot(root, skip))
 }
 
 # The HTTP status code of a URL, straight (no proxy); "000" when nothing answers
@@ -1246,26 +1433,87 @@ debug_symbol_folders <- function(dirs) {
   .code_dirs(dirs, "[.]dSYM$")
 }
 
+# The roots whose Mach-O files stage sign signs one by one (RAVE.app, in
+# roots/app, is signed as a bundle)
+.signed_file_roots <- c("build", "shared", "pandoc", "buildtools", "conda", "nodejs")
+
+# The entitlements stage sign signs the programs (Mach-O type 2) of a root
+# with, files in installer/macos/entitlements: conda's programs get
+# conda.plist; Node.js's node gets node.plist, and keeps the Node.js
+# project's own signature when that is ready and carries every entitlement of
+# node.plist. Other roots' programs, and every library and bundle, get none.
+.root_entitlements <- c(conda = "conda.plist", nodejs = "node.plist")
+
+.default_entitlements_dir <- function() {
+  file.path(Sys.getenv("RAVE_BUILD_INSTALLER"), "entitlements")
+}
+
 # What stage sign signs, under a build's `roots`: every Mach-O file of the
-# roots build, shared, pandoc and buildtools, and roots/app/RAVE.app as a
-# bundle (last)
+# roots build, shared, pandoc, buildtools, conda and nodejs except object
+# files (codesign cannot sign them, and Apple does not ask for them to be
+# signed), and roots/app/RAVE.app as a bundle (last)
 signing_targets <- function(roots) {
-  dirs <- file.path(roots, c("build", "shared", "pandoc", "buildtools"))
+  dirs <- file.path(roots, .signed_file_roots)
+  files <- macho_files(dirs[dir.exists(dirs)])
+  files <- files[!(macho_filetype(files) %in% 1L)]
   app <- file.path(roots, "app", "RAVE.app")
-  c(macho_files(dirs[dir.exists(dirs)]), if (dir.exists(app)) normalizePath(app))
+  c(files, if (dir.exists(app)) normalizePath(app))
+}
+
+# For each of `targets` (signing_targets() of `roots`), the entitlements file
+# it is signed with (.root_entitlements, in `entitlements_dir`), "" for none
+target_entitlements <- function(targets, roots, entitlements_dir) {
+  out <- rep("", length(targets))
+  is_file <- !dir.exists(targets)
+  type <- rep(NA_integer_, length(targets))
+  type[is_file] <- macho_filetype(targets[is_file])
+  for (root in names(.root_entitlements)) {
+    base <- paste0(normalizePath(file.path(roots, root), mustWork = FALSE), "/")
+    out[type %in% 2L & startsWith(targets, base)] <- file.path(entitlements_dir, .root_entitlements[[root]])
+  }
+  out
+}
+
+# The keys set to <true/> in a property list's XML: an entitlements file, or
+# what `codesign -d --entitlements - --xml` prints
+entitlement_keys <- function(xml) {
+  text <- gsub("(?s)<!--.*?-->", "", paste(xml, collapse = "\n"), perl = TRUE)
+  hits <- regmatches(text, gregexpr("<key>[^<]*</key>\\s*<true\\s*/>", text, perl = TRUE))[[1]]
+  sort(unique(sub("^<key>([^<]*)</key>[\\s\\S]*$", "\\1", hits, perl = TRUE)), method = "radix")
+}
+
+# The keys an entitlements file sets to true
+.entitlements_file_keys <- function(path) {
+  if (!file.exists(path)) {
+    stop(sprintf("Cannot read the entitlements %s", path), call. = FALSE)
+  }
+  entitlement_keys(readLines(path, warn = FALSE))
+}
+
+# The entitlements set to true in the signature of `path`
+code_entitlements <- function(path, codesign = "/usr/bin/codesign") {
+  out <- suppressWarnings(system2(codesign, c("-d", "--entitlements", "-", "--xml", shQuote(path)),
+                                  stdout = TRUE, stderr = FALSE))
+  entitlement_keys(out)
 }
 
 # The signing targets that are not signed as stage sign signs them for
-# `identity` (signature_ready()), or whose signature `codesign --verify
-# --strict` rejects
-roots_needing_signature <- function(roots, identity, codesign = "/usr/bin/codesign") {
+# `identity` (signature_ready()), whose signature `codesign --verify
+# --strict` rejects, or that lack an entitlement their entitlements file
+# (target_entitlements()) sets
+roots_needing_signature <- function(roots, identity, codesign = "/usr/bin/codesign",
+                                    entitlements_dir = .default_entitlements_dir()) {
   targets <- signing_targets(roots)
-  ready <- vapply(targets, function(path) {
+  wanted <- target_entitlements(targets, roots, entitlements_dir)
+  keys <- lapply(stats::setNames(nm = unique(wanted[nzchar(wanted)])), .entitlements_file_keys)
+  ready <- vapply(seq_along(targets), function(i) {
+    path <- targets[[i]]
     info <- suppressWarnings(system2(codesign, c("-dvvv", shQuote(path)), stdout = TRUE, stderr = TRUE))
     signature_ready(codesign_details(info), identity) &&
       identical(as.integer(system2(codesign, c("--verify", "--strict", shQuote(path)),
-                                   stdout = FALSE, stderr = FALSE)), 0L)
-  }, logical(1), USE.NAMES = FALSE)
+                                   stdout = FALSE, stderr = FALSE)), 0L) &&
+      (!nzchar(wanted[[i]]) || all(keys[[wanted[[i]]]] %in% code_entitlements(path, codesign)))
+  }, logical(1))
   targets[!ready]
 }
 
@@ -1281,7 +1529,9 @@ build_retry_wait <- function() {
 #      signed one by one, which leaves the bundle itself unsigned
 #   2. removes the debug-symbol folders (debug_symbol_folders())
 #   3. signs every target that needs it (roots_needing_signature()), files in
-#      batches and RAVE.app as a bundle, with codesign_sign_args()
+#      batches and RAVE.app as a bundle, with codesign_sign_args() and, for
+#      programs under conda and nodejs, their entitlements
+#      (target_entitlements(), files in `entitlements_dir`)
 #   4. checks every target again
 # codesign signs with HOME set to `home`, the HOME of the account that runs
 # build.sh (the steps' own HOME has no keychains, and codesign looks up the
@@ -1291,8 +1541,9 @@ build_retry_wait <- function() {
 # can fail for a moment. Returns the targets, the ones it signed, and the
 # folders it removed (full paths).
 sign_roots <- function(roots, identity, keychain = "", codesign = "/usr/bin/codesign",
-                       home = Sys.getenv("RAVE_BUILD_USER_HOME"), tries = 3L, retry_wait = build_retry_wait()) {
-  file_roots <- file.path(roots, c("build", "shared", "pandoc", "buildtools"))
+                       home = Sys.getenv("RAVE_BUILD_USER_HOME"), tries = 3L, retry_wait = build_retry_wait(),
+                       entitlements_dir = .default_entitlements_dir()) {
+  file_roots <- file.path(roots, .signed_file_roots)
   bundles <- code_bundles(file_roots)
   if (length(bundles)) {
     stop(sprintf(paste(
@@ -1303,7 +1554,7 @@ sign_roots <- function(roots, identity, keychain = "", codesign = "/usr/bin/code
   for (d in removed) {
     remove_tree(d)
   }
-  needed <- roots_needing_signature(roots, identity, codesign)
+  needed <- roots_needing_signature(roots, identity, codesign, entitlements_dir)
   args <- codesign_sign_args(identity, keychain)
   where <- if (nzchar(keychain)) {
     sprintf(" (keychain %s; RAVE_SIGN_KEYCHAIN names the keychain that holds the identity)", keychain)
@@ -1312,12 +1563,25 @@ sign_roots <- function(roots, identity, keychain = "", codesign = "/usr/bin/code
   }
   app <- if (dir.exists(file.path(roots, "app", "RAVE.app"))) normalizePath(file.path(roots, "app", "RAVE.app")) else ""
   files <- needed[needed != app]
-  batches <- c(split(files, ceiling(seq_along(files) / 50)), if (app %in% needed) list(app))
+  wanted <- target_entitlements(files, roots, entitlements_dir)
+  # Batches of up to 50 files that are signed with the same entitlements
+  batches <- list()
+  for (entitlements in unique(wanted)) {
+    group <- files[wanted == entitlements]
+    extra <- if (nzchar(entitlements)) c("--entitlements", shQuote(entitlements)) else character()
+    for (part in split(group, ceiling(seq_along(group) / 50))) {
+      batches[[length(batches) + 1L]] <- list(files = part, extra = extra)
+    }
+  }
+  if (app %in% needed) {
+    batches[[length(batches) + 1L]] <- list(files = app, extra = character())
+  }
   env <- if (nzchar(home)) paste0("HOME=", shQuote(home)) else character()
-  for (part in batches) {
+  for (batch in batches) {
     attempt <- 1L
     repeat {
-      out <- suppressWarnings(system2(codesign, c(args, shQuote(part)), stdout = TRUE, stderr = TRUE, env = env))
+      out <- suppressWarnings(system2(codesign, c(args, batch$extra, shQuote(batch$files)), stdout = TRUE,
+                                      stderr = TRUE, env = env))
       if (is.null(attr(out, "status"))) {
         break
       }
@@ -1331,7 +1595,7 @@ sign_roots <- function(roots, identity, keychain = "", codesign = "/usr/bin/code
       Sys.sleep(retry_wait * (attempt - 1L))
     }
   }
-  left <- roots_needing_signature(roots, identity, codesign)
+  left <- roots_needing_signature(roots, identity, codesign, entitlements_dir)
   if (length(left)) {
     stop(sprintf("After signing, these are still not signed as they should be: %s",
                  paste(left, collapse = ", ")), call. = FALSE)
@@ -1576,6 +1840,14 @@ license_rows_html <- function(licenses) {
           e(licenses$Package), e(licenses$Version), e(licenses$License), e(licenses$Repository))
 }
 
+# One table row of the License screen per record of the Python LOCK
+# (python_lock()): environment, package, version, license, repository
+python_license_rows_html <- function(lock) {
+  e <- function(x) html_escape(as.character(x))
+  sprintf("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+          e(lock$Environment), e(lock$Package), e(lock$Version), e(lock$License), e(lock$Repository))
+}
+
 # The description of the "Libraries for compiling" choice; `gfortran` is the
 # name of gfortran's pkg, or NA when it is left out
 buildtools_description <- function(libraries, gfortran) {
@@ -1631,13 +1903,14 @@ build_resources <- function(template_dir, out_dir, values, fragments = character
 
 # Writes the product's Distribution (out_dir/Distribution) and screens
 # (out_dir/resources) for build `build_id`, from the build's state and
-# library, the checkout's LICENSE.md, CRAN's expanded R pkg (`cran_dir`) and
-# gfortran's expanded pkg (`gfortran_dir`, NA when stage buildtools left it
-# out). Returns cran_components(cran_dir), for the log.
+# library, the Python LOCK (roots/conda/LOCK), Node.js's LICENSE
+# (roots/nodejs/LICENSE), the checkout's LICENSE.md, CRAN's expanded R pkg
+# (`cran_dir`) and gfortran's expanded pkg (`gfortran_dir`, NA when stage
+# buildtools left it out). Returns cran_components(cran_dir), for the log.
 write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_dir, gfortran_dir, out_dir) {
   facts <- build_state_need(build_state_read(build_dir), c(
     "RVersion", "RMinor", "MinMacOS", "PandocVersion", "PipelinesCommit", "GistsCommit", "Templates",
-    "BuildtoolsRepo", "BuildtoolsLibraries", "Gfortran"
+    "BuildtoolsRepo", "BuildtoolsLibraries", "Gfortran", "PythonVersion", "MiniforgeVersion", "NodeVersion"
   ))
   split <- function(x) {
     items <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
@@ -1650,11 +1923,13 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
   }
   lib <- file.path(build_dir, "roots", "build", "library")
   licenses <- package_licenses(lib)
+  python_lock <- as.data.frame(read.dcf(file.path(build_dir, "roots", "conda", "LOCK")), stringsAsFactors = FALSE)
   libraries <- split(facts[["BuildtoolsLibraries"]])
   values <- list(
     BUILD_ID = build_id, R_VERSION = facts[["RVersion"]], R_MINOR = facts[["RMinor"]],
     MIN_MACOS = facts[["MinMacOS"]], TEMPLATES = split(facts[["Templates"]]),
     PANDOC_VERSION = facts[["PandocVersion"]], PACKAGE_COUNT = nrow(licenses),
+    PYTHON_VERSION = facts[["PythonVersion"]], NODE_VERSION = facts[["NodeVersion"]],
     BUILDTOOLS_DESCRIPTION = buildtools_description(libraries, gfortran)
   )
   components <- cran_components(cran_dir)
@@ -1671,16 +1946,356 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
   )
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   writeLines(distribution, file.path(out_dir, "Distribution"))
-  screens <- c(values[c("BUILD_ID", "R_VERSION", "R_MINOR", "TEMPLATES", "PANDOC_VERSION", "PACKAGE_COUNT")], list(
+  screens <- c(values[c("BUILD_ID", "R_VERSION", "R_MINOR", "TEMPLATES", "PANDOC_VERSION", "PACKAGE_COUNT",
+                        "PYTHON_VERSION", "NODE_VERSION")], list(
     RAVEMANAGER_VERSION = read.dcf(file.path(lib, "ravemanager", "DESCRIPTION"), fields = "Version")[1, 1],
     PIPELINES_COMMIT = facts[["PipelinesCommit"]], GISTS_COMMIT = facts[["GistsCommit"]],
-    BUILDTOOLS_REPO = facts[["BuildtoolsRepo"]], BUILDTOOLS_LIBRARIES = libraries
+    BUILDTOOLS_REPO = facts[["BuildtoolsRepo"]], BUILDTOOLS_LIBRARIES = libraries,
+    MINIFORGE_VERSION = facts[["MiniforgeVersion"]], PYTHON_PACKAGE_COUNT = nrow(python_lock)
   ))
   build_resources(file.path(installer, "resources"), file.path(out_dir, "resources"), screens, c(
     PACKAGE_ROWS = paste(license_rows_html(licenses), collapse = "\n"),
     RAVEMANAGER_LICENSE = html_escape(paste(readLines(file.path(checkout, "LICENSE.md"), warn = FALSE),
                                             collapse = "\n")),
-    GFORTRAN_HTML = gfortran_license_html(gfortran)
+    GFORTRAN_HTML = gfortran_license_html(gfortran),
+    PYTHON_PACKAGE_ROWS = paste(python_license_rows_html(python_lock), collapse = "\n"),
+    NODE_LICENSE = html_escape(paste(readLines(file.path(build_dir, "roots", "nodejs", "LICENSE"), warn = FALSE),
+                                     collapse = "\n"))
   ))
   invisible(components)
+}
+
+# ---- Stages python and nodejs, and the CI cache -------------------------------------
+
+# A new, empty folder (mode 755) in `parent` whose path has exactly as many
+# bytes as `final`: <parent>/<prefix><random letters and digits>, at least 6 of
+# them. Stage python installs conda there, then replaces the folder's path
+# with `final` in every file (rewrite_prefix()), which keeps every file's
+# length.
+same_length_stage <- function(final, parent = "/private/tmp", prefix = "rave-conda-") {
+  base <- paste0(sub("/+$", "", parent), "/", prefix)
+  n <- nchar(final, type = "bytes") - nchar(base, type = "bytes")
+  if (n < 6L) {
+    stop(sprintf("%s is too short for a stage folder in %s: %d more characters are needed.",
+                 final, parent, 6L - n), call. = FALSE)
+  }
+  chars <- c(letters, LETTERS, 0:9)
+  for (try in seq_len(10L)) {
+    stage <- paste0(base, paste(sample(chars, n, replace = TRUE), collapse = ""))
+    if (!file.exists(stage) && dir.create(stage, showWarnings = FALSE)) {
+      Sys.chmod(stage, "755", use_umask = FALSE)
+      return(stage)
+    }
+  }
+  stop(sprintf("Cannot create the stage folder %s<%d random characters>.", base, n), call. = FALSE)
+}
+
+# The regular files under `dir` (links not followed) whose bytes hold any of
+# `strings`, found with grep: paths that start with `dir`
+.files_holding <- function(dir, strings) {
+  out <- tempfile("grep-")
+  on.exit(unlink(out), add = TRUE)
+  found <- character()
+  for (s in strings) {
+    status <- system2("/usr/bin/grep", c("-r", "-l", "-F", "-a", "--null", "-e", shQuote(s), "--",
+                                         shQuote(dir)), stdout = out, stderr = FALSE)
+    if (identical(as.integer(status), 1L)) {
+      next
+    }
+    if (!identical(as.integer(status), 0L)) {
+      stop(sprintf("grep failed (exit status %s) on %s", status, dir), call. = FALSE)
+    }
+    bytes <- readBin(out, "raw", file.info(out)$size)
+    ends <- which(bytes == as.raw(0L))
+    starts <- c(1L, utils::head(ends, -1L) + 1L)
+    found <- c(found, vapply(seq_along(ends), function(i) {
+      rawToChar(bytes[starts[[i]]:(ends[[i]] - 1L)])
+    }, ""))
+  }
+  sort(unique(found), method = "radix")
+}
+
+# The links under `dir`, links not followed: paths that start with `dir`
+.links_under <- function(dir) {
+  out <- tempfile("find-")
+  on.exit(unlink(out), add = TRUE)
+  status <- system2("/usr/bin/find", c("-P", shQuote(dir), "-type", "l", "-print0"),
+                    stdout = out, stderr = FALSE)
+  if (!identical(as.integer(status), 0L)) {
+    stop(sprintf("find failed on %s", dir), call. = FALSE)
+  }
+  bytes <- readBin(out, "raw", file.info(out)$size)
+  ends <- which(bytes == as.raw(0L))
+  starts <- c(1L, utils::head(ends, -1L) + 1L)
+  vapply(seq_along(ends), function(i) rawToChar(bytes[starts[[i]]:(ends[[i]] - 1L)]), "")
+}
+
+# Replaces the path `from` with `to` (as many bytes) in every regular file and
+# every link target under `dir`, byte for byte, so binaries keep their layout.
+# A changed file is written to a new file next to it, with the old one's mode
+# and modification time, which then takes its place: a new inode, because
+# macOS may keep the code signature of a changed executable's old inode. Links
+# are made again with the new target. Returns the changed files (paths under
+# normalizePath(dir), sorted), with the changed links as attribute "links".
+rewrite_prefix <- function(dir, from, to) {
+  from_raw <- charToRaw(enc2utf8(from))
+  to_raw <- charToRaw(enc2utf8(to))
+  if (length(from_raw) != length(to_raw)) {
+    stop(sprintf("rewrite_prefix() needs two paths of the same length: %s (%d bytes), %s (%d bytes).",
+                 from, length(from_raw), to, length(to_raw)), call. = FALSE)
+  }
+  dir <- normalizePath(dir, mustWork = TRUE)
+  n <- length(from_raw)
+  changed <- character()
+  for (path in .files_holding(dir, from)) {
+    info <- file.info(path, extra_cols = FALSE)
+    bytes <- readBin(path, "raw", info$size)
+    at <- grepRaw(from_raw, bytes, fixed = TRUE, all = TRUE)
+    if (!length(at)) {
+      next
+    }
+    for (i in at) {
+      bytes[i:(i + n - 1L)] <- to_raw
+    }
+    part <- tempfile(".rewrite-", tmpdir = dirname(path))
+    writeBin(bytes, part)
+    Sys.chmod(part, as.octmode(info$mode), use_umask = FALSE)
+    Sys.setFileTime(part, info$mtime)
+    if (!file.rename(part, path)) {
+      unlink(part)
+      stop(sprintf("Cannot replace %s", path), call. = FALSE)
+    }
+    changed <- c(changed, path)
+  }
+  links <- character()
+  for (link in .links_under(dir)) {
+    target <- Sys.readlink(link)
+    if (grepl(from, target, fixed = TRUE)) {
+      unlink(link)
+      if (!file.symlink(gsub(from, to, target, fixed = TRUE), link)) {
+        stop(sprintf("Cannot make the link %s again", link), call. = FALSE)
+      }
+      links <- c(links, link)
+    }
+  }
+  structure(sort(changed, method = "radix"), links = sort(links, method = "radix"))
+}
+
+# The files and links under `dir` (links not followed) that still hold any of
+# `strings`: in a file's bytes, or in a link's target. Paths relative to
+# `dir`, sorted.
+prefix_leftovers <- function(dir, strings) {
+  dir <- normalizePath(dir, mustWork = TRUE)
+  files <- .files_holding(dir, strings)
+  links <- .links_under(dir)
+  targets <- Sys.readlink(links)
+  hit <- vapply(targets, function(t) any(vapply(strings, grepl, NA, x = t, fixed = TRUE)), NA)
+  found <- c(files, links[hit])
+  sort(unique(substring(found, nchar(dir) + 2L)), method = "radix")
+}
+
+# The top-level string fields of a JSON file (a conda-meta record, or pip's
+# direct_url.json): NA for a field that is missing or not a string. Parsed as
+# JSON (jsonlite, which rpymat imports), since the layout varies: conda
+# indents its records by 2, the Miniforge installer by 4.
+.json_fields <- function(path, fields) {
+  x <- tryCatch(jsonlite::read_json(path, simplifyVector = FALSE), error = function(e) {
+    stop(sprintf("Cannot read %s: %s", path, conditionMessage(e)), call. = FALSE)
+  })
+  vapply(fields, function(field) {
+    value <- if (is.list(x)) x[[field]] else NULL
+    if (is.character(value) && length(value) == 1L) value else NA_character_
+  }, NA_character_)
+}
+
+# Where a conda package came from: the channel's name on conda.anaconda.org
+# ("conda-forge"), a bare channel name as it is, or else the channel's URL
+# without its platform folder
+.conda_repository <- function(channel, url) {
+  x <- if (!is.na(channel) && nzchar(channel)) channel else url
+  if (is.na(x) || !nzchar(x)) {
+    return("unknown")
+  }
+  m <- regmatches(x, regexec("^https?://conda[.]anaconda[.]org/([^/]+)", x))[[1]]
+  if (length(m) == 2L) {
+    return(m[[2]])
+  }
+  if (!grepl("[/:]", x)) {
+    return(x)
+  }
+  sub("/(noarch|osx-arm64|osx-64|linux-64|linux-aarch64|win-64)(/.*)?$", "", x)
+}
+
+# The headers of a dist-info METADATA file (up to the first empty line;
+# lines that start with a space or a tab continue the header above them)
+.metadata_headers <- function(path) {
+  lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
+  end <- which(!nzchar(lines))
+  if (length(end)) {
+    lines <- lines[seq_len(end[[1]] - 1L)]
+  }
+  if (!length(lines)) {
+    return(list(keys = character(), values = character()))
+  }
+  group <- cumsum(!grepl("^[ \t]", lines))
+  heads <- vapply(split(lines, group), paste, "", collapse = "\n")
+  list(keys = sub(":.*$", "", heads), values = sub("^[^:]*:[ \t]*", "", heads))
+}
+
+# A pip package's license from its METADATA headers: License-Expression, else
+# a one-line License other than UNKNOWN, else its License classifiers, else
+# "unknown"
+.metadata_license <- function(h) {
+  value <- function(key) h$values[h$keys == key]
+  expression <- value("License-Expression")
+  if (length(expression) && nzchar(expression[[1]])) {
+    return(expression[[1]])
+  }
+  license <- value("License")
+  if (length(license) && nzchar(license[[1]]) && !grepl("\n", license[[1]]) &&
+      !identical(toupper(license[[1]]), "UNKNOWN") && nchar(license[[1]]) <= 100L) {
+    return(license[[1]])
+  }
+  classifiers <- grep("^License :: ", value("Classifier"), value = TRUE)
+  if (length(classifiers)) {
+    return(paste(sub("^.* :: ", "", classifiers), collapse = ", "))
+  }
+  "unknown"
+}
+
+.python_name <- function(x) gsub("[-_.]+", "-", tolower(x))
+
+# The packages of one conda prefix (the base, or an environment in envs/):
+# conda's from conda-meta, and pip's (or any installer's but conda) from the
+# dist-info folders in site-packages
+.python_prefix_lock <- function(prefix, environment) {
+  rows <- list()
+  for (json in sort(list.files(file.path(prefix, "conda-meta"), pattern = "[.]json$",
+                               full.names = TRUE), method = "radix")) {
+    f <- .json_fields(json, c("name", "version", "channel", "url", "license"))
+    if (is.na(f[["name"]]) || is.na(f[["version"]])) {
+      stop(sprintf("Cannot read the package name and version in %s", json), call. = FALSE)
+    }
+    rows[[length(rows) + 1L]] <- c(
+      Environment = environment, Package = f[["name"]], Version = f[["version"]],
+      Repository = .conda_repository(f[["channel"]], f[["url"]]),
+      License = if (is.na(f[["license"]]) || !nzchar(f[["license"]])) "unknown" else f[["license"]]
+    )
+  }
+  conda_ids <- vapply(rows, function(r) paste(.python_name(r[["Package"]]), r[["Version"]]), "")
+  site <- Sys.glob(file.path(prefix, "lib", "python*", "site-packages"))
+  infos <- as.character(unlist(lapply(site, list.files, pattern = "[.]dist-info$", full.names = TRUE)))
+  for (info in sort(infos, method = "radix")) {
+    installer <- file.path(info, "INSTALLER")
+    by <- if (file.exists(installer)) trimws(readLines(installer, warn = FALSE)[1]) else ""
+    if (identical(by, "conda") || !file.exists(file.path(info, "METADATA"))) {
+      next
+    }
+    h <- .metadata_headers(file.path(info, "METADATA"))
+    name <- h$values[h$keys == "Name"][1]
+    version <- h$values[h$keys == "Version"][1]
+    if (is.na(name) || is.na(version)) {
+      stop(sprintf("Cannot read the package name and version in %s", info), call. = FALSE)
+    }
+    if (paste(.python_name(name), version) %in% conda_ids) {
+      next
+    }
+    repository <- "PyPI"
+    direct <- file.path(info, "direct_url.json")
+    if (file.exists(direct)) {
+      url <- .json_fields(direct, "url")[["url"]]
+      repository <- if (is.na(url) || !nzchar(url)) "a direct URL" else url
+    }
+    rows[[length(rows) + 1L]] <- c(Environment = environment, Package = name, Version = version,
+                                   Repository = repository, License = .metadata_license(h))
+  }
+  rows
+}
+
+# Every package in a conda root (Miniforge's base and each environment in
+# envs/): a data frame with Environment ("base" or the environment's folder
+# name), Package, Version, Repository ("conda-forge", "PyPI", or where else
+# it came from) and License, base first, then by environment and package
+python_lock <- function(conda_root) {
+  rows <- .python_prefix_lock(conda_root, "base")
+  envs <- list.dirs(file.path(conda_root, "envs"), full.names = TRUE, recursive = FALSE)
+  for (env in envs[dir.exists(file.path(envs, "conda-meta"))]) {
+    rows <- c(rows, .python_prefix_lock(env, basename(env)))
+  }
+  fields <- c("Environment", "Package", "Version", "Repository", "License")
+  if (!length(rows)) {
+    return(as.data.frame(stats::setNames(rep(list(character()), 5L), fields), stringsAsFactors = FALSE))
+  }
+  lock <- as.data.frame(do.call(rbind, rows), stringsAsFactors = FALSE)[, fields]
+  lock <- lock[order(lock$Environment != "base", lock$Environment, lock$Package, method = "radix"), ]
+  rownames(lock) <- NULL
+  lock
+}
+
+# The LOCK records from somewhere other than conda-forge or PyPI, one line each
+python_lock_problems <- function(lock) {
+  bad <- lock[!lock$Repository %in% c("conda-forge", "PyPI"), , drop = FALSE]
+  sprintf("%s: %s %s comes from %s", bad$Environment, bad$Package, bad$Version, bad$Repository)
+}
+
+# Writes python_lock(conda_root) to `path` as DCF, one record per package
+write_python_lock <- function(conda_root, path) {
+  lock <- python_lock(conda_root)
+  .write_dcf(lock, path)
+  invisible(lock)
+}
+
+# The DESCRIPTION fields of each package folder in `lib` (a matrix with a row
+# per package, as tools::package_dependencies() takes), or NULL
+.library_descriptions <- function(lib) {
+  if (!dir.exists(lib)) {
+    return(NULL)
+  }
+  entries <- list.dirs(lib, full.names = FALSE, recursive = FALSE)
+  entries <- entries[file.exists(file.path(lib, entries, "DESCRIPTION"))]
+  if (!length(entries)) {
+    return(NULL)
+  }
+  fields <- c("Package", "Depends", "Imports", "LinkingTo", "Built")
+  db <- do.call(rbind, lapply(entries, function(e) {
+    read.dcf(file.path(lib, e, "DESCRIPTION"), fields = fields)[1, ]
+  }))
+  db[, "Package"] <- entries
+  db
+}
+
+# The packages in `lib` that neither are in `keep` nor are a hard dependency
+# (Depends, Imports, LinkingTo, all the way down) of one in `keep`, sorted
+library_extras <- function(lib, keep) {
+  db <- .library_descriptions(lib)
+  if (is.null(db)) {
+    return(character())
+  }
+  deps <- tools::package_dependencies(intersect(keep, db[, "Package"]), db = db,
+                                      which = c("Depends", "Imports", "LinkingTo"), recursive = TRUE)
+  sort(setdiff(db[, "Package"], c(keep, unlist(deps, use.names = FALSE))), method = "radix")
+}
+
+# The packages in `lib` built for an R minor other than `r_minor` (from their
+# Built field), or without one, sorted: their compiled code may not work with
+# this R
+library_stale <- function(lib, r_minor) {
+  db <- .library_descriptions(lib)
+  if (is.null(db)) {
+    return(character())
+  }
+  built <- db[, "Built"]
+  ok <- !is.na(built) & grepl("^R [0-9]+[.][0-9]+[.]", built) &
+    sub("^R ([0-9]+[.][0-9]+)[.].*$", "\\1", built) == r_minor
+  sort(unname(db[!ok, "Package"]), method = "radix")
+}
+
+# Where a template's zip is downloaded: named by its URL too, so a new
+# release of the template downloads again instead of an earlier zip being used
+template_zip_path <- function(downloads, name, url) {
+  text <- tempfile("url-")
+  on.exit(unlink(text), add = TRUE)
+  writeBin(charToRaw(enc2utf8(url)), text)
+  file.path(downloads, "templates",
+            sprintf("%s-%s.zip", name, substr(unname(tools::md5sum(text)), 1L, 12L)))
 }

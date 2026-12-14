@@ -7,11 +7,17 @@
 #   - removes the debug-symbol folders (*.dSYM): their DWARF files are Mach-O
 #     files that codesign signs only as plain files, with the signature in
 #     extended attributes, which the pkg's payload leaves out
-#   - signs every Mach-O file of roots/build, shared, pandoc and buildtools
-#     that is not signed so yet, with RAVE_SIGN_APP (the Developer ID
-#     Application identity), the hardened runtime and a timestamp from
-#     timestamp.apple.com; files already signed so (pandoc's own release) are
-#     kept
+#   - signs every Mach-O file of roots/build, shared, pandoc, buildtools,
+#     conda and nodejs that is not signed so yet, with RAVE_SIGN_APP (the
+#     Developer ID Application identity), the hardened runtime and a
+#     timestamp from timestamp.apple.com; files already signed so (pandoc's
+#     and Node.js's own releases) are kept. Object files (Mach-O type 1, such
+#     as Python's config/python.o) are left out: codesign does not sign them.
+#   - programs (Mach-O type 2) under roots/conda get the entitlements in
+#     installer/macos/entitlements/conda.plist (JIT, library validation off,
+#     as R's own), and a node not signed as Node.js signs it gets
+#     entitlements/node.plist; a program counts as signed only when its
+#     signature carries every entitlement its file names
 #   - signs roots/app/RAVE.app as a bundle, the same way
 #   - checks every one again (codesign --verify --strict)
 #   - rewrites roots/build/LOCK, because the signatures change the package
@@ -50,7 +56,8 @@ local({
     if (nzchar(home)) {
       build_say("codesign runs with HOME=", home)
     }
-    res <- sign_roots(file.path(ctx$dir, "roots"), identity, keychain, home = home)
+    res <- sign_roots(file.path(ctx$dir, "roots"), identity, keychain, home = home,
+                      entitlements_dir = file.path(ctx$installer, "entitlements"))
     build_say("Debug-symbol folders removed: ", length(res$removed))
     if (length(res$removed)) {
       writeLines(paste0("  ", relative(res$removed)))

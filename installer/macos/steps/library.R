@@ -2,14 +2,19 @@
 # with R_LIBS=$BUILD/tools-lib).
 #
 # 1. pak, from CRAN (binary), into $BUILD/tools-lib, the build's own library.
-# 2. A fresh roots/build/library, into which pak installs, from
-#    https://rave-ieeg.r-universe.dev then https://cloud.r-project.org
-#    (binaries when there are), what ravemanager::install() installs:
-#    rave_depends, rave, rave_packages and rave_suggests of the checkout's
-#    R/aaa.R (not rave_devops), plus pak and docopt, with their hard
-#    dependencies (dependencies = NA).
+# 2. roots/build/library: the one an earlier run left (the CI cache restores
+#    one), without its packages built for another R minor; else a new one.
+#    pak installs into it, from https://rave-ieeg.r-universe.dev then
+#    https://cloud.r-project.org (binaries when there are), what
+#    ravemanager::install() installs: rave_depends, rave, rave_packages and
+#    rave_suggests of the checkout's R/aaa.R (not rave_devops), plus pak and
+#    docopt, with their hard dependencies, as install() does (upgrade = FALSE,
+#    dependencies = NA): the packages named get their newest versions, others
+#    are upgraded only when a package needs a newer one.
 # 3. ravemanager from this checkout: R CMD build (no vignettes, no manual) in
-#    $BUILD/tmp, then R CMD INSTALL of the tarball into the library.
+#    $BUILD/tmp, then R CMD INSTALL of the tarball into the library. Then the
+#    packages outside the hard-dependency closure of what ships are removed,
+#    so a kept library ships the packages a new one would.
 # 4. roots/build/LOCK (write_lock()): one record per package folder, with its
 #    tree hash (package_tree_sha256()).
 # Records RavemanagerCommit (the checkout's commit, -dirty when it has
@@ -45,13 +50,28 @@ local({
   build_say("pak ", format(utils::packageVersion("pak", lib.loc = ctx$tools_lib)), " in ",
             ctx$tools_lib)
 
-  # 2. The library, from scratch
+  # 2. The library: an earlier run's, without what was built for another R,
+  # or a new one
   sets <- rave_package_sets(file.path(ctx$checkout, "R", "aaa.R"))
   pkgs <- shipped_packages(sets)
+  found <- list.dirs(ctx$library, full.names = FALSE, recursive = FALSE)
+  found <- found[file.exists(file.path(ctx$library, found, "DESCRIPTION"))]
+  if (length(found)) {
+    build_say("== Keeping the library of an earlier run: ", length(found), " packages in ",
+              ctx$library)
+    stale <- library_stale(ctx$library, ctx$r_minor)
+    for (name in stale) {
+      remove_tree(file.path(ctx$library, name))
+    }
+    if (length(stale)) {
+      build_say("Removed, built for another R: ", paste(stale, collapse = ", "))
+    }
+  } else {
+    remove_tree(ctx$library)
+    dir.create(ctx$library, recursive = TRUE)
+  }
   build_say("== ", length(pkgs), " packages and their dependencies into ", ctx$library)
   build_say(paste(pkgs, collapse = ", "))
-  remove_tree(ctx$library)
-  dir.create(ctx$library, recursive = TRUE)
   options(repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = cran))
   pak::pkg_install(pkgs, lib = ctx$library, upgrade = FALSE, ask = FALSE, dependencies = NA)
 
@@ -78,6 +98,15 @@ local({
   }
   commit <- checkout_commit(ctx$checkout)
   build_say("ravemanager ", version, " from commit ", commit)
+
+  # What an earlier run's library holds that no longer ships
+  extras <- library_extras(ctx$library, c(pkgs, "ravemanager"))
+  for (name in extras) {
+    remove_tree(file.path(ctx$library, name))
+  }
+  if (length(extras)) {
+    build_say("Removed, outside what ships: ", paste(extras, collapse = ", "))
+  }
 
   # Every package asked for is there
   present <- list.dirs(ctx$library, full.names = FALSE, recursive = FALSE)

@@ -32,7 +32,7 @@ source(Sys.getenv("RAVE_BUILD_HELPERS"))
 
 local({
   ctx <- build_context()
-  pins <- read_pins(file.path(ctx$installer, "pins.dcf"))
+  pins <- read_pins(ctx$pins)
   shared <- ctx$roots$shared
   if (!file.exists(file.path(ctx$library, "ravepipeline", "DESCRIPTION")) ||
       !identical(normalizePath(.libPaths()[[1]]), normalizePath(ctx$library))) {
@@ -87,7 +87,7 @@ local({
   }
   zips <- character()
   for (name in pins$Templates) {
-    zips[[name]] <- file.path(ctx$downloads, "templates", paste0(name, ".zip"))
+    zips[[name]] <- template_zip_path(ctx$downloads, name, urls[[name]])
     download_https(urls[[name]], zips[[name]])
   }
 

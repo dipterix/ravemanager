@@ -11,7 +11,8 @@
 # earlier install (bundle id org.rave-ieeg.RAVE) is removed first. Another app
 # at that path stops the install, because the payload would be written into
 # it. installer/macos/README.md ("Install, replace and uninstall") describes
-# it.
+# it. It ends by saying how long it took: Installer stops a script that runs
+# past its time limit (10 minutes, unless the package sets another).
 #
 # bash 3.2, the bash macOS ships.
 
@@ -19,6 +20,9 @@ set -u
 unset CDPATH
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+
+START=$(date +%s)
+trap 'printf "RAVE app preinstall: took %d s\n" $(($(date +%s) - START))' EXIT
 
 log() {
   printf 'RAVE app preinstall: %s\n' "$*"

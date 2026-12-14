@@ -17,12 +17,13 @@ scripts_path <- function(...) file.path(fake_root_state$installer, ...)
 
 # A fake root as an install leaves it before the postinstall runs: the build's
 # payload (r<x.y>, with the profile template profile.dcf), the shared data and
-# ExternBin, and nothing that the postinstall makes (current, profiles/, data/).
+# ExternBin, and nothing that no payload holds (current, profiles/ and data/,
+# which the postinstall makes, and bin/, the folder `rave run` puts on PATH).
 # Next to it: the command link folder, R's library and the app's folder.
 install_root <- function(env = parent.frame()) {
   fx <- new_fake_root(env = env)
   unlink(file.path(fx$root, "current"))
-  unlink(file.path(fx$root, c("profiles", "data")), recursive = TRUE)
+  unlink(file.path(fx$root, c("profiles", "data", "bin")), recursive = TRUE)
   write_installer_profile(file.path(fx$build, "profile.dcf"), root = fx$root,
                           runtime_root = file.path(fx$tmp, "runtime", "tmp-rave-cache-{user_md5}"))
   # The fake library links to the packages of this R's libraries. The scripts
@@ -332,6 +333,171 @@ test_that("the app's preinstall removes RAVE's old app, and stops at another app
   expect_true(dir.exists(other))
 })
 
+# ---- Python's and Node.js's components ------------------------------------------
+
+# Runs the preinstall or postinstall that Python's and Node.js's components
+# share, for the install location `location`
+externbin <- function(fx, script, location, ...) {
+  run_script(fx, scripts_path("scripts", "externbin", script), args = c("/tmp/RAVE.pkg", location, "/", "/"), ...)
+}
+
+test_that("Python's and Node.js's preinstall moves the old folder aside, and their postinstall removes it", {
+  fx <- install_root()
+  for (name in c("conda", "nodejs")) {
+    item <- file.path(fx$root, "ExternBin", name)
+    aside <- file.path(fx$root, "ExternBin", paste0(".replaced-", name))
+    dir.create(file.path(item, "added by hand"), recursive = TRUE)
+    # A leftover from an earlier failed install goes first
+    dir.create(file.path(aside, "leftover"), recursive = TRUE)
+
+    res <- externbin(fx, "preinstall", item)
+    expect_identical(res$status, 0L, info = res$output)
+    expect_false(file.exists(item))
+    expect_true(dir.exists(file.path(aside, "added by hand")))
+    expect_false(file.exists(file.path(aside, "leftover")))
+
+    # The payload lands in an empty folder
+    dir.create(file.path(item, "bin"), recursive = TRUE)
+    res <- externbin(fx, "postinstall", item)
+    expect_identical(res$status, 0L, info = res$output)
+    expect_false(file.exists(aside))
+    expect_true(dir.exists(file.path(item, "bin")))
+    expect_false(file.exists(file.path(item, "added by hand")))
+
+    # A first install: nothing to move or remove
+    unlink(item, recursive = TRUE)
+    expect_identical(externbin(fx, "preinstall", item)$status, 0L)
+    expect_identical(externbin(fx, "postinstall", item)$status, 0L)
+  }
+  expect_true(dir.exists(file.path(fx$root, "ExternBin", "pandoc")))
+})
+
+test_that("Python's and Node.js's scripts refuse an install location other than ExternBin/conda or ExternBin/nodejs", {
+  fx <- install_root()
+  pandoc <- file.path(fx$root, "ExternBin", "pandoc", "pandoc")
+  writeLines("pandoc", pandoc)
+  for (target in c(file.path(fx$root, "ExternBin", "pandoc"), file.path(fx$tmp, "elsewhere", "ExternBin", "conda"),
+                   file.path(fx$root, "conda"), file.path(fx$root, "ExternBin"))) {
+    for (script in c("preinstall", "postinstall")) {
+      res <- externbin(fx, script, target)
+      expect_false(res$status == 0L, info = paste(script, target))
+      expect_match(res$output, target, fixed = TRUE, info = paste(script, target))
+    }
+  }
+  expect_true(file.exists(pandoc))
+})
+
+test_that("every RAVE install script says how long it took, also when it fails", {
+  fx <- install_root()
+  fake_app(fx$app)
+  item <- function(name) file.path(fx$root, "ExternBin", name)
+  runs <- list(
+    "build postinstall" = postinstall(fx),
+    "app preinstall" = run_script(fx, scripts_path("scripts", "app", "preinstall"),
+                                  args = c("/tmp/RAVE.pkg", fx$app, "/", "/")),
+    "conda preinstall" = externbin(fx, "preinstall", item("conda")),
+    "conda postinstall" = externbin(fx, "postinstall", item("conda")),
+    "nodejs preinstall" = externbin(fx, "preinstall", item("nodejs")),
+    "nodejs postinstall" = externbin(fx, "postinstall", item("nodejs")),
+    "build preinstall" = preinstall(fx)
+  )
+  for (name in names(runs)) {
+    expect_identical(runs[[name]]$status, 0L, info = paste(name, runs[[name]]$output))
+    expect_match(runs[[name]]$output, "(^|\n)RAVE [^\n]*: took [0-9]+ s(\n|$)", info = name)
+  }
+  res <- externbin(fx, "preinstall", file.path(fx$root, "elsewhere"))
+  expect_false(res$status == 0L)
+  expect_match(res$output, ": took [0-9]+ s")
+})
+
+# ---- RAVE's bin folder -----------------------------------------------------------
+
+test_that("postinstall makes bin/: links to what is installed, relative inside the root, and nothing else", {
+  fx <- install_root()
+  bin <- file.path(fx$root, "bin")
+  rscript <- file.path(R.home("bin"), "Rscript")
+  writeLines("pandoc", file.path(fx$root, "ExternBin", "pandoc", "pandoc"))
+  # Node.js is installed, Python is not
+  node <- fake_root_node(fx)
+  modules <- file.path(fx$root, "ExternBin", "nodejs", "lib", "node_modules", "npm", "bin")
+  dir.create(modules, recursive = TRUE)
+  file.create(file.path(modules, c("npm-cli.js", "npx-cli.js")))
+  file.symlink("../lib/node_modules/npm/bin/npm-cli.js", file.path(dirname(node), "npm"))
+  file.symlink("../lib/node_modules/npm/bin/npx-cli.js", file.path(dirname(node), "npx"))
+
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  links <- function() sort(list.files(bin, all.files = TRUE, no.. = TRUE), method = "radix")
+  expect_identical(links(), sort(c("R", "Rscript", "node", "npm", "npx", "pandoc", "rave"), method = "radix"))
+  expect_identical(Sys.readlink(file.path(bin, "rave")), "../current/bin/rave")
+  expect_identical(Sys.readlink(file.path(bin, "pandoc")), "../ExternBin/pandoc/pandoc")
+  expect_identical(Sys.readlink(file.path(bin, "node")), "../ExternBin/nodejs/bin/node")
+  expect_identical(Sys.readlink(file.path(bin, "npm")), "../ExternBin/nodejs/bin/npm")
+  expect_identical(Sys.readlink(file.path(bin, "npx")), "../ExternBin/nodejs/bin/npx")
+  expect_identical(Sys.readlink(file.path(bin, "Rscript")), rscript)
+  expect_identical(Sys.readlink(file.path(bin, "R")), file.path(dirname(rscript), "R"))
+  expect_true(all(file.exists(file.path(bin, links()))))
+  expect_match(acl(bin), "group:admin allow", fixed = TRUE)
+
+  # Python installed by a later install, and things in the folder that are
+  # not RAVE's
+  environment <- fake_root_python(fx)
+  for (name in c("python3.11", "pip", "jupyter", "dcm2niix")) {
+    writeLines("#!/bin/sh", file.path(environment, "bin", name))
+  }
+  unlink(file.path(environment, "bin", "python"))
+  file.symlink("python3.11", file.path(environment, "bin", "python"))
+  file.symlink("python3.11", file.path(environment, "bin", "python3"))
+  writeLines("x", file.path(bin, "stray.txt"))
+  dir.create(file.path(bin, "stray folder"))
+  file.symlink("/usr/bin/true", file.path(bin, ".hidden"))
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expected <- sort(c("R", "Rscript", "conda", "dcm2niix", "jupyter", "node", "npm", "npx", "pandoc", "pip",
+                     "python", "python3", "rave"), method = "radix")
+  expect_identical(links(), expected)
+  expect_identical(Sys.readlink(file.path(bin, "conda")), "../ExternBin/conda/condabin/conda")
+  for (name in c("python", "python3", "pip", "jupyter", "dcm2niix")) {
+    expect_identical(Sys.readlink(file.path(bin, name)),
+                     file.path("../ExternBin/conda/envs/rave-rpymat-conda-env/bin", name), info = name)
+  }
+  expect_true(all(file.exists(file.path(bin, links()))))
+
+  # Again: the same
+  before <- vapply(file.path(bin, expected), Sys.readlink, "")
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(links(), expected)
+  expect_identical(vapply(file.path(bin, expected), Sys.readlink, ""), before)
+
+  # Node.js gone (removed by hand): its links go at the next install
+  unlink(file.path(fx$root, "ExternBin", "nodejs"), recursive = TRUE)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(links(), setdiff(expected, c("node", "npm", "npx")))
+})
+
+test_that("only the build postinstall's rave link goes into /usr/local/bin", {
+  fx <- install_root()
+  fake_root_node(fx)
+  fake_root_python(fx)
+  item <- function(name) file.path(fx$root, "ExternBin", name)
+  for (res in list(externbin(fx, "preinstall", item("conda")), externbin(fx, "preinstall", item("nodejs")))) {
+    expect_identical(res$status, 0L, info = res$output)
+  }
+  fake_root_node(fx)
+  fake_root_python(fx)
+  for (res in list(externbin(fx, "postinstall", item("conda")), externbin(fx, "postinstall", item("nodejs")),
+                   postinstall(fx))) {
+    expect_identical(res$status, 0L, info = res$output)
+  }
+  expect_identical(list.files(fx$link_dir, all.files = TRUE, no.. = TRUE), "rave")
+  for (script in c("externbin/preinstall", "externbin/postinstall", "app/preinstall", "build/preinstall")) {
+    expect_false(any(grepl("/usr/local/bin", readLines(scripts_path("scripts", script)), fixed = TRUE)),
+                 info = script)
+  }
+})
+
 # ---- uninstall.sh ---------------------------------------------------------------
 
 test_that("uninstall --dry-run lists what it would remove, and removes nothing", {
@@ -343,7 +509,7 @@ test_that("uninstall --dry-run lists what it would remove, and removes nothing",
   res <- uninstall(fx, "--dry-run")
   expect_identical(res$status, 0L, info = res$output)
   expect_identical(listed_paths(res$output), sort(c(
-    fx$build, file.path(fx$root, c("current", "UserPreferences", "ExternBin")),
+    fx$build, file.path(fx$root, c("bin", "current", "UserPreferences", "ExternBin")),
     fx$app, file.path(fx$link_dir, "rave"), file.path(fx$rlib, "ravemanager")
   ), method = "radix"))
   expect_identical(list.files(fx$tmp, recursive = TRUE, all.files = TRUE, include.dirs = TRUE),
@@ -357,8 +523,35 @@ test_that("uninstall --dry-run lists what it would remove, and removes nothing",
   file.symlink("/opt/homebrew/bin/rave", file.path(fx$link_dir, "rave"))
   res <- uninstall(fx, "--dry-run")
   expect_identical(listed_paths(res$output), sort(c(
-    fx$build, file.path(fx$root, c("current", "UserPreferences", "ExternBin"))
+    fx$build, file.path(fx$root, c("bin", "current", "UserPreferences", "ExternBin"))
   ), method = "radix"))
+})
+
+test_that("uninstall forgets the receipts of every RAVE component, Python's and Node.js's too", {
+  fx <- install_root()
+  expect_identical(postinstall(fx)$status, 0L)
+  # A stand-in for pkgutil: --pkgs=<regex> lists the receipts below that match
+  pkgutil <- file.path(fx$tmp, "fake pkgutil")
+  writeLines(c(
+    "#!/bin/bash",
+    'case "$1" in',
+    "  --pkgs=*)",
+    "    printf '%s\\n' org.rave-ieeg.rave.r4.6 org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs \\",
+    '      org.R-project.arm64.R.fw.pkg | /usr/bin/grep -E "^(${1#--pkgs=})$"',
+    "    ;;",
+    "  *) exit 1 ;;",
+    "esac"
+  ), pkgutil)
+  Sys.chmod(pkgutil, "0755", use_umask = FALSE)
+
+  res <- uninstall(fx, "--dry-run", env = c(RAVE_PKGUTIL = pkgutil))
+  expect_identical(res$status, 0L, info = res$output)
+  lines <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
+  start <- grep("receipts:$", lines)
+  expect_length(start, 1L)
+  receipts <- trimws(lines[start + seq_len(3L)])
+  expect_identical(receipts, c("org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs"))
+  expect_false(grepl("org.R-project", res$output, fixed = TRUE))
 })
 
 test_that("uninstall --yes removes what it lists, and keeps data and profiles", {

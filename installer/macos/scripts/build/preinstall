@@ -12,7 +12,9 @@
 # and never mixes with what was there. The postinstall removes the folder
 # moved aside. A .replaced-r<x.y> left by an earlier install that failed is
 # removed first. installer/macos/README.md ("Install, replace and uninstall")
-# describes both scripts.
+# describes both scripts. It ends by saying how long it took: Installer stops
+# a script that runs past its time limit (10 minutes, unless the package sets
+# another).
 #
 # For tests: RAVE_ROOT replaces /Applications/rave.
 #
@@ -22,6 +24,9 @@ set -u
 unset CDPATH
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+
+START=$(date +%s)
+trap 'printf "RAVE preinstall: took %d s\n" $(($(date +%s) - START))' EXIT
 
 log() {
   printf 'RAVE preinstall: %s\n' "$*"

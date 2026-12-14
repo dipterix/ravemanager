@@ -5,12 +5,14 @@
 # It lists what it removes and asks first; with --yes it does not ask, and
 # with --dry-run it only lists (and needs no sudo). It removes:
 #   - everything in /Applications/rave except data/ and profiles/: the builds,
-#     current, UserPreferences (pipelines and templates) and ExternBin (pandoc)
+#     current, bin (links to RAVE's programs), UserPreferences (pipelines and
+#     templates) and ExternBin (pandoc, and Python and Node.js when installed)
 #   - /Applications/RAVE.app, when it is RAVE's (bundle id org.rave-ieeg.RAVE)
 #   - /usr/local/bin/rave, when it links into /Applications/rave
 #   - ravemanager in R's library (of any R version), when it has the
 #     installer's marker file RAVE-INSTALLER
-#   - the installer's receipts (pkgutil --forget)
+#   - the installer's receipts (pkgutil --forget), Python's and Node.js's
+#     included
 # It keeps R, /Applications/rave/data and /Applications/rave/profiles, the
 # libraries for compiling (/opt/R/arm64), and each account's R settings,
 # caches and logs. installer/macos/README.md ("Install, replace and
@@ -18,8 +20,9 @@
 #
 # For tests, these replace the real paths: RAVE_ROOT (/Applications/rave),
 # RAVE_LINK_DIR (/usr/local/bin), RAVE_RLIB (R's library: then only that one
-# is looked at) and RAVE_APP (/Applications/RAVE.app). With RAVE_ROOT set it
-# runs without sudo; it forgets receipts only when run as root.
+# is looked at), RAVE_APP (/Applications/RAVE.app) and RAVE_PKGUTIL
+# (pkgutil). With RAVE_ROOT set it runs without sudo; it forgets receipts only
+# when run as root.
 #
 # bash 3.2, the bash macOS ships.
 
@@ -78,6 +81,7 @@ LINK_DIR="${RAVE_LINK_DIR:-/usr/local/bin}"
 LINK_DIR="${LINK_DIR%/}"
 APP="${RAVE_APP:-/Applications/RAVE.app}"
 APP="${APP%/}"
+PKGUTIL="${RAVE_PKGUTIL:-pkgutil}"
 case "$ROOT" in
   /?*) ;;
   *) fail "RAVE_ROOT must be a full path other than /, but it is: ${ROOT:-(empty)}" ;;
@@ -125,7 +129,7 @@ for lib in "${R_LIBRARIES[@]}"; do
   fi
 done
 
-RECEIPTS=$(pkgutil --pkgs='org\.rave-ieeg\.rave\..*' 2>/dev/null)
+RECEIPTS=$("$PKGUTIL" --pkgs='org\.rave-ieeg\.rave\..*' 2>/dev/null)
 
 if [ ${#ITEMS[@]} -eq 0 ] && [ -z "$RECEIPTS" ]; then
   echo "The RAVE installer's RAVE is not on this Mac: there is nothing to remove."
@@ -174,7 +178,7 @@ done
 if [ -n "$RECEIPTS" ]; then
   if [ "$(id -u)" = 0 ]; then
     for id in $RECEIPTS; do
-      if pkgutil --forget "$id" >/dev/null; then
+      if "$PKGUTIL" --forget "$id" >/dev/null; then
         printf 'Forgot the receipt %s\n' "$id"
       else
         failed=true

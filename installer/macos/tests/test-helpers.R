@@ -93,7 +93,7 @@ test_that("link_violations", {
 
 build_names <- c("BuildId", "Date", "RVersion", "RMinor", "FrameworkDir", "Arch",
                  "MinMacOS", "RavemanagerCommit", "PipelinesCommit", "GistsCommit",
-                 "PandocVersion", "Templates")
+                 "PandocVersion", "PythonVersion", "MiniforgeVersion", "NodeVersion", "Templates")
 
 test_that("write_build", {
   f <- tempfile(fileext = ".dcf")

@@ -40,6 +40,18 @@ th, td { padding: 1px 12px 1px 0; text-align: left; vertical-align: top; }
 <h2>pandoc @PANDOC_VERSION@</h2>
 <p>GNU General Public License, version 2 or later. Source: <code>https://github.com/jgm/pandoc</code>, release @PANDOC_VERSION@.</p>
 
+<h2>Python for RAVE (optional)</h2>
+<p>Miniforge @MINIFORGE_VERSION@: conda and its own Python, under the BSD-3-Clause license. Source: <code>https://github.com/conda-forge/miniforge</code>, release @MINIFORGE_VERSION@. Python @PYTHON_VERSION@ is under the Python Software Foundation License; source: <code>https://www.python.org</code>.</p>
+<p>The @PYTHON_PACKAGE_COUNT@ packages in <code>/Applications/rave/ExternBin/conda</code> (listed in its file <code>LOCK</code>), conda's base and RAVE's environment, each under the license it states. Sources: conda-forge, whose recipes are at <code>https://github.com/conda-forge</code> (one <code>&lt;name&gt;-feedstock</code> repository per package, which names the package's own source), and PyPI (<code>https://pypi.org</code>).</p>
+<table>
+<tr><th>Environment</th><th>Package</th><th>Version</th><th>License</th><th>Repository</th></tr>
+@PYTHON_PACKAGE_ROWS@
+</table>
+
+<h2>Node.js @NODE_VERSION@ (optional)</h2>
+<p>The Node.js project's release for macOS, unchanged. Node.js is under the MIT License; the code it includes keeps its own licenses, all in its <code>LICENSE</code> file, below. Source: <code>https://nodejs.org/dist/v@NODE_VERSION@/</code>.</p>
+<pre>@NODE_LICENSE@</pre>
+
 <h2>Libraries for compiling (optional)</h2>
 <p>Static libraries for compiling R packages from source, from <code>https://mac.r-project.org/bin/@BUILDTOOLS_REPO@</code>: @BUILDTOOLS_LIBRARIES@. Built with the recipes at <code>https://github.com/R-macos/recipes</code>, which link each library's upstream project; each library is under its own license.</p>
 @GFORTRAN_HTML@

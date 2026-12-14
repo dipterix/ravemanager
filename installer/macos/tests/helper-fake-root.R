@@ -219,6 +219,9 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     PipelinesCommit = "test",
     GistsCommit = "test",
     PandocVersion = "0",
+    PythonVersion = "0",
+    MiniforgeVersion = "0",
+    NodeVersion = "0",
     Templates = "cvs_avg35_inMNI152,fsaverage,N27"
   ))
 

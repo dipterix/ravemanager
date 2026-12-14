@@ -1,0 +1,62 @@
+#!/bin/bash
+
+# The postinstall of the RAVE installer's Python and Node.js components
+# (org.rave-ieeg.rave.python and org.rave-ieeg.rave.nodejs, which share it).
+# Installer runs it as root after it has put the component's payload in
+# /Applications/rave/ExternBin/conda or /Applications/rave/ExternBin/nodejs:
+#   postinstall <package path> <install location> <target volume> <startup volume>
+# The install location ($2) is that folder.
+#
+# It removes what the preinstall moved aside
+# (/Applications/rave/ExternBin/.replaced-<conda or nodejs>). A folder that
+# cannot be removed is logged, and the install goes on. The build
+# component's postinstall, which runs after this one (the build comes later in
+# the Distribution), makes ExternBin admin-controlled and links the programs
+# in /Applications/rave/bin. installer/macos/README.md ("Install, replace and
+# uninstall") describes it.
+#
+# For tests: RAVE_ROOT replaces /Applications/rave.
+#
+# bash 3.2, the bash macOS ships.
+
+set -u
+unset CDPATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+START=$(date +%s)
+LOG_NAME="RAVE $(basename "${2:-component}") postinstall"
+trap 'printf "%s: took %d s\n" "$LOG_NAME" $(($(date +%s) - START))' EXIT
+
+log() {
+  printf '%s: %s\n' "$LOG_NAME" "$*"
+}
+
+fail() {
+  printf '%s: %s\n' "$LOG_NAME" "$*" >&2
+  exit 1
+}
+
+ROOT="${RAVE_ROOT:-/Applications/rave}"
+ROOT="${ROOT%/}"
+ITEM="${2:-}"
+ITEM="${ITEM%/}"
+NAME=$(basename "$ITEM" 2>/dev/null)
+
+case "$NAME" in
+  conda | nodejs) ;;
+  *) NAME="" ;;
+esac
+if [ -z "$NAME" ] || [ "$(dirname "$ITEM")" != "$ROOT/ExternBin" ]; then
+  fail "The install location must be $ROOT/ExternBin/conda or $ROOT/ExternBin/nodejs, but it is: ${ITEM:-(none)}"
+fi
+
+ASIDE="$ROOT/ExternBin/.replaced-$NAME"
+if [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; then
+  if rm -rf "$ASIDE"; then
+    log "Removed the earlier one, $ASIDE."
+  else
+    log "Cannot remove the earlier one, $ASIDE."
+  fi
+fi
+exit 0

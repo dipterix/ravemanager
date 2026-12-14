@@ -1,0 +1,64 @@
+#!/bin/bash
+
+# The preinstall of the RAVE installer's Python and Node.js components
+# (org.rave-ieeg.rave.python and org.rave-ieeg.rave.nodejs, which share it).
+# Installer runs it as root before it puts the component's payload in
+# /Applications/rave/ExternBin/conda or /Applications/rave/ExternBin/nodejs:
+#   preinstall <package path> <install location> <target volume> <startup volume>
+# The install location ($2) is that folder.
+#
+# A folder already there (an earlier install's, maybe with packages an
+# administrator added since) is moved aside to
+# /Applications/rave/ExternBin/.replaced-<conda or nodejs>, so the payload
+# lands in an empty folder and never mixes with what was there. The
+# postinstall removes the folder moved aside. A .replaced-<name> left by an
+# earlier install that failed is removed first. installer/macos/README.md
+# ("Install, replace and uninstall") describes both scripts.
+#
+# For tests: RAVE_ROOT replaces /Applications/rave.
+#
+# bash 3.2, the bash macOS ships.
+
+set -u
+unset CDPATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+START=$(date +%s)
+LOG_NAME="RAVE $(basename "${2:-component}") preinstall"
+trap 'printf "%s: took %d s\n" "$LOG_NAME" $(($(date +%s) - START))' EXIT
+
+log() {
+  printf '%s: %s\n' "$LOG_NAME" "$*"
+}
+
+fail() {
+  printf '%s: %s\n' "$LOG_NAME" "$*" >&2
+  exit 1
+}
+
+ROOT="${RAVE_ROOT:-/Applications/rave}"
+ROOT="${ROOT%/}"
+ITEM="${2:-}"
+ITEM="${ITEM%/}"
+NAME=$(basename "$ITEM" 2>/dev/null)
+
+case "$NAME" in
+  conda | nodejs) ;;
+  *) NAME="" ;;
+esac
+if [ -z "$NAME" ] || [ "$(dirname "$ITEM")" != "$ROOT/ExternBin" ]; then
+  fail "The install location must be $ROOT/ExternBin/conda or $ROOT/ExternBin/nodejs, but it is: ${ITEM:-(none)}"
+fi
+
+ASIDE="$ROOT/ExternBin/.replaced-$NAME"
+if [ -e "$ASIDE" ] || [ -L "$ASIDE" ]; then
+  rm -rf "$ASIDE" || fail "Cannot remove $ASIDE, left by an earlier install."
+  log "Removed $ASIDE, left by an earlier install."
+fi
+
+if [ -e "$ITEM" ] || [ -L "$ITEM" ]; then
+  mv "$ITEM" "$ASIDE" || fail "Cannot move the earlier $ITEM aside to $ASIDE."
+  log "Moved the earlier one aside: $ITEM -> $ASIDE"
+fi
+exit 0

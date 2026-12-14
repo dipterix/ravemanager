@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Node.js's entitlements, for stage sign (sign_roots() in
+  installer/macos/R/helpers.R). Node.js's own release signs bin/node with
+  these and com.apple.security.get-task-allow (its tools/osx-entitlements.plist);
+  stage sign keeps that signature when it carries every entitlement here, and
+  otherwise signs node with these. get-task-allow lets other programs debug
+  node: not needed to run it, and Apple advises against it in notarized code.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <true/>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-executable-page-protection</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

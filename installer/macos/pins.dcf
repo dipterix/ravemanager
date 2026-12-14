@@ -1,4 +1,9 @@
 PandocVersion: 3.7.0.2
+PythonVersion: 3.11
+MiniforgeVersion: 26.9.4-2
+MiniforgeSHA256: fb567612b76f4ef46de326f04425dbe381b6afc6a66c545f5043255a5ef34258
+NodeVersion: 26.15.0
+NodeSHA256: 6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406
 PipelinesRepo: rave-ieeg/rave-pipelines
 GistsRepo: rave-ieeg/rave-gists
 Templates: cvs_avg35_inMNI152, fsaverage, N27

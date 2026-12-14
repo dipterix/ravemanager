@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The entitlements stage sign gives every program (Mach-O type 2) under
+  roots/conda, which installs as /Applications/rave/ExternBin/conda
+  (sign_roots() in installer/macos/R/helpers.R): R's own set (JIT, no library
+  validation, DYLD_ variables) plus unsigned executable memory, for JIT code
+  such as numba's. Without library validation, Python loads packages an
+  administrator adds later, which RAVE did not sign.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+    <true/>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

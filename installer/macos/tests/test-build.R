@@ -7,10 +7,13 @@
 # Everything here is offline. Every run of build.sh gets a clean environment,
 # the dead proxy http://127.0.0.1:9, a scratch HOME and TMPDIR, and a build
 # folder under tempdir() (in the stage-runner test, one whose path has a space
-# and parentheses, like ~/Dropbox (Personal)). No test runs the r, library,
-# assets or pandoc stages, or the smoke start: tests of the stage runner use
-# stand-in steps from a folder named by RAVE_BUILD_STEPS, and the guard test
-# uses a stand-in Rscript (RAVE_BUILD_RSCRIPT).
+# and parentheses, like ~/Dropbox (Personal)). No test runs the r, assets or
+# pandoc stages, or the smoke start: tests of the stage runner use stand-in
+# steps from a folder named by RAVE_BUILD_STEPS, and the guard test uses a
+# stand-in Rscript (RAVE_BUILD_RSCRIPT). Stage library runs with a stand-in pak
+# in tools-lib, stage nodejs with a stand-in Node.js tarball already in
+# downloads/ and its own pins file (RAVE_BUILD_PINS), and stage python only up
+# to the checks it makes before it downloads anything.
 
 library(testthat)
 
@@ -32,11 +35,12 @@ build_test_cran_rscript <- "/Library/Frameworks/R.framework/Resources/bin/Rscrip
 build_test_dead_proxy <- "http://127.0.0.1:9"
 build_test_proxies <- c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
                         "ALL_PROXY", "all_proxy")
-build_test_stages <- c("r", "library", "assets", "pandoc", "info", "check", "app",
-                       "buildtools", "sign", "pkg", "notarize")
+build_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "info", "check",
+                       "app", "buildtools", "sign", "pkg", "notarize")
 build_test_fields <- c("BuildId", "Date", "RVersion", "RMinor", "FrameworkDir", "Arch",
                        "MinMacOS", "RavemanagerCommit", "PipelinesCommit",
-                       "GistsCommit", "PandocVersion", "Templates")
+                       "GistsCommit", "PandocVersion", "PythonVersion", "MiniforgeVersion",
+                       "NodeVersion", "Templates")
 build_test_dead_env <- stats::setNames(
   rep(build_test_dead_proxy, length(build_test_proxies)), build_test_proxies
 )
@@ -348,6 +352,12 @@ test_that("stages run in their own order, each in the hermetic environment, with
       'writeLines(c(.libPaths()[[1]], Sys.getenv("R_USER_DATA_DIR")), file.path(out, "assets-env.txt"))',
       'cat("assets\\n", file = file.path(out, "order.txt"), append = TRUE)'
     ),
+    "python.R" = c(
+      'out <- Sys.getenv("RAVE_BUILD_DIR")',
+      'writeLines(c(.libPaths()[[1]], Sys.getenv("RAVE_BUILD_PINS")), file.path(out, "python-env.txt"))',
+      'cat("python\\n", file = file.path(out, "order.txt"), append = TRUE)'
+    ),
+    "nodejs.sh" = c("#!/bin/bash", 'echo nodejs >> "$RAVE_BUILD_DIR/order.txt"'),
     "info.R" = 'cat("info\\n", file = file.path(Sys.getenv("RAVE_BUILD_DIR"), "order.txt"), append = TRUE)',
     "check.sh" = c("#!/bin/bash", 'echo check >> "$RAVE_BUILD_DIR/order.txt"')
   ))
@@ -355,8 +365,8 @@ test_that("stages run in their own order, each in the hermetic environment, with
   b <- file.path(tmp, "my builds (personal)", "b")
   res <- run_build(
     tmp,
-    c("--stages", "check,info, library,assets,r,info", "--build-dir", b, "--build-id", "2026.12.7",
-      "--no-sign"),
+    c("--stages", "check,info, nodejs,library,assets,python,r,info", "--build-dir", b,
+      "--build-id", "2026.12.7", "--no-sign"),
     env = c(RAVE_BUILD_STEPS = steps, RAVE_TEST_LEAK = "1", RAVE_PIPELINES_COMMIT = "abc123",
             RAVE_SIGN_APP = "Developer ID Application: Test (TEST)", RAVE_NOTARY_PROFILE = "rave notary",
             RAVE_BUILD_XCRUN = "/x/fake xcrun", RAVE_BUILD_PRODUCTBUILD = "/x/fake productbuild",
@@ -366,16 +376,18 @@ test_that("stages run in their own order, each in the hermetic environment, with
   b <- normalizePath(b)
 
   # Canonical order, each stage once
-  expect_identical(readLines(file.path(b, "order.txt")), c("r", "library", "assets", "info", "check"))
+  order <- c("r", "library", "assets", "python", "nodejs", "info", "check")
+  expect_identical(readLines(file.path(b, "order.txt")), order)
   # One line per stage, in that order
   stage_lines <- grep("^[a-z]+ [.]{3} ", res$stdout, value = TRUE)
-  expect_identical(sub(" .*$", "", stage_lines), c("r", "library", "assets", "info", "check"))
+  expect_identical(sub(" .*$", "", stage_lines), order)
   expect_true(all(grepl("^[a-z]+ [.]{3} done [(][0-9]+ s[)]$", stage_lines)))
   # Each stage's output went to its log
   expect_true(any(grepl("r ran", readLines(file.path(b, "logs", "r.log")), fixed = TRUE)))
   expect_true(any(grepl("library ran", readLines(file.path(b, "logs", "library.log")), fixed = TRUE)))
   for (folder in c("logs", "state", "cran", "downloads", "tools-lib", "smoke", "out", "home",
-                   "tmp", file.path("roots", c("build", "shared", "pandoc", "app", "buildtools")))) {
+                   "tmp", file.path("roots", c("build", "shared", "pandoc", "conda", "nodejs", "app",
+                                               "buildtools")))) {
     expect_true(dir.exists(file.path(b, folder)), info = folder)
   }
 
@@ -400,6 +412,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
   has("RAVE_BUILD_SIGN=false")
   has("RAVE_BUILD_NOTARIZE=true")
   has(paste0("RAVE_BUILD_INSTALLER=", build_test_installer))
+  has(paste0("RAVE_BUILD_PINS=", file.path(build_test_installer, "pins.dcf")))
   has(paste0("RAVE_BUILD_CHECKOUT=", build_test_checkout))
   has("RAVE_PIPELINES_COMMIT=abc123")
   has("RAVE_SIGN_APP=Developer ID Application: Test (TEST)")
@@ -433,6 +446,11 @@ test_that("stages run in their own order, each in the hermetic environment, with
   expect_identical(
     readLines(file.path(b, "assets-env.txt")),
     c(file.path(b, "roots", "build", "library"), file.path(b, "roots", "shared"))
+  )
+  # Stage python runs configure_python() of the build's own library
+  expect_identical(
+    readLines(file.path(b, "python-env.txt")),
+    c(file.path(b, "roots", "build", "library"), file.path(build_test_installer, "pins.dcf"))
   )
 
   # --no-sign and --no-notarize are recorded for the later stages
@@ -502,6 +520,9 @@ build_test_info_state <- function(b, r) {
                                       GistsCommit = strrep("c", 40),
                                       Templates = "cvs_avg35_inMNI152,fsaverage,N27"))
   build_state_write(b, "pandoc", list(PandocVersion = "3.7.0.2"))
+  build_state_write(b, "python", list(PythonVersion = "3.11.9", MiniforgeVersion = "26.9.4-1",
+                                      MiniforgeSHA256 = strrep("d", 64)))
+  build_state_write(b, "nodejs", list(NodeVersion = "24.11.1", NodeSHA256 = strrep("e", 64)))
   manager <- file.path(b, "roots", "build", "library", "ravemanager")
   dir.create(manager, recursive = TRUE)
   version <- read.dcf(file.path(build_test_checkout, "DESCRIPTION"), fields = "Version")[1, 1]
@@ -525,7 +546,7 @@ test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state"
   expect_identical(unname(build[1, ]), c(
     "2026.12.5", format(Sys.Date()), r$version, r$minor, r$minor, "arm64", "14.0",
     paste0(strrep("a", 40), "-dirty"), strrep("b", 40), strrep("c", 40), "3.7.0.2",
-    "cvs_avg35_inMNI152,fsaverage,N27"
+    "3.11.9", "26.9.4-1", "24.11.1", "cvs_avg35_inMNI152,fsaverage,N27"
   ))
 
   expected <- tempfile(fileext = ".dcf", tmpdir = tmp)
@@ -566,6 +587,19 @@ test_that("the info stage names the stage to run when the state lacks a fact", {
   expect_true(any(grepl("run stage pandoc first", res$stderr, fixed = TRUE)))
   expect_false(file.exists(file.path(b, "roots", "build", "BUILD")))
 
+  # The Python and Node.js facts
+  build_state_write(b, "pandoc", list(PandocVersion = "3.7.0.2"))
+  for (stage in c("python", "nodejs")) {
+    moved <- file.path(b, "state", paste0(stage, ".dcf"))
+    file.rename(moved, paste0(moved, ".away"))
+    res <- run_build(tmp, c("--stages", "info", "--build-dir", b, "--build-id", "2026.12.5"))
+    expect_identical(res$status, 1L)
+    expect_true(any(grepl(sprintf("run stage %s first", stage), res$stderr, fixed = TRUE)),
+                info = paste(res$stderr, collapse = "\n"))
+    file.rename(paste0(moved, ".away"), moved)
+  }
+  expect_false(file.exists(file.path(b, "roots", "build", "BUILD")))
+
   # State from another R version
   build_state_write(b, "pandoc", list(PandocVersion = "3.7.0.2"))
   build_state_write(b, "r", list(RVersion = "9.9.1", RMinor = "9.9", FrameworkDir = "9.9",
@@ -602,9 +636,17 @@ test_that("the build state reads back what each stage wrote", {
 test_that("pins.dcf holds the pins, one record and no comment lines", {
   pins_file <- file.path(build_test_installer, "pins.dcf")
   pins <- read_pins(pins_file)
-  expect_identical(names(pins), c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates",
+  expect_identical(names(pins), c("PandocVersion", "PythonVersion", "MiniforgeVersion", "MiniforgeSHA256",
+                                  "NodeVersion", "NodeSHA256", "PipelinesRepo", "GistsRepo", "Templates",
                                   "BuildtoolsLibraries", "GfortranPkg"))
   expect_identical(pins$PandocVersion, "3.7.0.2")
+  expect_identical(pins$PythonVersion, "3.11")
+  # Miniforge's and Node.js's own published SHA-256 (the release's .sha256
+  # file and GitHub's asset digest; nodejs.org's SHASUMS256.txt)
+  expect_identical(pins$MiniforgeVersion, "26.9.4-2")
+  expect_identical(pins$MiniforgeSHA256, "fb567612b76f4ef46de326f04425dbe381b6afc6a66c545f5043255a5ef34258")
+  expect_identical(pins$NodeVersion, "26.15.0")
+  expect_identical(pins$NodeSHA256, "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406")
   expect_identical(pins$PipelinesRepo, "rave-ieeg/rave-pipelines")
   expect_identical(pins$GistsRepo, "rave-ieeg/rave-gists")
   expect_identical(pins$Templates, c("cvs_avg35_inMNI152", "fsaverage", "N27"))
@@ -1355,6 +1397,7 @@ test_that("a template's placeholders are filled once, and one without a value is
 build_test_distribution_values <- list(
   BUILD_ID = "2026.12.5", R_VERSION = "4.6.2", R_MINOR = "4.6", MIN_MACOS = "14.0",
   TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", PACKAGE_COUNT = 225L,
+  PYTHON_VERSION = "3.11.18", NODE_VERSION = "26.15.0",
   BUILDTOOLS_DESCRIPTION = "Static libraries (hdf5 & fftw) <for compiling>"
 )
 
@@ -1384,8 +1427,22 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   lines <- regmatches(text, gregexpr('<line choice="[^"]*"', text))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
     "org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
+  # Python and Node.js: optional, and ticked
+  python <- build_test_choice_tag(text, "org.rave-ieeg.rave.python")
+  node <- build_test_choice_tag(text, "org.rave-ieeg.rave.nodejs")
+  for (tag in c(python, node)) {
+    expect_match(tag, 'start_selected="true"', fixed = TRUE)
+    expect_false(grepl("enabled=", tag, fixed = TRUE), info = tag)
+  }
+  expect_match(python, 'title="Python for RAVE (Python 3.11.18)"', fixed = TRUE)
+  expect_match(python, "/Applications/rave/ExternBin/conda", fixed = TRUE)
+  expect_match(python, "rave run python", fixed = TRUE)
+  expect_match(node, 'title="Node.js 26.15.0"', fixed = TRUE)
+  expect_match(node, "/Applications/rave/ExternBin/nodejs", fixed = TRUE)
+  expect_match(node, "rave run node", fixed = TRUE)
   expect_match(build_test_choice_tag(text, "org.R-project.arm64.R.fw.pkg"),
                'start_selected="true" selected="true" start_enabled="false" enabled="false">', fixed = TRUE)
   expect_match(build_test_choice_tag(text, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
@@ -1400,7 +1457,7 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   refs <- regmatches(text, gregexpr(">#[^<]+</pkg-ref>", text))[[1]]
   expect_identical(refs, sprintf(">#%s</pkg-ref>", c(
     "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg", "rave-shared-data.pkg", "rave-pandoc.pkg",
-    "rave-r4.6.pkg", "rave-app.pkg", "rave-buildtools.pkg"
+    "rave-python.pkg", "rave-nodejs.pkg", "rave-r4.6.pkg", "rave-app.pkg", "rave-buildtools.pkg"
   )))
   expect_match(text, 'hostArchitectures="arm64"', fixed = TRUE)
   expect_match(text, "<title>RAVE 2026.12.5 (R 4.6.2)</title>", fixed = TRUE)
@@ -1599,10 +1656,12 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
     BUILD_ID = "2026.12.5", R_VERSION = "4.6.2", R_MINOR = "4.6", PACKAGE_COUNT = 225L,
     TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", RAVEMANAGER_VERSION = "1.0.75",
     PIPELINES_COMMIT = strrep("b", 40), GISTS_COMMIT = strrep("c", 40), BUILDTOOLS_REPO = "darwin23/arm64",
-    BUILDTOOLS_LIBRARIES = "hdf5-1.14.5 <&>"
+    BUILDTOOLS_LIBRARIES = "hdf5-1.14.5 <&>", PYTHON_VERSION = "3.11.18", MINIFORGE_VERSION = "26.9.4-2",
+    PYTHON_PACKAGE_COUNT = 357L, NODE_VERSION = "26.15.0"
   )
   fragments <- c(PACKAGE_ROWS = "<tr><td>x</td></tr>", RAVEMANAGER_LICENSE = "MIT &amp; more",
-                 GFORTRAN_HTML = gfortran_license_html(NA))
+                 GFORTRAN_HTML = gfortran_license_html(NA), PYTHON_PACKAGE_ROWS = "<tr><td>numpy</td></tr>",
+                 NODE_LICENSE = "Node.js is licensed &lt;MIT&gt;")
   paths <- build_resources(templates, out, values, fragments)
   expect_identical(basename(paths), c("welcome.html", "readme.html", "license.html", "conclusion.html"))
   for (p in paths) {
@@ -1617,6 +1676,22 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
   expect_match(read("license.html"), "<pre>MIT &amp; more</pre>", fixed = TRUE)
   expect_match(read("license.html"), "https://mac.r-project.org/bin/darwin23/arm64", fixed = TRUE)
   expect_match(read("conclusion.html"), "<h1>RAVE 2026.12.5 is installed</h1>", fixed = TRUE)
+  # Python and Node.js: optional items on the Welcome screen; where they
+  # are, `rave run` and how to remove them on the Read Me; their licenses
+  expect_match(read("welcome.html"), "Python 3.11.18", fixed = TRUE)
+  expect_match(read("welcome.html"), "Node.js 26.15.0", fixed = TRUE)
+  expect_match(read("welcome.html"), "optional", fixed = TRUE)
+  for (text in c("/Applications/rave/ExternBin/conda", "/Applications/rave/ExternBin/nodejs",
+                 "/Applications/rave/bin", "rave run python", "rave run node",
+                 "sudo rm -rf /Applications/rave/ExternBin/conda", "sudo rm -rf /Applications/rave/ExternBin/nodejs")) {
+    expect_match(read("readme.html"), text, fixed = TRUE, info = text)
+  }
+  license <- read("license.html")
+  for (text in c("Miniforge 26.9.4-2", "BSD-3-Clause", "Python Software Foundation License", "357 packages",
+                 "<tr><td>numpy</td></tr>", "<pre>Node.js is licensed &lt;MIT&gt;</pre>", "Node.js 26.15.0",
+                 "https://github.com/conda-forge", "https://pypi.org", "https://nodejs.org/dist/v26.15.0/")) {
+    expect_match(license, text, fixed = TRUE, info = text)
+  }
 
   expect_error(build_resources(templates, out, values[-1], fragments), "@BUILD_ID@", fixed = TRUE)
   expect_error(build_resources(templates, out, values, c(fragments, BUILD_ID = "x")),
@@ -1749,14 +1824,35 @@ build_test_pkg_build <- function(tmp, b, r, gfortran = FALSE) {
   }
   build_state_write(b, "buildtools", c(list(BuildtoolsRepo = "darwin23/arm64",
                                             BuildtoolsLibraries = c("hdf5-1.14.5", "szip-2.1.1")), gfortran_facts))
+  build_state_write(b, "python", list(PythonVersion = "3.11.18", MiniforgeVersion = "26.9.4-2",
+                                      MiniforgeSHA256 = strrep("a", 64)))
+  build_state_write(b, "nodejs", list(NodeVersion = "26.15.0", NodeSHA256 = strrep("b", 64),
+                                      NodeSigner = "Developer ID Application: Node.js Foundation (HX7739G8FX)"))
   roots <- file.path(b, "roots")
+  # Stages python and nodejs: conda with RAVE's environment and its LOCK, and
+  # Node.js with its LICENSE
+  conda <- file.path(roots, "conda")
+  environment <- file.path(conda, "envs", "rave-rpymat-conda-env")
+  for (f in c(file.path(conda, "condabin", "conda"), file.path(environment, "bin", "python3.11"),
+              file.path(roots, "nodejs", "bin", "node"))) {
+    dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
+    writeLines(c("#!/bin/sh", "exit 0"), f)
+    Sys.chmod(f, "0755", use_umask = FALSE)
+  }
+  file.symlink("python3.11", file.path(environment, "bin", "python"))
+  .write_dcf(data.frame(Environment = c("base", "rave-rpymat-conda-env"), Package = c("conda", "numpy"),
+                        Version = c("26.9.4", "2.3.5"), Repository = c("conda-forge", "PyPI"),
+                        License = c("BSD-3-Clause", "BSD-3-Clause & <0BSD>"), stringsAsFactors = FALSE),
+             file.path(conda, "LOCK"))
+  writeLines(c("Node.js is licensed for use as follows:", "<MIT & more>"), file.path(roots, "nodejs", "LICENSE"))
   build <- file.path(roots, "build")
   state <- build_state_read(b)
   write_build(file.path(build, "BUILD"), list(
     BuildId = "2026.12.5", Date = "2026-12-12", RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
     Arch = "arm64", MinMacOS = "14.0", RavemanagerCommit = state[["RavemanagerCommit"]],
     PipelinesCommit = state[["PipelinesCommit"]], GistsCommit = state[["GistsCommit"]],
-    PandocVersion = state[["PandocVersion"]], Templates = state[["Templates"]]
+    PandocVersion = state[["PandocVersion"]], PythonVersion = "3.11.9", MiniforgeVersion = "26.9.4-1",
+    NodeVersion = "24.11.1", Templates = state[["Templates"]]
   ))
   write_installer_profile(file.path(build, "profile.dcf"))
   dir.create(file.path(build, "bin"))
@@ -1818,8 +1914,8 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
 
   x <- file.path(tmp, "expanded")
   expect_identical(system2("/usr/sbin/pkgutil", c("--expand", shQuote(product), shQuote(x))), 0L)
-  ours <- c("rave-shared-data.pkg", "rave-pandoc.pkg", sprintf("rave-r%s.pkg", minor), "rave-app.pkg",
-            "rave-buildtools.pkg")
+  ours <- c("rave-shared-data.pkg", "rave-pandoc.pkg", "rave-python.pkg", "rave-nodejs.pkg",
+            sprintf("rave-r%s.pkg", minor), "rave-app.pkg", "rave-buildtools.pkg")
   expect_setequal(list.files(x, pattern = "[.]pkg$"), c(ours, "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg"))
 
   # RAVE's components: ids, version, locations; owned by root:admin; no
@@ -1827,6 +1923,8 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   expected <- list(
     c("org.rave-ieeg.rave.shared-data", "/Applications/rave/UserPreferences/shared/data", "true"),
     c("org.rave-ieeg.rave.pandoc", "/Applications/rave/ExternBin/pandoc", "true"),
+    c("org.rave-ieeg.rave.python", "/Applications/rave/ExternBin/conda", "true"),
+    c("org.rave-ieeg.rave.nodejs", "/Applications/rave/ExternBin/nodejs", "true"),
     c(paste0("org.rave-ieeg.rave.r", minor), paste0("/Applications/rave/r", minor), "true"),
     c("org.rave-ieeg.rave.app", "/Applications/RAVE.app", "true"),
     c("org.rave-ieeg.rave.buildtools", "/opt/R/arm64", "false")
@@ -1859,12 +1957,28 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   expect_true("./pandoc" %in% paths[["rave-pandoc.pkg"]])
   expect_true(all(c("./Contents/Info.plist", "./Contents/Resources/rave-app.sh") %in% paths[["rave-app.pkg"]]))
   expect_true("./lib/libhdf5.a" %in% paths[["rave-buildtools.pkg"]])
+  expect_true(all(c("./LOCK", "./condabin/conda", "./envs/rave-rpymat-conda-env/bin/python3.11",
+                    "./envs/rave-rpymat-conda-env/bin/python") %in% paths[["rave-python.pkg"]]))
+  expect_true(all(c("./bin/node", "./LICENSE") %in% paths[["rave-nodejs.pkg"]]))
 
-  # Scripts: the build's preinstall and postinstall, the app's preinstall, as
-  # they are in installer/macos/scripts
+  # Scripts: the build's preinstall and postinstall, the app's preinstall,
+  # and Python's and Node.js's preinstall and postinstall, as they are in
+  # installer/macos/scripts
   for (s in c("preinstall", "postinstall")) {
     expect_identical(unname(tools::md5sum(file.path(x, build_file, "Scripts", s))),
                      unname(tools::md5sum(file.path(build_test_installer, "scripts", "build", s))), info = s)
+    for (file in c("rave-python.pkg", "rave-nodejs.pkg")) {
+      expect_identical(unname(tools::md5sum(file.path(x, file, "Scripts", s))),
+                       unname(tools::md5sum(file.path(build_test_installer, "scripts", "externbin", s))),
+                       info = paste(file, s))
+    }
+  }
+  for (file in c("rave-python.pkg", "rave-nodejs.pkg")) {
+    expect_identical(sort(list.files(file.path(x, file, "Scripts"), all.files = TRUE, no.. = TRUE)),
+                     c("postinstall", "preinstall"), info = file)
+    info <- paste(readLines(file.path(x, file, "PackageInfo")), collapse = "\n")
+    expect_match(info, '<preinstall file="./preinstall"/>', fixed = TRUE, info = file)
+    expect_match(info, '<postinstall file="./postinstall"/>', fixed = TRUE, info = file)
   }
   expect_identical(sort(list.files(file.path(x, build_file, "Scripts"), all.files = TRUE, no.. = TRUE)),
                    c("postinstall", "preinstall"))
@@ -1895,8 +2009,12 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
     paste0("org.rave-ieeg.rave.r", minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
+  expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.python"), 'title="Python for RAVE (Python 3.11.18)"',
+               fixed = TRUE)
+  expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.nodejs"), 'title="Node.js 26.15.0"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.R-project.arm64.R.fw.pkg"), 'enabled="false"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.r-project.arm64.texinfo"), 'start_selected="false"', fixed = TRUE)
@@ -1911,8 +2029,17 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   expect_match(license, "Copyright (c) 2022 Beauchamp Lab", fixed = TRUE)
   expect_match(license, "hdf5-1.14.5, szip-2.1.1", fixed = TRUE)
   expect_match(license, "GNU Fortran is not part of this installer", fixed = TRUE)
+  # Python's LOCK, one row per package, escaped; Node.js's LICENSE file
+  expect_match(license, paste0("<tr><td>base</td><td>conda</td><td>26.9.4</td><td>BSD-3-Clause</td>",
+                               "<td>conda-forge</td></tr>"), fixed = TRUE)
+  expect_match(license, paste0("<tr><td>rave-rpymat-conda-env</td><td>numpy</td><td>2.3.5</td>",
+                               "<td>BSD-3-Clause &amp; &lt;0BSD&gt;</td><td>PyPI</td></tr>"), fixed = TRUE)
+  expect_match(license, "Node.js is licensed for use as follows:\n&lt;MIT &amp; more&gt;", fixed = TRUE)
+  expect_match(license, "Miniforge 26.9.4-2", fixed = TRUE)
   welcome <- paste(readLines(file.path(x, "Resources", "welcome.html")), collapse = "\n")
   expect_match(welcome, "RAVE's 2 R packages", fixed = TRUE)
+  expect_match(welcome, "Python 3.11.18", fixed = TRUE)
+  expect_match(welcome, "Node.js 26.15.0", fixed = TRUE)
   expect_false(grepl("@[A-Z][A-Z0-9_]*@", paste(c(dist, license, welcome), collapse = "\n")))
 })
 
@@ -1938,6 +2065,7 @@ test_that("the pkg stage puts gfortran's component, unchanged, in the libraries'
   lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
     paste0("org.rave-ieeg.rave.r", r$minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
   choice <- regmatches(dist, regexpr('(?s)<choice id="org.rave-ieeg.rave.buildtools".*?</choice>', dist, perl = TRUE))
@@ -1970,6 +2098,18 @@ test_that("the pkg stage refuses roots from another build id or an older payload
   expect_match(ends_with(res), "Set RAVE_SIGN_INSTALLER to the Developer ID Installer identity, or build with --no-sign.",
                fixed = TRUE)
 
+  # Python and Node.js ship in every pkg (optional to install, not to build)
+  for (item in list(c("conda/condabin/conda", "roots/conda has no conda: run stage python first."),
+                    c("conda/LOCK", "roots/conda has no LOCK: run stage python first."),
+                    c("nodejs/bin/node", "roots/nodejs has no node: run stage nodejs first."))) {
+    path <- file.path(b, "roots", item[[1]])
+    expect_true(file.rename(path, paste0(path, ".away")))
+    res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+    expect_identical(res$status, 1L, info = item[[1]])
+    expect_match(ends_with(res), item[[2]], fixed = TRUE, info = item[[1]])
+    expect_true(file.rename(paste0(path, ".away"), path))
+  }
+
   cat("# changed\n", file = file.path(b, "roots", "build", "bin", "rave"), append = TRUE)
   res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
   expect_identical(res$status, 1L)
@@ -1996,7 +2136,9 @@ test_that("the pkg stage stops when an install script of a component is missing,
 
   components <- c("build/postinstall" = sprintf("rave-r%s.pkg", r$minor),
                   "build/preinstall" = sprintf("rave-r%s.pkg", r$minor),
-                  "app/preinstall" = "rave-app.pkg")
+                  "app/preinstall" = "rave-app.pkg",
+                  "externbin/preinstall" = "rave-python.pkg",
+                  "externbin/postinstall" = "rave-python.pkg")
   for (script in names(components)) {
     path <- file.path(copy, "scripts", script)
     expect_true(file.rename(path, paste0(path, ".away")))
@@ -2096,10 +2238,11 @@ test_that("bundles and debug-symbol folders are found by their names, in any cas
   expect_identical(code_bundles(file.path(tmp, "missing")), character())
 })
 
-# Compiles a tiny program or library with cc (the linker signs it ad hoc);
-# skips the test when this Mac has no developer tools (asking for /usr/bin/cc
-# would then offer to install them)
-build_test_cc <- function(dest, kind = c("program", "library")) {
+# Compiles a tiny program, library, bundle (as a Python extension module is)
+# or object file with cc (the linker signs all but object files ad hoc), from
+# `source` when given; skips the test when this Mac has no developer tools
+# (asking for /usr/bin/cc would then offer to install them)
+build_test_cc <- function(dest, kind = c("program", "library", "object", "bundle"), source = NULL) {
   kind <- match.arg(kind)
   dev <- suppressWarnings(system2("/usr/bin/xcode-select", "-p", stdout = FALSE, stderr = FALSE))
   if (!identical(as.integer(dev), 0L)) {
@@ -2107,10 +2250,13 @@ build_test_cc <- function(dest, kind = c("program", "library")) {
   }
   dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
   src <- tempfile("cc-", tmpdir = dirname(dest), fileext = ".c")
-  writeLines(if (kind == "program") "int main(void) { return 0; }" else "int rave_test_f(void) { return 1; }",
-             src)
-  status <- suppressWarnings(system2("/usr/bin/cc", c(if (kind == "library") "-dynamiclib", "-o", shQuote(dest),
-                                                    shQuote(src)), stdout = FALSE, stderr = FALSE))
+  if (is.null(source)) {
+    source <- if (kind == "program") "int main(void) { return 0; }" else "int rave_test_f(void) { return 1; }"
+  }
+  writeLines(source, src)
+  flag <- switch(kind, library = "-dynamiclib", object = "-c", bundle = "-bundle")
+  status <- suppressWarnings(system2("/usr/bin/cc", c(flag, "-o", shQuote(dest), shQuote(src)),
+                                     stdout = FALSE, stderr = FALSE))
   unlink(src)
   if (!identical(as.integer(status), 0L) || !file.exists(dest)) {
     skip("cc cannot compile test programs here")
@@ -2241,18 +2387,20 @@ test_that("the sign stage records --no-sign, needs an identity, and refuses a bu
   expect_true(dir.exists(f$dsym))
 })
 
-# A stand-in for codesign: it records HOME for each signing call (--force),
-# fails the first `failures` of them as an unreachable timestamp service
-# would, and hands every other call to codesign
+# A stand-in for codesign: it records HOME and the arguments of each signing
+# call (--force), fails the first `failures` of them as an unreachable
+# timestamp service would, and hands every other call to codesign
 build_test_fake_codesign <- function(tmp, failures = 0L) {
   dir <- tempfile("codesign-", tmpdir = tmp)
   dir.create(dir)
   homes <- file.path(dir, "homes.txt")
+  calls <- file.path(dir, "calls.txt")
   path <- file.path(dir, "fake codesign")
   writeLines(c(
     "#!/bin/bash",
     'case " $* " in',
     '  *" --force "*)',
+    sprintf("    printf '%%s\\n' \"$*\" >> %s", shQuote(calls)),
     sprintf("    printf '%%s\\n' \"$HOME\" >> %s", shQuote(homes)),
     sprintf("    if [ \"$(/usr/bin/wc -l < %s)\" -le %d ]; then", shQuote(homes), failures),
     "      echo 'fake codesign: The timestamp service is not available.' >&2",
@@ -2263,7 +2411,7 @@ build_test_fake_codesign <- function(tmp, failures = 0L) {
     'exec /usr/bin/codesign "$@"'
   ), path)
   Sys.chmod(path, "0755", use_umask = FALSE)
-  structure(path, homes = homes)
+  structure(path, homes = homes, calls = calls)
 }
 
 test_that("stage sign runs codesign with the account's own HOME, and tries a failed batch up to 3 times", {
@@ -2662,4 +2810,812 @@ test_that("the notarize stage tries stapler staple up to 5 times, as Apple's tic
   expect_identical(verbs(xcrun), c("submit", "log", rep("staple", 5L)))
   expect_identical(readLines(pkg), "a signed product")
   expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
+})
+
+# ---- Stages python and nodejs, and the CI cache --------------------------------------------
+
+build_test_conda_final <- "/Applications/rave/ExternBin/conda"
+
+# A file with exactly these bytes, mode and modification time
+build_test_bytes <- function(path, bytes, mode = "644",
+                             mtime = as.POSIXct("2020-01-02 03:04:05", tz = "UTC")) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  writeBin(bytes, path)
+  Sys.chmod(path, mode, use_umask = FALSE)
+  Sys.setFileTime(path, mtime)
+  invisible(path)
+}
+
+build_test_read_bytes <- function(path) readBin(path, "raw", file.info(path)$size)
+
+# A copy of pins.dcf with the fields of `set` (replacing their lines, if any)
+# and without the fields named in `drop`
+build_test_pins <- function(tmp, set = character(), drop = character()) {
+  lines <- readLines(file.path(build_test_installer, "pins.dcf"))
+  lines <- lines[!sub(":.*$", "", lines) %in% c(names(set), drop)]
+  path <- tempfile("pins-", tmpdir = tmp, fileext = ".dcf")
+  writeLines(c(lines, sprintf("%s: %s", names(set), set)), path)
+  path
+}
+
+# An installed package's DESCRIPTION, with these fields
+build_test_description <- function(lib, name, ...) {
+  dir.create(file.path(lib, name), recursive = TRUE, showWarnings = FALSE)
+  .write_dcf(t(c(Package = name, Version = "1.0", ...)), file.path(lib, name, "DESCRIPTION"))
+}
+
+test_that("the conda stage folder is new, empty, mode 755, and exactly as long as the final path", {
+  tmp <- build_test_scratch()
+  parent <- file.path(tmp, "parent")
+  dir.create(parent)
+  final <- paste0("/", strrep("f", nchar(parent, type = "bytes") + 30L))
+  first <- same_length_stage(final, parent = parent)
+  second <- same_length_stage(final, parent = parent)
+  for (stage in c(first, second)) {
+    expect_identical(nchar(stage, type = "bytes"), nchar(final, type = "bytes"))
+    expect_identical(dirname(stage), parent)
+    expect_match(basename(stage), "^rave-conda-[A-Za-z0-9]+$")
+    expect_true(dir.exists(stage))
+    expect_length(list.files(stage, all.files = TRUE, no.. = TRUE), 0L)
+    expect_identical(format(file.info(stage)$mode), "755")
+  }
+  expect_false(identical(first, second))
+
+  # For the installer's path: 10 random characters under /private/tmp (nothing is made there)
+  expect_identical(nchar(build_test_conda_final), 34L)
+  expect_identical(eval(formals(same_length_stage)$parent), "/private/tmp")
+  expect_identical(nchar(build_test_conda_final) - nchar("/private/tmp/rave-conda-"), 10L)
+
+  expect_error(same_length_stage(final, parent = file.path(tmp, "no such parent")),
+               "Cannot create the stage folder", fixed = TRUE)
+  expect_error(same_length_stage("/too/short", parent = parent), "too short", fixed = TRUE)
+})
+
+test_that("rewrite_prefix() replaces the stage path byte for byte in files and links, keeping modes and times", {
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "conda")
+  env <- file.path(root, "envs", "e")
+  from <- "/private/tmp/rave-conda-AbCdEfGhIj"
+  to <- build_test_conda_final
+  expect_identical(nchar(from), nchar(to))
+  bytes <- function(...) charToRaw(paste0(...))
+  # Each file's bytes with the path `p` in them
+  content <- function(p) list(
+    # a script that starts with the environment's python
+    script = bytes("#!", p, "/envs/e/bin/python3.11\nimport sys\n"),
+    # a library with the path in NUL-padded strings, twice
+    binary = c(as.raw(c(0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1)), bytes(p, "/envs/e/lib"),
+               as.raw(rep(0, 16)), bytes(p), as.raw(c(0, 0, 7))),
+    # compiled Python: the path as a length-prefixed string
+    pyc = c(as.raw(c(0xa7, 0x0d, 0x0d, 0x0a, 0x29)), bytes(p, "/envs/e/lib/python3.11/os.py"),
+            as.raw(0x7a)),
+    # a read-only file
+    readonly = bytes("# cmd: ", p, "/bin/conda create\n"),
+    # no path, and a path that only looks like it
+    other = bytes("BSD-3-Clause\n"),
+    near = bytes("/private/tmp/rave-conda-AbCdEfGhIJ\n")
+  )
+  paths <- c(
+    script = file.path(env, "bin", "jupyter"),
+    binary = file.path(env, "lib", "libpython3.11.dylib"),
+    pyc = file.path(env, "lib", "python3.11", "__pycache__", "os.cpython-311.pyc"),
+    readonly = file.path(root, "conda-meta", "history"),
+    other = file.path(root, "LICENSE.txt"),
+    near = file.path(root, "near.txt")
+  )
+  modes <- c(script = "755", binary = "755", pyc = "644", readonly = "444", other = "644", near = "644")
+  old <- content(from)
+  for (name in names(paths)) {
+    build_test_bytes(paths[[name]], old[[name]], modes[[name]])
+  }
+  file.symlink(paste0(from, "/envs/e/bin/python3.11"), file.path(env, "bin", "python"))
+  file.symlink("python3.11", file.path(env, "bin", "python3"))
+  before <- file.info(paths, extra_cols = FALSE)
+
+  changed <- rewrite_prefix(root, from, to)
+
+  root_n <- normalizePath(root)
+  under <- function(p) file.path(root_n, substring(p, nchar(root) + 2L))
+  expect_identical(as.character(changed),
+                   sort(under(paths[c("script", "binary", "pyc", "readonly")]), method = "radix"))
+  expect_identical(attr(changed, "links"), under(file.path(env, "bin", "python")))
+  new <- content(to)
+  for (name in names(paths)) {
+    expected <- if (name %in% c("other", "near")) old[[name]] else new[[name]]
+    expect_identical(build_test_read_bytes(paths[[name]]), expected, info = name)
+  }
+  after <- file.info(paths, extra_cols = FALSE)
+  expect_identical(format(after$mode), format(before$mode))
+  expect_identical(format(after$mtime, "%Y-%m-%d %H:%M:%OS3"), format(before$mtime, "%Y-%m-%d %H:%M:%OS3"))
+  expect_identical(Sys.readlink(file.path(env, "bin", "python")), paste0(to, "/envs/e/bin/python3.11"))
+  expect_identical(Sys.readlink(file.path(env, "bin", "python3")), "python3.11")
+
+  # Again: nothing left to change; and the two paths must have the same length
+  expect_length(rewrite_prefix(root, from, to), 0L)
+  expect_error(rewrite_prefix(root, to, "/short"), "same length", fixed = TRUE)
+})
+
+test_that("prefix_leftovers() names each file and link that still holds one of the strings", {
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "conda")
+  build_test_bytes(file.path(root, "ok.txt"), charToRaw(paste0(build_test_conda_final, "/bin\n")))
+  build_test_bytes(file.path(root, "lib", "missed.so"),
+                   c(as.raw(0:3), charToRaw("/private/tmp/rave-conda-AbCdEfGhIj/lib"), as.raw(0)))
+  build_test_bytes(file.path(root, "etc", "home.cfg"), charToRaw(paste0("cache = ", tmp, "/home/.cache\n")))
+  file.symlink(file.path(tmp, "b", "tmp", "x"), file.path(root, "bad link"))
+  file.symlink("ok.txt", file.path(root, "good link"))
+  expect_identical(
+    prefix_leftovers(root, c("rave-conda-AbCdEfGhIj", file.path(tmp, "home"), file.path(tmp, "b"))),
+    c("bad link", "etc/home.cfg", "lib/missed.so")
+  )
+  expect_identical(prefix_leftovers(root, "nothing like this"), character())
+})
+
+# A conda-meta record as conda writes it: 2-space indent, sorted keys, nested
+# records deeper (one with a "name" of its own)
+# A conda-meta record as conda writes it (indent 2); the Miniforge installer
+# indents by 4, and indent 0 gives the same record on one line
+build_test_conda_meta <- function(prefix, name, version, channel, license = "BSD-3-Clause",
+                                  indent = 2L) {
+  dir.create(file.path(prefix, "conda-meta"), recursive = TRUE, showWarnings = FALSE)
+  lines <- c(
+    "{",
+    '  "arch": null,',
+    '  "build": "h0_0",',
+    sprintf('  "channel": "%s",', channel),
+    '  "depends": [',
+    '    "python >=3.11"',
+    "  ],",
+    if (!is.na(license)) sprintf('  "license": "%s",', license),
+    '  "link": {',
+    '    "source": "/pkgs/x",',
+    '    "type": 1',
+    "  },",
+    sprintf('  "name": "%s",', name),
+    '  "paths_data": {',
+    '    "paths": [',
+    "      {",
+    '        "_path": "lib/x",',
+    '        "name": "not a package"',
+    "      }",
+    "    ],",
+    '    "paths_version": 1',
+    "  },",
+    sprintf('  "url": "%s/%s-%s-h0_0.conda",', channel, name, version),
+    sprintf('  "version": "%s"', version),
+    "}"
+  )
+  depth <- nchar(sub("[^ ].*$", "", lines)) %/% 2L
+  lines <- paste0(strrep(" ", depth * indent), trimws(lines, "left"))
+  if (indent == 0L) {
+    lines <- paste(lines, collapse = "")
+  }
+  writeLines(lines, file.path(prefix, "conda-meta", sprintf("%s-%s-h0_0.json", name, version)))
+}
+
+# A dist-info folder as pip (or conda) leaves it in site-packages
+build_test_dist_info <- function(prefix, name, version, installer = "pip", headers = character(),
+                                 direct_url = NULL) {
+  dir <- file.path(prefix, "lib", "python3.11", "site-packages", sprintf("%s-%s.dist-info", name, version))
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  writeLines(c("Metadata-Version: 2.4", paste("Name:", name), paste("Version:", version), headers, "",
+               "License: not a header, part of the description"), file.path(dir, "METADATA"))
+  writeLines(installer, file.path(dir, "INSTALLER"))
+  if (!is.null(direct_url)) {
+    writeLines(direct_url, file.path(dir, "direct_url.json"))
+  }
+}
+
+test_that("the Python LOCK lists the conda and pip packages of the base and every environment, with source and license", {
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "conda")
+  env <- file.path(root, "envs", "rave-rpymat-conda-env")
+  forge <- "https://conda.anaconda.org/conda-forge/osx-arm64"
+  # The base's records as the Miniforge installer writes them, and on one line
+  build_test_conda_meta(root, "conda", "26.9.4", forge, indent = 4L)
+  build_test_conda_meta(root, "python", "3.12.8", forge, "Python-2.0", indent = 0L)
+  build_test_conda_meta(env, "python", "3.11.9", forge, "Python-2.0")
+  build_test_conda_meta(env, "numpy", "2.3.1", "conda-forge")
+  build_test_conda_meta(env, "tzdata", "2026a", "https://conda.anaconda.org/conda-forge/noarch", NA)
+  build_test_conda_meta(env, "mkl", "2023.1.0", "https://repo.anaconda.com/pkgs/main/osx-arm64",
+                        "LicenseRef-ProprietaryIntel")
+  # conda's own dist-info: the package is listed once, from conda-meta
+  build_test_dist_info(env, "numpy", "2.3.1", installer = "conda")
+  build_test_dist_info(env, "mne", "1.10.0", headers = "License-Expression: BSD-3-Clause")
+  build_test_dist_info(env, "antspyx", "0.6.1", headers = "License: Apache 2.0")
+  build_test_dist_info(env, "mat73", "0.65", headers = c(
+    "License: UNKNOWN", "Classifier: Programming Language :: Python :: 3",
+    "Classifier: License :: OSI Approved :: MIT License"))
+  build_test_dist_info(env, "localpkg", "0.1",
+                       direct_url = '{"url": "file:///Users/someone/src/localpkg", "dir_info": {}}')
+
+  lock <- python_lock(root)
+  expect_identical(names(lock), c("Environment", "Package", "Version", "Repository", "License"))
+  expect_identical(lock$Environment, c("base", "base", rep("rave-rpymat-conda-env", 8L)))
+  expect_identical(lock$Package, c("conda", "python", "antspyx", "localpkg", "mat73", "mkl", "mne",
+                                   "numpy", "python", "tzdata"))
+  expect_identical(lock$Version, c("26.9.4", "3.12.8", "0.6.1", "0.1", "0.65", "2023.1.0", "1.10.0",
+                                   "2.3.1", "3.11.9", "2026a"))
+  expect_identical(lock$Repository, c(
+    "conda-forge", "conda-forge", "PyPI", "file:///Users/someone/src/localpkg", "PyPI",
+    "https://repo.anaconda.com/pkgs/main", "PyPI", "conda-forge", "conda-forge", "conda-forge"))
+  expect_identical(lock$License, c(
+    "BSD-3-Clause", "Python-2.0", "Apache 2.0", "unknown", "MIT License",
+    "LicenseRef-ProprietaryIntel", "BSD-3-Clause", "BSD-3-Clause", "Python-2.0", "unknown"))
+
+  # Only conda-forge and PyPI pass
+  expect_identical(python_lock_problems(lock), c(
+    "rave-rpymat-conda-env: localpkg 0.1 comes from file:///Users/someone/src/localpkg",
+    "rave-rpymat-conda-env: mkl 2023.1.0 comes from https://repo.anaconda.com/pkgs/main"))
+  expect_identical(python_lock_problems(lock[lock$Repository %in% c("conda-forge", "PyPI"), ]), character())
+
+  path <- file.path(tmp, "LOCK")
+  write_python_lock(root, path)
+  written <- read.dcf(path)
+  expect_identical(colnames(written), names(lock))
+  expect_identical(unname(written[, "Package"]), lock$Package)
+  expect_identical(unname(written[, "License"]), lock$License)
+})
+
+test_that("library_extras() names the packages outside the hard-dependency closure of what ships", {
+  tmp <- build_test_scratch()
+  lib <- file.path(tmp, "lib")
+  build_test_description(lib, "keepme", Imports = "depA (>= 1.0),\n    methods", LinkingTo = "depL",
+                         Suggests = "suggested")
+  build_test_description(lib, "depA", Depends = "R (>= 4.1), depB")
+  build_test_description(lib, "depB")
+  build_test_description(lib, "depL")
+  build_test_description(lib, "suggested")
+  build_test_description(lib, "extra", Imports = "depA")
+  dir.create(file.path(lib, "not-a-package"))
+  expect_identical(library_extras(lib, "keepme"), c("extra", "suggested"))
+  expect_identical(library_extras(lib, c("keepme", "extra", "suggested")), character())
+  expect_identical(library_extras(lib, c("keepme", "not-installed")), c("extra", "suggested"))
+})
+
+test_that("library_stale() names the packages built for another R minor, or never built", {
+  tmp <- build_test_scratch()
+  lib <- file.path(tmp, "lib")
+  build_test_description(lib, "current", Built = "R 4.6.2; aarch64-apple-darwin20; 2026-11-01 10:00:00 UTC; unix")
+  build_test_description(lib, "current0", Built = "R 4.6.0; ; 2026-05-01 10:00:00 UTC; unix")
+  build_test_description(lib, "older", Built = "R 4.5.3; aarch64-apple-darwin20; 2026-01-01 10:00:00 UTC; unix")
+  build_test_description(lib, "unbuilt")
+  expect_identical(library_stale(lib, "4.6"), c("older", "unbuilt"))
+  expect_identical(library_stale(file.path(tmp, "no library"), "4.6"), character())
+})
+
+test_that("template zips are named by their URL, so a new release downloads again", {
+  url <- "https://github.com/dipterix/threeBrain-sample/releases/download/%s/N27_fs.zip"
+  a <- template_zip_path("/b/downloads", "N27", sprintf(url, "1.0.0"))
+  b <- template_zip_path("/b/downloads", "N27", sprintf(url, "1.0.1"))
+  expect_false(identical(a, b))
+  expect_identical(a, template_zip_path("/b/downloads", "N27", sprintf(url, "1.0.0")))
+  expect_identical(dirname(a), "/b/downloads/templates")
+  expect_match(basename(a), "^N27-[0-9a-f]{12}[.]zip$")
+})
+
+test_that("the completeness check names what a second configure_python() changed, outside pkgs/", {
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "conda")
+  env <- file.path(root, "envs", "rave-rpymat-conda-env")
+  dir.create(file.path(env, "bin"), recursive = TRUE)
+  dir.create(file.path(root, "pkgs"))
+  writeLines("x", file.path(env, "bin", "python"))
+  # Stand-ins for configure_python(): one that installs nothing (conda may
+  # touch its package cache), and one that writes into the environment
+  quiet <- function() writeLines("cache", file.path(root, "pkgs", "urls.txt"))
+  writer <- function() {
+    writeLines("new", file.path(env, "added.txt"))
+    writeLines("longer", file.path(env, "bin", "python"))
+  }
+  expect_identical(changes_made_by(root, quiet, skip = file.path(root, "pkgs")), character())
+  expect_identical(changes_made_by(root, writer, skip = file.path(root, "pkgs")), c(
+    "added: envs/rave-rpymat-conda-env/added.txt",
+    "changed: envs/rave-rpymat-conda-env/bin/python"))
+  expect_error(changes_made_by(root, function() stop("offline install failed")),
+               "offline install failed", fixed = TRUE)
+})
+
+# A stand-in Node.js release tarball: node-v<version>-darwin-arm64/ with a
+# bin/node that prints v<reported>, npm's link, and the license
+build_test_node_tarball <- function(dir, version, reported = version) {
+  top <- sprintf("node-v%s-darwin-arm64", version)
+  src <- tempfile("node-src-", tmpdir = dir)
+  bin <- file.path(src, top, "bin")
+  npm <- file.path(src, top, "lib", "node_modules", "npm", "bin")
+  dir.create(bin, recursive = TRUE)
+  dir.create(npm, recursive = TRUE)
+  writeLines(c("#!/bin/sh", sprintf("echo v%s", reported)), file.path(bin, "node"))
+  writeLines(c("#!/usr/bin/env node", "console.log('npm')"), file.path(npm, "npm-cli.js"))
+  Sys.chmod(c(file.path(bin, "node"), file.path(npm, "npm-cli.js")), "0755", use_umask = FALSE)
+  file.symlink("../lib/node_modules/npm/bin/npm-cli.js", file.path(bin, "npm"))
+  writeLines("Node.js is licensed for use as follows: MIT", file.path(src, top, "LICENSE"))
+  out <- file.path(dir, paste0(top, ".tar.gz"))
+  status <- system2("/usr/bin/env", c("COPYFILE_DISABLE=1", "/usr/bin/tar", "-czf", shQuote(out),
+                                      "-C", shQuote(src), shQuote(top)))
+  stopifnot(identical(as.integer(status), 0L))
+  out
+}
+
+test_that("stage nodejs unpacks the pinned Node.js release, checked by its SHA-256 and its version", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  version <- "22.99.1"
+  stage <- function(b, tarball, sha) {
+    dir.create(file.path(b, "downloads"), recursive = TRUE, showWarnings = FALSE)
+    file.copy(tarball, file.path(b, "downloads", basename(tarball)), overwrite = TRUE)
+    pins <- build_test_pins(tmp, c(NodeVersion = version, NodeSHA256 = sha))
+    run_build(tmp, c("--stages", "nodejs", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+              env = c(RAVE_BUILD_PINS = pins))
+  }
+  dir.create(file.path(tmp, "good"))
+  good <- build_test_node_tarball(file.path(tmp, "good"), version)
+  sha <- file_sha256(good)
+
+  b <- file.path(tmp, "b-good")
+  res <- stage(b, good, sha)
+  expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
+  root <- file.path(b, "roots", "nodejs")
+  expect_identical(system2(file.path(root, "bin", "node"), "--version", stdout = TRUE),
+                   paste0("v", version))
+  expect_identical(Sys.readlink(file.path(root, "bin", "npm")), "../lib/node_modules/npm/bin/npm-cli.js")
+  expect_identical(sort(list.files(root), method = "radix"), c("LICENSE", "bin", "lib"))
+  state <- read.dcf(file.path(b, "state", "nodejs.dcf"))
+  expect_identical(unname(state[1, c("NodeVersion", "NodeSHA256")]), c(version, sha))
+
+  # Not the pinned tarball: refused before anything is unpacked
+  b <- file.path(tmp, "b-sha")
+  res <- stage(b, good, strrep("0", 64))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl(sprintf("The SHA-256 of %s is %s, but the pin is %s.", basename(good), sha,
+                                strrep("0", 64)), res$stderr, fixed = TRUE)),
+              info = paste(res$stderr, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "roots", "nodejs", "bin", "node")))
+  expect_false(file.exists(file.path(b, "state", "nodejs.dcf")))
+
+  # A Node.js that reports another version
+  dir.create(file.path(tmp, "other"))
+  other <- build_test_node_tarball(file.path(tmp, "other"), version, reported = "22.99.2")
+  b <- file.path(tmp, "b-version")
+  res <- stage(b, other, file_sha256(other))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl(sprintf("bin/node reports v22.99.2, but the pin is %s.", version), res$stderr,
+                        fixed = TRUE)), info = paste(res$stderr, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "roots", "nodejs", "bin", "node")))
+  expect_false(file.exists(file.path(b, "state", "nodejs.dcf")))
+})
+
+test_that("stage python stops before it downloads anything when a pin or the build library is missing", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  stage <- function(pins) {
+    run_build(tmp, c("--stages", "python", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+              env = c(RAVE_BUILD_PINS = pins))
+  }
+  res <- stage(build_test_pins(tmp, drop = c("MiniforgeVersion", "MiniforgeSHA256", "PythonVersion")))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl("lacks MiniforgeVersion, MiniforgeSHA256, PythonVersion.", res$stderr,
+                        fixed = TRUE)), info = paste(res$stderr, collapse = "\n"))
+
+  res <- stage(build_test_pins(tmp, c(MiniforgeVersion = "26.9.4-1", MiniforgeSHA256 = strrep("a", 64),
+                                      PythonVersion = "3.11")))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl("run stage library first", res$stderr, fixed = TRUE)),
+              info = paste(res$stderr, collapse = "\n"))
+  expect_length(list.files(file.path(b, "downloads"), recursive = TRUE, all.files = TRUE), 0L)
+  expect_length(list.files(file.path(b, "roots", "conda"), all.files = TRUE, no.. = TRUE), 0L)
+})
+
+# A stand-in pak in `lib`: pkg_install() records its arguments in
+# $RAVE_BUILD_DIR/pak-calls.rds and makes a package folder for each name that
+# has none
+build_test_fake_pak <- function(tmp, lib) {
+  src <- file.path(tmp, "pak source")
+  dir.create(file.path(src, "R"), recursive = TRUE)
+  writeLines(c("Package: pak", "Version: 0.0.1", "Title: Stand-in for pak",
+               "Description: Records its calls, for the tests of the RAVE installer build.",
+               "License: MIT", "Author: Test", "Maintainer: Test <test@example.com>"),
+             file.path(src, "DESCRIPTION"))
+  writeLines("export(pkg_install)", file.path(src, "NAMESPACE"))
+  writeLines(c(
+    "pkg_install <- function(pkg, lib = .libPaths()[[1L]], upgrade = FALSE, ask = interactive(),",
+    "                        dependencies = NA) {",
+    "  record <- file.path(Sys.getenv('RAVE_BUILD_DIR'), 'pak-calls.rds')",
+    "  calls <- if (file.exists(record)) readRDS(record) else list()",
+    "  calls[[length(calls) + 1L]] <- list(pkg = pkg, lib = lib, upgrade = upgrade, ask = ask,",
+    "                                      dependencies = dependencies)",
+    "  saveRDS(calls, record)",
+    "  built <- sprintf('R %s.%s; ; 2026-12-01 00:00:00 UTC; unix', R.version$major, R.version$minor)",
+    "  for (name in pkg[!dir.exists(file.path(lib, pkg))]) {",
+    "    dir.create(file.path(lib, name), recursive = TRUE)",
+    "    writeLines(c(paste('Package:', name), 'Version: 1.0', 'Repository: stand-in',",
+    "                 paste('Built:', built)), file.path(lib, name, 'DESCRIPTION'))",
+    "  }",
+    "  invisible()",
+    "}"
+  ), file.path(src, "R", "pak.R"))
+  dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+  out <- suppressWarnings(system2(file.path(R.home("bin"), "R"),
+                                  c("CMD", "INSTALL", "--no-docs", "-l", shQuote(lib), shQuote(src)),
+                                  stdout = TRUE, stderr = TRUE))
+  if (!file.exists(file.path(lib, "pak", "DESCRIPTION"))) {
+    stop("R CMD INSTALL of the stand-in pak failed:\n", paste(out, collapse = "\n"))
+  }
+  invisible(file.path(lib, "pak"))
+}
+
+test_that("stage library keeps a library it finds, updates it as install() does, and removes what does not ship", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_state_write(b, "r", list(RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+                                 MinMacOS = "14.0", RPkg = "cran/R-test-arm64.pkg"))
+  build_test_fake_pak(tmp, file.path(b, "tools-lib"))
+  # The library of an earlier run: a package that ships, one that no longer
+  # does, and one built for another R minor
+  lib <- file.path(b, "roots", "build", "library")
+  built <- sprintf("R %s; aarch64-apple-darwin20; 2026-11-01 10:00:00 UTC; unix", r$version)
+  build_test_description(lib, "dipsaus", Repository = "rave", Built = built)
+  writeLines("from an earlier run", file.path(lib, "dipsaus", "kept.txt"))
+  build_test_description(lib, "oldextra", Repository = "CRAN", Built = built)
+  build_test_description(lib, "threeBrain", Repository = "rave",
+                         Built = "R 3.6.3; x86_64-apple-darwin15.6.0; 2020-01-01 10:00:00 UTC; unix")
+  writeLines("built for another R", file.path(lib, "threeBrain", "stale.txt"))
+
+  res <- run_build(tmp, c("--stages", "library", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+  log <- readLines(file.path(b, "logs", "library.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+
+  # The call ravemanager::install() makes
+  calls <- readRDS(file.path(b, "pak-calls.rds"))
+  expect_length(calls, 1L)
+  sets <- rave_package_sets(file.path(build_test_checkout, "R", "aaa.R"))
+  expect_identical(calls[[1]]$pkg, shipped_packages(sets))
+  expect_identical(calls[[1]]$lib, file.path(normalizePath(b), "roots", "build", "library"))
+  expect_false(calls[[1]]$upgrade)
+  expect_false(calls[[1]]$ask)
+  expect_identical(calls[[1]]$dependencies, NA)
+
+  # Kept, removed, and installed again
+  expect_true(file.exists(file.path(lib, "dipsaus", "kept.txt")))
+  expect_false(dir.exists(file.path(lib, "oldextra")))
+  expect_true(dir.exists(file.path(lib, "threeBrain")))
+  expect_false(file.exists(file.path(lib, "threeBrain", "stale.txt")))
+  expect_true(any(grepl("Keeping the library of an earlier run", log, fixed = TRUE)))
+  expect_true(any(grepl("built for another R: threeBrain", log, fixed = TRUE)))
+  expect_true(any(grepl("outside what ships: oldextra", log, fixed = TRUE)))
+
+  # ravemanager from the checkout, and the LOCK
+  version <- read.dcf(file.path(build_test_checkout, "DESCRIPTION"), fields = "Version")[1, 1]
+  expect_identical(read.dcf(file.path(lib, "ravemanager", "DESCRIPTION"), fields = "Version")[1, 1],
+                   version)
+  lock <- read.dcf(file.path(b, "roots", "build", "LOCK"))
+  expect_false("oldextra" %in% lock[, "Package"])
+  expect_true(all(c("dipsaus", "threeBrain", "ravemanager") %in% lock[, "Package"]))
+})
+
+test_that("macho_filetype() reads the type of a Mach-O file, thin or universal, so object files can be told apart", {
+  tmp <- build_test_scratch()
+  # A 64-bit little-endian Mach-O header: magic, cputype (arm64), cpusubtype, filetype
+  thin <- function(type) {
+    c(as.raw(c(0xcf, 0xfa, 0xed, 0xfe)), as.raw(c(0x0c, 0, 0, 0x01)), as.raw(c(0, 0, 0, 0)),
+      as.raw(c(type, 0, 0, 0)), as.raw(rep(0, 16)))
+  }
+  # A universal file: big-endian fat header, one arm64 slice at offset 4096
+  fat <- c(as.raw(c(0xca, 0xfe, 0xba, 0xbe)), as.raw(c(0, 0, 0, 1)),
+           as.raw(c(0x01, 0, 0, 0x0c)), as.raw(c(0, 0, 0, 0)), as.raw(c(0, 0, 0x10, 0)),
+           as.raw(c(0, 0, 0, 0x40)), as.raw(c(0, 0, 0, 0x0e)))
+  fat <- c(fat, as.raw(rep(0, 4096L - length(fat))), thin(6))
+  files <- c(object = "python.o", program = "python", library = "libz.dylib", bundle = "_core.so",
+             universal = "universal.dylib", text = "text.txt")
+  build_test_bytes(file.path(tmp, files[["object"]]), thin(1))
+  build_test_bytes(file.path(tmp, files[["program"]]), thin(2))
+  build_test_bytes(file.path(tmp, files[["library"]]), thin(6))
+  build_test_bytes(file.path(tmp, files[["bundle"]]), thin(8))
+  build_test_bytes(file.path(tmp, files[["universal"]]), fat)
+  build_test_bytes(file.path(tmp, files[["text"]]), charToRaw("not a Mach-O file at all\n"))
+  expect_identical(macho_filetype(file.path(tmp, files)), c(1L, 2L, 6L, 8L, 6L, NA))
+})
+
+test_that("adhoc_resign() signs again the Mach-O files rewrite_prefix() changed, except object files", {
+  tmp <- build_test_scratch()
+  from <- "/private/tmp/rave-conda-AbCdEfGhIj"
+  to <- build_test_conda_final
+  dir <- file.path(tmp, "conda")
+  # A program and an object file that hold the path, and a script
+  src <- sprintf('#include <stdio.h>\nint main(void) { puts("%s/bin"); return 0; }', from)
+  program <- build_test_cc(file.path(dir, "bin", "tool"), "program", source = src)
+  object <- build_test_cc(file.path(dir, "lib", "tool.o"), "object", source = src)
+  script <- file.path(dir, "bin", "script")
+  writeLines(c(paste0("#!", from, "/bin/python3.11"), "print(1)"), script)
+  files <- c(program, object, script)
+  Sys.chmod(files, c("555", "644", "755"), use_umask = FALSE)
+  when <- as.POSIXct("2020-01-02 03:04:05", tz = "UTC")
+  Sys.setFileTime(files, when)
+  expect_identical(macho_filetype(c(program, object)), c(2L, 1L))
+
+  changed <- rewrite_prefix(dir, from, to)
+  expect_identical(as.vector(changed), sort(files, method = "radix"))
+  # The program's bytes no longer match its signature, so macOS would not run it
+  expect_false(build_test_codesign_verify(program))
+
+  expect_identical(adhoc_resign(changed), program)
+  expect_true(build_test_codesign_verify(program))
+  expect_identical(system2(program, stdout = TRUE), paste0(to, "/bin"))
+  # Nothing else signed; modes and times as they were
+  expect_identical(macho_filetype(object), 1L)
+  info <- file.info(files, extra_cols = FALSE)
+  expect_identical(format(info$mode), c("555", "644", "755"))
+  expect_equal(as.numeric(info$mtime), rep(as.numeric(when), 3L))
+  expect_identical(adhoc_resign(character()), character())
+})
+
+# ---- Signing conda and Node.js, and check gates (f) to (h) ----------------------------
+
+build_test_conda_entitlements <- c(
+  "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-jit",
+  "com.apple.security.cs.allow-unsigned-executable-memory", "com.apple.security.cs.disable-library-validation"
+)
+
+# The keys set to true in a property list file, read by plutil (not by the
+# build's own parser)
+build_test_plist_keys <- function(path) {
+  json <- system2("/usr/bin/plutil", c("-convert", "json", "-o", "-", shQuote(path)), stdout = TRUE)
+  x <- jsonlite::fromJSON(paste(json, collapse = ""))
+  sort(names(x)[vapply(x, isTRUE, logical(1))], method = "radix")
+}
+
+# The entitlements set to true in a file's signature (codesign -d), or none
+build_test_entitlements <- function(path) {
+  xml <- suppressWarnings(system2("/usr/bin/codesign", c("-d", "--entitlements", "-", "--xml", shQuote(path)),
+                                  stdout = TRUE, stderr = FALSE))
+  if (!any(nzchar(xml))) {
+    return(character())
+  }
+  f <- tempfile(fileext = ".plist")
+  on.exit(unlink(f))
+  writeLines(xml, f)
+  build_test_plist_keys(f)
+}
+
+# roots/conda and roots/nodejs for stage sign: the base's and the
+# environment's python (programs), a library, a Python extension module (a
+# bundle) and an object file; Node.js's node, signed ad hoc with the hardened
+# runtime and Node.js's own entitlements, as stage sign signs for identity
+# "-", so it is kept. Full paths.
+build_test_sign_conda <- function(b) {
+  roots <- file.path(b, "roots")
+  env <- file.path(roots, "conda", "envs", "rave-rpymat-conda-env")
+  out <- list(
+    base_python = build_test_cc(file.path(roots, "conda", "bin", "python3.14"), "program"),
+    python = build_test_cc(file.path(env, "bin", "python3.11"), "program"),
+    lib = build_test_cc(file.path(env, "lib", "libpython3.11.dylib"), "library"),
+    ext = build_test_cc(file.path(env, "lib", "python3.11", "site-packages", "numpy", "_core.so"), "bundle"),
+    object = build_test_cc(file.path(roots, "conda", "lib", "python3.14", "config", "python.o"), "object"),
+    node = build_test_cc(file.path(roots, "nodejs", "bin", "node"), "program")
+  )
+  plist <- tempfile("node-", fileext = ".plist")
+  writeLines(c(
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    sprintf("<key>%s</key><true/>", c(build_test_conda_entitlements,
+                                      "com.apple.security.cs.disable-executable-page-protection",
+                                      "com.apple.security.get-task-allow")),
+    "</dict></plist>"
+  ), plist)
+  status <- system2("/usr/bin/codesign", c("--force", "--sign", "-", "--options", "runtime", "--timestamp=none",
+                                           "--entitlements", shQuote(plist), shQuote(out$node)),
+                    stdout = FALSE, stderr = FALSE)
+  unlink(plist)
+  stopifnot(identical(as.integer(status), 0L))
+  lapply(out, normalizePath)
+}
+
+test_that("stage sign signs conda's programs with conda.plist, keeps a node signed as Node.js signs it, and skips object files", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  f <- build_test_sign_build(b, r)
+  g <- build_test_sign_conda(b)
+  kept <- tools::md5sum(c(g$node, g$object))
+
+  res <- run_build(tmp, c("--stages", "sign", "--build-dir", b, "--build-id", "2026.12.5"),
+                   env = c(RAVE_SIGN_APP = "-"))
+  log <- readLines(file.path(b, "logs", "sign.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  for (path in c(g$base_python, g$python, g$lib, g$ext)) {
+    expect_true(build_test_signed_by_stage(path), info = path)
+  }
+  conda_plist <- file.path(build_test_installer, "entitlements", "conda.plist")
+  expect_identical(build_test_plist_keys(conda_plist), build_test_conda_entitlements)
+  expect_identical(build_test_entitlements(g$base_python), build_test_conda_entitlements)
+  expect_identical(build_test_entitlements(g$python), build_test_conda_entitlements)
+  # Libraries, bundles and other roots' programs get none
+  for (path in c(g$lib, g$ext, f$helper, f$h5ls)) {
+    expect_identical(build_test_entitlements(path), character(), info = path)
+  }
+  # Node.js's own signature is kept; an object file is not signed, nor listed
+  expect_identical(tools::md5sum(c(g$node, g$object)), kept)
+  expect_false(any(grepl("python.o", log, fixed = TRUE)))
+  # Signed: the build's library and helper, h5ls and conda's four files (this
+  # run makes no RAVE.app); kept: pandoc and node
+  state <- read.dcf(file.path(b, "state", "sign.dcf"))
+  expect_identical(unname(state[1, c("SignedFiles", "KeptFiles")]), c("7", "2"))
+  start <- grep("Signed: 7 of 9", log, fixed = TRUE)
+  expect_length(start, 1L)
+  relative <- function(paths) sub(paste0(normalizePath(b), "/"), "", paths, fixed = TRUE)
+  expect_identical(sort(trimws(log[start + seq_len(7L)]), method = "radix"),
+                   sort(relative(normalizePath(c(f$so, f$helper, f$h5ls, g$base_python, g$python, g$lib,
+                                                 g$ext))), method = "radix"))
+})
+
+test_that("codesign gets conda.plist for conda's programs only, and node.plist for a node not signed as Node.js signs it", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  build_test_sign_build(b, r)
+  g <- build_test_sign_conda(b)
+  # Signed by the linker only: not ready, so stage sign signs it, with node.plist
+  unlink(g$node)
+  build_test_cc(g$node, "program")
+  ents <- file.path(build_test_installer, "entitlements")
+  roots <- file.path(b, "roots")
+  codesign <- build_test_fake_codesign(tmp)
+
+  res <- sign_roots(roots, "-", codesign = codesign, home = "", retry_wait = 0, entitlements_dir = ents)
+  calls <- readLines(attr(codesign, "calls"))
+  call_of <- function(path) {
+    hit <- calls[grepl(path, calls, fixed = TRUE)]
+    expect_length(hit, 1L)
+    paste(hit, collapse = "\n")
+  }
+  conda_arg <- paste("--entitlements", file.path(ents, "conda.plist"))
+  expect_true(grepl(conda_arg, call_of(g$python), fixed = TRUE))
+  expect_true(grepl(conda_arg, call_of(g$base_python), fixed = TRUE))
+  expect_true(grepl(paste("--entitlements", file.path(ents, "node.plist")), call_of(g$node), fixed = TRUE))
+  for (path in c(g$lib, g$ext)) {
+    expect_false(grepl("--entitlements", call_of(path), fixed = TRUE), info = path)
+  }
+  expect_false(any(grepl(g$object, calls, fixed = TRUE)))
+  expect_false(g$object %in% res$targets)
+  node_keys <- build_test_plist_keys(file.path(ents, "node.plist"))
+  expect_true(all(c("com.apple.security.cs.allow-jit", "com.apple.security.cs.disable-library-validation") %in%
+                    node_keys))
+  expect_false("com.apple.security.get-task-allow" %in% node_keys)
+  expect_identical(build_test_entitlements(g$node), node_keys)
+
+  # A program under conda signed again without its entitlements is not
+  # ready: stage sign would sign it again
+  system2("/usr/bin/codesign", c("--force", "--sign", "-", "--options", "runtime", "--timestamp=none",
+                                 shQuote(g$python)), stdout = FALSE, stderr = FALSE)
+  expect_identical(roots_needing_signature(roots, "-", entitlements_dir = ents), g$python)
+
+  # A bundle under conda stops the stage, as one under the build does
+  dir.create(file.path(roots, "conda", "lib", "Tk.framework"))
+  expect_error(sign_roots(roots, "-", home = "", retry_wait = 0, entitlements_dir = ents),
+               "conda/lib/Tk.framework", fixed = TRUE)
+})
+
+test_that("gate (h) names the programs under conda and nodejs without the JIT and library-validation entitlements", {
+  tmp <- build_test_scratch()
+  roots <- file.path(tmp, "roots")
+  ents <- file.path(build_test_installer, "entitlements")
+  good <- build_test_cc(file.path(roots, "conda", "bin", "good"), "program")
+  bare <- build_test_cc(file.path(roots, "conda", "bin", "bare"), "program")
+  lib <- build_test_cc(file.path(roots, "conda", "lib", "libx.dylib"), "library")
+  node <- build_test_cc(file.path(roots, "nodejs", "bin", "node"), "program")
+  sign <- function(path, plist = NULL) {
+    status <- system2("/usr/bin/codesign", c("--force", "--sign", "-", "--options", "runtime", "--timestamp=none",
+                                             if (!is.null(plist)) c("--entitlements", shQuote(plist)), shQuote(path)),
+                      stdout = FALSE, stderr = FALSE)
+    stopifnot(identical(as.integer(status), 0L))
+  }
+  sign(good, file.path(ents, "conda.plist"))
+  sign(node, file.path(ents, "node.plist"))
+  sign(bare)
+  sign(lib)
+  dirs <- file.path(roots, c("conda", "nodejs"))
+
+  problems <- entitlement_problems(dirs)
+  expect_identical(names(problems), normalizePath(bare))
+  expect_match(problems[[1]], "com.apple.security.cs.allow-jit", fixed = TRUE)
+  expect_match(problems[[1]], "com.apple.security.cs.disable-library-validation", fixed = TRUE)
+  sign(bare, file.path(ents, "conda.plist"))
+  expect_length(entitlement_problems(dirs), 0L)
+  # node without them
+  sign(node)
+  expect_identical(names(entitlement_problems(dirs)), normalizePath(node))
+})
+
+# A stand-in for the environment's python. `-I -c <code> <module>...` prints
+# "<module>: No module named <module>" for each module named in
+# RAVE_TEST_MISSING, and fails if any is; `-I -m pip check` prints
+# RAVE_TEST_PIP and fails when it is set. Anything else fails, so the gate
+# must run python isolated (-I). With `kernel`, Jupyter's R kernel is
+# registered in the environment. Returns the environment's folder.
+build_test_fake_python <- function(conda_root, kernel = TRUE) {
+  env <- file.path(conda_root, "envs", "rave-rpymat-conda-env")
+  python <- file.path(env, "bin", "python")
+  dir.create(dirname(python), recursive = TRUE)
+  writeLines(c(
+    "#!/bin/bash",
+    '[ "$1" = -I ] || { echo "not isolated" >&2; exit 2; }',
+    'if [ "$2" = -c ]; then',
+    "  shift 3",
+    "  bad=0",
+    '  for m in "$@"; do',
+    '    case " ${RAVE_TEST_MISSING:-} " in',
+    '      *" $m "*) echo "$m: No module named $m"; bad=1 ;;',
+    "    esac",
+    "  done",
+    "  exit $bad",
+    "fi",
+    'if [ "$2" = -m ] && [ "$3" = pip ] && [ "$4" = check ]; then',
+    '  if [ -n "${RAVE_TEST_PIP:-}" ]; then echo "$RAVE_TEST_PIP"; exit 1; fi',
+    '  echo "No broken requirements found."',
+    "  exit 0",
+    "fi",
+    "exit 2"
+  ), python)
+  Sys.chmod(python, "0755", use_umask = FALSE)
+  if (kernel) {
+    k <- file.path(env, "share", "jupyter", "kernels", "ir", "kernel.json")
+    dir.create(dirname(k), recursive = TRUE)
+    writeLines('{"argv": ["R"], "language": "R"}', k)
+  }
+  env
+}
+
+test_that("gate (f) checks the shipped Python offline: imports, pip check and Jupyter's R kernel", {
+  tmp <- build_test_scratch()
+  conda <- file.path(tmp, "conda")
+  env <- build_test_fake_python(conda)
+  modules <- c("numpy", "scipy.optimize", "mne")
+  expect_identical(python_env_problems(conda, modules), character())
+
+  p <- python_env_problems(conda, modules, env = c(RAVE_TEST_MISSING = "mne scipy.optimize"))
+  expect_length(p, 1L)
+  expect_match(p, "scipy.optimize: No module named scipy.optimize", fixed = TRUE)
+  expect_match(p, "mne: No module named mne", fixed = TRUE)
+
+  p <- python_env_problems(conda, modules,
+                           env = c(RAVE_TEST_PIP = "mne 1.13.2 requires lazy-loader, which is not installed."))
+  expect_length(p, 1L)
+  expect_match(p, "pip check", fixed = TRUE)
+  expect_match(p, "mne 1.13.2 requires lazy-loader, which is not installed.", fixed = TRUE)
+
+  unlink(file.path(env, "share"), recursive = TRUE)
+  p <- python_env_problems(conda, modules)
+  expect_length(p, 1L)
+  expect_match(p, file.path(env, "share", "jupyter", "kernels", "ir", "kernel.json"), fixed = TRUE)
+
+  expect_match(python_env_problems(file.path(tmp, "none"), modules), "run stage python first", fixed = TRUE)
+})
+
+test_that("gate (g): node --version must report the pinned version", {
+  tmp <- build_test_scratch()
+  node <- file.path(tmp, "nodejs", "bin", "node")
+  dir.create(dirname(node), recursive = TRUE)
+  writeLines(c("#!/bin/sh", "echo v26.15.0"), node)
+  Sys.chmod(node, "0755", use_umask = FALSE)
+  expect_identical(node_version_problem(node, "26.15.0"), "")
+  p <- node_version_problem(node, "24.11.1")
+  expect_match(p, "v26.15.0", fixed = TRUE)
+  expect_match(p, "v24.11.1", fixed = TRUE)
+  expect_match(node_version_problem(file.path(tmp, "none"), "26.15.0"), "run stage nodejs first", fixed = TRUE)
+})
+
+test_that("the link check takes extra allowed prefixes: conda's links into its own final folder", {
+  text <- c(
+    "/x/conda/lib/libncurses.6.dylib:",
+    "\t/Applications/rave/ExternBin/conda/lib/libtinfo.6.dylib (compatibility version 6.0.0, current version 6.0.0)",
+    "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)"
+  )
+  expect_identical(link_violations(text, "4.6")$dependency, "/Applications/rave/ExternBin/conda/lib/libtinfo.6.dylib")
+  expect_identical(nrow(link_violations(text, "4.6", extra = paste0(rave_conda_path, "/"))), 0L)
+  expect_identical(rave_conda_path, "/Applications/rave/ExternBin/conda")
 })

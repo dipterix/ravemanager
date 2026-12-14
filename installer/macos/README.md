@@ -664,7 +664,7 @@ Messages:
 - No R: `R is not installed. Run the RAVE installer again; it installs R <RMinor>.`
 - The library lacks `ravemanager`, `rave` or `docopt`:
   `RAVE build <BuildId> is incomplete. Run the RAVE installer again.`
-- `start`, `install` or `update` under `sudo`:
+- `start`, `run`, `install`, `update` or `configure python` under `sudo`:
   `RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave <command>`
   `<command>` is the command as given, as in the other messages (for example
   `rave start --no-browser`).
@@ -675,8 +675,20 @@ Messages:
   `RAVE is running (process <pids>). Quit RAVE in every account, then run rave <command> again.`
   `<command>` is `update`, or `install` followed by the names as given, joined by single
   spaces (for example `rave install r-praise r-foo`), as in the administrator message.
-- `configure python`:
-  `Python isn't part of this RAVE installer yet; a later RAVE installer will add it.`
+- `install py-<name>`:
+  `rave install adds R packages only; RAVE's Python packages come with the RAVE installer.`
+- `configure python` without the installer's Python (`ExternBin/conda` holds no
+  `condabin/conda`, or the environment folder is missing):
+  `Python for RAVE isn't installed. Run the RAVE installer again and keep "Python for RAVE" ticked.`
+- `configure python` when a package the installer's Python ships can't be imported
+  (`<packages>` as `validate_python()` names them, joined by `, `):
+  `Python for RAVE is incomplete: <packages> cannot be imported. Run the RAVE installer again.`
+- `run` when R stops before the end of the variables (R's own error comes first, for
+  example the profile's problems):
+  `rave run: RAVE's profile could not be applied.`
+- `run` when no program of that name is on `PATH` (with `paths/bin` first); exit status
+  127, as in shells:
+  `rave run: <program>: command not found`
 - After `install` or `update`:
   `Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted.`
 
@@ -698,12 +710,14 @@ Other messages:
   (a warning: the update still counts as done).
 
 Every message is printed alone on its line, on stderr, and the command exits with status 1
-(except that last warning).
+(except that last warning, and `rave run`'s "command not found", which exits 127).
 
-Order of checks: usage and name errors first, so `rave install --help` needs no R; then,
-for `start`, `install` and `update`, the `sudo` check; then the R checks; then the
-writable-library check; then, for `install` and `update`, the running check.
-`configure python` runs the R checks before its message. Unknown commands skip the checks.
+Order of checks: usage and name errors first, so `rave install --help`, `rave run --help`
+and a bare `rave run` need no R; then, for `start`, `run`, `install`, `update` and
+`configure python`, the `sudo` check; then the R checks; then, for `install` and
+`update`, the writable-library check and the running check. `rave run` then reads the
+profile's variables, and only then looks for the program. Unknown commands skip the
+checks.
 
 `install` and `update` run under `/usr/bin/caffeinate -i`, so the Mac doesn't sleep during
 a long install, with `RETICULATE_USE_MANAGED_VENV=no`, as Homebrew's script does.
@@ -735,6 +749,12 @@ Known limits:
   ("object 'pkg_profile_path' not found") instead of the warning about packages loaded
   before the profile: the older namespace is already loaded, and the script's `.libPaths()`
   line can't replace it.
+- Under `rave run`, a plain `R` or `Rscript` reads `~/.Renviron`, which overrides the
+  variables `rave run` set. An account whose `~/.Renviron` sets `R_LIBS` gets its own
+  library before RAVE's, and one that also sets `R_LIBS_USER` loses RAVE's library, so
+  that R may load other copies of RAVE's packages, or none. `rave start` doesn't have
+  this limit: it writes RAVE's library into its R code. `rave run Rscript --no-environ ...`
+  skips `~/.Renviron` (checked with R 4.6).
 
 ### The app: `/Applications/RAVE.app`
 
@@ -1944,17 +1964,25 @@ Decisions:
 - **5. The pkg's `rave` is a separate script that ships only in the pkg.** Homebrew's
   `inst/shell/rave` doesn't change.
   Why: keeps Homebrew's script untouched (S2).
-- **6. Commands: `start`, `--version`, `--help`, `install r-<name>`, `update`.**
-  `configure python` says Python comes later.
+- **6. Commands: `start`, `run`, `--version`, `--help`, `install r-<name>`, `update`,
+  `configure python`.**
   Why: the maintainer's choice. `start`, `--version` and `--help` are the commands that
-  `inst/shell/launcher.R` already handles, so the script runs that launcher unchanged;
-  Python comes later (decision 18).
+  `inst/shell/launcher.R` already handles, so the script runs that launcher unchanged.
+  `rave run <program>` runs a program with RAVE's resources and "the full RAVE setup"
+  (the maintainer's idea and answer, 2026-12-13): RAVE's Node.js and Python are reached
+  through it, not through links in `/usr/local/bin` ("no breaking userspace except for
+  R.app"), and the processes the program starts get RAVE's packages too.
+  - Implementation choice (open to change): `configure python` only checks the
+    installer's Python, offline, and `install py-<name>` is refused, because Python
+    packages come with the installer (the phase 2 plan's picks P10 (a) and P11 (a), left
+    as proposed).
   - Implementation choice (open to change): `rave update` and `rave install` refuse while
     any RAVE of the build is running, because replacing packages under a running RAVE can
     crash it (`install` upgrades the dependencies of what it installs).
-  - The maintainer's decision (2026-12-12): `start`, `install` and `update` refuse under
-    `sudo` (when `SUDO_USER` is set), so that no files owned by another account end up in
-    the caller's home folder. Root without `sudo` (MDM) still works.
+  - The maintainer's decision (2026-12-12, answer M5): `start`, `install` and `update`
+    refuse under `sudo` (when `SUDO_USER` is set), so that no files owned by another
+    account end up in the caller's home folder. Root without `sudo` (MDM) still works.
+    The phase 2 plan, which the maintainer approved, adds `run` and `configure python`.
 - **6b. One RAVE library per build.** The shipped library is the only RAVE library on
   `.libPaths()`, and `rave install` and `rave update` install into it in place. Going back
   to the shipped versions means reinstalling the pkg.

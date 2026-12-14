@@ -25,7 +25,7 @@ source(Sys.getenv("RAVE_BUILD_HELPERS"))
 local({
   ctx <- build_context()
   min_macos <- build_state_need(build_state_read(ctx$dir), "MinMacOS")[[1]]
-  pins <- read_pins(file.path(ctx$installer, "pins.dcf"))
+  pins <- read_pins(ctx$pins)
   base <- "https://mac.r-project.org"
   downloads <- file.path(ctx$downloads, "macos-libs")
   dir.create(downloads, recursive = TRUE, showWarnings = FALSE)

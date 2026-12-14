@@ -1,9 +1,12 @@
 # Stage check of the RAVE installer build (installer/macos/build.sh runs it).
 #
 # The gate: each check that fails fails the build.
-#   (a) links:  every Mach-O file under roots/build and roots/pandoc links only
-#               what the allowlist allows (link_violations()), for the
-#               FrameworkDir of CRAN's R pkg (stage r)
+#   (a) links:  every Mach-O file under roots/build, pandoc, nodejs and conda
+#               links only what the allowlist allows (link_violations()), for
+#               the FrameworkDir of CRAN's R pkg (stage r); under roots/conda,
+#               links into conda's final folder /Applications/rave/ExternBin/
+#               conda are allowed too (its own libraries, as stage python
+#               wrote them)
 #   (b) loaded: every package in roots/build/library loads, in one fresh R
 #               that has no other library; afterwards every loaded namespace
 #               comes from that library, or is a base or recommended package
@@ -15,9 +18,19 @@
 #               the start changed nothing in the root that a standard account
 #               could not change in a real install (smoke_snapshot(): all but
 #               the inside of the subject data folders and of R/threeBrain)
-#               (skipped when (a) to (d) did not pass)
+#               (skipped when (a) to (d) did not pass; the smoke root has
+#               no Python or Node.js, so (f) to (h) do not decide it)
+#   (f) python: roots/conda's environment, run isolated (python -I) and
+#               offline, imports every module in python_check_modules, `pip
+#               check` passes, and Jupyter's R kernel is registered inside it
+#   (g) node:   roots/nodejs/bin/node --version reports the pin
+#   (h) entitlements: when the roots are signed (state Signed: true), every
+#               program under roots/conda and roots/nodejs carries the JIT and
+#               library-validation entitlements; skipped when they are not
 # The log ends with one line per check, in this order:
-#   links: 0 violations / loaded: <n>/<n> / pandoc: <version> / smoke: HTTP 200
+#   ravemanager: <version> / links: 0 violations / loaded: <n>/<n> /
+#   pandoc: <version> / smoke: HTTP 200 / python: <version>, ... /
+#   node: v<version> / entitlements: <n> programs
 # When every check passes it records CheckedAt in $BUILD/state/check.dcf
 # (stage pkg signs the product only when that is later than stage sign);
 # a check that fails leaves no CheckedAt.
@@ -29,7 +42,8 @@ local({
   ctx <- build_context()
   unlink(file.path(ctx$state, "check.dcf"))
   state <- build_state_read(ctx$dir)
-  facts <- build_state_need(state, c("FrameworkDir", "RMinor", "PandocVersion"))
+  facts <- build_state_need(state, c("FrameworkDir", "RMinor", "PandocVersion", "PythonVersion",
+                                     "NodeVersion"))
   if (!file.exists(file.path(ctx$roots$build, "BUILD"))) {
     stop("roots/build has no BUILD: run stage info first.", call. = FALSE)
   }
@@ -43,7 +57,10 @@ local({
 
   # (a) links
   build_say("== Links (otool -L), for R.framework/Versions/", facts[["FrameworkDir"]])
-  links <- check_links(c(ctx$roots$build, ctx$roots$pandoc), facts[["FrameworkDir"]])
+  links <- check_links(c(ctx$roots$build, ctx$roots$pandoc, ctx$roots$nodejs), facts[["FrameworkDir"]])
+  conda_links <- check_links(ctx$roots$conda, facts[["FrameworkDir"]], extra = paste0(rave_conda_path, "/"))
+  links <- list(files = c(links$files, conda_links$files),
+                violations = rbind(links$violations, conda_links$violations))
   build_say("Mach-O files: ", length(links$files))
   if (nrow(links$violations)) {
     for (i in seq_len(nrow(links$violations))) {
@@ -92,7 +109,7 @@ local({
   })
 
   # (e) the smoke start
-  if (all(passed)) {
+  if (all(passed[c("links", "loaded", "ravemanager", "pandoc")])) {
     build_say("== Smoke start: ", file.path(ctx$smoke, "rave"))
     smoke_log <- file.path(ctx$logs, "check-smoke.log")
     unlink(smoke_log)
@@ -139,6 +156,47 @@ local({
   } else {
     passed[["smoke"]] <- FALSE
     summary <- c(summary, "smoke: skipped, an earlier check failed")
+  }
+
+  # (f) the shipped Python, isolated and offline
+  build_say("== Python: ", file.path(ctx$roots$conda, "envs", "rave-rpymat-conda-env"))
+  python <- python_env_problems(ctx$roots$conda, env = dead)
+  for (problem in python) {
+    build_say(problem)
+  }
+  passed[["python"]] <- !length(python)
+  summary <- c(summary, if (passed[["python"]]) {
+    sprintf("python: %s, %d modules import, pip check passes, R kernel registered",
+            facts[["PythonVersion"]], length(python_check_modules))
+  } else {
+    sprintf("python: %d problems, see above", length(python))
+  })
+
+  # (g) node runs and is the pinned version
+  node <- node_version_problem(file.path(ctx$roots$nodejs, "bin", "node"), facts[["NodeVersion"]])
+  passed[["node"]] <- !nzchar(node)
+  summary <- c(summary, if (passed[["node"]]) {
+    sprintf("node: v%s", facts[["NodeVersion"]])
+  } else {
+    sprintf("node: failed (%s)", node)
+  })
+
+  # (h) entitlements, once the roots are signed
+  if (identical(unname(state["Signed"]), "true")) {
+    build_say("== Entitlements of the programs under roots/conda and roots/nodejs")
+    ents <- entitlement_problems(c(ctx$roots$conda, ctx$roots$nodejs))
+    for (path in names(ents)) {
+      build_say("  ", path, ": ", ents[[path]])
+    }
+    n_programs <- attr(ents, "programs")
+    passed[["entitlements"]] <- !length(ents)
+    summary <- c(summary, if (passed[["entitlements"]]) {
+      sprintf("entitlements: %d programs", n_programs)
+    } else {
+      sprintf("entitlements: %d of %d programs lack them", length(ents), n_programs)
+    })
+  } else {
+    summary <- c(summary, "entitlements: skipped, the roots are not signed")
   }
 
   build_say("== Summary")

@@ -19,7 +19,7 @@
 set -u
 unset CDPATH
 
-STAGES_ALL="r library assets pandoc info check app buildtools sign pkg notarize"
+STAGES_ALL="r library assets pandoc python nodejs info check app buildtools sign pkg notarize"
 CRAN_RSCRIPT="/Library/Frameworks/R.framework/Resources/bin/Rscript"
 R_RELEASE_URL="https://cloud.r-project.org/src/base/VERSION-INFO.dcf"
 SAFE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
@@ -55,7 +55,7 @@ Options:
   -h, --help             Show this screen.
 
 Stages, in order:
-  r, library, assets, pandoc, info, check, app, buildtools, sign, pkg, notarize
+  r, library, assets, pandoc, python, nodejs, info, check, app, buildtools, sign, pkg, notarize
 
 Environment:
   RAVE_PIPELINES_COMMIT, RAVE_GISTS_COMMIT
@@ -79,6 +79,8 @@ Environment:
                          so far (default 30)
   RAVE_BUILD_RSCRIPT     Rscript to use instead of CRAN's (for tests)
   RAVE_BUILD_STEPS       A folder of step scripts to use instead of steps/
+                         (for tests)
+  RAVE_BUILD_PINS        A pins file to use instead of installer/macos/pins.dcf
                          (for tests)
   RAVE_BUILD_XCRUN, RAVE_BUILD_SPCTL, RAVE_BUILD_PRODUCTBUILD
                          Programs to use instead of xcrun and spctl in stage
@@ -258,6 +260,8 @@ INSTALLER=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) ||
   fail "Cannot find the folder of ${BASH_SOURCE[0]}."
 CHECKOUT=$(cd -P -- "$INSTALLER/../.." && pwd -P) || fail "Cannot find the ravemanager checkout."
 STEPS=$(resolve_path "${RAVE_BUILD_STEPS:-$INSTALLER/steps}")
+PINS=$(resolve_path "${RAVE_BUILD_PINS:-$INSTALLER/pins.dcf}")
+[ -f "$PINS" ] || fail "No pins file: $PINS"
 RSCRIPT=${RAVE_BUILD_RSCRIPT:-$CRAN_RSCRIPT}
 
 # The build folder, outside the checkout: R CMD build copies the checkout
@@ -332,7 +336,7 @@ NO_LIBRARY="$BUILD/no-such-library"
 /bin/mkdir -p "$BUILD/logs" "$BUILD/state" "$BUILD/cran" "$BUILD/downloads" "$BUILD/cache" \
   "$BUILD/tools-lib" "$BUILD/smoke" "$BUILD/out" "$BUILD/home" "$BUILD/tmp" \
   "$BUILD/roots/build/library" "$BUILD/roots/shared" "$BUILD/roots/pandoc" \
-  "$BUILD/roots/app" "$BUILD/roots/buildtools" ||
+  "$BUILD/roots/conda" "$BUILD/roots/nodejs" "$BUILD/roots/app" "$BUILD/roots/buildtools" ||
   fail "Cannot create the build folder $BUILD."
 /bin/rm -rf -- "$NO_LIBRARY"
 
@@ -386,6 +390,7 @@ hermetic() {
     "RAVE_BUILD_R_VERSION=$R_VERSION"
     "RAVE_BUILD_R_MINOR=$R_MINOR"
     "RAVE_BUILD_INSTALLER=$INSTALLER"
+    "RAVE_BUILD_PINS=$PINS"
     "RAVE_BUILD_CHECKOUT=$CHECKOUT"
     "RAVE_BUILD_HELPERS=$INSTALLER/R/helpers.R"
     "RAVE_BUILD_RSCRIPT=$RSCRIPT"
@@ -398,6 +403,7 @@ hermetic() {
   case $stage in
     library) vars+=("R_LIBS=$BUILD/tools-lib") ;;
     assets) vars+=("R_LIBS=$BUILD/roots/build/library" "R_USER_DATA_DIR=$BUILD/roots/shared") ;;
+    python) vars+=("R_LIBS=$BUILD/roots/build/library") ;;
   esac
   for name in $PASSTHROUGH; do
     if [ -n "${!name+set}" ]; then

@@ -28,7 +28,7 @@ rcall() {
 
 [ -n "${RAVE_BUILD_DIR:-}" ] || fail "Run this step through installer/macos/build.sh."
 BUILD=$RAVE_BUILD_DIR
-PINS="$RAVE_BUILD_INSTALLER/pins.dcf"
+PINS=$RAVE_BUILD_PINS
 
 VERSION=$(/usr/bin/sed -n 's/^PandocVersion:[[:space:]]*//p' "$PINS" | /usr/bin/head -n 1 | /usr/bin/tr -d '[:space:]')
 version_pattern='^[0-9]+([.][0-9]+)+$'
