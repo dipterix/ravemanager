@@ -220,7 +220,7 @@ so none of them change when the build changes.
                      panel's "Launcher (previous)")
     launcher.dcf     the record of the launcher that runs (its pid and address)
   Session-<id>/
-    server.dcf       the session's record: pid, port, status
+    server.dcf       the session's record: pid, host, port, status
     console.log      what the session printed
     warnings.txt     the warnings of its start (made by the launcher for each start; empty when there were none)
   ```
@@ -962,8 +962,17 @@ Known limits:
 The launcher is the page RAVE.app shows (`rave launcher` serves it on `127.0.0.1`, for a
 browser too). Its pages:
 
-- Apps: the sessions of the profile in use, newest first, each with Open, Start, Stop,
-  Delete and Log, and New session, on a random port or a port given.
+- Apps: a card for each kind of app. RAVE Sessions lists the sessions of the profile in
+  use, newest first, with New session in its header; each row has the session's id (it
+  holds the time it was made), its status, and its operations as icons with tooltips:
+  Start (Stop while it runs or starts), Open in browser, Log, Open folder (in Finder) and
+  Delete (a second click within 4 s deletes); those that do not apply are faded. The
+  page shows no ports. New session and Start first ask where RAVE listens, localhost
+  (this Mac only, the default) or all network interfaces (`0.0.0.0`, so that other
+  computers can open it too), and on which port: empty or 0 for a random free one,
+  otherwise one from 1024 to 65535 that no program uses. The launcher reaches a session
+  at `127.0.0.1` either way; there is no choice of one network address, where it could
+  not. A session on all interfaces has its port in the notice once it runs.
 - Profile: the profile in use, chosen from the installer's and the account's own ones or
   opened from a file, with its editable fields and Save, Save as, Validate and Revert. The
   account's own profiles are in `~/Library/Application Support/RAVE/profiles/`.
@@ -999,9 +1008,9 @@ when neither date can be read. Nothing shows on hover; About has the change.
 Each account runs its own copy of the app, in
 `~/Library/Application Support/RAVE/LauncherApp/`: every start of the launcher replaces
 it, except `user-settings.dcf`, the account's settings: the profile in use (`Profile`),
-the port choice (`PortMode`, `Port`), whether the terminal panel is open (`TerminalOpen`)
-and the window's size (`WindowWidth`, `WindowHeight`), which RAVE.app reads. Fields it does
-not know are kept.
+whether the terminal panel is open (`TerminalOpen`) and the window's size (`WindowWidth`,
+`WindowHeight`), which RAVE.app reads. Fields it does not know are kept (an earlier
+launcher's port choice, `PortMode` and `Port`, among them; nothing reads them now).
 
 What is kept of the logs (`~/Library/Logs/RAVE/`):
 

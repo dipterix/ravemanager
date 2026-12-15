@@ -105,7 +105,9 @@ terminal_logs <- function(ctx = launcher_context(), shown = ctx$terminal$path) {
     }
     order <- order(made[keep], sessions[keep], decreasing = TRUE)
     sessions <- sessions[keep][order]
-    label <- c(label, paste("Session", sub("^Session-", "", sessions)))
+    # The filter can keep none: sprintf() then gives no label, where paste()
+    # would give one, "Session ", for the empty set
+    label <- c(label, sprintf("Session %s", sub("^Session-", "", sessions)))
     path <- c(path, logs[keep][order])
     kind <- c(kind, rep("session", length(sessions)))
   }
@@ -219,9 +221,16 @@ terminal_server <- function(input, output, session, ctx = launcher_context()) {
       )
     }
     path <- value$path
-    if (is.character(path) && length(path) == 1 && nzchar(path) &&
-        path %in% terminal_logs(ctx)$path && !identical(path, ctx$terminal$path)) {
-      terminal_show(ctx, path, open = FALSE)
+    if (is.character(path) && length(path) == 1 && nzchar(path) && !identical(path, ctx$terminal$path)) {
+      # Only a log the menu lists. A menu that cannot be read must not end the
+      # page's session: the log shown stays, and a WARN line says why
+      listed <- tryCatch(path %in% terminal_logs(ctx)$path, error = function(e) {
+        launcher_warn(ctx, "could not read the terminal panel's logs", e)
+        FALSE
+      })
+      if (listed) {
+        terminal_show(ctx, path, open = FALSE)
+      }
     }
   })
 

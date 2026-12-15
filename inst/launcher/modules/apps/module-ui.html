@@ -12,12 +12,7 @@
 {{ launcher_dependency() }}
 
 <div class="container-fluid py-3">
-  <div class="d-flex align-items-center flex-wrap gap-3 mb-3">
-    <h4 class="mb-0 me-auto">Apps</h4>
-    {{ apps_controls_ui(ns) }}
-  </div>
-  {{ shiny::uiOutput(ns("notice")) }}
-  {{ shiny::uiOutput(ns("sessions")) }}
+  {{ apps_ui(ns) }}
 </div>
 
 {{ shidashi::include_view("footer.html") }}

@@ -237,7 +237,7 @@ check_launcher() {
   ci_check "the launcher started the session: server.dcf says running ($as)" \
     "$as" "/usr/bin/grep -qx 'Status: running' '$dir/server.dcf'"
   ci_check "the session has console.log, with the start command ($as)" \
-    "$as" "/usr/bin/grep -qF 'start --session $id --port' '$dir/console.log'"
+    "$as" "/usr/bin/grep -qF 'start --session $id --host 127.0.0.1 --port' '$dir/console.log'"
   ci_check "the session has warnings.txt ($as)" "$as" "test -f '$dir/warnings.txt'"
   # The supervisor's commands write into the launcher's one log (`rave --log
   # <launcher.log> [--profile <p>] session new`), each with its header
@@ -371,7 +371,8 @@ for (file in sort(list.files(file.path(app, "R"), pattern = "[.]R$", full.names 
 }
 options(browser = function(url) cat("opened:", url, "\n"))
 ctx <- env$new_launcher_context(build = build)
-notice <- env$apps_start_session(ctx, NULL, "random")
+# A new session on localhost and a random port, as the start dialog's defaults
+notice <- env$apps_start_session(ctx, NULL)
 cat("notice: ", notice$type, " ", notice$text, "\n", sep = "")
 # The session this start makes (the task's own id, set once `rave session new` ends)
 task <- ctx$supervisor$tasks[[1]]

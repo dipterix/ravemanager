@@ -11,8 +11,13 @@
  * - Buttons with data-launcher-choose ("file" or "folder") ask the app for
  *   one, for the input named by data-launcher-input.
  * - Buttons with data-launcher-action send {action, id, nonce} to the input
- *   named by data-launcher-input. With data-launcher-confirm, the first click
- *   asks, and a second click within 4 s does it.
+ *   named by data-launcher-input; one with aria-disabled="true" sends nothing.
+ *   With data-launcher-confirm, the first click shows that text in place of
+ *   the button's label or icon, and a second click within 4 s does it.
+ * - Elements with data-launcher-tooltip show their title as a Bootstrap
+ *   tooltip, made on the first hover (shiny draws rows again, so they cannot
+ *   be made once at load). A tooltip whose element has gone is removed.
+ *   Without Bootstrap's script, the title stays the browser's own tooltip.
  * - On the frame: the terminal panel, the Terminal button's badge (the
  *   sessions and the commands running; its title says what runs and waits),
  *   the status bar and the profile menu, driven by the frame's server. Inside RAVE.app,
@@ -65,6 +70,51 @@
     }
   }
 
+  // Bootstrap's Tooltip, or null without Bootstrap's script
+  function tooltipClass() {
+    var bs = window.bootstrap;
+    return bs && bs.Tooltip ? bs.Tooltip : null;
+  }
+
+  function hideTooltip(el) {
+    var Tooltip = tooltipClass();
+    var tip = Tooltip ? Tooltip.getInstance(el) : null;
+    if (tip) {
+      tip.hide();
+    }
+  }
+
+  // Removes the tooltips whose element has gone: a shown tooltip's element
+  // has aria-describedby set to the tooltip's id
+  function sweepTooltips() {
+    var tips = document.querySelectorAll('.tooltip');
+    for (var i = 0; i < tips.length; i++) {
+      var tip = tips[i];
+      if (!tip.id || !document.querySelector('[aria-describedby="' + tip.id + '"]')) {
+        tip.parentNode.removeChild(tip);
+      }
+    }
+  }
+
+  document.addEventListener('mouseover', function (evt) {
+    sweepTooltips();
+    var el = evt.target.closest ? evt.target.closest('[data-launcher-tooltip]') : null;
+    var Tooltip = tooltipClass();
+    if (!el || !Tooltip || Tooltip.getInstance(el)) {
+      return;
+    }
+    // Made now, after the mouse came in: Bootstrap shows it from the next
+    // hover on, this time it is shown here
+    new Tooltip(el, { trigger: 'hover focus' }).show();
+  });
+
+  // After shiny draws an output again (a row's element may have gone)
+  if (window.jQuery) {
+    window.jQuery(document).on('shiny:value', function () {
+      setTimeout(sweepTooltips, 0);
+    });
+  }
+
   // Choose buttons, then row buttons (Apps and later pages): one listener
   document.addEventListener('click', function (evt) {
     var chooser = evt.target.closest('[data-launcher-choose]');
@@ -81,18 +131,20 @@
       return;
     }
     var button = evt.target.closest('[data-launcher-action]');
-    if (!button || button.disabled) {
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') {
       return;
     }
     evt.preventDefault();
+    hideTooltip(button);
     var confirmText = button.getAttribute('data-launcher-confirm');
     if (confirmText && !button.classList.contains('launcher-confirming')) {
-      var label = button.textContent;
+      // The label may be an icon: its markup comes back after 4 s
+      var label = button.innerHTML;
       button.classList.add('launcher-confirming');
       button.textContent = confirmText;
       setTimeout(function () {
         button.classList.remove('launcher-confirming');
-        button.textContent = label;
+        button.innerHTML = label;
       }, 4000);
       return;
     }

@@ -1,5 +1,5 @@
-# Pieces the Profile, Configuration and About pages share: the notice, the
-# buttons launcher.js handles, a command with Copy, a card and a table.
+# Pieces the pages share: the notice, the buttons launcher.js handles (with a
+# label or an icon), a command with Copy, a card and a table.
 
 # A notice (list(type, text), apps_notice()) as an alert; NULL for none. A
 # notice with `restart` TRUE (an install or update queued) adds what happens
@@ -54,11 +54,33 @@ command_row_ui <- function(text, key, input) {
   )
 }
 
-# A section of a page
-page_card <- function(title, ...) {
+# An icon button whose click launcher.js sends as list(action, id, nonce) to
+# the input `input`. `tip` is its tooltip (launcher.js shows it, from the
+# title) and its name for screen readers. A `disabled` button stays in its
+# place, faded, with its tooltip, and launcher.js ignores its clicks. With
+# `confirm`, the first click shows that text and a second click within 4 s
+# does it.
+icon_button <- function(icon, tip, action, id, input, class = NULL, disabled = FALSE, confirm = NULL) {
+  shiny::tags$button(
+    type = "button", class = paste(c("btn btn-sm launcher-icon-button", class), collapse = " "),
+    title = tip, `aria-label` = tip, `data-launcher-tooltip` = NA,
+    `aria-disabled` = if (isTRUE(disabled)) "true",
+    `data-launcher-action` = action, `data-launcher-id` = id, `data-launcher-input` = input,
+    `data-launcher-confirm` = confirm,
+    shiny::icon(icon, `aria-hidden` = "true")
+  )
+}
+
+# A section of a page: a card with `title`, and `tools` (buttons) at the
+# right of its header
+page_card <- function(title, ..., tools = NULL) {
   shiny::div(
     class = "card mb-3 launcher-card",
-    shiny::div(class = "card-header py-2", shiny::tags$strong(title)),
+    shiny::div(
+      class = "card-header py-2 d-flex align-items-center gap-2",
+      shiny::tags$strong(class = "me-auto", title),
+      tools
+    ),
     shiny::div(class = "card-body py-2", ...)
   )
 }

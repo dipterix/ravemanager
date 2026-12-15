@@ -1052,7 +1052,7 @@ test_that("test-install checks the launcher and a launcher-started session, as t
     'ci_check "rave session list shows the session running ($as)"',
     'ci_check "rave session stop leaves Status: stopped ($as)"',
     'ci_check "no process of the session is left ($as)"',
-    "start --session $id --port",
+    "start --session $id --host 127.0.0.1 --port",
     "$RAVE_LINK session stop $id"
   )) {
     expect_match(code, text, fixed = TRUE, label = text)

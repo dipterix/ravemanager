@@ -116,8 +116,7 @@ read_state_dcf <- function(path) {
 }
 
 launcher_settings_defaults <- function() {
-  c(Profile = "", PortMode = "random", Port = "", TerminalOpen = "no",
-    WindowWidth = "1100", WindowHeight = "720")
+  c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720")
 }
 
 # The launcher's settings: the defaults overlaid by the file. Fields this

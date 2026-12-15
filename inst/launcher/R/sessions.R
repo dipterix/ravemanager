@@ -1,12 +1,15 @@
-# RAVE sessions as Apps handles them: list, start, stop, delete, show the
-# log. A session is started by the supervisor (R/supervisor.R) as
-# `rave --log <Session-ID>/console.log --profile <p> start --session <ID>
-# --port <n> --no-browser`; its record, `<logs>/Session-<ID>/server.dcf`, is
-# written once its process carries the session marker (Status: starting) and
-# again when its port answers (Status: running) or it fails.
+# RAVE sessions as Apps handles them: list, start, stop, delete, open in the
+# browser, open the folder, show the log. A session is started by the
+# supervisor (R/supervisor.R) as `rave --log <Session-ID>/console.log
+# --profile <p> start --session <ID> --host <host> --port <n> --no-browser`;
+# its record, `<logs>/Session-<ID>/server.dcf`, is written once its process
+# carries the session marker (Status: starting) and again when its port
+# answers (Status: running) or it fails.
 #
 # The functions that act return a notice for the page, list(type, text),
-# with type one of "info", "success", "warning" and "danger".
+# with type one of "info", "success", "warning" and "danger"; or NULL when
+# what they did shows by itself (a log in the terminal panel, a folder in
+# Finder).
 
 apps_notice <- function(type, text) {
   list(type = type, text = text)
@@ -74,34 +77,71 @@ session_state <- function(ctx, id, profile) {
   ravemanager:::session_status(id, path, ctx$paths, ctx$markers[["session"]])
 }
 
-# The port to start a session on: list(port =) or list(notice =). "fixed"
-# takes `port`, which must be free; otherwise a free one is picked.
-choose_session_port <- function(port_mode, port) {
-  if (!identical(port_mode, "fixed")) {
-    return(list(port = httpuv::randomPort(host = "127.0.0.1")))
+# The hosts a session can listen on, named by what the start dialog shows:
+# this Mac only, or every network interface, so that other computers can
+# open it too. Either way the launcher reaches the session at 127.0.0.1,
+# where it checks that it answers and opens it; a session on one address of
+# the network only would never look like it runs, so there is no such choice.
+session_hosts <- c(
+  "localhost (this Mac only)" = "127.0.0.1",
+  "All network interfaces (0.0.0.0)" = "0.0.0.0"
+)
+
+# Whether `id` is one session id
+apps_valid_id <- function(id) {
+  is.character(id) && length(id) == 1 && !is.na(id) && grepl(ravemanager:::session_id_pattern, id)
+}
+
+# A notice about the start dialog's `field` ("host" or "port"): the dialog
+# stays open and shows it
+apps_field_notice <- function(field, text) {
+  c(apps_notice("danger", text), list(field = field))
+}
+
+# The port to start a session on, from the start dialog: list(port =), or
+# list(notice =) with the field "port". Empty, NA or 0 is a random free port
+# on `host`; any other value must be a whole number from 1024 to 65535 that
+# no program uses.
+choose_session_port <- function(port, host = "127.0.0.1") {
+  value <- suppressWarnings(as.numeric(port))
+  given <- is.character(port) && length(port) == 1 && !is.na(port) && nzchar(trimws(port))
+  if (!length(value) || (length(value) == 1 && is.na(value) && !given) ||
+      identical(value, 0)) {
+    return(list(port = httpuv::randomPort(host = host)))
   }
-  port <- suppressWarnings(as.integer(port))
-  if (length(port) != 1 || is.na(port) || port < 1024L || port > 65535L) {
-    return(list(notice = apps_notice("danger", "The port must be a number from 1024 to 65535.")))
+  if (length(value) != 1 || is.na(value) || value != round(value) || value < 1024 || value > 65535) {
+    return(list(notice = apps_field_notice(
+      "port", "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
+    )))
   }
+  port <- as.integer(value)
   owner <- ravemanager:::port_owner(port)
   if (!is.null(owner)) {
-    return(list(notice = apps_notice("danger", sprintf(
-      "Port %d is in use by %s (process %s). Choose another port, or let RAVE pick a free one.",
+    return(list(notice = apps_field_notice("port", sprintf(
+      "Port %d is in use by %s (process %s). Choose another port, or leave it empty for a random free one.",
       port, owner[["command"]], owner[["pid"]]
     ))))
   }
   if (ravemanager:::port_answers(port, timeout = 1)) {
-    return(list(notice = apps_notice("danger", sprintf(
-      "Port %d is in use by another program. Choose another port, or let RAVE pick a free one.",
+    return(list(notice = apps_field_notice("port", sprintf(
+      "Port %d is in use by another program. Choose another port, or leave it empty for a random free one.",
       port
     ))))
   }
   list(port = port)
 }
 
-# Start: a running session just opens; a new one (`id` NULL) is made first
-apps_start_session <- function(ctx, id = NULL, port_mode = "random", port = NA) {
+# The address of a running session, from its session_state()
+session_url <- function(status) {
+  url <- attr(status, "url")
+  if (is.na(url)) sprintf("http://127.0.0.1:%d/", attr(status, "port")) else url
+}
+
+# Start, from the start dialog: session `id` (NULL: a new one, made first) on
+# `host` (one of session_hosts) and `port` (choose_session_port()). A session
+# that runs just opens. A notice about the host or the port has the field
+# "host" or "port" (apps_field_notice()), and nothing was started.
+apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1") {
   profile <- launcher_profile_path(ctx)
   if (!length(profile) || !nzchar(profile) || !file.exists(profile)) {
     # Without a build there is usually no profile either: say what is missing
@@ -117,11 +157,7 @@ apps_start_session <- function(ctx, id = NULL, port_mode = "random", port = NA) 
     }
     status <- session_state(ctx, id, profile)
     if (identical(as.character(status), "running")) {
-      url <- attr(status, "url")
-      if (is.na(url)) {
-        url <- sprintf("http://127.0.0.1:%d/", attr(status, "port"))
-      }
-      utils::browseURL(url)
+      utils::browseURL(session_url(status))
       return(apps_notice("success", sprintf("Opened %s.", id)))
     }
     if (identical(as.character(status), "starting")) {
@@ -131,17 +167,40 @@ apps_start_session <- function(ctx, id = NULL, port_mode = "random", port = NA) 
   if (!rave_found(ctx$rave)) {
     return(apps_notice("danger", rave_not_found_text))
   }
-  chosen <- choose_session_port(port_mode, port)
+  if (!is.character(host) || length(host) != 1 || !(host %in% session_hosts)) {
+    return(apps_field_notice("host", "Choose where RAVE listens: this Mac only, or all network interfaces."))
+  }
+  chosen <- choose_session_port(port, host)
   if (!is.null(chosen$notice)) {
     return(chosen$notice)
   }
-  start_session_task(ctx, id, chosen$port, profile)
+  start_session_task(ctx, id, chosen$port, profile, host)
   supervisor_tick(ctx$supervisor)
   if (is.null(id)) {
-    apps_notice("info", sprintf("Making a new session, to run on port %d.", chosen$port))
+    apps_notice("info", "Making a new session and starting it.")
   } else {
-    apps_notice("info", sprintf("Starting %s on port %d.", id, chosen$port))
+    apps_notice("info", sprintf("Starting %s.", id))
   }
+}
+
+# Open in browser: the address of a session that runs
+apps_browse_session <- function(ctx, id) {
+  status <- session_state(ctx, id, launcher_profile_path(ctx))
+  if (!identical(as.character(status), "running")) {
+    return(apps_notice("warning", sprintf("%s is not running: start it first.", id)))
+  }
+  utils::browseURL(session_url(status))
+  apps_notice("success", sprintf("Opened %s.", id))
+}
+
+# Open folder: the session's folder in Finder (the context's `open`)
+apps_open_folder <- function(ctx, id) {
+  path <- file.path(apps_session_root(ctx, launcher_profile_path(ctx)), id)
+  if (!dir.exists(path)) {
+    return(apps_notice("warning", sprintf("The folder of %s is not there: %s", id, path)))
+  }
+  ctx$open(path)
+  NULL
 }
 
 # Stop: `rave session stop <ID>`, which writes into launcher.log as every
@@ -188,9 +247,10 @@ apps_delete_session <- function(ctx, id) {
   apps_notice("success", sprintf("Deleted %s.", id))
 }
 
-# The buttons of a session row: list(action = , id = )
-apps_action <- function(ctx, action, id, port_mode = "random", port = NA) {
-  if (!is.character(id) || length(id) != 1 || !grepl(ravemanager:::session_id_pattern, id)) {
+# The buttons of a session row, list(action = , id = ), all but Start, which
+# asks for the host and the port first (the page's start dialog)
+apps_action <- function(ctx, action, id) {
+  if (!apps_valid_id(id)) {
     return(apps_notice("danger", "That is not a RAVE session."))
   }
   if (!is.character(action) || length(action) != 1) {
@@ -198,14 +258,14 @@ apps_action <- function(ctx, action, id, port_mode = "random", port = NA) {
   }
   switch(
     action,
-    open = ,
-    start = apps_start_session(ctx, id, port_mode, port),
+    browse = apps_browse_session(ctx, id),
     stop = apps_stop_session(ctx, id),
     delete = apps_delete_session(ctx, id),
     log = {
       terminal_show(ctx, session_console_log(ctx, id), open = TRUE)
       NULL
     },
+    folder = apps_open_folder(ctx, id),
     apps_notice("danger", sprintf("Unknown action %s.", action))
   )
 }
@@ -213,17 +273,19 @@ apps_action <- function(ctx, action, id, port_mode = "random", port = NA) {
 # ---- starting a session ----
 
 # A task that starts session `id` (NULL: `rave session new` makes one first)
-# on `port` with `profile`. Its steps, one per tick:
+# on `host` (one of session_hosts) and `port` with `profile`. Its steps, one
+# per tick:
 # new -> new-wait (the id, from the file RAVE_SESSION_ID_FILE names) ->
 # spawn -> marker (10 s for the session marker on the process; then
 # server.dcf, Status: starting) -> port (180 s for the port to answer; then
 # Status: running and the browser opens). A process that dies, or a wait
 # that runs out, makes the session "failed" and shows its console.log in the
 # terminal panel.
-start_session_task <- function(ctx, id, port, profile) {
+start_session_task <- function(ctx, id, port, profile, host = "127.0.0.1") {
   task <- new.env(parent = emptyenv())
   task$type <- "session-start"
   task$id <- id
+  task$host <- host
   task$port <- as.integer(port)
   task$profile <- profile
   task$state <- if (is.null(id)) "new" else "spawn"
@@ -277,7 +339,7 @@ session_task_forget_id_file <- function(task) {
 write_server_record <- function(ctx, task, status, url = NULL, exit_status = NULL) {
   job <- task$job
   fields <- c(
-    SessionId = task$id, Status = status, Pid = job$pid, Port = task$port,
+    SessionId = task$id, Status = status, Pid = job$pid, Host = task$host, Port = task$port,
     URL = url, Started = ravemanager:::iso_time(job$started),
     Build = ctx$record[["BuildId"]], RVersion = ctx$record[["RVersion"]],
     Updated = ctx$record[["Updated"]], Profile = task$profile,
@@ -369,7 +431,7 @@ session_task_step <- function(ctx, task) {
       task$session_path <- file.path(apps_session_root(ctx, task$profile), task$id)
       log_dir <- ravemanager:::session_log_dir(task$id, ctx$paths)
       dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
-      args <- c("start", "--session", task$id, "--port", task$port, "--no-browser")
+      args <- c("start", "--session", task$id, "--host", task$host, "--port", task$port, "--no-browser")
       # `rave start` adds the warnings it gives to this file (RAVE_WARNING_FILE);
       # each start begins with it empty
       warnings <- file.path(log_dir, "warnings.txt")
@@ -405,11 +467,16 @@ session_task_step <- function(ctx, task) {
         url <- sprintf("http://127.0.0.1:%d/", task$port)
         write_server_record(ctx, task, "running", url = url)
         ravemanager:::append_launcher_log(sprintf("%s runs at %s", task$id, url), paths = ctx$paths)
+        # The page shows no ports: other computers need this one
+        where <- sprintf("%s runs at %s.", task$id, url)
+        if (identical(task$host, "0.0.0.0")) {
+          where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", task$port))
+        }
         warned <- session_task_warnings(ctx, task)
         if (nzchar(warned)) {
-          launcher_message(ctx, "warning", sprintf("%s runs at %s. RAVE warned: %s", task$id, url, warned))
+          launcher_message(ctx, "warning", paste(where, "RAVE warned:", warned))
         } else {
-          launcher_message(ctx, "success", sprintf("%s runs at %s.", task$id, url))
+          launcher_message(ctx, "success", where)
         }
         ctx$serial <- ctx$serial + 1L
         utils::browseURL(url)

@@ -102,16 +102,17 @@ test_that("read_launcher_settings() fills defaults and keeps unknown fields", {
   defaults <- ravemanager:::launcher_settings_defaults()
   expect_identical(
     defaults,
-    c(Profile = "", PortMode = "random", Port = "", TerminalOpen = "no",
-      WindowWidth = "1100", WindowHeight = "720")
+    c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720")
   )
   expect_identical(ravemanager:::read_launcher_settings(path), defaults)
 
-  ravemanager:::write_state_dcf(path, c(Profile = "alice.dcf", Future = "x y"))
+  # PortMode and Port, which an earlier launcher kept, are kept as unknown
+  ravemanager:::write_state_dcf(path, c(Profile = "alice.dcf", Future = "x y", PortMode = "fixed"))
   settings <- ravemanager:::read_launcher_settings(path)
   expect_identical(settings[["Profile"]], "alice.dcf")
-  expect_identical(settings[["PortMode"]], "random")
+  expect_identical(settings[["TerminalOpen"]], "no")
   expect_identical(settings[["Future"]], "x y")
+  expect_identical(settings[["PortMode"]], "fixed")
 
   out <- tempfile(fileext = ".dcf")
   on.exit(unlink(out), add = TRUE)

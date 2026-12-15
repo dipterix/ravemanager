@@ -112,13 +112,86 @@ body.launcher-terminal-open .launcher-terminal {
   max-width: 50%;
 }
 
+/* Apps: RAVE Sessions. Status and Operation take the width they need; the
+   session id takes the rest. */
 .launcher-sessions .launcher-session-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.85em;
 }
 
+.launcher-sessions .launcher-fit {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Icon buttons (icon_button()): no border, the icon's own color; a faded one
+   (aria-disabled) keeps its place and its tooltip */
+.launcher-icon-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  white-space: nowrap;
+}
+
+/* The hover tint is see-through, so it shows on a hovered row and in the
+   dark theme alike */
+.btn.launcher-icon-button {
+  --bs-btn-padding-x: 0.45rem;
+  --bs-btn-padding-y: 0.2rem;
+  --bs-btn-color: var(--bs-secondary-color);
+  --bs-btn-hover-color: var(--bs-emphasis-color);
+  --bs-btn-hover-bg: rgba(var(--bs-emphasis-color-rgb), 0.08);
+  --bs-btn-active-color: var(--bs-emphasis-color);
+  --bs-btn-active-bg: rgba(var(--bs-emphasis-color-rgb), 0.15);
+  --bs-btn-border-color: transparent;
+  --bs-btn-hover-border-color: transparent;
+  --bs-btn-active-border-color: transparent;
+  --bs-btn-focus-shadow-rgb: var(--bs-secondary-rgb);
+  line-height: 1.2;
+}
+
+.btn.launcher-icon-button.launcher-icon-start {
+  --bs-btn-color: var(--bs-success);
+  --bs-btn-hover-color: var(--bs-success);
+}
+
+.btn.launcher-icon-button.launcher-icon-stop {
+  --bs-btn-color: var(--bs-danger);
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button.launcher-icon-browse {
+  --bs-btn-color: var(--bs-primary);
+  --bs-btn-hover-color: var(--bs-primary);
+}
+
+.btn.launcher-icon-button.launcher-icon-delete {
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button[aria-disabled="true"],
+.btn.launcher-icon-button[aria-disabled="true"]:hover {
+  color: var(--bs-secondary-color);
+  background-color: transparent;
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* The first click of a button that asks first (Delete?) */
 .launcher-confirming {
   font-weight: 600;
+}
+
+.btn.launcher-icon-button.launcher-confirming,
+.btn.launcher-icon-button.launcher-confirming:hover {
+  color: #fff;
+  background-color: var(--bs-danger);
+  font-size: 0.75rem;
+}
+
+/* A line of help under a field of a dialog */
+.launcher-field-help {
+  margin-top: -0.5rem;
 }
 
 /* Only inside RAVE.app's window, or only outside it */

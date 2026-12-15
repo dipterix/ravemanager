@@ -155,7 +155,8 @@ launcher_http_get <- function(port, path = "/", timeout = 60) {
 # - `session new` makes a session folder under the profile's session root and
 #   prints its id, session-<now>-TST-NEW1, which it also writes to the file
 #   RAVE_SESSION_ID_FILE names, when that is set;
-# - `start --session <id> --port <n> --no-browser` becomes an R that serves
+# - `start --session <id> --host <host> --port <n> --no-browser` becomes an R
+#   that serves
 #   HTTP on the port with rave-pkg-start:<BuildId> on its command line;
 # - `session stop <id>` stops the process server.dcf names, by its group, and
 #   records Status: stopped;
@@ -1237,7 +1238,7 @@ test_that("a new session takes its id from RAVE_SESSION_ID_FILE, not from the en
   decoy <- "session-261215-101012-TST-DCOY"
   id_file_stand_in(fx, real, decoy)
   port <- launcher_free_port()
-  notice <- app$apps_start_session(ctx, NULL, "fixed", port)
+  notice <- app$apps_start_session(ctx, NULL, port)
   expect_identical(notice$type, "info", info = notice$text)
   expect_true(wait_until(function() {
     app$supervisor_tick(ctx$supervisor)
@@ -1246,7 +1247,8 @@ test_that("a new session takes its id from RAVE_SESSION_ID_FILE, not from the en
   # The id the file had: the session runs under it
   expect_identical(unname(server_dcf(fx, real)["Status"]), "running")
   expect_identical(server_dcf(fx, decoy), character())
-  expect_identical(stand_in_calls(fx), sprintf("%s|start --session %s --port %d --no-browser", fx$profile, real, port))
+  expect_identical(stand_in_calls(fx), sprintf("%s|start --session %s --host 127.0.0.1 --port %d --no-browser",
+                                               fx$profile, real, port))
   expect_identical(ctx$message$type, "success")
   # The decoy is the last id launcher.log has
   lines <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
@@ -1695,6 +1697,76 @@ test_that("the panel's menu follows another account's update of the build, keeps
   })
 })
 
+test_that("the panel's menu is launcher.log, and launcher.log.1 once it exists, when the build's last change hides every session or there is none", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  # The build last changed at 15:31:02 on 14 December (New York time)
+  withr::local_timezone("America/New_York")
+  ctx <- fixture_context(app, fx)
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  previous <- paste0(launcher_log, ".1")
+  # The menu, or a one-row data.frame that names the error
+  menu <- function() {
+    tryCatch(app$terminal_logs(ctx), error = function(e) {
+      data.frame(label = paste("error:", conditionMessage(e)), path = NA_character_, kind = NA_character_,
+                 stringsAsFactors = FALSE)
+    })
+  }
+  rows <- function(label, path, kind) data.frame(label = label, path = path, kind = kind, stringsAsFactors = FALSE)
+  launcher_only <- rows("Launcher", launcher_log, "launcher")
+  with_previous <- rows(c("Launcher", "Launcher (previous)"), c(launcher_log, previous), c("launcher", "previous"))
+  old <- c("Session-261214-150000-EST-OLD1", "Session-261201-100000-EST-OLD2")
+
+  # No session folder at all
+  expect_identical(menu(), launcher_only)
+  # Only folders of sessions made before the last change: no row for them
+  make_session_logs(fx, sub("^Session-", "", old))
+  expect_identical(menu(), launcher_only)
+  # The same with launcher.log.1, which a rotation made
+  dir.create(dirname(launcher_log), recursive = TRUE, showWarnings = FALSE)
+  writeLines("an older line", previous)
+  expect_identical(menu(), with_previous)
+  # and with launcher.log.1 but no session folder
+  unlink(file.path(fx$logs, old), recursive = TRUE)
+  expect_identical(menu(), with_previous)
+})
+
+test_that("a log chosen while the menu cannot be read: the log shown stays, a WARN line says why, and the page's session stays open", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  previous <- paste0(launcher_log, ".1")
+  dir.create(dirname(launcher_log), recursive = TRUE, showWarnings = FALSE)
+  writeLines("an older line", previous)
+  mock <- recording_session()
+  frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
+  warn_lines <- function() {
+    grep(" WARN  ", if (file.exists(launcher_log)) readLines(launcher_log) else character(), fixed = TRUE, value = TRUE)
+  }
+  listed <- app$terminal_logs
+  withr::defer(assign("terminal_logs", listed, envir = app))
+
+  shiny::testServer(frame, session = mock$session, {
+    session$elapse(500)
+    before <- length(warn_lines())
+    # The menu cannot be read: the page's choice is not taken, and is logged
+    assign("terminal_logs", function(...) stop("the logs folder cannot be read"), envir = app)
+    session$setInputs(launcher_terminal_state = list(path = previous, nonce = 1))
+    expect_false(session$isClosed())
+    expect_identical(ctx$terminal$path, launcher_log)
+    added <- utils::tail(warn_lines(), length(warn_lines()) - before)
+    expect_length(added, 1L)
+    expect_match(added, "the logs folder cannot be read", fixed = TRUE)
+    # Once it can be read again, the same choice is taken
+    assign("terminal_logs", listed, envir = app)
+    session$setInputs(launcher_terminal_state = list(path = previous, nonce = 2))
+    expect_identical(ctx$terminal$path, previous)
+  })
+})
+
 test_that("the panel shows launcher.log.1 once a rotation has made it, and reads it again from its start when another rotation replaces it", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
@@ -1874,7 +1946,21 @@ test_that("a job's follow-up that fails is logged", {
 
 # ---- Apps ----
 
-test_that("Apps lists sessions newest first and starts a session", {
+# The row of session `id` in the Apps table's HTML
+apps_row <- function(html, id) {
+  rows <- regmatches(html, gregexpr("(?s)<tr>.*?</tr>", html, perl = TRUE))[[1]]
+  rows[grepl(id, rows, fixed = TRUE)]
+}
+
+# The operations of a row (or of apps_session_buttons()), in order, each
+# TRUE when it can be clicked and FALSE when it is faded (aria-disabled)
+row_actions <- function(html) {
+  buttons <- regmatches(html, gregexpr("<button[^>]*>", html))[[1]]
+  action <- sub(".*data-launcher-action=\"([^\"]+)\".*", "\\1", buttons)
+  stats::setNames(!grepl("aria-disabled=\"true\"", buttons, fixed = TRUE), action)
+}
+
+test_that("Apps lists sessions newest first, and New session asks for the host and port, then starts one", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -1886,16 +1972,33 @@ test_that("Apps lists sessions newest first and starts a session", {
   }
   server <- launcher_module_server(app, "apps")
   port <- launcher_free_port()
+  mock <- recording_session()
 
-  shiny::testServer(server, {
+  shiny::testServer(server, session = mock$session, {
     session$flushReact()
     expect_identical(sessions()$id, c(mid, old))
     html <- output$sessions$html
     expect_true(regexpr(mid, html, fixed = TRUE) < regexpr(old, html, fixed = TRUE))
+    # The columns: Session, Status and Operation (the id has the time)
+    expect_identical(regmatches(html, gregexpr("(?<=<th)(?:\\s[^>]*)?>[^<]*", html, perl = TRUE))[[1]],
+                     c(">Session", " class=\"launcher-fit\">Status", " class=\"launcher-fit\">Operation"))
 
-    # New session: `rave session new`, then `rave start` on the port asked for
-    session$setInputs(port_mode = "fixed", port = port)
+    # New session asks first: the host, localhost unless chosen, and the port
     session$setInputs(new_session = 1)
+    dialog <- last_modal(mock)
+    expect_match(dialog, "New RAVE session", fixed = TRUE)
+    expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_host")), fixed = TRUE)
+    expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_port")), fixed = TRUE)
+    expect_match(dialog, "<option value=\"127.0.0.1\" selected>", fixed = TRUE)
+    expect_match(dialog, "<option value=\"0.0.0.0\">", fixed = TRUE)
+    expect_identical(stand_in_calls(fx), character())
+
+    # Start: `rave session new`, then `rave start` on the host and port asked
+    # for; the dialog closes
+    session$setInputs(start_host = "127.0.0.1", start_port = port)
+    session$setInputs(start_confirm = 1)
+    expect_identical(last_modal(mock), "")
+    expect_identical(notice()$type, "info")
     running <- wait_until(function() {
       app$supervisor_tick(ctx$supervisor)
       ids <- list.files(fx$session_root, pattern = "NEW1$")
@@ -1906,6 +2009,7 @@ test_that("Apps lists sessions newest first and starts a session", {
     record <- server_dcf(fx, id)
     url <- sprintf("http://127.0.0.1:%d/", port)
     expect_identical(record[["SessionId"]], id)
+    expect_identical(record[["Host"]], "127.0.0.1")
     expect_identical(record[["Port"]], as.character(port))
     expect_identical(record[["URL"]], url)
     expect_identical(record[["Build"]], fx$build_id)
@@ -1913,7 +2017,8 @@ test_that("Apps lists sessions newest first and starts a session", {
     expect_identical(record[["Updated"]], "2026-12-14T15:31:02-05:00")
     expect_identical(record[["Profile"]], fx$profile)
     expect_identical(record[["SessionPath"]], file.path(fx$session_root, id))
-    expect_match(record[["Command"]], sprintf("start --session %s --port %d --no-browser", id, port), fixed = TRUE)
+    expect_match(record[["Command"]], sprintf("start --session %s --host 127.0.0.1 --port %d --no-browser", id, port),
+                 fixed = TRUE)
     expect_match(record[["Started"]], iso_pattern)
     pid <- as.integer(record[["Pid"]])
     expect_true(ravemanager:::process_has_marker(pid, paste0("rave-pkg-start:", fx$build_id)))
@@ -1922,34 +2027,45 @@ test_that("Apps lists sessions newest first and starts a session", {
     expect_true(paste("# pid:", pid) %in% readLines(console))
     expect_identical(stand_in_calls(fx), c(
       paste0(fx$profile, "|session new"),
-      sprintf("%s|start --session %s --port %d --no-browser", fx$profile, id, port)
+      sprintf("%s|start --session %s --host 127.0.0.1 --port %d --no-browser", fx$profile, id, port)
     ))
     expect_identical(ctx$test_record$opened, url)
 
-    # The list shows it first, running on its port
+    # The list shows it first, running; the page shows no port. Its row has
+    # Stop in place of Start, Open in browser, and Delete faded.
     session$elapse(6000)
     listed <- sessions()
     expect_identical(listed$id, c(id, mid, old))
     expect_identical(listed$status[[1]], "running")
-    expect_identical(listed$port[[1]], as.integer(port))
+    html <- output$sessions$html
+    expect_false(grepl(as.character(port), gsub("session-[0-9]{6}-[0-9]{6}-[A-Z]+-[A-Z0-9]{4}", "", html),
+                       fixed = TRUE))
+    expect_identical(row_actions(apps_row(html, id)),
+                     c(stop = TRUE, browse = TRUE, log = TRUE, folder = TRUE, delete = FALSE))
+    expect_identical(row_actions(apps_row(html, mid)),
+                     c(start = TRUE, browse = FALSE, log = TRUE, folder = TRUE, delete = TRUE))
 
-    # Start on the port this session already runs on just opens it
-    session$setInputs(action = list(action = "start", id = id, nonce = 1))
+    # Open in browser opens its address; nothing else runs
+    session$setInputs(action = list(action = "browse", id = id, nonce = 1))
     expect_identical(ctx$test_record$opened, c(url, url))
     expect_identical(length(stand_in_calls(fx)), 2L)
 
+    # Open folder shows the session's folder in Finder
+    session$setInputs(action = list(action = "folder", id = id, nonce = 2))
+    expect_identical(ctx$test_record$open_paths, file.path(fx$session_root, id))
+
     # Log shows its console.log in the terminal panel
-    session$setInputs(action = list(action = "log", id = id, nonce = 2))
+    session$setInputs(action = list(action = "log", id = id, nonce = 3))
     expect_identical(ctx$terminal$path, console)
 
     # Delete is for stopped sessions only
-    session$setInputs(action = list(action = "delete", id = id, nonce = 3))
+    session$setInputs(action = list(action = "delete", id = id, nonce = 4))
     expect_true(dir.exists(file.path(fx$session_root, id)))
     expect_match(notice()$text, "running", fixed = TRUE)
 
     # Stop: `rave session stop <id>` through the supervisor. It writes into
     # launcher.log, as `session new` did: no command logs of their own.
-    session$setInputs(action = list(action = "stop", id = id, nonce = 4))
+    session$setInputs(action = list(action = "stop", id = id, nonce = 5))
     expect_true(wait_until(function() {
       app$supervisor_tick(ctx$supervisor)
       !launcher_alive(pid) && app$queue_status(ctx$supervisor)$running == 0L
@@ -1961,13 +2077,24 @@ test_that("Apps lists sessions newest first and starts a session", {
                 info = paste(launcher_lines, collapse = "\n"))
     expect_false(dir.exists(file.path(fx$logs, "Launcher", "commands")))
 
-    # Then Delete removes its session folder and its log folder
+    # Stopped: Start is back, Open in browser is faded and says so
     session$elapse(6000)
-    session$setInputs(action = list(action = "delete", id = id, nonce = 5))
+    expect_identical(row_actions(apps_row(output$sessions$html, id)),
+                     c(start = TRUE, browse = FALSE, log = TRUE, folder = TRUE, delete = TRUE))
+    session$setInputs(action = list(action = "browse", id = id, nonce = 6))
+    expect_identical(notice()$type, "warning")
+    expect_identical(ctx$test_record$opened, c(url, url))
+
+    # Then Delete removes its session folder and its log folder
+    session$setInputs(action = list(action = "delete", id = id, nonce = 7))
     expect_false(dir.exists(file.path(fx$session_root, id)))
     expect_false(dir.exists(dirname(console)))
     session$elapse(6000)
     expect_identical(sessions()$id, c(mid, old))
+    # Open folder of a session whose folder has gone says so
+    session$setInputs(action = list(action = "folder", id = id, nonce = 8))
+    expect_identical(notice()$type, "warning")
+    expect_identical(ctx$test_record$open_paths, file.path(fx$session_root, id))
   })
 })
 
@@ -2012,7 +2139,31 @@ test_that("Apps draws its table again only when the listing changes", {
   })
 })
 
-test_that("Start refuses a port another program uses and names it", {
+test_that("a row's operations line up, as icons with tooltips: Start or Stop, Open in browser, Log, Open folder, Delete", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  module <- environment(launcher_module_server(app, "apps"))
+  id <- "session-251213-101500-EST-BB22"
+  html <- function(status) as.character(module$apps_session_buttons(id, status, "apps-action"))
+  expect_identical(row_actions(html("running")), c(stop = TRUE, browse = TRUE, log = TRUE, folder = TRUE, delete = FALSE))
+  expect_identical(row_actions(html("starting")), c(stop = TRUE, browse = FALSE, log = TRUE, folder = TRUE, delete = FALSE))
+  for (status in c("stopped", "failed")) {
+    expect_identical(row_actions(html(status)), c(start = TRUE, browse = FALSE, log = TRUE, folder = TRUE, delete = TRUE),
+                     info = status)
+  }
+  stopped <- html("stopped")
+  # Each is an icon, no words, with its tooltip (title) and its name for
+  # screen readers (aria-label)
+  expect_false(grepl(">[[:space:]]*[[:alpha:]][^<]*<", stopped))
+  for (tip in c("Start", "Open in browser (once it runs)", "Show log", "Open folder in Finder", "Delete")) {
+    expect_match(stopped, sprintf("title=\"%s\" aria-label=\"%s\" data-launcher-tooltip", tip, tip), fixed = TRUE)
+  }
+  expect_match(html("running"), "title=\"Delete (stop it first)\"", fixed = TRUE)
+  # Delete asks with a second click
+  expect_match(stopped, "data-launcher-confirm=\"Delete?\"", fixed = TRUE)
+})
+
+test_that("Start asks for the host and port too, and its dialog stays open with the problem when the port is refused", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2023,15 +2174,31 @@ test_that("Start refuses a port another program uses and names it", {
   pid <- spawn_http_server(fx$tmp, port)
   owner <- ravemanager:::port_owner(port)
   server <- launcher_module_server(app, "apps")
+  mock <- recording_session()
 
-  shiny::testServer(server, {
+  shiny::testServer(server, session = mock$session, {
     session$flushReact()
-    session$setInputs(port_mode = "fixed", port = port)
     session$setInputs(action = list(action = "start", id = id, nonce = 1))
-    expect_identical(notice()$type, "danger")
-    expect_match(notice()$text, sprintf("Port %d", port), fixed = TRUE)
-    expect_match(notice()$text, as.character(pid), fixed = TRUE)
-    expect_match(notice()$text, owner[["command"]], fixed = TRUE)
+    expect_match(last_modal(mock), paste("Start", id), fixed = TRUE)
+    # A port another program uses: the dialog stays, with the program, and
+    # with the host and port given
+    session$setInputs(start_host = "0.0.0.0", start_port = port)
+    session$setInputs(start_confirm = 1)
+    dialog <- last_modal(mock)
+    expect_match(dialog, sprintf("Port %d", port), fixed = TRUE)
+    expect_match(dialog, as.character(pid), fixed = TRUE)
+    expect_match(dialog, owner[["command"]], fixed = TRUE)
+    expect_match(dialog, sprintf("value=\"%d\"", port), fixed = TRUE)
+    expect_match(dialog, "<option value=\"0.0.0.0\" selected>", fixed = TRUE)
+    expect_null(notice())
+    # A port that is not a number from 1024 to 65535 is refused the same way
+    clicks <- 1
+    for (bad in list(80, 70000, 8788.5, "abc")) {
+      clicks <- clicks + 1
+      session$setInputs(start_port = bad)
+      session$setInputs(start_confirm = clicks)
+      expect_match(last_modal(mock), "The port must be a number from 1024 to 65535", fixed = TRUE, info = bad)
+    }
     # Nothing was started
     for (i in 1:5) {
       app$supervisor_tick(ctx$supervisor)
@@ -2040,6 +2207,74 @@ test_that("Start refuses a port another program uses and names it", {
     expect_identical(server_dcf(fx, id), character())
     expect_identical(ctx$test_record$opened, character())
   })
+})
+
+test_that("a session can listen on every network interface, on a random free port when the port is empty or 0", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  server <- launcher_module_server(app, "apps")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    session$setInputs(new_session = 1)
+    session$setInputs(start_host = "0.0.0.0", start_port = 0)
+    session$setInputs(start_confirm = 1)
+    expect_identical(last_modal(mock), "")
+    running <- wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      ids <- list.files(fx$session_root, pattern = "NEW1$")
+      length(ids) == 1 && identical(unname(server_dcf(fx, ids)["Status"]), "running")
+    }, timeout = 120)
+    expect_true(running, info = paste(stand_in_calls(fx), collapse = "\n"))
+    id <- list.files(fx$session_root, pattern = "NEW1$")
+    record <- server_dcf(fx, id)
+    expect_identical(record[["Host"]], "0.0.0.0")
+    port <- as.integer(record[["Port"]])
+    expect_true(port >= 1024L && port <= 65535L)
+    # The launcher reaches it, and opens it, at 127.0.0.1
+    url <- sprintf("http://127.0.0.1:%d/", port)
+    expect_identical(record[["URL"]], url)
+    expect_identical(ctx$test_record$opened, url)
+    expect_identical(stand_in_calls(fx)[[2]],
+                     sprintf("%s|start --session %s --host 0.0.0.0 --port %d --no-browser", fx$profile, id, port))
+    # The page shows no ports: the notice names the one other computers use
+    expect_identical(ctx$message$type, "success")
+    expect_match(ctx$message$text, sprintf("on port %d of this Mac", port), fixed = TRUE)
+    session$elapse(6000)
+    expect_identical(sessions()$status, "running")
+  })
+})
+
+test_that("the start dialog's port is a random free one when empty, NA or 0, and otherwise a free one from 1024 to 65535; the host one of two", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  for (random in list(NULL, NA, NA_real_, NA_character_, "", " ", 0, 0L, "0")) {
+    chosen <- app$choose_session_port(random)
+    expect_null(chosen$notice, info = deparse(random))
+    expect_true(is.integer(chosen$port) && chosen$port >= 1024L, info = deparse(random))
+  }
+  for (bad in list(80, 1023, 65536, 8788.5, -1, "abc", c(8788, 8789))) {
+    chosen <- app$choose_session_port(bad)
+    expect_null(chosen$port, info = deparse(bad))
+    expect_identical(chosen$notice$type, "danger", info = deparse(bad))
+    expect_identical(chosen$notice$field, "port", info = deparse(bad))
+  }
+  port <- launcher_free_port()
+  expect_identical(app$choose_session_port(port), list(port = as.integer(port)))
+  expect_identical(app$choose_session_port(as.character(port), "0.0.0.0"), list(port = as.integer(port)))
+
+  # A host other than the two the dialog has is refused, and nothing starts
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  for (host in list("10.1.2.3", "localhost", NULL, c("127.0.0.1", "0.0.0.0"))) {
+    notice <- app$apps_start_session(ctx, NULL, NA, host)
+    expect_identical(notice$field, "host", info = deparse(host))
+  }
+  expect_identical(length(ctx$supervisor$tasks), 0L)
+  expect_identical(stand_in_calls(fx), character())
 })
 
 # ---- Profile ----
@@ -3343,7 +3578,7 @@ test_that("a session's start gets an empty warnings.txt to write to, and its war
     if (file.exists(path)) readLines(path) else character()
   }
   run_start <- function(id, port) {
-    app$apps_start_session(ctx, id, "fixed", port)
+    app$apps_start_session(ctx, id, port)
     wait_until(function() {
       app$supervisor_tick(ctx$supervisor)
       length(ctx$supervisor$tasks) == 0L
@@ -3397,7 +3632,7 @@ test_that("a start that fails shows its warnings with the failure, and long warn
   file.create(file.path(fx$tmp, "start-fails"))
   long <- paste(rep("word", 200), collapse = " ")
   writeLines(c("Warning one", long), file.path(fx$tmp, "warning-text"))
-  app$apps_start_session(ctx, NULL, "fixed", launcher_free_port())
+  app$apps_start_session(ctx, NULL, launcher_free_port())
   expect_true(wait_until(function() {
     app$supervisor_tick(ctx$supervisor)
     length(ctx$supervisor$tasks) == 0L
