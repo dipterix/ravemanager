@@ -1,9 +1,14 @@
 # The launcher's supervisor: every piece of work runs as a `rave` child
 # process, `<build>/bin/rave --log <log> [--profile <p>] <args>`, which writes
-# its own output to its log. processx starts each child in a process group of
-# its own and leaves it running when the launcher ends (`cleanup = FALSE`), so
-# a launcher that stops or crashes never takes a command or a session with it.
-# Nothing is read from a child's output pipes: there are none.
+# its own output to its log: a session to Session-<ID>/console.log, every
+# other command to the launcher's one log, Launcher/launcher.log, each between
+# its `# command:` header and `# finished` footer; launcher.log is rotated
+# (past 10 MB) only before a job starts while no other job writes into it,
+# so a command's output, its footer and its finished line stay together.
+# processx starts each child in a process group of its own and leaves it
+# running when the launcher ends (`cleanup = FALSE`), so a launcher that stops
+# or crashes never takes a command or a session with it. Nothing is read from
+# a child's output pipes: there are none.
 #
 # - Jobs: one child each, of kind "command" (Stop, `session new`), "change"
 #   (installs and updates: one at a time, in a queue) or "session" (a running
@@ -86,17 +91,17 @@ new_job <- function(sup, args, log, profile, kind, label, on_exit, show, env = N
 }
 
 # Starts a job's child; a child that cannot be started (or no `rave`) fails
-# the job, and its log says why
+# the job, and its log says why. A job without a log of its own writes into
+# the launcher's log, launcher.log.
 start_job <- function(sup, job) {
   if (is.null(job$log) || is.na(job$log)) {
-    job$log <- ravemanager:::command_log_path(job$args, sup$paths)
+    job$log <- sup$paths$launcher_log
   }
   dir.create(dirname(job$log), recursive = TRUE, showWarnings = FALSE)
-  # The log exists before the command starts: a log name has the time to the
-  # second, and command_log_path() picks another name only for a file that
-  # exists, so a command started in the same second gets a log of its own
-  if (!file.exists(job$log)) {
-    file.create(job$log, showWarnings = FALSE)
+  # launcher.log past 10 MB is rotated here, while no other job of this
+  # launcher writes into it: never in the middle of one's output
+  if (!launcher_log_in_use(sup)) {
+    tryCatch(ravemanager:::rotate_log(sup$paths$launcher_log), error = function(e) FALSE)
   }
   argv <- c("--log", job$log, if (length(job$profile)) c("--profile", job$profile), job$args)
   job$command <- command_text(c(sup$rave, argv))
@@ -120,10 +125,13 @@ start_job <- function(sup, job) {
     job$status <- "failed"
     job$finished <- job$started
     supervisor_log(sup, sprintf("cannot start %s: %s", job$label, conditionMessage(process)), "ERROR")
-    tryCatch(
-      cat(conditionMessage(process), "\n", sep = "", file = job$log, append = TRUE),
-      error = function(e) NULL
-    )
+    # launcher.log has just said why; a session's console.log says it too
+    if (!identical(job$log, sup$paths$launcher_log)) {
+      tryCatch(
+        cat(conditionMessage(process), "\n", sep = "", file = job$log, append = TRUE),
+        error = function(e) NULL
+      )
+    }
     finish_job(sup, job)
     return(invisible(job))
   }
@@ -143,6 +151,14 @@ start_job <- function(sup, job) {
   invisible(job)
 }
 
+# Whether a job that writes into launcher.log runs. A session writes its own
+# console.log, so one that runs does not count.
+launcher_log_in_use <- function(sup) {
+  any(vapply(sup$jobs, function(job) {
+    identical(job$status, "running") && identical(job$log, sup$paths$launcher_log)
+  }, TRUE))
+}
+
 # Calls the job's on_exit(job) once it has ended; an error there is logged
 finish_job <- function(sup, job) {
   if (is.function(job$on_exit)) {
@@ -155,10 +171,11 @@ finish_job <- function(sup, job) {
 # Starts `<rave> --log <log> [--profile <profile>] <args>` now and returns the
 # job, an environment with id, kind, args, label, log, pid, command, status
 # ("running", then "done" or "failed"), exit_status, started and finished.
-# `log` NULL is a new command log under Launcher/commands. `on_exit(job)` is
-# called once the child has ended. `env` is a named character vector of
-# environment variables the child gets besides the launcher's own (a session
-# start gets RAVE_WARNING_FILE).
+# `log` NULL is the launcher's log, Launcher/launcher.log, which every
+# command but a session's writes into. `on_exit(job)` is called once the
+# child has ended. `env` is a named character vector of environment variables
+# the child gets besides the launcher's own (a session start gets
+# RAVE_WARNING_FILE, `session new` RAVE_SESSION_ID_FILE).
 run_rave <- function(args, log = NULL, profile = NULL, sup = launcher_supervisor(),
                      kind = "command", label = NULL, on_exit = NULL, show = TRUE, env = NULL) {
   job <- new_job(sup, args, log, profile, kind, label, on_exit, show, env)
@@ -167,7 +184,7 @@ run_rave <- function(args, log = NULL, profile = NULL, sup = launcher_supervisor
 
 # Puts a change (an install, an update: anything that changes the build or
 # shared files) in the queue and returns its job. Changes run one at a time,
-# in order; each gets its own command log when it starts.
+# in order, and write into launcher.log as every command does.
 queue_change <- function(args, profile = NULL, sup = launcher_supervisor(), label = NULL,
                          on_exit = NULL, show = TRUE) {
   job <- new_job(sup, args, NULL, profile, "change", label, on_exit, show)

@@ -13,8 +13,9 @@
  * - Buttons with data-launcher-action send {action, id, nonce} to the input
  *   named by data-launcher-input. With data-launcher-confirm, the first click
  *   asks, and a second click within 4 s does it.
- * - On the frame: the terminal panel, the Terminal button's count, the status
- *   bar and the profile menu, driven by the frame's server. Inside RAVE.app,
+ * - On the frame: the terminal panel, the Terminal button's badge (the
+ *   sessions and the commands running; its title says what runs and waits),
+ *   the status bar and the profile menu, driven by the frame's server. Inside RAVE.app,
  *   the frame also reports the window's size ({width, height} to the input
  *   launcher_window_size) once a resize has ended, and the frame's server
  *   keeps it in user-settings.dcf for the app's next start.
@@ -191,8 +192,12 @@
     onMessage('status', function (msg) {
       var count = document.getElementById('launcher_terminal_count');
       if (count) {
-        count.textContent = String(msg.commands || 0);
-        count.title = (msg.queued || 0) + ' waiting';
+        var running = msg.sessions || 0;
+        var commands = msg.commands || 0;
+        count.textContent = String(msg.badge || 0);
+        count.title = running + (running === 1 ? ' session' : ' sessions') + ' running, ' +
+          commands + (commands === 1 ? ' command' : ' commands') + ' running, ' +
+          (msg.queued || 0) + ' waiting';
       }
       var sessions = document.getElementById('launcher_sessions_running');
       if (sessions) {

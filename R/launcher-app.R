@@ -119,6 +119,12 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
   old_root <- NULL
 
   status <- tryCatch({
+    # launcher.log past 10 MB is rotated now, before this launcher runs any
+    # command (rotate_log())
+    tryCatch(
+      rotate_log(paths$launcher_log),
+      error = function(e) log(sprintf("could not rotate launcher.log: %s", conditionMessage(e)), "WARN")
+    )
     # Old logs go; a session's log folder stays while the session runs. A
     # folder that is not a session's never counts as running.
     session_running <- function(id) {

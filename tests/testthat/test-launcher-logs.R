@@ -18,83 +18,88 @@ test_that("append_launcher_log() adds lines to launcher.log", {
   expect_match(lines[[2]], " WARN  two$")
 })
 
-test_that("command_log_path() slugs and never reuses a name", {
+test_that("append_launcher_log() never rotates launcher.log, even past 10 MB: a command may be writing into it", {
   paths <- ravemanager:::launcher_paths(home = launcher_test_home())
-  time <- as.POSIXct("2026-12-14 15:31:02")
-  first <- ravemanager:::command_log_path("rave install r-foo", paths = paths, time = time)
-  expect_identical(basename(first), "20261214-153102-rave-install-r-foo.log")
-  expect_identical(dirname(first), paths$commands)
-  file.create(first)
-  second <- ravemanager:::command_log_path("rave install r-foo", paths = paths, time = time)
-  expect_identical(basename(second), "20261214-153102-rave-install-r-foo-2.log")
-  file.create(second)
-  third <- ravemanager:::command_log_path("rave install r-foo", paths = paths, time = time)
-  expect_identical(basename(third), "20261214-153102-rave-install-r-foo-3.log")
-
-  long <- ravemanager:::command_log_path(strrep("ab ", 60), paths = paths, time = time)
-  slug <- sub("\\.log$", "", sub("^[0-9]{8}-[0-9]{6}-", "", basename(long)))
-  expect_lte(nchar(slug), 60)
-  expect_false(grepl("^-|-$", slug))
-  odd <- ravemanager:::command_log_path("  Rave!! Update  ", paths = paths, time = time)
-  expect_identical(basename(odd), "20261214-153102-rave-update.log")
+  dir.create(paths$launcher, recursive = TRUE)
+  log <- paths$launcher_log
+  old <- 10 * 1024^2 + 1
+  writeBin(rep(as.raw(0x41), old), log)
+  ravemanager:::append_launcher_log("after", paths = paths)
+  # The launcher rotates it where no command writes into it: at its own start
+  # and before a job starts while no other job writes there
+  # (inst/launcher/R/supervisor.R)
+  expect_false(file.exists(paste0(log, ".1")))
+  expect_gt(file.size(log), old)
+  con <- file(log, "rb")
+  seek(con, old)
+  added <- rawToChar(readBin(con, "raw", 1000))
+  close(con)
+  expect_match(added, " INFO  after\n$")
 })
 
-test_that("rotate_log() renames only past max_bytes", {
+test_that("rotate_log() copies the file to .1 past max_bytes, then empties it, so its open appenders write on into it", {
   dir <- tempfile("rotate-")
   dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE))
-  path <- file.path(dir, "console.log")
+  path <- file.path(dir, "launcher.log")
+  older <- paste0(path, ".1")
   expect_false(ravemanager:::rotate_log(path))
+  expect_false(file.exists(path))
+  expect_false(file.exists(older))
   writeLines(strrep("x", 100), path)
   expect_false(ravemanager:::rotate_log(path, max_bytes = 1000))
+  expect_identical(readLines(path), strrep("x", 100))
+  expect_false(file.exists(older))
+
+  # A writer that opened the file for appending before the rotation, as
+  # RAVE.app and a running command (`rave --log`) do
+  con <- file(path, open = "a")
+  on.exit(close(con), add = TRUE, after = FALSE)
+  writeLines("before", con)
+  flush(con)
+  expect_true(ravemanager:::rotate_log(path, max_bytes = 50))
+  # .1 has the old bytes; the file is still there, empty
+  expect_identical(readLines(older), c(strrep("x", 100), "before"))
   expect_true(file.exists(path))
+  expect_identical(file.size(path), 0)
+  # The writer writes on into the file, from its start
+  writeLines("after", con)
+  flush(con)
+  expect_identical(readLines(path), "after")
+
+  # An older .1 is replaced
+  writeLines(strrep("y", 100), con)
+  flush(con)
   expect_true(ravemanager:::rotate_log(path, max_bytes = 50))
-  expect_false(file.exists(path))
-  expect_true(file.exists(paste0(path, ".1")))
-  # an older .1 is replaced
-  writeLines(strrep("y", 100), path)
-  expect_true(ravemanager:::rotate_log(path, max_bytes = 50))
-  expect_match(readLines(paste0(path, ".1")), "^y+$")
+  expect_identical(readLines(older), c("after", strrep("y", 100)))
+  expect_identical(file.size(path), 0)
+  writeLines("again", con)
+  flush(con)
+  expect_identical(readLines(path), "again")
 })
 
-write_command_log <- function(paths, name, age_days = 0, now, lines = character(), pid = NULL) {
-  path <- file.path(paths$commands, name)
-  dir.create(paths$commands, recursive = TRUE, showWarnings = FALSE)
-  header <- c("# command: rave install r-foo", if (length(pid)) paste("# pid:", pid))
-  writeLines(c(header, lines), path)
-  Sys.setFileTime(path, now - age_days * 86400)
-  path
-}
-
-test_that("prune_launcher_logs() deletes command logs older than 30 days or beyond the newest 200", {
+test_that("prune_launcher_logs() has no rule for command logs: only Session-* folders go", {
   paths <- ravemanager:::launcher_paths(home = launcher_test_home())
   now <- Sys.time()
-  recent <- vapply(1:250, function(i) {
-    name <- sprintf("recent-%03d.log", i)
-    write_command_log(paths, name, now = now - i * 60)
-    name
-  }, "")
-  old <- write_command_log(paths, "old.log", age_days = 40, now = now)
-  deleted <- ravemanager:::prune_launcher_logs(paths = paths, now = now)
-  expect_true(file.exists(file.path(paths$commands, "recent-001.log")))
-  expect_true(file.exists(file.path(paths$commands, "recent-200.log")))
-  expect_false(file.exists(file.path(paths$commands, "recent-201.log")))
-  expect_false(file.exists(file.path(paths$commands, "recent-250.log")))
-  expect_false(file.exists(old))
-  expect_length(list.files(paths$commands), 200)
-  expect_length(deleted, 51)
-  expect_true(old %in% deleted)
-
-  # the age bound alone
-  expect_length(ravemanager:::prune_launcher_logs(paths = paths, now = now + 31 * 86400), 200)
-  expect_length(list.files(paths$commands), 0)
+  # Files like the command logs of the B3 build, old and many: pruning leaves
+  # them (remove_legacy_logs() deletes their folder)
+  commands <- file.path(paths$launcher, "commands")
+  dir.create(commands, recursive = TRUE)
+  logs <- file.path(commands, sprintf("20261101-1000%02d-install-r-foo.log", 0:59))
+  for (path in logs) {
+    writeLines("# command: rave install r-foo", path)
+    Sys.setFileTime(path, now - 40 * 86400)
+  }
+  expect_identical(ravemanager:::prune_launcher_logs(paths = paths, now = now), character())
+  expect_true(all(file.exists(logs)))
+  expect_identical(names(formals(ravemanager:::prune_launcher_logs)), c("paths", "now", "days", "session_running"))
 })
 
-test_that("prune_launcher_logs() keeps old folders of running sessions and open command logs", {
+test_that("prune_launcher_logs() keeps old folders of running sessions, and never the launcher's own files", {
   paths <- ravemanager:::launcher_paths(home = launcher_test_home())
   now <- Sys.time()
   dir.create(paths$launcher, recursive = TRUE)
-  for (name in c("launcher.log", "launcher.log.1", "console.log", "console.log.1")) {
+  for (name in c("launcher.log", "launcher.log.1", "launcher.dcf")) {
     file.create(file.path(paths$launcher, name))
     Sys.setFileTime(file.path(paths$launcher, name), now - 90 * 86400)
   }
@@ -122,23 +127,8 @@ test_that("prune_launcher_logs() keeps old folders of running sessions and open 
   expect_true("session-261101-100000-EST-AAAA" %in% asked)
   expect_true("session-261101-100000-EST-BBBB" %in% asked)
   expect_true(gone %in% deleted)
-  expect_true(all(file.exists(file.path(
-    paths$launcher, c("launcher.log", "launcher.log.1", "console.log", "console.log.1")
-  ))))
-
-  # command logs: open (no footer, pid alive) is kept; finished, or a dead pid, goes
-  open <- write_command_log(paths, "open.log", 40, now, pid = Sys.getpid())
-  finished <- write_command_log(
-    paths, "finished.log", 40, now, pid = Sys.getpid(),
-    lines = "# finished 2026-12-14T15:33:10-05:00, exit status 0, 128 s"
-  )
-  dead <- write_command_log(paths, "dead.log", 40, now, pid = 999999)
-  nopid <- write_command_log(paths, "nopid.log", 40, now)
-  ravemanager:::prune_launcher_logs(paths = paths, now = now)
-  expect_true(file.exists(open))
-  expect_false(file.exists(finished))
-  expect_false(file.exists(dead))
-  expect_false(file.exists(nopid))
+  expect_identical(deleted, gone)
+  expect_true(all(file.exists(file.path(paths$launcher, c("launcher.log", "launcher.log.1", "launcher.dcf")))))
 })
 
 test_that("remove_legacy_logs() removes the five old files only", {
@@ -156,6 +146,47 @@ test_that("remove_legacy_logs() removes the five old files only", {
   expect_no_error(ravemanager:::remove_legacy_logs(paths = paths))
 })
 
+# The logs of the B3 build, which the one launcher.log replaces: a folder of
+# command logs, and the app's console.log and console.log.1. Returns their
+# paths.
+write_b3_logs <- function(paths) {
+  commands <- file.path(paths$launcher, "commands")
+  dir.create(commands, recursive = TRUE, showWarnings = FALSE)
+  writeLines("# command: rave session new", file.path(commands, "20261214-153102-session-new.log"))
+  writeLines("# command: rave install r-foo", file.path(commands, "20261214-153200-install-r-foo.log"))
+  for (name in c("console.log", "console.log.1")) {
+    writeLines("# RAVE.app 2026-12-14T15:31:00-05:00: starting rave launcher", file.path(paths$launcher, name))
+  }
+  file.path(paths$launcher, c("commands", "console.log", "console.log.1"))
+}
+
+test_that("remove_legacy_logs() removes the B3 build's Launcher/commands/ and console.log*, and keeps launcher.log and launcher.dcf", {
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  b3 <- write_b3_logs(paths)
+  kept <- file.path(paths$launcher, c("launcher.log", "launcher.log.1", "launcher.dcf", "other.log"))
+  for (path in kept) {
+    writeLines("x", path)
+  }
+  session <- file.path(paths$logs, "Session-261214-153000-EST-AB12")
+  dir.create(session)
+  writeLines("x", file.path(session, "console.log"))
+  deleted <- ravemanager:::remove_legacy_logs(paths = paths)
+  expect_false(any(file.exists(b3)))
+  expect_setequal(deleted, b3)
+  expect_true(all(file.exists(kept)))
+  expect_true(file.exists(file.path(session, "console.log")))
+  # Each part on its own, and nothing to do, are fine
+  writeLines("x", file.path(paths$launcher, "console.log.1"))
+  expect_identical(ravemanager:::remove_legacy_logs(paths = paths), file.path(paths$launcher, "console.log.1"))
+  expect_identical(ravemanager:::remove_legacy_logs(paths = paths), character())
+  # Together with the phase-2 files
+  writeLines("x", file.path(paths$logs, "rave.log"))
+  b3 <- write_b3_logs(paths)
+  deleted <- ravemanager:::remove_legacy_logs(paths = paths)
+  expect_setequal(deleted, c(file.path(paths$logs, "rave.log"), b3))
+  expect_true(all(file.exists(kept)))
+})
+
 test_that("remove_legacy_logs() keeps the old files while rave.pid names a running RAVE", {
   # It starts an R process
   skip_on_cran()
@@ -171,12 +202,15 @@ test_that("remove_legacy_logs() keeps the old files while rave.pid names a runni
   }
 
   # A RAVE that the app of phase 2 started (of any build) runs now: its
-  # files stay
+  # files stay. The B3 build's logs go all the same: that app never used them.
   pid <- spawn_marked_r("Sys.sleep(60)", marker = "rave-pkg-start:2026.1.1")
   on.exit(kill_process_group(pid), add = TRUE)
   write_old(pid)
-  ravemanager:::remove_legacy_logs(paths = paths)
+  b3 <- write_b3_logs(paths)
+  deleted <- ravemanager:::remove_legacy_logs(paths = paths)
   expect_true(all(file.exists(file.path(paths$logs, old))))
+  expect_false(any(file.exists(b3)))
+  expect_setequal(deleted, b3)
 
   # Once it has ended, they go
   kill_process_group(pid)

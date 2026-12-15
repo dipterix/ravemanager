@@ -4,7 +4,9 @@ test_that("launcher_paths() names the log and support folders", {
   paths <- ravemanager:::launcher_paths(home = "/h")
   expect_identical(paths$logs, "/h/Library/Logs/RAVE")
   expect_identical(paths$launcher, "/h/Library/Logs/RAVE/Launcher")
-  expect_identical(paths$commands, "/h/Library/Logs/RAVE/Launcher/commands")
+  # One log for the launcher, its commands included: no folder of command logs
+  expect_identical(paths$launcher_log, "/h/Library/Logs/RAVE/Launcher/launcher.log")
+  expect_false("commands" %in% names(paths))
   expect_identical(paths$support, "/h/Library/Application Support/RAVE")
   expect_identical(paths$app, "/h/Library/Application Support/RAVE/LauncherApp")
   expect_identical(paths$settings, "/h/Library/Application Support/RAVE/LauncherApp/user-settings.dcf")
@@ -15,6 +17,62 @@ test_that("iso_time() puts a colon in the offset", {
   expect_match(ravemanager:::iso_time(), "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$")
   time <- as.POSIXct("2026-12-14 15:31:02", tz = "America/New_York")
   expect_identical(ravemanager:::iso_time(time), "2026-12-14T15:31:02-05:00")
+})
+
+test_that("parse_iso_time() reads the instant an ISO 8601 time with an offset names", {
+  parse <- ravemanager:::parse_iso_time
+  time <- as.POSIXct("2026-12-14 15:31:02", tz = "America/New_York")
+  seconds <- function(x) as.numeric(x)
+  expect_s3_class(parse("2026-12-14T15:31:02-05:00"), "POSIXct")
+  expect_identical(seconds(parse("2026-12-14T15:31:02-05:00")), seconds(time))
+  # The same instant with other offsets, or without the colon
+  expect_identical(seconds(parse("2026-12-14T20:31:02Z")), seconds(time))
+  expect_identical(seconds(parse("2026-12-15T05:31:02+09:00")), seconds(time))
+  expect_identical(seconds(parse("2026-12-14T15:31:02-0500")), seconds(time))
+  expect_identical(seconds(parse("2026-12-15T02:16:02+05:45")), seconds(time))
+  # What iso_time() writes, in any zone of this R
+  old_tz <- Sys.getenv("TZ", unset = NA)
+  on.exit(if (is.na(old_tz)) Sys.unsetenv("TZ") else Sys.setenv(TZ = old_tz), add = TRUE)
+  Sys.setenv(TZ = "Asia/Tokyo")
+  now <- as.POSIXct(round(as.numeric(Sys.time())), origin = "1970-01-01")
+  expect_identical(seconds(parse(ravemanager:::iso_time(now))), seconds(now))
+  # Several at once; what is not such a time is NA
+  expect_identical(seconds(parse(c("2026-12-14T20:31:02Z", "soon"))), c(seconds(time), NA))
+  for (text in list("", "soon", NA_character_, "2026-12-14", "2026-12-14T15:31:02",
+                    "2026-02-30T10:00:00-05:00", "2026-12-14 15:31:02-05:00", "x2026-12-14T15:31:02-05:00")) {
+    expect_true(is.na(parse(text)), info = text)
+  }
+  expect_length(parse(character()), 0L)
+})
+
+test_that("build_last_change() is Updated, else the start of the day of BUILD's Date, else NA", {
+  last <- ravemanager:::build_last_change
+  updated <- "2026-12-14T15:31:02-05:00"
+  instant <- ravemanager:::parse_iso_time(updated)
+  expect_identical(as.numeric(last(c(Updated = updated, Date = "2026-12-01"))), as.numeric(instant))
+  # Without an Updated that can be read: the day the build was made, from its
+  # start in this R's zone
+  old_tz <- Sys.getenv("TZ", unset = NA)
+  on.exit(if (is.na(old_tz)) Sys.unsetenv("TZ") else Sys.setenv(TZ = old_tz), add = TRUE)
+  Sys.setenv(TZ = "Asia/Tokyo")
+  midnight <- as.numeric(as.POSIXct("2026-12-01 00:00:00", tz = "Asia/Tokyo"))
+  expect_identical(as.numeric(last(c(Updated = "", Date = "2026-12-01"))), midnight)
+  expect_identical(as.numeric(last(c(Updated = "soon", Date = "2026-12-01"))), midnight)
+  expect_identical(as.numeric(last(c(Date = "2026-12-01"))), midnight)
+  # The record read_build_record() gives
+  root <- tempfile("build-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  writeLines(c("BuildId: 2026.12.1", "Date: 2026-12-01"), file.path(root, "BUILD"))
+  expect_identical(as.numeric(last(ravemanager:::read_build_record(root))), midnight)
+  writeLines(c("BuildId: 2026.12.1", paste("Updated:", updated)), file.path(root, "UPDATED"))
+  expect_identical(as.numeric(last(ravemanager:::read_build_record(root))), as.numeric(instant))
+  # Neither
+  for (record in list(c(Updated = "", Date = ""), c(Updated = "soon", Date = "unknown"), character(),
+                      c(Updated = NA_character_, Date = NA_character_))) {
+    expect_true(is.na(last(record)), info = deparse(record))
+    expect_s3_class(last(record), "POSIXct")
+  }
 })
 
 test_that("write_state_dcf() then read_state_dcf() round-trips fields with spaces and colons", {

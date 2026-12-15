@@ -144,8 +144,9 @@ apps_start_session <- function(ctx, id = NULL, port_mode = "random", port = NA) 
   }
 }
 
-# Stop: `rave session stop <ID>` with a command log of its own. A session
-# still starting has its start cancelled.
+# Stop: `rave session stop <ID>`, which writes into launcher.log as every
+# command does (the terminal panel shows it). A session still starting has
+# its start cancelled.
 apps_stop_session <- function(ctx, id) {
   profile <- launcher_profile_path(ctx)
   task <- session_task_for(ctx$supervisor, id)
@@ -159,8 +160,7 @@ apps_stop_session <- function(ctx, id) {
   if (!is.null(task)) {
     task$cancelled <- TRUE
   }
-  args <- c("session", "stop", id)
-  run_rave(args, ravemanager:::command_log_path(args, ctx$paths), profile, ctx$supervisor)
+  run_rave(c("session", "stop", id), NULL, profile, ctx$supervisor)
   apps_notice("info", sprintf("Stopping %s.", id))
 }
 
@@ -214,11 +214,12 @@ apps_action <- function(ctx, action, id, port_mode = "random", port = NA) {
 
 # A task that starts session `id` (NULL: `rave session new` makes one first)
 # on `port` with `profile`. Its steps, one per tick:
-# new -> new-wait (the id) -> spawn -> marker (10 s for the session marker on
-# the process; then server.dcf, Status: starting) -> port (180 s for the
-# port to answer; then Status: running and the browser opens). A process that
-# dies, or a wait that runs out, makes the session "failed" and shows its
-# console.log in the terminal panel.
+# new -> new-wait (the id, from the file RAVE_SESSION_ID_FILE names) ->
+# spawn -> marker (10 s for the session marker on the process; then
+# server.dcf, Status: starting) -> port (180 s for the port to answer; then
+# Status: running and the browser opens). A process that dies, or a wait
+# that runs out, makes the session "failed" and shows its console.log in the
+# terminal panel.
 start_session_task <- function(ctx, id, port, profile) {
   task <- new.env(parent = emptyenv())
   task$type <- "session-start"
@@ -251,12 +252,25 @@ session_task_warnings <- function(ctx, task) {
   session_warning_text(file.path(ravemanager:::session_log_dir(task$id, ctx$paths), "warnings.txt"))
 }
 
-# The id `rave session new` printed: the last line of its log that is one
-new_session_id <- function(log) {
-  lines <- tryCatch(readLines(log, warn = FALSE), error = function(e) character())
+# The id `rave session new` wrote to `path`, the file RAVE_SESSION_ID_FILE
+# named (its last line that is an id), or NA. The id is not read from the
+# command's log: launcher.log is shared, and another command's lines can come
+# after.
+new_session_id <- function(path) {
+  # A missing file (the command failed early) is no id, and no warning
+  lines <- tryCatch(suppressWarnings(readLines(path, warn = FALSE)), error = function(e) character())
   ids <- trimws(lines)
   ids <- ids[grepl(ravemanager:::session_id_pattern, ids)]
   if (length(ids)) ids[[length(ids)]] else NA_character_
+}
+
+# Deletes the file a `session new` of `task` was to write its id to
+session_task_forget_id_file <- function(task) {
+  if (length(task$id_file) == 1 && !is.na(task$id_file)) {
+    unlink(task$id_file)
+  }
+  task$id_file <- NULL
+  invisible()
 }
 
 # Writes the session's record, server.dcf, from what the task knows
@@ -305,6 +319,7 @@ session_task_cancel <- function(ctx, task) {
   if (!is.null(task$job) && identical(task$job$status, "running")) {
     cancel_job(task$job, ctx$supervisor)
   }
+  session_task_forget_id_file(task)
   ctx$supervisor$tasks[[task$key]] <- NULL
   ctx$supervisor$serial <- ctx$supervisor$serial + 1L
   invisible()
@@ -320,9 +335,13 @@ session_task_step <- function(ctx, task) {
   switch(
     task$state,
     new = {
-      args <- c("session", "new")
+      # The id comes back in a file of the launcher's own (an empty file
+      # until then), not from the log the command shares with others
+      task$id_file <- tempfile("session-id-", tmpdir = tempdir(check = TRUE))
+      file.create(task$id_file, showWarnings = FALSE)
       task$job <- run_rave(
-        args, ravemanager:::command_log_path(args, ctx$paths), task$profile, sup, show = FALSE
+        c("session", "new"), NULL, task$profile, sup, show = FALSE,
+        env = c(RAVE_SESSION_ID_FILE = task$id_file)
       )
       task$state <- "new-wait"
       FALSE
@@ -335,7 +354,8 @@ session_task_step <- function(ctx, task) {
         # ended since the supervisor last looked
         return(FALSE)
       }
-      id <- new_session_id(job$log)
+      id <- new_session_id(task$id_file)
+      session_task_forget_id_file(task)
       if (!identical(job$exit_status, 0L) || is.na(id)) {
         return(session_task_fail(ctx, task, sprintf(
           "rave session new ended with exit status %s and no session id", job$exit_status

@@ -28,9 +28,10 @@
 #   8. the launcher, for each account: `rave launcher` answers and runs on
 #      the build's library and R's own, whatever a broken ~/.Rprofile and a
 #      personal library hold; a session the launcher starts makes
-#      Session-<ID>/ with server.dcf (running), console.log and warnings.txt;
-#      `rave session list` shows it, `rave session stop` leaves Status:
-#      stopped
+#      Session-<ID>/ with server.dcf (running), console.log and warnings.txt,
+#      and Launcher/launcher.log holds the header of the `rave session new`
+#      it ran; `rave session list` shows it, `rave session stop` leaves
+#      Status: stopped
 #   9. the build record and the shared folder: <build>/UPDATED (root:admin,
 #      664, "RAVE installer <BuildId>"); UserPreferences/shared (root:staff,
 #      group writable, the inherited staff entry); files a standard account
@@ -213,8 +214,9 @@ check_launcher() {
   ci_start_launcher "$port" "$log" "$account"
   ci_wait_http "$port" 120 "$log"
   ci_check "rave launcher prints its address ($as)" /usr/bin/grep -qF "URL: http://127.0.0.1:$port/" "$log"
-  # The launcher's record, while it runs. Launcher/console.log is written by
-  # RAVE.app only, so CI does not look for it.
+  # The launcher's record, while it runs. Launcher/launcher.log gets the
+  # launcher's console only from RAVE.app, which CI does not run: CI reads
+  # the launcher's own lines and its commands' there.
   ci_check "launcher.dcf holds the launcher's Pid and the port it answers on ($as)" \
     "$as" "/usr/bin/grep -q '^Pid: [0-9]' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\" && /usr/bin/grep -qx 'Port: $port' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\""
   want=$("$CI_RSCRIPT" --vanilla -e 'cat(normalizePath(.Library))')
@@ -237,9 +239,10 @@ check_launcher() {
   ci_check "the session has console.log, with the start command ($as)" \
     "$as" "/usr/bin/grep -qF 'start --session $id --port' '$dir/console.log'"
   ci_check "the session has warnings.txt ($as)" "$as" "test -f '$dir/warnings.txt'"
-  # command_log_path(): <yyyymmdd>-<HHMMSS>-session-new.log
-  ci_check "a command log of rave session new is in Launcher/commands ($as)" \
-    "$as" "ls \"\$HOME\"/Library/Logs/RAVE/Launcher/commands/*-session-new*.log >/dev/null"
+  # The supervisor's commands write into the launcher's one log (`rave --log
+  # <launcher.log> [--profile <p>] session new`), each with its header
+  ci_check "launcher.log holds the header of rave session new ($as)" \
+    "$as" "/usr/bin/grep -Eq '^# command: rave (.* )?session new\$' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.log\""
   ci_check "rave session list shows the session running ($as)" test "$(session_status "$as" "$id")" = running
 
   "$as" "$RAVE_LINK session stop $id"

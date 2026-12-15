@@ -6,7 +6,9 @@
 # alike.
 
 # The folders the launcher uses, as a named list. `home` is the account's home
-# folder; a test passes its own.
+# folder; a test passes its own. `launcher_log` is the launcher's one log,
+# Launcher/launcher.log: its events, RAVE.app's capture of its console and
+# notes, and the output of every command it runs (`rave --log`).
 launcher_paths <- function(home = Sys.getenv("HOME")) {
   logs <- file_path(home, "Library", "Logs", "RAVE")
   launcher <- file_path(logs, "Launcher")
@@ -15,7 +17,7 @@ launcher_paths <- function(home = Sys.getenv("HOME")) {
   list(
     logs = logs,
     launcher = launcher,
-    commands = file_path(launcher, "commands"),
+    launcher_log = file_path(launcher, "launcher.log"),
     support = support,
     app = app,
     settings = file_path(app, "user-settings.dcf"),
@@ -28,6 +30,51 @@ launcher_paths <- function(home = Sys.getenv("HOME")) {
 iso_time <- function(time = Sys.time()) {
   text <- format(time, "%Y-%m-%dT%H:%M:%S%z")
   sub("([+-][0-9]{2})([0-9]{2})$", "\\1:\\2", text)
+}
+
+# The instants that ISO 8601 times with an offset name, as POSIXct: what
+# iso_time() writes ("2026-12-14T15:31:02-05:00"), an offset without its colon,
+# or "Z" for UTC. NA for any other text, a date that does not exist included.
+parse_iso_time <- function(text) {
+  text <- as.character(text)
+  pattern <- "^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:?[0-9]{2})$"
+  ok <- !is.na(text) & grepl(pattern, text)
+  seconds <- rep(NA_real_, length(text))
+  if (any(ok)) {
+    clock <- sub(pattern, "\\1 \\2", text[ok])
+    zone <- sub(pattern, "\\3", text[ok])
+    # The clock as if in UTC, then the offset taken away
+    utc <- as.numeric(as.POSIXct(clock, tz = "UTC", format = "%Y-%m-%d %H:%M:%S"))
+    sign <- ifelse(startsWith(zone, "-"), -1, 1)
+    digits <- gsub("[^0-9]", "", zone)
+    offset <- ifelse(zone == "Z", 0, sign * (
+      as.numeric(substr(digits, 1, 2)) * 3600 + as.numeric(substr(digits, 3, 4)) * 60
+    ))
+    seconds[ok] <- utc - offset
+  }
+  as.POSIXct(seconds, origin = "1970-01-01", tz = "")
+}
+
+# When a build last changed, as a POSIXct: `Updated` of its UPDATED, else the
+# start of the day of `Date` in its BUILD (in this R's time zone), else NA.
+# `record` is what read_build_record() gives. The launcher's terminal panel
+# lists the logs of the sessions made since then.
+build_last_change <- function(record) {
+  field <- function(name) {
+    value <- if (name %in% names(record)) record[[name]] else ""
+    if (length(value) != 1 || is.na(value)) "" else as.character(value)
+  }
+  updated <- parse_iso_time(field("Updated"))
+  if (!is.na(updated)) {
+    return(updated)
+  }
+  date <- field("Date")
+  day <- if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}", date)) {
+    as.POSIXct(paste(substr(date, 1, 10), "00:00:00"), format = "%Y-%m-%d %H:%M:%S")
+  } else {
+    NA
+  }
+  as.POSIXct(as.numeric(day), origin = "1970-01-01", tz = "")
 }
 
 # Lines written to `path` through a temporary file in the same folder that is

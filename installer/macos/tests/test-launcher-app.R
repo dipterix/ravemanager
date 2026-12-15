@@ -153,7 +153,8 @@ launcher_http_get <- function(port, path = "/", timeout = 60) {
 # real one does (--log writes a header with its pid, then the output) and
 # records each call (without --log) in fx$calls:
 # - `session new` makes a session folder under the profile's session root and
-#   prints its id, session-<now>-TST-NEW1;
+#   prints its id, session-<now>-TST-NEW1, which it also writes to the file
+#   RAVE_SESSION_ID_FILE names, when that is set;
 # - `start --session <id> --port <n> --no-browser` becomes an R that serves
 #   HTTP on the port with rave-pkg-start:<BuildId> on its command line;
 # - `session stop <id>` stops the process server.dcf names, by its group, and
@@ -232,6 +233,7 @@ new_launcher_fixture <- function(env = parent.frame()) {
     "      id=\"session-$(date +%y%m%d-%H%M%S)-TST-NEW1\"",
     sprintf("      mkdir -p %s/\"$id\"", shQuote(fx$session_root)),
     "      echo \"Loaded profile from: $profile\" >&2",
+    "      [ -z \"${RAVE_SESSION_ID_FILE:-}\" ] || echo \"$id\" > \"$RAVE_SESSION_ID_FILE\"",
     "      echo \"$id\"",
     "    elif [ \"$2\" = stop ]; then",
     sprintf("      dcf=%s/\"Session-${3#session-}\"/server.dcf", shQuote(fx$logs)),
@@ -664,6 +666,10 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   dir.create(app, recursive = TRUE)
   writeLines(c("Profile: ", "PortMode: random", "Future: kept"), file.path(app, "user-settings.dcf"))
   writeLines("stale", file.path(app, "stale.R"))
+  # launcher.log past 10 MB is rotated when the launcher starts, before it
+  # runs any command
+  old_log <- file.path(logs, "Launcher", "launcher.log")
+  writeLines(c("an old line", rep(strrep("x", 1023), 10 * 1024)), old_log)
 
   port <- launcher_free_port()
   launcher <- start_rave_background(fx, c("launcher", "--port", port, "--no-browser"))
@@ -690,6 +696,9 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
 
   launcher_log <- readLines(file.path(logs, "Launcher", "launcher.log"))
   expect_true(any(grepl(paste0(" INFO  started "), launcher_log, fixed = TRUE)), info = launcher_log)
+  expect_identical(readLines(paste0(old_log, ".1"), n = 1L), "an old line")
+  expect_false("an old line" %in% launcher_log)
+  expect_lt(file.size(old_log), 1024^2)
   expect_false(any(file.exists(file.path(logs, c("rave.log", "rave.pid")))))
   expect_false(dir.exists(stray))
   expect_true(any(grepl(sprintf("URL: http://127.0.0.1:%d/", port),
@@ -1001,47 +1010,283 @@ test_that("the change queue runs one command at a time", {
     app$queue_status(sup)$running == 0L && app$queue_status(sup)$queued == 0L
   }, 60))
   expect_identical(readLines(fx$order), c("start a", "end a", "start b", "end b", "start c", "end c"))
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  lines <- readLines(launcher_log)
   for (job in jobs) {
     expect_identical(job$status, "done")
     expect_identical(job$exit_status, 0L)
-    # Each change has a command log of its own under Launcher/commands
-    expect_identical(dirname(job$log), file.path(fx$logs, "Launcher", "commands"))
-    expect_true(paste("# pid:", job$pid) %in% readLines(job$log))
+    # Each change writes into the launcher's one log
+    expect_identical(job$log, launcher_log)
+    expect_true(paste("# pid:", job$pid) %in% lines)
   }
   expect_identical(stand_in_calls(fx), paste0(fx$profile, "|slow ", c("a", "b", "c")))
-  launcher_log <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
-  expect_identical(sum(grepl(" INFO  started rave slow ", launcher_log, fixed = TRUE)), 3L)
-  expect_identical(sum(grepl(" INFO  finished rave slow .*exit status 0", launcher_log)), 3L)
+  expect_identical(sum(grepl(" INFO  started rave slow ", lines, fixed = TRUE)), 3L)
+  expect_identical(sum(grepl(" INFO  finished rave slow .*exit status 0", lines)), 3L)
 })
 
-test_that("two commands started in the same second get logs of their own", {
+test_that("the supervisor's commands write into launcher.log, each with its header, and no folder of command logs is made", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
-  # A stand-in that writes its log only after a second, as on a busy Mac: the
-  # second command starts before the first has made its log
-  late <- file.path(fx$tmp, "late-rave")
-  writeLines(c(
-    "#!/bin/bash",
-    "[ \"$1\" = --log ] && log=\"$2\" && shift 2",
-    "sleep 1",
-    "printf '# pid: %s\\n' \"$$\" >> \"$log\""
-  ), late)
-  Sys.chmod(late, "0755", use_umask = FALSE)
-  sup <- app$new_supervisor(late, ravemanager:::launcher_paths(fx$home))
+  sup <- app$new_supervisor(fx$rave, ravemanager:::launcher_paths(fx$home))
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  # Two commands at once, as two clicks make them
   jobs <- list(
-    app$run_rave(c("session", "new"), sup = sup, show = FALSE),
-    app$run_rave(c("session", "new"), sup = sup, show = FALSE)
+    app$run_rave(c("slow", "one"), profile = fx$profile, sup = sup, show = FALSE),
+    app$run_rave(c("slow", "two"), sup = sup, show = FALSE)
   )
   withr::defer(for (job in jobs) launcher_kill_group(job$pid))
-  expect_false(identical(jobs[[1]]$log, jobs[[2]]$log))
+  for (job in jobs) {
+    expect_identical(job$log, launcher_log)
+  }
   expect_true(wait_until(function() {
     app$supervisor_tick(sup)
     app$queue_status(sup)$running == 0L
   }, 30))
+  lines <- readLines(launcher_log)
   for (job in jobs) {
     expect_identical(job$exit_status, 0L)
-    expect_identical(readLines(job$log), paste("# pid:", job$pid))
+    # Each command's header, with its own pid, among the launcher's lines
+    expect_true(paste("# pid:", job$pid) %in% lines, info = paste(lines, collapse = "\n"))
+  }
+  expect_true(all(c("# command: rave slow one", "# command: rave slow two") %in% lines),
+              info = paste(lines, collapse = "\n"))
+  expect_identical(sum(grepl(" INFO  started rave slow (one|two) [(]pid [0-9]+", lines)), 2L)
+  expect_identical(sum(grepl(" INFO  finished rave slow (one|two) [(]exit status 0", lines)), 2L)
+  expect_false(dir.exists(file.path(fx$logs, "Launcher", "commands")))
+  expect_identical(list.files(file.path(fx$logs, "Launcher"), all.files = TRUE, no.. = TRUE), "launcher.log")
+})
+
+# ---- the rotation of launcher.log ----
+
+# Replaces the fixture's stand-in `rave` with one that writes as bin/rave's
+# run_logged() does: with --log, a header, the command's output, then a
+# `# finished` footer. `say <name>` prints three lines, "<name> line <i>";
+# `hold <name>` runs until the file fx$tmp/release-<name> exists (60 s at
+# most).
+logged_stand_in <- function(fx) {
+  writeLines(c(
+    "#!/bin/bash",
+    "log=/dev/null",
+    "if [ \"$1\" = --log ]; then log=\"$2\"; shift 2; fi",
+    "if [ \"$1\" = --profile ]; then shift 2; fi",
+    "mkdir -p \"$(dirname \"$log\")\"",
+    "printf '# command: rave %s\\n# pid: %s\\n' \"$*\" \"$$\" >> \"$log\"",
+    "{",
+    "  case \"$1\" in",
+    "    say) for i in 1 2 3; do echo \"$2 line $i\"; done ;;",
+    sprintf("    hold) n=0; while [ ! -e %s/\"release-$2\" ] && [ $n -lt 600 ]; do n=$((n + 1)); sleep 0.1; done ;;",
+            shQuote(fx$tmp)),
+    "  esac",
+    "} >> \"$log\" 2>&1",
+    "printf '# finished %s, exit status 0\\n' \"$*\" >> \"$log\""
+  ), fx$rave)
+  Sys.chmod(fx$rave, "0755", use_umask = FALSE)
+  invisible(fx$rave)
+}
+
+test_that("launcher.log is rotated before a job starts while no other job writes into it, never during one: a command's output and its finished lines stay together", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  logged_stand_in(fx)
+  paths <- ravemanager:::launcher_paths(fx$home)
+  sup <- app$new_supervisor(fx$rave, paths)
+  log <- paths$launcher_log
+  previous <- paste0(log, ".1")
+  dir.create(dirname(log), recursive = TRUE)
+  # Adds `bytes` to launcher.log, in lines of 1 KB and a shorter last one,
+  # as a command's output would
+  fill <- function(bytes) {
+    con <- file(log, open = "a")
+    on.exit(close(con))
+    kb <- bytes %/% 1024
+    writeLines(rep(strrep("x", 1023), kb), con)
+    rest <- bytes - kb * 1024
+    if (rest > 0) {
+      writeLines(strrep("y", rest - 1), con)
+    }
+  }
+  jobs <- list()
+  # A job of this test that still runs at its end is stopped
+  withr::defer(for (job in jobs) {
+    if (!is.null(job$process) && job$process$is_alive()) {
+      launcher_kill_group(job$pid)
+    }
+  })
+  run <- function(args, ...) {
+    job <- app$run_rave(args, sup = sup, show = FALSE, ...)
+    jobs[[length(jobs) + 1L]] <<- job
+    job
+  }
+  ended <- function(job) {
+    wait_until(function() {
+      app$supervisor_tick(sup)
+      !identical(job$status, "running")
+    }, 30)
+  }
+  release <- function(name) file.create(file.path(fx$tmp, paste0("release-", name)))
+  lines_of <- function(path) if (file.exists(path)) readLines(path) else character()
+
+  # launcher.log is 50 bytes short of 10 MB; `say one` takes it past. Its
+  # output, its footer and the supervisor's finished line stay in launcher.log
+  fill(10 * 1024^2 - 50)
+  one <- run(c("say", "one"))
+  expect_true(ended(one))
+  expect_gt(file.size(log), 10 * 1024^2)
+  expect_false(file.exists(previous))
+  lines <- lines_of(log)
+  expect_true(all(c("# command: rave say one", "one line 1", "one line 3",
+                    "# finished say one, exit status 0") %in% lines))
+  expect_match(lines[[length(lines)]], " INFO  finished rave say one (exit status 0", fixed = TRUE)
+
+  # The next job, with no other job running: launcher.log is rotated before
+  # it starts, so all of `say one` is in launcher.log.1
+  two <- run(c("hold", "two"))
+  old <- lines_of(previous)
+  expect_true(all(c("# command: rave say one", "one line 3", "# finished say one, exit status 0") %in% old))
+  expect_match(old[[length(old)]], " INFO  finished rave say one (exit status 0", fixed = TRUE)
+  expect_lt(file.size(log), 1024)
+  expect_true(wait_until(function() "# command: rave hold two" %in% lines_of(log), 10))
+  expect_false(any(grepl("one line", lines_of(log), fixed = TRUE)))
+
+  # While `hold two` runs, launcher.log passes 10 MB (its output, say): a job
+  # that starts then leaves both files as they are
+  fill(10 * 1024^2)
+  size <- file.size(log)
+  three <- run(c("say", "three"))
+  expect_true(ended(three))
+  expect_identical(lines_of(previous), old)
+  expect_gt(file.size(log), size)
+  expect_true(all(c("# command: rave hold two", "# command: rave say three", "three line 3",
+                    "# finished say three, exit status 0") %in% lines_of(log)))
+
+  # Once `hold two` has ended, nothing writes into launcher.log: a session
+  # that starts then (it writes its own console.log) finds it rotated
+  release("two")
+  expect_true(ended(two))
+  console <- file.path(paths$logs, "Session-261215-120000-TST-ROT1", "console.log")
+  session <- run(c("hold", "session"), log = console, kind = "session")
+  old <- lines_of(previous)
+  expect_true(all(c("# command: rave say three", "# finished hold two, exit status 0") %in% old))
+  expect_match(old[[length(old)]], " INFO  finished rave hold two (exit status 0", fixed = TRUE)
+  expect_true(wait_until(function() "# command: rave hold session" %in% lines_of(console), 10))
+
+  # A session that runs does not hold the rotation back
+  fill(10 * 1024^2)
+  four <- run(c("say", "four"))
+  expect_true(ended(four))
+  expect_true(any(grepl(" INFO  started rave hold session ", lines_of(previous), fixed = TRUE)))
+  expect_false(any(grepl("four", lines_of(previous), fixed = TRUE)))
+  expect_true(all(c("# command: rave say four", "four line 3", "# finished say four, exit status 0") %in% lines_of(log)))
+  expect_identical(session$status, "running")
+  release("session")
+  expect_true(ended(session))
+  # The session's own lines are in its console.log only
+  expect_true("# finished hold session, exit status 0" %in% lines_of(console))
+  expect_false(any(c("# command: rave hold session", "# finished hold session, exit status 0") %in%
+                     c(lines_of(log), lines_of(previous))))
+})
+
+# ---- a new session's id (RAVE_SESSION_ID_FILE) ----
+
+# Replaces the fixture's stand-in `rave` for `session new` (every other
+# command goes to the fixture's): with --log, it adds a header and `decoy`, a
+# session id, as its last line to the log, as another `session new` running
+# at the same time would; it writes `real` to the file RAVE_SESSION_ID_FILE
+# names (`file` "real"), leaves that file empty ("empty") or deletes it
+# ("missing"); and it records the variable's value in fx$tmp/id-files.txt.
+id_file_stand_in <- function(fx, real, decoy, file = "real") {
+  real_rave <- paste0(fx$rave, ".real")
+  file.rename(fx$rave, real_rave)
+  writeLines(c(
+    "#!/bin/bash",
+    "case \" $* \" in",
+    "  *\" session new \"*) ;;",
+    sprintf("  *) exec %s \"$@\" ;;", shQuote(real_rave)),
+    "esac",
+    "log=/dev/null",
+    "[ \"$1\" = --log ] && log=\"$2\"",
+    sprintf("printf '%%s\\n' \"${RAVE_SESSION_ID_FILE:-none}\" >> %s", shQuote(file.path(fx$tmp, "id-files.txt"))),
+    "if [ -n \"${RAVE_SESSION_ID_FILE:-}\" ]; then",
+    switch(file,
+      real = sprintf("  printf '%%s\\n' %s > \"$RAVE_SESSION_ID_FILE\"", real),
+      empty = "  : > \"$RAVE_SESSION_ID_FILE\"",
+      missing = "  rm -f \"$RAVE_SESSION_ID_FILE\""
+    ),
+    "fi",
+    sprintf("mkdir -p %s/%s", shQuote(fx$session_root), real),
+    sprintf("printf '# command: rave session new\\n# pid: %%s\\n%%s\\n' \"$$\" %s >> \"$log\"", decoy)
+  ), fx$rave)
+  Sys.chmod(fx$rave, "0755", use_umask = FALSE)
+  invisible(fx$rave)
+}
+
+# The values RAVE_SESSION_ID_FILE had for id_file_stand_in()
+id_files_given <- function(fx) {
+  path <- file.path(fx$tmp, "id-files.txt")
+  if (file.exists(path)) readLines(path) else character()
+}
+
+test_that("a new session takes its id from RAVE_SESSION_ID_FILE, not from the end of the shared launcher.log", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  real <- "session-261215-101011-TST-REAL"
+  decoy <- "session-261215-101012-TST-DCOY"
+  id_file_stand_in(fx, real, decoy)
+  port <- launcher_free_port()
+  notice <- app$apps_start_session(ctx, NULL, "fixed", port)
+  expect_identical(notice$type, "info", info = notice$text)
+  expect_true(wait_until(function() {
+    app$supervisor_tick(ctx$supervisor)
+    !length(ctx$supervisor$tasks)
+  }, 120), info = paste(stand_in_calls(fx), collapse = "\n"))
+  # The id the file had: the session runs under it
+  expect_identical(unname(server_dcf(fx, real)["Status"]), "running")
+  expect_identical(server_dcf(fx, decoy), character())
+  expect_identical(stand_in_calls(fx), sprintf("%s|start --session %s --port %d --no-browser", fx$profile, real, port))
+  expect_identical(ctx$message$type, "success")
+  # The decoy is the last id launcher.log has
+  lines <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
+  ids <- grep(ravemanager:::session_id_pattern, trimws(lines), value = TRUE)
+  expect_identical(ids[[length(ids)]], decoy)
+  # The variable named a file of the launcher's, which the task deleted once read
+  given <- id_files_given(fx)
+  expect_length(given, 1L)
+  expect_true(nzchar(given) && given != "none")
+  expect_false(file.exists(given))
+})
+
+test_that("a start fails when RAVE_SESSION_ID_FILE is left empty or missing, whatever launcher.log says", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  real <- "session-261215-101011-TST-REAL"
+  decoy <- "session-261215-101012-TST-DCOY"
+  for (file in c("empty", "missing")) {
+    fx <- new_launcher_fixture()
+    ctx <- fixture_context(app, fx)
+    id_file_stand_in(fx, real, decoy, file = file)
+    notice <- app$apps_start_session(ctx, NULL)
+    expect_identical(notice$type, "info", info = file)
+    expect_true(wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      !length(ctx$supervisor$tasks)
+    }, 60), info = file)
+    expect_identical(ctx$message$type, "danger", info = file)
+    expect_identical(
+      ctx$message$text,
+      "RAVE could not start a new session: rave session new ended with exit status 0 and no session id.",
+      info = file
+    )
+    expect_identical(stand_in_calls(fx), character(), info = file)
+    expect_identical(server_dcf(fx, decoy), character(), info = file)
+    # The panel shows launcher.log, where the command wrote
+    expect_identical(ctx$terminal$path, file.path(fx$logs, "Launcher", "launcher.log"), info = file)
+    given <- id_files_given(fx)
+    expect_length(given, 1L)
+    expect_false(file.exists(given), info = file)
   }
 })
 
@@ -1301,18 +1546,210 @@ test_that("the terminal panel reads a log from an offset and lists the logs", {
   expect_identical(chunk$text, "\u00e9")
   expect_identical(chunk$offset, 3)
 
+  # launcher.log past its limit is copied to launcher.log.1 and emptied in
+  # place: a reader at its old end starts again from the new start, and a
+  # writer that had it open before goes on writing into it
+  log <- file.path(fx$tmp, "launcher.log")
+  writeLines(c("first line", "second line"), log)
+  writer <- file(log, open = "a")
+  withr::defer(close(writer))
+  chunk <- app$terminal_read(log, 0)
+  expect_identical(chunk$text, "first line\nsecond line\n")
+  expect_true(ravemanager:::rotate_log(log, max_bytes = 10))
+  writeLines("after the rotation", writer)
+  flush(writer)
+  chunk <- app$terminal_read(log, chunk$offset)
+  expect_true(chunk$reset)
+  expect_identical(chunk$text, "after the rotation\n")
+  expect_identical(readLines(paste0(log, ".1")), c("first line", "second line"))
+
   ctx <- fixture_context(app, fx)
+  # What a launcher of the B3 build left (command logs, RAVE.app's
+  # console.log) is not offered: the launcher has one log
   commands <- file.path(fx$logs, "Launcher", "commands")
   dir.create(commands, recursive = TRUE)
   writeLines("a", file.path(commands, "20261213-100000-install-r-a.log"))
-  writeLines("b", file.path(commands, "20261214-100000-update.log"))
-  dir.create(file.path(fx$logs, "Session-261214-153000-EST-AB12"))
+  writeLines("b", file.path(fx$logs, "Launcher", "console.log"))
+  writeLines("c", file.path(fx$logs, "Launcher", "console.log.1"))
+  dir.create(file.path(fx$logs, "Session-261215-153000-EST-AB12"))
   logs <- app$terminal_logs(ctx)
-  expect_identical(logs$path[[1]], file.path(fx$logs, "Launcher", "launcher.log"))
-  expect_identical(basename(logs$path[logs$kind == "command"]),
-                   c("20261214-100000-update.log", "20261213-100000-install-r-a.log"))
-  expect_identical(logs$path[logs$kind == "session"],
-                   file.path(fx$logs, "Session-261214-153000-EST-AB12", "console.log"))
+  expect_identical(logs$label, c("Launcher", "Session 261215-153000-EST-AB12"))
+  expect_identical(logs$path, c(file.path(fx$logs, "Launcher", "launcher.log"),
+                                file.path(fx$logs, "Session-261215-153000-EST-AB12", "console.log")))
+  expect_identical(logs$kind, c("launcher", "session"))
+
+  # launcher.log.1, once a rotation has made it, comes right after launcher.log
+  writeLines("an older line", file.path(fx$logs, "Launcher", "launcher.log.1"))
+  logs <- app$terminal_logs(ctx)
+  expect_identical(logs$label, c("Launcher", "Launcher (previous)", "Session 261215-153000-EST-AB12"))
+  expect_identical(logs$path, c(file.path(fx$logs, "Launcher", c("launcher.log", "launcher.log.1")),
+                                file.path(fx$logs, "Session-261215-153000-EST-AB12", "console.log")))
+  expect_identical(logs$kind, c("launcher", "previous", "session"))
+})
+
+# Makes a folder Session-<id> under the fixture's logs for each `ids`
+# (without "session-"), and gives the console.log path of each
+make_session_logs <- function(fx, ids) {
+  folders <- file.path(fx$logs, paste0("Session-", ids))
+  for (folder in folders) {
+    dir.create(folder, recursive = TRUE, showWarnings = FALSE)
+  }
+  file.path(folders, "console.log")
+}
+
+test_that("the panel's menu lists launcher.log, then the logs of the sessions started since the build last changed, newest first", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  # The build last changed at 2026-12-14T15:31:02-05:00 (the fixture's
+  # UPDATED), 05:31:02 on 15 December in Tokyo. A session id is the local
+  # time it was made.
+  withr::local_timezone("Asia/Tokyo")
+  ctx <- fixture_context(app, fx)
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  log <- as.list(stats::setNames(make_session_logs(fx, c(
+    "261215-090000-JST-NEW2", "261215-053200-JST-NEW1", "261215-053102-JST-ATAT",
+    "261215-053101-JST-OLD2", "261215-053000-JST-OLD1", "261201-000000-JST-DAY1",
+    "261130-235959-JST-DAY0", "251201-090000-EST-OLD3", "notatime"
+  )), c("new2", "new1", "at", "old2", "old1", "day1", "day0", "old3", "notatime")))
+  # A file named as a session's folder is not one
+  writeLines("x", file.path(fx$logs, "Session-261215-100000-JST-FILE"))
+  menu <- function() app$terminal_logs(ctx)
+
+  # From the instant of the last change on (an id at that second included)
+  logs <- menu()
+  expect_identical(logs$path, c(launcher_log, log$new2, log$new1, log$at))
+  expect_identical(logs$label, c("Launcher", "Session 261215-090000-JST-NEW2", "Session 261215-053200-JST-NEW1",
+                                 "Session 261215-053102-JST-ATAT"))
+  expect_identical(logs$kind, c("launcher", "session", "session", "session"))
+
+  # The log the panel shows stays listed, in its place
+  ctx$terminal$path <- log$old1
+  expect_identical(menu()$path, c(launcher_log, log$new2, log$new1, log$at, log$old1))
+  ctx$terminal$path <- launcher_log
+  expect_identical(menu()$path, c(launcher_log, log$new2, log$new1, log$at))
+
+  # An Updated that cannot be read, or no UPDATED: from the start of the day
+  # of BUILD's Date (2026-12-01)
+  since_date <- c(launcher_log, log$new2, log$new1, log$at, log$old2, log$old1, log$day1)
+  updated <- file.path(fx$build, "UPDATED")
+  write.dcf(data.frame(BuildId = fx$build_id, Updated = "soon", stringsAsFactors = FALSE), updated)
+  expect_identical(menu()$path, since_date)
+  unlink(updated)
+  expect_identical(menu()$path, since_date)
+
+  # Neither: every session's log, those whose id is not a time last
+  build <- file.path(fx$build, "BUILD")
+  write.dcf(data.frame(BuildId = fx$build_id, Date = "unknown", stringsAsFactors = FALSE), build)
+  everything <- c(since_date, log$day0, log$old3, log$notatime)
+  expect_identical(menu()$path, everything)
+  unlink(build)
+  expect_identical(menu()$path, everything)
+  # Nor without a build
+  expect_identical(app$terminal_logs(fixture_context(app, fx, build = NULL))$path, everything)
+})
+
+test_that("the panel's menu follows another account's update of the build, keeps the log it shows, and refuses a hidden one", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  # The build last changed at 15:31:02 on 14 December (New York time)
+  withr::local_timezone("America/New_York")
+  ctx <- fixture_context(app, fx)
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  log <- as.list(stats::setNames(make_session_logs(fx, c(
+    "261215-120000-EST-NEW1", "261215-090000-EST-MID1", "261214-150000-EST-OLD1"
+  )), c("new", "mid", "old")))
+  mock <- recording_session()
+  frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
+  # The paths of the menu the page got last
+  last_menu <- function() {
+    menus <- Filter(function(x) identical(x$type, "ravelauncher.terminal_logs"), mock$sent())
+    vapply(menus[[length(menus)]]$message$logs, `[[`, "", "path")
+  }
+
+  shiny::testServer(frame, session = mock$session, {
+    session$elapse(500)
+    expect_identical(last_menu(), c(launcher_log, log$new, log$mid))
+    # The page cannot ask for a log the menu hides
+    session$setInputs(launcher_terminal_state = list(path = log$old, nonce = 1))
+    expect_identical(ctx$terminal$path, launcher_log)
+    # Apps' Log shows it: the menu lists it while the panel shows it
+    app$terminal_show(ctx, log$old, open = FALSE)
+    session$elapse(500)
+    expect_identical(last_menu(), c(launcher_log, log$new, log$mid, log$old))
+    session$setInputs(launcher_terminal_state = list(path = launcher_log, nonce = 2))
+    expect_identical(ctx$terminal$path, launcher_log)
+    session$elapse(500)
+    expect_identical(last_menu(), c(launcher_log, log$new, log$mid))
+
+    # Another account updates the build at 10:00 on 15 December: the next
+    # refresh of the menu, within 2 s, reads it
+    ravemanager:::write_updated_record(
+      fx$build, "rave update", user = "bob",
+      time = as.POSIXct("2026-12-15 10:00:00", tz = "America/New_York")
+    )
+    Sys.sleep(2.2)
+    session$elapse(500)
+    expect_identical(last_menu(), c(launcher_log, log$new))
+  })
+})
+
+test_that("the panel shows launcher.log.1 once a rotation has made it, and reads it again from its start when another rotation replaces it", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  launcher_log <- file.path(fx$logs, "Launcher", "launcher.log")
+  previous <- paste0(launcher_log, ".1")
+  dir.create(dirname(launcher_log), recursive = TRUE, showWarnings = FALSE)
+  writeLines("a line", launcher_log)
+  mock <- recording_session()
+  frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
+  sent <- function(type) Filter(function(x) identical(x$type, paste0("ravelauncher.", type)), mock$sent())
+  # The labels of the menu the page got last, and the last text it got
+  last_menu <- function() {
+    menus <- sent("terminal_logs")
+    vapply(menus[[length(menus)]]$message$logs, `[[`, "", "label")
+  }
+  last_text <- function() {
+    texts <- sent("terminal_append")
+    texts[[length(texts)]]$message
+  }
+
+  shiny::testServer(frame, session = mock$session, {
+    session$elapse(500)
+    # Before any rotation there is no previous log, and the page cannot ask
+    # for one
+    expect_identical(last_menu(), "Launcher")
+    session$setInputs(launcher_terminal_state = list(path = previous, nonce = 1))
+    expect_identical(ctx$terminal$path, launcher_log)
+
+    # A rotation makes it: the next refresh of the menu lists it, and the
+    # page can show it
+    writeLines(c("first part", "of the old log"), launcher_log)
+    expect_true(ravemanager:::rotate_log(launcher_log, max_bytes = 10))
+    Sys.sleep(2.2)
+    session$elapse(500)
+    expect_identical(last_menu(), c("Launcher", "Launcher (previous)"))
+    session$setInputs(launcher_terminal_state = list(path = previous, nonce = 2))
+    expect_identical(ctx$terminal$path, previous)
+    session$elapse(500)
+    expect_identical(last_text()$path, previous)
+    expect_identical(last_text()$text, "first part\nof the old log\n")
+
+    # Another rotation replaces it with a longer file: the panel shows that
+    # one from its start, not its bytes past where it had read to
+    writeLines(c("second part, longer than the first", "of the old log, and more"), launcher_log)
+    expect_true(ravemanager:::rotate_log(launcher_log, max_bytes = 10))
+    session$elapse(500)
+    expect_true(last_text()$reset)
+    expect_identical(last_text()$text, "second part, longer than the first\nof the old log, and more\n")
+    # It is not read again while it stays as it is
+    count <- length(sent("terminal_append"))
+    session$elapse(1000)
+    expect_identical(length(sent("terminal_append")), count)
+  })
 })
 
 # ---- errors the handlers catch ----
@@ -1510,15 +1947,19 @@ test_that("Apps lists sessions newest first and starts a session", {
     expect_true(dir.exists(file.path(fx$session_root, id)))
     expect_match(notice()$text, "running", fixed = TRUE)
 
-    # Stop: `rave session stop <id>` through the supervisor, with its own log
+    # Stop: `rave session stop <id>` through the supervisor. It writes into
+    # launcher.log, as `session new` did: no command logs of their own.
     session$setInputs(action = list(action = "stop", id = id, nonce = 4))
     expect_true(wait_until(function() {
       app$supervisor_tick(ctx$supervisor)
       !launcher_alive(pid) && app$queue_status(ctx$supervisor)$running == 0L
     }, 60))
     expect_identical(stand_in_calls(fx)[[3]], paste0(fx$profile, "|session stop ", id))
-    stop_logs <- list.files(file.path(fx$logs, "Launcher", "commands"), pattern = "session-stop")
-    expect_length(stop_logs, 1)
+    launcher_lines <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
+    expect_true(all(c("# command: rave session new", paste("# command: rave session stop", id),
+                      paste("Stopped", id)) %in% launcher_lines),
+                info = paste(launcher_lines, collapse = "\n"))
+    expect_false(dir.exists(file.path(fx$logs, "Launcher", "commands")))
 
     # Then Delete removes its session folder and its log folder
     session$elapse(6000)
@@ -2778,6 +3219,87 @@ test_that("the status bar's items: the account and its kind, the build and its a
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(items_of(bar), c(ctx$user, r_item), info = bar)
   expect_false(grepl("admin|standard|account|RAVE", bar))
+})
+
+test_that("the Terminal badge counts the sessions and the commands running", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  # The button's title names it, whatever runs
+  navbar <- as.character(app$launcher_navbar(ctx))
+  button <- regmatches(navbar, regexpr("<button[^>]*id=\"launcher_terminal_toggle\"[^>]*>", navbar))
+  expect_match(button, "title=\"Terminal\"", fixed = TRUE)
+  expect_false(grepl("Commands running", navbar, fixed = TRUE))
+
+  # A session of this build runs: its record names a live process with the
+  # session marker (a stand-in this test started)
+  port <- launcher_free_port()
+  pid <- spawn_http_server(fx$tmp, port, marker = paste0("rave-pkg-start:", fx$build_id))
+  folder <- file.path(fx$logs, "Session-261215-120000-EST-RUN1")
+  dir.create(folder, recursive = TRUE)
+  write.dcf(data.frame(SessionId = "session-261215-120000-EST-RUN1", Pid = pid, Port = port,
+                       Status = "running", stringsAsFactors = FALSE), file.path(folder, "server.dcf"))
+  # One command runs (the stand-in's --version sleeps 30 s) and a change
+  # waits (nothing ticks the supervisor here)
+  job <- app$run_rave("--version", sup = ctx$supervisor, show = FALSE)
+  withr::defer(launcher_kill_group(job$pid))
+  app$queue_change(c("slow", "x"), sup = ctx$supervisor, show = FALSE)
+  expect_identical(app$launcher_sessions_running(ctx), 1L)
+
+  mock <- recording_session()
+  frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
+  shiny::testServer(frame, session = mock$session, {
+    session$elapse(1000)
+    statuses <- Filter(function(x) identical(x$type, "ravelauncher.status"), mock$sent())
+    expect_true(length(statuses) >= 1)
+    status <- statuses[[length(statuses)]]$message
+    expect_identical(status$sessions, 1L)
+    expect_identical(status$commands, 1L)
+    expect_identical(status$queued, 1L)
+    expect_identical(status$badge, 2L)
+  })
+})
+
+test_that("launcher.js shows the badge's number and says on hover what runs and waits", {
+  node <- Sys.which("node")
+  skip_if_not(nzchar(node), "node is not installed")
+  script <- tempfile("badge-", fileext = ".js")
+  on.exit(unlink(script), add = TRUE)
+  writeLines(c(
+    "const vm = require('vm');",
+    "const fs = require('fs');",
+    "const handlers = {};",
+    "const elements = {};",
+    "function element() {",
+    "  return { addEventListener: () => {}, querySelector: () => element(), setAttribute: () => {},",
+    "    appendChild: () => {}, classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false } };",
+    "}",
+    "const window = { addEventListener: () => {},",
+    "  Shiny: { setInputValue: () => {}, addCustomMessageHandler: (type, f) => { handlers[type] = f; } } };",
+    "window.top = window;",
+    "const document = { readyState: 'complete', addEventListener: () => {},",
+    "  body: { classList: { add: () => {}, contains: () => false, toggle: () => {} } },",
+    "  getElementById: (id) => (elements[id] = elements[id] || element()) };",
+    "const context = { window, document, navigator: {}, setTimeout, clearTimeout, Date };",
+    "vm.createContext(context);",
+    "vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);",
+    "const shown = [];",
+    "[[1, 1, 0], [2, 3, 1], [0, 0, 0], [0, 2, 4]].forEach((n) => {",
+    "  handlers['ravelauncher.status']({ sessions: n[0], commands: n[1], queued: n[2], badge: n[0] + n[1] });",
+    "  const count = elements.launcher_terminal_count;",
+    "  shown.push([count.textContent, count.title]);",
+    "});",
+    "console.log(JSON.stringify(shown));"
+  ), script)
+  out <- system2(node, c(shQuote(script), shQuote(file.path(launcher_source(), "www", "launcher", "launcher.js"))),
+                 stdout = TRUE, stderr = TRUE)
+  expect_identical(out, paste0(
+    "[[\"2\",\"1 session running, 1 command running, 0 waiting\"],",
+    "[\"5\",\"2 sessions running, 3 commands running, 1 waiting\"],",
+    "[\"0\",\"0 sessions running, 0 commands running, 0 waiting\"],",
+    "[\"2\",\"0 sessions running, 2 commands running, 4 waiting\"]]"
+  ))
 })
 
 # ---- the warnings of a session's start (Session-<ID>/warnings.txt) ----

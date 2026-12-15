@@ -107,4 +107,26 @@ case "$mode" in
     echo "URL: http://127.0.0.1:45693/"
     while :; do sleep 0.1; done
     ;;
+  truncated)
+    # launcher.log is rotated while the launcher starts, as R rotates it past
+    # 10 MB: copied to launcher.log.1, then emptied in place. The URL line
+    # comes after, and no launcher.dcf names this process.
+    trap 'rm -f "$HARNESS_DIR/ready"; exit 0' INT
+    sleep 0.5
+    cp "$logs/launcher.log" "$logs/launcher.log.1"
+    : > "$logs/launcher.log"
+    echo "URL: http://127.0.0.1:45694/"
+    touch "$HARNESS_DIR/ready"
+    while :; do sleep 0.1; done
+    ;;
+  decoys)
+    # Its URL comes 0.5 s after it starts: the driver writes another
+    # writer's "URL: " line into launcher.log before that.
+    trap 'rm -f "$logs/launcher.dcf" "$HARNESS_DIR/ready"; exit 0' INT
+    sleep 0.5
+    record 45695
+    echo "URL: http://127.0.0.1:45695/"
+    touch "$HARNESS_DIR/ready"
+    while :; do sleep 0.1; done
+    ;;
 esac

@@ -1,7 +1,8 @@
-# The terminal panel: a read-only view of one log at a time (the launcher's,
-# a command's or a session's), which follows the file as it grows. The page
-# asks for nothing: the frame's server reads the chosen file from where it
-# left off every 500 ms and sends what is new.
+# The terminal panel: a read-only view of one log at a time (the launcher's
+# launcher.log, which the commands it runs write into too, or a session's
+# console.log), which follows the file as it grows. The page asks for
+# nothing: the frame's server reads the chosen file from where it left off
+# every 500 ms and sends what is new.
 #
 # Which log the panel shows, and whether it is open, is in the launcher
 # context (ctx$terminal), so any page can ask for it: terminal_show().
@@ -70,42 +71,51 @@ terminal_read <- function(path, offset = 0, max_bytes = 262144) {
 }
 
 # The logs the panel's menu offers, as a data.frame of label, path and kind:
-# the launcher's log (and its console.log when there is one), then every
-# command log, newest first, then every session's console.log, newest first.
-terminal_logs <- function(ctx = launcher_context()) {
+# the launcher's one log, launcher.log ("Launcher"), its previous part,
+# launcher.log.1, once a rotation has made it ("Launcher (previous)", kind
+# "previous"), then the console.log of every session made since the build
+# last changed, newest first ("Session <id>"). A session's time is the local
+# time its id names; the build's last change is UPDATED's Updated, else the
+# start of the day of BUILD's Date (build_last_change()), read again at each
+# call, so an update another account makes counts at the next refresh.
+# Without either date every session is listed, those whose id is not a time
+# last. The log the panel shows (`shown`) stays listed, so the menu can name
+# it.
+terminal_logs <- function(ctx = launcher_context(), shown = ctx$terminal$path) {
   paths <- ctx$paths
   label <- "Launcher"
-  path <- file.path(paths$launcher, "launcher.log")
+  path <- paths$launcher_log
   kind <- "launcher"
-  console <- file.path(paths$launcher, "console.log")
-  if (file.exists(console)) {
-    label <- c(label, "Launcher console")
-    path <- c(path, console)
-    kind <- c(kind, "launcher")
-  }
-  commands <- sort(list.files(paths$commands, pattern = "\\.log$"), decreasing = TRUE)
-  if (length(commands)) {
-    stamp <- sub("^([0-9]{8})-([0-9]{6})-(.*)\\.log$", "\\1 \\2|\\3", commands)
-    pretty <- ifelse(
-      grepl("|", stamp, fixed = TRUE),
-      sprintf(
-        "%s-%s-%s %s:%s %s", substr(stamp, 1, 4), substr(stamp, 5, 6), substr(stamp, 7, 8),
-        substr(stamp, 10, 11), substr(stamp, 12, 13), gsub("-", " ", sub("^[^|]*[|]", "", stamp))
-      ),
-      sub("\\.log$", "", commands)
-    )
-    label <- c(label, pretty)
-    path <- c(path, file.path(paths$commands, commands))
-    kind <- c(kind, rep("command", length(commands)))
+  previous <- terminal_previous_log(paths)
+  if (file.exists(previous) && !dir.exists(previous)) {
+    label <- c(label, "Launcher (previous)")
+    path <- c(path, previous)
+    kind <- c(kind, "previous")
   }
   sessions <- list.files(paths$logs, pattern = "^Session-")
-  sessions <- sort(sessions[dir.exists(file.path(paths$logs, sessions))], decreasing = TRUE)
+  sessions <- sessions[dir.exists(file.path(paths$logs, sessions))]
   if (length(sessions)) {
+    logs <- file.path(paths$logs, sessions, "console.log")
+    made <- ravemanager:::session_id_time(paste0("session-", sub("^Session-", "", sessions)))
+    since <- ravemanager:::build_last_change(ravemanager:::launcher_build_record(ctx$build))
+    keep <- if (is.na(since)) {
+      rep(TRUE, length(sessions))
+    } else {
+      (!is.na(made) & made >= since) | logs %in% shown
+    }
+    order <- order(made[keep], sessions[keep], decreasing = TRUE)
+    sessions <- sessions[keep][order]
     label <- c(label, paste("Session", sub("^Session-", "", sessions)))
-    path <- c(path, file.path(paths$logs, sessions, "console.log"))
+    path <- c(path, logs[keep][order])
     kind <- c(kind, rep("session", length(sessions)))
   }
   data.frame(label = label, path = path, kind = kind, stringsAsFactors = FALSE)
+}
+
+# launcher.log's previous part, launcher.log.1, which a rotation makes
+# (ravemanager:::rotate_log())
+terminal_previous_log <- function(paths) {
+  paste0(paths$launcher_log, ".1")
 }
 
 # Asks the panel to show `path`, opening it when `open` is TRUE
@@ -136,6 +146,7 @@ terminal_server <- function(input, output, session, ctx = launcher_context()) {
   state$offset <- 0
   state$logs <- NULL
   state$logs_at <- 0
+  state$stamp <- NULL
 
   send <- function(type, message) {
     session$sendCustomMessage(paste0("ravelauncher.", type), message)
@@ -147,6 +158,7 @@ terminal_server <- function(input, output, session, ctx = launcher_context()) {
       state$serial <- term$serial
       state$path <- term$path
       state$offset <- 0
+      state$stamp <- NULL
       state$logs_at <- 0
       send("terminal_show", list(path = term$path, open = isTRUE(term$open)))
     }
@@ -165,10 +177,24 @@ terminal_server <- function(input, output, session, ctx = launcher_context()) {
       }
     }
     if (nzchar(state$path)) {
+      # launcher.log.1 is never written to: it changes only when a rotation
+      # replaces it (its size and time change), and is then read again from
+      # its start
+      replaced <- FALSE
+      if (identical(state$path, terminal_previous_log(ctx$paths))) {
+        info <- file.info(state$path)
+        stamp <- c(info$size, as.numeric(info$mtime))
+        replaced <- !is.null(state$stamp) && !identical(stamp, state$stamp)
+        state$stamp <- stamp
+        if (replaced) {
+          state$offset <- 0
+        }
+      }
       chunk <- terminal_read(state$path, state$offset)
       state$offset <- chunk$offset
-      if (chunk$reset || nzchar(chunk$text)) {
-        send("terminal_append", list(path = state$path, text = chunk$text, reset = chunk$reset))
+      reset <- chunk$reset || replaced
+      if (reset || nzchar(chunk$text)) {
+        send("terminal_append", list(path = state$path, text = chunk$text, reset = reset))
       }
     }
   }

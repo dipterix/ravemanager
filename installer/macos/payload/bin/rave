@@ -356,10 +356,16 @@ session_command() {
       refuse_sudo
       check_build
       # The profile is applied: ravedash::new_session() needs the session
-      # root it sets. The id is the last line of standard output.
+      # root it sets. The id is the last line of standard output. With
+      # RAVE_SESSION_ID_FILE set (the launcher sets it), the id is also
+      # written to that file: the launcher reads it there, since the log the
+      # output goes to, launcher.log, is shared with other commands.
       exec "$RSCRIPT" -e "$CODE_LIBRARY
 $CODE_PROFILE
-cat(ravedash::new_session()\$session_id, '\\n', sep = '')" </dev/null
+.rave_session_id <- ravedash::new_session()\$session_id
+.rave_id_file <- Sys.getenv('RAVE_SESSION_ID_FILE')
+if (nzchar(.rave_id_file)) writeLines(.rave_session_id, .rave_id_file)
+cat(.rave_session_id, '\\n', sep = '')" </dev/null
       ;;
     list)
       [ $# -eq 0 ] || { usage >&2; exit 1; }

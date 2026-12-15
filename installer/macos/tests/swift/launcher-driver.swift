@@ -85,7 +85,7 @@ final class Recorder {
 }
 
 func makeController(_ recorder: Recorder) -> LauncherController {
-    let console = ConsoleLog(path: paths.console)
+    let console = ConsoleLog(path: paths.launcherLog)
     let launcher = LauncherController(rave: rave, paths: paths, console: console)
     launcher.pollInterval = 0.1
     launcher.stopTimeout = 2
@@ -260,21 +260,92 @@ func checkUnrecordedScan() {
     expect(raveRoot(harness + "/nowhere/bin/rave") == nil, "raveRoot: none for a missing rave")
 }
 
-// ---- console rotation -----------------------------------------------------------
+// ---- the launcher's log and its rotation -------------------------------------------
+
+// Appends `data` to `path` through a handle of its own
+func appendBytes(_ data: Data, to path: String) {
+    guard let handle = FileHandle(forWritingAtPath: path) else {
+        return
+    }
+    _ = try? handle.seekToEnd()
+    try? handle.write(contentsOf: data)
+    try? handle.close()
+}
 
 func checkConsole() {
-    try? FileManager.default.createDirectory(atPath: paths.launcherLogs, withIntermediateDirectories: true)
-    let big = Data(repeating: 0x41, count: 10 * 1024 * 1024)
-    FileManager.default.createFile(atPath: paths.console, contents: big)
-    let rotating = ConsoleLog(path: paths.console)
-    expect(rotating.prepare(), "console.log opens")
-    expect(rotating.size() == 0 && FileManager.default.fileExists(atPath: paths.console + ".1"),
-           "a 10 MB console.log becomes console.log.1")
-    rotating.note("hello")
-    expect(String(decoding: rotating.read(from: 0), as: UTF8.self).hasPrefix("# RAVE.app "), "a note line")
-    let small = ConsoleLog(path: paths.console)
-    small.prepare()
-    expect(small.size() > 0, "a small console.log is kept")
+    let fm = FileManager.default
+    // The app writes the launcher's one log, as R names it
+    expect(paths.launcherLog == paths.home + "/Library/Logs/RAVE/Launcher/launcher.log",
+           "the app's log is Launcher/launcher.log: \(paths.launcherLog)")
+    try? fm.createDirectory(atPath: paths.launcherLogs, withIntermediateDirectories: true)
+    try? fm.removeItem(atPath: paths.launcherLog)
+    try? fm.removeItem(atPath: paths.launcherLog + ".1")
+    let log = ConsoleLog(path: paths.launcherLog)
+    expect(log.prepare(), "launcher.log opens")
+    log.note("first")
+    let small = log.size()
+    expect(String(decoding: log.read(from: 0), as: UTF8.self).hasPrefix("# RAVE.app "), "a note line")
+    log.prepare()
+    expect(small > 0 && log.size() == small && !fm.fileExists(atPath: paths.launcherLog + ".1"),
+           "a small launcher.log is kept")
+
+    // R, the commands and this app write launcher.log through handles of
+    // their own, opened for appending: one of another writer, opened before
+    // the rotation, and the app's
+    let other = open(paths.launcherLog, O_WRONLY | O_APPEND)
+    appendBytes(Data(repeating: 0x41, count: 10 * 1024 * 1024), to: paths.launcherLog)
+    let old = fm.contents(atPath: paths.launcherLog) ?? Data()
+    expect(log.prepare(), "launcher.log past 10 MB opens")
+    expect(log.size() == 0, "past 10 MB, launcher.log is emptied in place (size \(log.size()))")
+    expect(fm.contents(atPath: paths.launcherLog + ".1") == old, "launcher.log.1 has the old bytes")
+    log.note("after")
+    let line = "a line of another writer\n"
+    _ = line.withCString { write(other, $0, strlen($0)) }
+    close(other)
+    let text = String(decoding: log.read(from: 0), as: UTF8.self)
+    expect(text.hasPrefix("# RAVE.app ") && text.contains(": after\n") && text.hasSuffix(line),
+           "handles opened before the rotation write into launcher.log: \(text)")
+    expect(fm.contents(atPath: paths.launcherLog + ".1") == old, "nothing more goes into launcher.log.1")
+
+    // A reader whose offset is past the end (launcher.log was emptied since
+    // it looked): the end of the file as it is now
+    expect(log.tail(since: UInt64(old.count)) == text.trimmingCharacters(in: .newlines),
+           "tail past the end: the end of launcher.log now")
+    expect(log.tail(since: UInt64(old.count), lines: 1) == "a line of another writer",
+           "tail past the end: its last line")
+}
+
+// ---- the launcher's address --------------------------------------------------------
+
+// Which addresses of "URL: " lines the app takes for the launcher's:
+// launcher.log has other writers (every command the launcher runs), so only
+// one with a loopback host (127.0.0.1, localhost or ::1)
+func checkLauncherAddress() {
+    let launcher = makeController(Recorder())
+    for address in ["http://127.0.0.1:45695/", "http://localhost:45695/", "http://LOCALHOST:45695/apps",
+                    "http://[::1]:45695/", "http://127.0.0.1/"] {
+        expect(launcher.isLauncherAddress(URL(string: address)!), "the launcher's address can be \(address)")
+    }
+    for address in ["http://rave-decoy.example:45695/", "http://10.0.0.5:45695/", "http://127.0.0.2:45695/",
+                    "http://0.0.0.0:45695/", "http://127.0.0.1@rave-decoy.example:45695/", "file:///tmp/x"] {
+        expect(!launcher.isLauncherAddress(URL(string: address)!), "the launcher's address is never \(address)")
+    }
+}
+
+// Whether launcher.log, since the launcher's start, has each of `earlier`
+// before `later`: a start whose decoys came after the launcher's own line
+// would test nothing
+func comesBefore(_ earlier: [String], _ later: String, in launcher: LauncherController) -> Bool {
+    let logged = String(decoding: launcher.console.read(from: launcher.startOffset), as: UTF8.self)
+    guard let own = logged.range(of: later) else {
+        return false
+    }
+    return earlier.allSatisfy { line in
+        guard let other = logged.range(of: line) else {
+            return false
+        }
+        return other.lowerBound < own.lowerBound
+    }
 }
 
 // ---- sessions and changes --------------------------------------------------------
@@ -350,6 +421,12 @@ func checkLauncher() {
         expect(spin(until: { r.events == ["ready"] }, timeout: 15), "owned: ready \(r.events)")
         expect(launcher.owned && launcher.serving, "owned: owned and serving")
         expect(r.urls.first?.absoluteString == "http://127.0.0.1:45678/", "owned: URL from its output")
+        // The app's notes and the launcher's output, in launcher.log
+        let logged = String(decoding: launcher.console.read(from: launcher.startOffset), as: UTF8.self)
+        expect(launcher.console.path == paths.launcherLog &&
+               logged.contains("# RAVE.app ") && logged.contains(": starting \(rave) launcher --no-browser\n") &&
+               logged.contains("\nURL: http://127.0.0.1:45678/\n"),
+               "owned: the notes and the launcher's output are in launcher.log: \(logged)")
         expect(launcher.isLauncherOrigin(URL(string: "http://127.0.0.1:45678/apps?x=1")!), "same origin")
         expect(!launcher.isLauncherOrigin(URL(string: "http://127.0.0.1:45679/")!), "other port")
         expect(!launcher.isLauncherOrigin(URL(string: "https://127.0.0.1:45678/")!), "other scheme")
@@ -463,6 +540,44 @@ func checkLauncher() {
         expect(r.events == ["failed: rave launcher ended without starting the launcher."], "nourl: \(r.events)")
     }
     do {
+        // launcher.log is rotated while the launcher starts (copied and
+        // emptied, as R does past 10 MB): the URL line comes after, short of
+        // where the app had read to, and no launcher.dcf names the launcher
+        setMode("truncated")
+        appendBytes(Data(repeating: 0x2E, count: 4096) + Data("\n".utf8), to: paths.launcherLog)
+        let r = Recorder()
+        let launcher = makeController(r)
+        launcher.startTimeout = 6
+        launcher.start()
+        expect(spin(until: { !r.events.isEmpty }, timeout: 15), "truncated: event")
+        expect(r.events == ["ready"] && r.urls.first?.absoluteString == "http://127.0.0.1:45694/",
+               "truncated: the URL printed after the rotation \(r.events)")
+        expect(launcher.console.tail(since: launcher.startOffset).contains("URL: http://127.0.0.1:45694/"),
+               "truncated: the tail is launcher.log as it is now")
+        var stopped = false
+        launcher.stop { stopped = true }
+        expect(spin(until: { stopped }, timeout: 10), "truncated: stopped")
+    }
+    do {
+        // Another writer's "URL: " line (the commands the launcher runs write
+        // into launcher.log too) comes before the launcher prints its own:
+        // one for another host is not the launcher's address
+        setMode("decoys")
+        let r = Recorder()
+        let launcher = makeController(r)
+        launcher.start()
+        appendBytes(Data("URL: http://rave-decoy.example:45695/\n".utf8), to: paths.launcherLog)
+        expect(spin(until: { !r.events.isEmpty }, timeout: 15), "decoys: event")
+        expect(r.events == ["ready"] && r.urls.first?.absoluteString == "http://127.0.0.1:45695/",
+               "decoys: the launcher's own URL, not another host's \(r.events) \(r.urls)")
+        expect(comesBefore(["URL: http://rave-decoy.example:45695/\n"], "URL: http://127.0.0.1:45695/\n",
+                           in: launcher),
+               "decoys: the other host's line is in launcher.log before the launcher's own")
+        var stopped = false
+        launcher.stop { stopped = true }
+        expect(spin(until: { stopped }, timeout: 10), "decoys: stopped")
+    }
+    do {
         setMode("slow")
         let r = Recorder()
         let launcher = makeController(r)
@@ -475,7 +590,7 @@ func checkLauncher() {
     }
     do {
         let r = Recorder()
-        let console = ConsoleLog(path: paths.console)
+        let console = ConsoleLog(path: paths.launcherLog)
         let launcher = LauncherController(rave: harness + "/missing/bin/rave", paths: paths, console: console)
         launcher.onEvent = { event in
             if case .failed(let why) = event {
@@ -646,7 +761,7 @@ func checkAdoption() {
         expect(launcher.owned && launcher.serving, "adopt: a marked launcher of this account is adopted")
         expect(launcher.adopted && launcher.adoptedPid == other.processIdentifier, "adopt: the process launcher.dcf names")
         expect(launcher.console.tail(since: launcher.startOffset).contains("adopted the launcher that runs already"),
-               "adopt: noted in console.log")
+               "adopt: noted in launcher.log")
         var stopped = false
         let began = Date()
         launcher.stop { stopped = true }
@@ -892,9 +1007,9 @@ func sessionSignals() -> [String] {
     return readHarness("session-signals").split(separator: "\n").map(String.init).sorted()
 }
 
-// The console.log lines of the app's own stop of a session since `offset`
+// The launcher.log lines of the app's own stop of a session since `offset`
 func consoleStops(since offset: UInt64) -> [String] {
-    let text = String(decoding: ConsoleLog(path: paths.console).read(from: offset), as: UTF8.self)
+    let text = String(decoding: ConsoleLog(path: paths.launcherLog).read(from: offset), as: UTF8.self)
     return text.split(separator: "\n").map(String.init).filter { $0.contains(": stopping session ") }
 }
 
@@ -915,7 +1030,14 @@ func checkShutdown() {
         launcher.start()
         expect(spin(until: { r.events == ["ready"] }, timeout: 15), "shut down: ready \(r.events)")
         let pid = launcher.process?.processIdentifier ?? 0
-        let change = spawn(["-c", "sleep 2; true", "x\n# rave-pkg-change:2099.01.1\ny"])
+        // launcher.log is past its limit, and the change writes into it (as
+        // every command the launcher runs does) before and after the shut down
+        // begins
+        let fm = FileManager.default
+        try? fm.removeItem(atPath: paths.launcherLog + ".1")
+        appendBytes(Data(repeating: 0x41, count: 10 * 1024 * 1024) + Data("\n".utf8), to: paths.launcherLog)
+        let change = spawn(["-c", "echo 'change line 1' >> \"$1\"; sleep 2; echo 'change line 2' >> \"$1\"",
+                            "x\n# rave-pkg-change:2099.01.1\ny", paths.launcherLog])
         usleep(300_000)
         var steps: [String] = []
         var finished = false
@@ -925,6 +1047,8 @@ func checkShutdown() {
         // What RAVE.app's window, made 1.5 s later, shows
         expect(spin(until: { launcher.shutdownStep == .waitingForChanges }, timeout: 5) && change.isRunning,
                "shut down: the step under way is waiting for the change while it runs")
+        expect(!fm.fileExists(atPath: paths.launcherLog + ".1") && launcher.console.size() > launcher.console.limit,
+               "shut down: launcher.log, past its limit, is not rotated while the change runs")
         expect(spin(until: { finished }, timeout: 20), "shut down: done")
         expect(launcher.shutdownStep == .stoppingLauncher, "shut down: the last step is kept")
         expect(steps == ["waitingForChanges", "stoppingSessions", "stoppingLauncher"], "shut down: the steps \(steps)")
@@ -932,6 +1056,16 @@ func checkShutdown() {
         expect(calls() == ["session stop --all", "launcher interrupted"],
                "shut down: the sessions once the change had ended, then the launcher (calls \(calls()))")
         expect(!change.isRunning && !processExists(pid) && !launcher.serving, "shut down: nothing runs")
+        // Rotated once the change had ended, just before `session stop --all`:
+        // launcher.log.1 has the change's output whole, and the wait; launcher.log
+        // starts again with the sessions' stop
+        let older = String(decoding: fm.contents(atPath: paths.launcherLog + ".1") ?? Data(), as: UTF8.self)
+        let now = String(decoding: launcher.console.read(from: 0), as: UTF8.self)
+        expect(older.contains("change line 1\n") && older.contains("change line 2\n") &&
+               older.contains(": an install or update of RAVE runs: waiting for it to finish\n"),
+               "shut down: launcher.log.1 has the change's output, whole, and the wait for it")
+        expect(!now.contains("change line") && now.contains(": running \(rave) session stop --all\n"),
+               "shut down: launcher.log starts again with the sessions' stop: \(now.prefix(400))")
     }
     do {
         setMode("owned")
@@ -999,7 +1133,7 @@ func checkShutdown() {
         expect(getpgid(orphan) == treePid && parentPid(orphan) == 1 && parentPid(job) == treePid && getpgid(job) == job &&
                getpgid(jobOrphan) == job && parentPid(jobOrphan) == 1,
                "own stop: TREE has an orphan in its group, and a job that leads a group with an orphan in it")
-        let offset = ConsoleLog(path: paths.console).size()
+        let offset = ConsoleLog(path: paths.launcherLog).size()
         var steps: [String] = []
         var finished = false
         launcher.shutDown(stopSessions: true, status: { steps.append("\($0)") }, done: { finished = true })
@@ -1024,7 +1158,7 @@ func checkShutdown() {
         }
         expect(stops.count == 4 && took("LEAD", "1 process group") && took("MEMB", "0 process groups") &&
                took("OTHR", "1 process group") && took("TREE", "2 process groups"),
-               "own stop: one console.log line for each session \(stops)")
+               "own stop: one launcher.log line for each session \(stops)")
         for process in [leader, bystander, otherBuild, tree] {
             killGroup(process)
         }
@@ -1048,7 +1182,7 @@ func checkShutdown() {
         expect(spin(until: { r.events == ["ready"] }, timeout: 15), "own stop after the time: ready \(r.events)")
         let stubborn = spawnSession("STUB", "ignore")
         let dropped = spawnSession("DROP", "drop")
-        let offset = ConsoleLog(path: paths.console).size()
+        let offset = ConsoleLog(path: paths.launcherLog).size()
         var finished = false
         let began = Date()
         launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
@@ -1058,10 +1192,10 @@ func checkShutdown() {
         expect(spin(until: { !stubborn.isRunning }, timeout: 5), "own stop after the time: a session that ignores TERM gets KILL")
         expect(spin(until: { !dropped.isRunning }, timeout: 5),
                "own stop after the time: a session that ran another program at TERM gets KILL")
-        let text = String(decoding: ConsoleLog(path: paths.console).read(from: offset), as: UTF8.self)
+        let text = String(decoding: ConsoleLog(path: paths.launcherLog).read(from: offset), as: UTF8.self)
         let kills = text.split(separator: "\n").filter { $0.range(of: "did not stop within 1 s: KILL to [0-9]+ process",
                                                                   options: .regularExpression) != nil }
-        expect(kills.count == 2, "own stop after the time: a console.log line for each KILL \(kills)")
+        expect(kills.count == 2, "own stop after the time: a launcher.log line for each KILL \(kills)")
         for process in [stubborn, dropped] {
             killGroup(process)
         }
@@ -1085,7 +1219,7 @@ func checkShutdown() {
                "unrecorded: each session forked a worker with its command line")
         let count = launcher.runningSessionCount()
         expect(count == 1, "unrecorded: the close decision counts the session, not its worker nor another root's (\(count))")
-        let offset = ConsoleLog(path: paths.console).size()
+        let offset = ConsoleLog(path: paths.launcherLog).size()
         var finished = false
         launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
         expect(spin(until: { finished }, timeout: 20), "unrecorded: done")
@@ -1098,7 +1232,7 @@ func checkShutdown() {
         let named = "stopping session without a record \\(process \(mine.processIdentifier)\\): " +
             "TERM to [0-9]+ processes and 1 process group$"
         expect(stops.count == 1 && stops[0].range(of: named, options: .regularExpression) != nil,
-               "unrecorded: one console.log line, the session named by its pid \(stops)")
+               "unrecorded: one launcher.log line, the session named by its pid \(stops)")
         for process in [mine, other] {
             killGroup(process)
         }
@@ -1110,7 +1244,7 @@ func checkShutdown() {
         // `rave` is missing: the app stops the sessions itself, of every
         // build, as always.
         setMode("owned")
-        let console = ConsoleLog(path: paths.console)
+        let console = ConsoleLog(path: paths.launcherLog)
         let launcher = LauncherController(rave: harness + "/missing/bin/rave", paths: paths, console: console)
         let alone = spawnSession("MISS", "end")
         var steps: [String] = []
@@ -1126,7 +1260,7 @@ func checkShutdown() {
     do {
         // Nothing to wait for, stop or run (no build): done before it returns,
         // so RAVE.app answers .terminateNow
-        let console = ConsoleLog(path: paths.console)
+        let console = ConsoleLog(path: paths.launcherLog)
         let launcher = LauncherController(rave: harness + "/missing/bin/rave", paths: paths, console: console)
         var finished = false
         launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
@@ -1144,6 +1278,7 @@ enum LauncherDriver {
         setbuf(stdout, nil)
         checkHelpers()
         checkConsole()
+        checkLauncherAddress()
         checkSessionsAndChanges()
         checkLauncher()
         checkNestedLoops()

@@ -213,10 +213,12 @@ so none of them change when the build changes.
 
   ```
   Launcher/
-    launcher.log     what the launcher did, one line per event, with the level
+    launcher.log     the launcher's one log: its events, one line each with the level, what
+                     `rave launcher` printed (RAVE.app adds its own "# RAVE.app" lines), and
+                     the output of each command it ran, between `# command:` and `# finished`
+    launcher.log.1   launcher.log as it was when it was last rotated, past 10 MB (the terminal
+                     panel's "Launcher (previous)")
     launcher.dcf     the record of the launcher that runs (its pid and address)
-    console.log      what `rave launcher` printed (RAVE.app appends its own "# RAVE.app" lines)
-    commands/        one log per install, update or download the launcher ran
   Session-<id>/
     server.dcf       the session's record: pid, port, status
     console.log      what the session printed
@@ -225,7 +227,9 @@ so none of them change when the build changes.
 
   The files of the app before the launcher (`rave.log`, `rave.pid`, `rave.port`,
   `rave-warnings.txt`) are removed by the launcher at its first start, only while no
-  `rave-pkg-start:` process named in `rave.pid` is alive.
+  `rave-pkg-start:` process named in `rave.pid` is alive. The logs an earlier build of the
+  launcher wrote instead of `launcher.log` (`Launcher/commands/`, `Launcher/console.log`
+  and `console.log.1`) are removed at each start.
 
 ### Other layout rules
 
@@ -764,9 +768,9 @@ Around every command:
   profile, their output is read by programs, and quitting RAVE.app must not depend on
   `~/.Rprofile`. (`rave launcher` runs `Rscript --vanilla`.) So a `~/.Rprofile` that fails
   makes the other commands fail, those the launcher runs included (a new session, an
-  install, a download); the command's log in the launcher's terminal panel shows R's
-  error. No R process it starts reads its standard input, which under `rave run` belongs
-  to the program.
+  install, a download): R's error is in `launcher.log`, which the launcher's terminal
+  panel shows. No R process it starts reads its standard input, which under `rave run`
+  belongs to the program.
 - It exports `R_LIBS=<build>/library` and `RAVE_PKG_PROFILE=<root>/profiles/rave.dcf`
   (`/Applications/rave/profiles/rave.dcf` when installed). Its R code starts with
   `.libPaths(c("<build>/library", .libPaths()))`, with the path written into the code,
@@ -802,7 +806,7 @@ Commands:
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
 | `rave launcher [--port <n>] [--no-browser]` | Any account; refuses `sudo`. Fails with `RAVE build <BuildId> is incomplete. Run the RAVE installer again.` when `<build>/share/launcher/launcher.dcf` (the launcher's own profile, written by the build; not the launcher's state file in `~/Library/Logs/RAVE/Launcher`) is missing. `exec`s `Rscript --vanilla` with code that sets `.libPaths("<build>/library", include.site = FALSE)`, has the comment line `# rave-pkg-launcher:<BuildId>`, applies the launcher profile's variables to the process (`apply_env(pkg_profile_env(launcher.dcf))`; the account's RAVE settings are not touched), then sources `<build>/library/ravemanager/launcher/start-launcher.R`. The arguments after the code are the word `launcher` (so Rscript doesn't read the options as its own), then `--port=<n>` and `--no-browser` when given. |
-| `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. |
+| `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: the launcher sets it and reads the id there, because the command's output goes to `launcher.log`, which other commands write too. |
 | `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
@@ -972,10 +976,18 @@ browser too). Its pages:
   folder, and how to uninstall.
 
 What changes RAVE or its sessions runs as a `rave` command with the profile in use.
-Installs, updates and downloads wait in a queue and run one at a time, each with its log
-in `~/Library/Logs/RAVE/Launcher/commands/`. The terminal panel (the top bar's Terminal
-button) shows those logs, read only, with Copy and Show in Finder; it opens when a queued
-command starts.
+Installs, updates and downloads wait in a queue and run one at a time. Every command the
+launcher runs writes into the launcher's one log, `~/Library/Logs/RAVE/Launcher/launcher.log`
+(through `rave --log`), between its `# command:` header and its `# finished` footer; when
+several run at once, their lines may interleave. A session writes its own
+`Session-<id>/console.log`. The terminal panel (the top bar's Terminal button) shows
+`launcher.log` (Launcher), then `launcher.log.1` (Launcher (previous)) once a rotation
+has made it, and the `console.log` of each session made since the build last
+changed (`Updated` in `<build>/UPDATED`, or else the start of the day of `Date` in
+`<build>/BUILD`; every session when neither can be read), newest first, and always the
+log it shows; read only, with Copy and Show in Finder. It opens when a queued command
+starts. The badge on the Terminal button counts the sessions running and the commands
+running; on hover it says how many sessions and commands run and how many commands wait.
 
 The status bar shows the account and its kind (admin or standard), the build
 (`RAVE <BuildId>` and its age mark), R and, when installed, Python for RAVE, then the
@@ -993,14 +1005,25 @@ not know are kept.
 
 What is kept of the logs (`~/Library/Logs/RAVE/`):
 
-- At each start, the launcher deletes a command log that is older than 30 days or not
-  among the newest 200, unless it is still being written (no `# finished` line, and its
-  process lives), and a `Session-<id>/` folder whose `server.dcf` (or, without one, the
-  folder) is older than 30 days, unless the session runs (`prune_launcher_logs()`).
-- `Launcher/launcher.log` is renamed `launcher.log.1` (replacing an older one) when it is
-  past 10 MB, before the launcher adds a line; `Launcher/console.log` is renamed
-  `console.log.1` by RAVE.app when it has reached 10 MB, before it starts a launcher or
-  shuts down. Neither is deleted.
+- At each start, the launcher deletes a `Session-<id>/` folder whose `server.dcf` (or,
+  without one, the folder) is older than 30 days, unless the session runs
+  (`prune_launcher_logs()`), and what an earlier build of the launcher wrote instead of
+  `launcher.log`: `Launcher/commands/`, `Launcher/console.log` and `console.log.1`
+  (`remove_legacy_logs()`).
+- `Launcher/launcher.log` is copied to `launcher.log.1` (replacing an older one), then
+  emptied in place, when it is past 10 MB: by the launcher when it starts, and before it
+  starts a command or a session while none of its own commands runs (a session writes its
+  own `console.log`, so a running one does not count), and by RAVE.app before it starts a
+  launcher, and when it shuts down, once no install or update runs (before it stops the
+  sessions and the launcher). So a command's output, its `# finished` footer and the
+  launcher's line about its end stay in one file, which can pass 10 MB while commands
+  run. The rotation waits only for the launcher's own commands, and RAVE.app's at a shut
+  down only for installs and updates: past 10 MB, it can still split the output of a
+  command that another launcher started (a `rave launcher` run from Terminal, or one that
+  was stopped or crashed while the command ran), or of a download or other command that
+  runs while RAVE.app shuts down. The file stays the same, so whatever writes into it
+  (RAVE.app, a command that runs) goes on writing into it; lines written between the copy
+  and the emptying are lost. Neither file is deleted.
 
 ### `ravemanager::start_launcher()`
 
@@ -1042,9 +1065,11 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   launcher starts, stops and shows the RAVE sessions (see The launcher); the app only
   holds the window. Links to other sites and to a session open in the default browser.
 - When the user opens it, the window says "Starting RAVE" until the launcher's page
-  answers (up to 180 s), then shows the page. The launcher's output goes to
-  `~/Library/Logs/RAVE/Launcher/console.log`, where the app adds its own lines, which
-  start with `# RAVE.app`.
+  answers (up to 180 s), then shows the page. The launcher's output goes to its log,
+  `~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which
+  start with `# RAVE.app`. The page's address is the `URL: ` line the launcher prints
+  there (or its `launcher.dcf`); as the commands the launcher runs write into that log
+  too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).
 - The launcher it uses:
   - One of this account that carries RAVE's marker (`rave-pkg-launcher:<BuildId>` on its
     command line) is adopted, also when it was started with `rave launcher` in Terminal.
@@ -1077,7 +1102,7 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   each with the processes it started, taken as `rave session stop` takes them from one
   snapshot of the processes (never the app, its parents or its process group): TERM to
   each of them and to the process groups they lead, then, after 10 s, KILL to those that
-  still run with the same pid and start time; `console.log` gets a line for each session
+  still run with the same pid and start time; `launcher.log` gets a line for each session
   with how many processes and groups it took (a session without a record is named
   `session without a record (process <pid>)`). The "Shutting down RAVE" window says which
   step runs ("Waiting for an install or update of RAVE to finish.", "Stopping the RAVE
@@ -1088,7 +1113,7 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   Window".
 - When `rave update` or an install changes the build, the launcher ends with status 75;
   the app shows "Starting RAVE again", starts the launcher again and reloads the page.
-- When the launcher fails or ends, an alert shows the end of `console.log`, with the
+- When the launcher fails or ends, an alert shows the end of `launcher.log`, with the
   buttons "Try Again", "Start RAVE without the launcher" and "Quit". "Start RAVE without
   the launcher" runs the helper `Contents/Resources/rave-app.sh`
   (`installer/macos/app/rave-app.sh`): it starts `rave start --no-browser` on the first
@@ -2269,8 +2294,9 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        R files and calls `apps_start_session()`, which runs `rave session new` and `rave
        --log <Session-ID>/console.log ... start --session <ID>` through the supervisor):
        `Session-<ID>/` must hold `server.dcf` with `Status: running`, `console.log` with the
-       start command, and `warnings.txt`; `rave session list` must show it running; `rave
-       session stop` must leave `Status: stopped` and no `rave-pkg-start:` process. Each
+       start command, and `warnings.txt`; `launcher.log` must hold the `# command:` header of
+       that `rave session new`; `rave session list` must show it running; `rave session stop`
+       must leave `Status: stopped` and no `rave-pkg-start:` process. Each
        account's snippet folder (`~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`)
        must link to `UserPreferences/shared/data/R/raveio/rave-gists-main`. `ravetest` adds
        files under `shared/data/R/rpyANTs` and `R/raveio`, and the runner's account must be
@@ -2799,8 +2825,8 @@ Decisions:
     `--no-init-file`: they apply no profile, their output is read by the launcher and
     RAVE.app, and quitting RAVE.app must not depend on `~/.Rprofile` (fix wave of phase
     3). Every other command reads it, so a `~/.Rprofile` that fails makes the commands
-    the launcher runs fail (a new session, an install, a download), and the command's log
-    in the terminal panel shows R's error.
+    the launcher runs fail (a new session, an install, a download), and R's error is in
+    `launcher.log`, which the terminal panel shows.
 - **16. The profile check covers the file's fields only**, not whether the data folders
   exist.
   Why: the maintainer chose to check fields only.

@@ -4,7 +4,8 @@
 //
 // - At start it runs `/Applications/rave/current/bin/rave launcher
 //   --no-browser` (RAVE_APP_RAVE names another rave, for tests), its output
-//   appended to ~/Library/Logs/RAVE/Launcher/console.log, and shows
+//   appended to the launcher's log, ~/Library/Logs/RAVE/Launcher/launcher.log
+//   (which the launcher and the commands it runs write too), and shows
 //   "Starting RAVE" until the launcher's page answers. A live launcher is
 //   reused: adopted when it is this account's with this build's launcher
 //   marker (stopped and watched as the app's own), otherwise attached
@@ -29,7 +30,7 @@
 //   after 10 s).
 // - A launcher that ends with 75 (after an install or update), or an adopted
 //   one that ends, is started again and the window loads it. Another end
-//   while the window is open shows the end of console.log and offers to
+//   while the window is open shows the end of launcher.log and offers to
 //   start RAVE without the launcher: Contents/Resources/rave-app.sh, as the
 //   app before this one did.
 // - Everything the app waits for comes through the main run loop in its
@@ -141,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let env = ProcessInfo.processInfo.environment["RAVE_APP_RAVE"] ?? ""
         rave = env.isEmpty ? "/Applications/rave/current/bin/rave" : env
         buildId = raveBuildId(rave)
-        console = ConsoleLog(path: paths.console)
+        console = ConsoleLog(path: paths.launcherLog)
         launcher = LauncherController(rave: rave, paths: paths, console: console)
         super.init()
     }
@@ -493,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     // The launcher failed or ended while the window is open: the end of
-    // console.log, and what to do. Not while another failure alert is up
+    // launcher.log, and what to do. Not while another failure alert is up
     // (its answer starts again, falls back or quits anyway).
     private func launcherFailed(_ title: String, _ why: String) {
         if alerting {
@@ -502,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = title
-        alert.informativeText = why + "\n\nThe end of the launcher's log (" + paths.console + "):"
+        alert.informativeText = why + "\n\nThe end of the launcher's log (" + paths.launcherLog + "):"
         alert.accessoryView = logView(console.tail(since: launcher.startOffset))
         alert.addButton(withTitle: "Try Again")
         let canFallBack = helperPath != nil && FileManager.default.isExecutableFile(atPath: rave)

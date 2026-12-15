@@ -1185,8 +1185,28 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     "### The launcher", "Apps:", "Profile:", "Configuration:", "About:", "read only, with Copy and Show in Finder",
     "`~/Library/Application Support/RAVE/LauncherApp/`", "`user-settings.dcf`",
     "a\ngreen circle under 91 days, a yellow one from 91 days, a red one from 182 days",
-    "older than 30 days or not\n  among the newest 200", "`console.log.1` by RAVE.app when it has reached 10 MB",
-    "past 10 MB, before the launcher adds a line", "Neither is deleted.",
+    # The launcher's one log: what it holds, its rotation, what goes, the
+    # terminal panel and its badge
+    "launcher.log     the launcher's one log: its events, one line each with the level, what",
+    "launcher.log.1   launcher.log as it was when it was last rotated, past 10 MB (the terminal",
+    "launcher runs writes into the launcher's one log, `~/Library/Logs/RAVE/Launcher/launcher.log`",
+    "`launcher.log` (Launcher), then `launcher.log.1` (Launcher (previous)) once a rotation",
+    "The badge on the Terminal button counts the sessions running and the commands",
+    "running; on hover it says how many sessions and commands run and how many commands wait.",
+    "`launcher.log`: `Launcher/commands/`, `Launcher/console.log` and `console.log.1`",
+    "- `Launcher/launcher.log` is copied to `launcher.log.1` (replacing an older one), then",
+    "emptied in place, when it is past 10 MB: by the launcher when it starts, and before it",
+    "starts a command or a session while none of its own commands runs (a session writes its",
+    "launcher, and when it shuts down, once no install or update runs (before it stops the",
+    "launcher's line about its end stay in one file, which can pass 10 MB while commands",
+    "run. The rotation waits only for the launcher's own commands, and RAVE.app's at a shut",
+    "command that another launcher started (a `rave launcher` run from Terminal, or one that",
+    "was stopped or crashed while the command ran), or of a download or other command that",
+    "Neither file is deleted.",
+    "too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).",
+    "`~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which",
+    "`launcher.log` gets a line for each session", "an alert shows the end of `launcher.log`",
+    "When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file",
     # Quitting: the Dock menu asks only with the window open
     "With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while",
     "In the background (the window closed), Quit in the Dock menu stops every session and the\n  launcher without asking.",
@@ -1201,9 +1221,19 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     "even when R is too busy to answer HTTP",
     # ~/.Rprofile
     "`session list` and `session stop`, which run with `--no-init-file`",
-    "the command's log in the launcher's terminal panel shows R's\n  error"
+    "R's error is in `launcher.log`, which the launcher's terminal"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
+  }
+  # No more command logs of their own, nor RAVE.app's console.log
+  for (text in c("among the newest 200", "`console.log.1` by RAVE.app", "Launcher console",
+                 "one log per install, update or download", "the command's log",
+                 # launcher.log is no longer rotated as a line is added
+                 "by the launcher before it adds a line", "as it was before it last passed 10 MB",
+                 # nor said to wait for every command; RAVE.app passes no port
+                 "only where no command's output is under way", "before it starts a launcher or shuts down",
+                 "when it passes `--port` to `rave launcher`")) {
+    expect_false(grepl(text, readme, fixed = TRUE), label = text)
   }
   # The old wording, which said Quit in the Dock menu never asks
   expect_false(grepl("and so does quitting\n  from the Dock menu", readme, fixed = TRUE))
@@ -1265,17 +1295,20 @@ test_that("the session id patterns of test-install.sh and bin/rave are ravemanag
   }
 })
 
-test_that("test-install checks the launcher's record and its command log", {
+test_that("test-install checks the launcher's record, and the header of rave session new in launcher.log", {
   code <- ci_test_code("test-install.sh")
   for (text in c(
     'ci_check "launcher.dcf holds the launcher\'s Pid and the port it answers on ($as)"',
     "Library/Logs/RAVE/Launcher/launcher.dcf",
     "Port: $port",
-    'ci_check "a command log of rave session new is in Launcher/commands ($as)"',
-    "Library/Logs/RAVE/Launcher/commands",
-    "*-session-new*.log"
+    'ci_check "launcher.log holds the header of rave session new ($as)"',
+    "/usr/bin/grep -Eq '^# command: rave (.* )?session new\\$' \\\"\\$HOME/Library/Logs/RAVE/Launcher/launcher.log\\\""
   )) {
     expect_match(code, text, fixed = TRUE, label = text)
+  }
+  # The supervisor's commands have no logs of their own any more
+  for (text in c("Launcher/commands", "session-new*.log", "command_log_path")) {
+    expect_false(grepl(text, code, fixed = TRUE), label = text)
   }
 })
 

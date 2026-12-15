@@ -1,9 +1,10 @@
 // RAVE.app's work that needs no window (Foundation only): the account's RAVE
-// paths, DCF records, processes and their markers, the launcher's console
-// log, starting `rave launcher --no-browser` and following it until its page
-// answers, stopping it, the running sessions, and the commands of a shut
-// down. RAVE.swift is the window, the menus and the dialogs. Stage app of
-// installer/macos/build.sh compiles both into Contents/MacOS/RAVE.
+// paths, DCF records, processes and their markers, what the app writes to
+// the launcher's log, starting `rave launcher --no-browser` and following it
+// until its page answers, stopping it, the running sessions, and the
+// commands of a shut down. RAVE.swift is the window, the menus and the
+// dialogs. Stage app of installer/macos/build.sh compiles both into
+// Contents/MacOS/RAVE.
 //
 // Everything here runs on the main thread, except the commands that
 // runCommand() waits for on a queue of its own; their answers come back on
@@ -24,9 +25,11 @@ struct RavePaths {
 
     var logs: String { home + "/Library/Logs/RAVE" }
     var launcherLogs: String { logs + "/Launcher" }
-    // The launcher's stdout and stderr, which this app writes (rotated at
-    // 10 MB to console.log.1); R never renames it
-    var console: String { launcherLogs + "/console.log" }
+    // The launcher's one log (launcher_paths()$launcher_log): the launcher's
+    // own lines, the output of the commands it runs (`rave --log`), and what
+    // this app writes there, the stdout and stderr of `rave launcher` and of
+    // `rave session stop --all` and its own notes (ConsoleLog)
+    var launcherLog: String { launcherLogs + "/launcher.log" }
     // The running launcher's record, which `rave launcher` writes
     var launcherRecord: String { launcherLogs + "/launcher.dcf" }
     // The launcher's settings for the account; the launcher writes it, this
@@ -529,12 +532,17 @@ func unrecordedSessions(root: String?, recorded: [pid_t], in table: [pid_t: Proc
     }.sorted()
 }
 
-// ---- The console log -------------------------------------------------------------
+// ---- The launcher's log ----------------------------------------------------------
 
-// Launcher/console.log: the stdout and stderr of every `rave launcher` and
-// `rave session stop --all` this app runs, and its own notes ("# RAVE.app
-// <time>: ..."). Opened for appending, so the app and its children write
-// whole lines in turn.
+// Launcher/launcher.log as this app writes it: the stdout and stderr of
+// every `rave launcher` and `rave session stop --all` it runs, and its own
+// notes ("# RAVE.app <time>: ..."). The launcher and the commands it runs
+// (`rave --log`) write the same file. Every writer has it open for appending
+// (O_APPEND), so lines go in whole, in turn, and none is overwritten. Past
+// the limit it is copied to launcher.log.1 and emptied in place, as R's
+// rotate_log() does: the file stays, so every handle open on it, this app's
+// and its children's included, writes on into it from its new start. What a
+// writer adds between the copy and the emptying is lost.
 final class ConsoleLog {
     let path: String
     let limit: UInt64
@@ -545,16 +553,28 @@ final class ConsoleLog {
         self.limit = limit
     }
 
-    // Before a launcher starts: renames console.log to console.log.1 when it
-    // has reached the limit, then opens it for appending (made with its
-    // folder when missing). False when it cannot be opened.
+    // Before a launcher starts: rotates the log when it is past the limit
+    // (rotateIfFull()), then opens it for appending (openForAppending()).
+    // False when it cannot be opened.
     @discardableResult
     func prepare() -> Bool {
-        if size() >= limit {
-            try? handle?.close()
-            handle = nil
-            _ = rename(path, path + ".1")
+        rotateIfFull()
+        return openForAppending()
+    }
+
+    // Rotates the log when it is past the limit (rotate()). The app calls it
+    // before it starts a launcher (prepare()) and, at a shut down, once no
+    // install or update runs (shutDown()), as those write into the log
+    func rotateIfFull() {
+        if size() > limit {
+            rotate()
         }
+    }
+
+    // Opens the log for appending (made with its folder when missing); a
+    // handle already open stays open. False when it cannot be opened.
+    @discardableResult
+    func openForAppending() -> Bool {
         if handle != nil {
             return true
         }
@@ -566,6 +586,18 @@ final class ConsoleLog {
         }
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         return true
+    }
+
+    // Copies the log to <path>.1 (replacing it), then empties it in place
+    // (copy and truncate; a rename would leave the open handles writing into
+    // <path>.1)
+    private func rotate() {
+        let older = path + ".1"
+        try? FileManager.default.removeItem(atPath: older)
+        guard (try? FileManager.default.copyItem(atPath: path, toPath: older)) != nil else {
+            return
+        }
+        _ = truncate(path, 0)
     }
 
     func size() -> UInt64 {
@@ -597,11 +629,13 @@ final class ConsoleLog {
     }
 
     // The last `lines` lines written since `offset` (or of the last 64 KB,
-    // when more came since), for a dialog
+    // when more came since), for a dialog. An offset past the end (the log
+    // was emptied since) gives the end of the log as it is now.
     func tail(since offset: UInt64, lines: Int = 40) -> String {
         let end = size()
         let window: UInt64 = 64 * 1024
-        let from = end > offset + window ? end - window : min(offset, end)
+        let start = offset > end ? 0 : offset
+        let from = end > start + window ? end - window : start
         let text = String(decoding: read(from: from, max: Int(window)), as: UTF8.self)
         var all = text.components(separatedBy: "\n")
         if all.last == "" {
@@ -760,7 +794,7 @@ final class LauncherController {
             port(url) == port(other)
     }
 
-    // Starts `rave launcher --no-browser`, its output appended to console.log
+    // Starts `rave launcher --no-browser`, its output appended to launcher.log
     // (rotated first). While a start is under way, this does nothing more:
     // its .ready or .failed event comes.
     func start() {
@@ -919,8 +953,14 @@ final class LauncherController {
     }
 
     // The launcher's URL: the "URL: " line it printed since it started, or
-    // launcher.dcf when that names the started process
+    // launcher.dcf when that names the started process, with an address that
+    // isLauncherAddress() takes (launcher.log has other writers). A log
+    // shorter than where the last look ended was emptied since (rotated past
+    // its limit): all it has came after, so it is read from its start.
     private func findURL() -> URL? {
+        if console.size() < scanOffset {
+            scanOffset = 0
+        }
         let data = console.read(from: scanOffset)
         if let lastNewline = data.lastIndex(of: 0x0A) {
             let complete = data[data.startIndex...lastNewline]
@@ -928,7 +968,7 @@ final class LauncherController {
             let text = String(decoding: complete, as: UTF8.self)
             for line in text.components(separatedBy: "\n") where line.hasPrefix("URL: ") {
                 let address = line.dropFirst("URL: ".count).trimmingCharacters(in: .whitespaces)
-                if let found = URL(string: address), found.scheme != nil, found.host != nil {
+                if let found = URL(string: address), isLauncherAddress(found) {
                     return found
                 }
             }
@@ -936,11 +976,23 @@ final class LauncherController {
         if let pid = process?.processIdentifier {
             let record = readDCF(paths.launcherRecord)
             if record["Pid"] == String(pid), let address = record["URL"], let found = URL(string: address),
-               found.host != nil {
+               isLauncherAddress(found) {
                 return found
             }
         }
         return nil
+    }
+
+    // Whether `url` can be the launcher's address: one on this Mac
+    // (127.0.0.1, localhost or ::1). launcher.log has other writers (every
+    // command the launcher runs), so a "URL: " line of theirs for another
+    // host is not taken for the launcher's.
+    func isLauncherAddress(_ url: URL) -> Bool {
+        guard url.scheme != nil, let host = url.host else {
+            return false
+        }
+        let bare = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return bare == "127.0.0.1" || bare == "localhost" || bare == "::1"
     }
 
     private func poll(_ gen: Int) {
@@ -1082,20 +1134,22 @@ final class LauncherController {
     // Shuts RAVE down, in this order:
     // 1. waits while an install or update of this build runs (`pgrep -u <uid>
     //    -f rave-pkg-change:<BuildId>`, every changePollInterval);
-    // 2. with `stopSessions`, runs `rave session stop --all` (the sessions
+    // 2. rotates launcher.log when it is past its limit (rotateIfFull()): not
+    //    before, as the install or update writes into it;
+    // 3. with `stopSessions`, runs `rave session stop --all` (the sessions
     //    recorded in the account, of any build, and those this installation
-    //    started without a record), its output in console.log, for
+    //    started without a record), its output in launcher.log, for
     //    sessionStopTimeout at most; when it fails,
     //    runs longer or cannot run, the app stops the sessions itself
     //    (stopSessionsItself());
-    // 3. stops the launcher (stop(): the app's own or adopted, never an
+    // 4. stops the launcher (stop(): the app's own or adopted, never an
     //    attached one).
     // `status` gets each step as it begins (.waitingForChanges only when a
     // change runs), and shutdownStep keeps it; `done` comes once the launcher
     // is stopped. With nothing to wait for, run or stop, `done` comes before
     // this returns.
     func shutDown(stopSessions: Bool, status: @escaping (ShutdownStep) -> Void, done: @escaping () -> Void) {
-        console.prepare()
+        console.openForAppending()
         console.note("shutting down" + (stopSessions ? ", sessions included" : ""))
         let begin: (ShutdownStep) -> Void = { [weak self] step in
             self?.shutdownStep = step
@@ -1106,6 +1160,7 @@ final class LauncherController {
                 done()
                 return
             }
+            self.console.rotateIfFull()
             self.stopAllSessions(stopSessions, begin) {
                 begin(.stoppingLauncher)
                 self.stop(done)
@@ -1135,7 +1190,7 @@ final class LauncherController {
         ask()
     }
 
-    // `rave session stop --all` (when `stop`), its output in console.log;
+    // `rave session stop --all` (when `stop`), its output in launcher.log;
     // `done` when it has ended with 0. When it ends otherwise, runs past
     // sessionStopTimeout (it is left to end by itself), or cannot run (`rave`
     // is missing), the app stops the sessions itself (stopSessionsItself()).
@@ -1203,7 +1258,7 @@ final class LauncherController {
     // (sessionProcessSet(): the session, its descendants and the process
     // groups they lead; never this app, its ancestors or its group). Each of
     // those processes gets TERM, and so does each of those groups
-    // (kill(-group)), which reaches the orphans in it; a console.log line for
+    // (kill(-group)), which reaches the orphans in it; a launcher.log line for
     // each session says how many. Then the app waits until every session's
     // process has ended or sessionKillTimeout has passed, and sends KILL to
     // each of those processes that still runs: the same process (pid and
@@ -1216,7 +1271,7 @@ final class LauncherController {
         let recorded = runningSessions(paths: paths, marker: sessionMarkerPrefix).filter { processUid($0.pid) == getuid() }
         let before = processSnapshot()
         let unrecorded = unrecordedSessions(root: raveRoot(rave), recorded: recorded.map { $0.pid }, in: before)
-        // Each session as the console.log lines name it, and its pid
+        // Each session as the launcher.log lines name it, and its pid
         let sessions = recorded.map { (name: "session \($0.id)", pid: $0.pid) } +
             unrecorded.map { (name: "session without a record", pid: $0) }
         console.note("\(why): " + (sessions.isEmpty ? "no session runs" : "this app stops the sessions"))

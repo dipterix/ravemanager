@@ -1376,6 +1376,30 @@ test_that("rave session new prints a session id as its last line", {
   expect_match(res$output, message_sudo("rave session new"), fixed = TRUE)
 })
 
+test_that("rave session new also writes the id to the file RAVE_SESSION_ID_FILE names, and prints the same", {
+  fx <- new_fake_root()
+  id <- "session-261215-101011-TST-REAL"
+  # A ~/.Rprofile that replaces ravedash::new_session(): real R runs the
+  # script's code, and no session is made
+  writeLines(c(
+    "setHook(packageEvent('ravedash', 'onLoad'), function(...) {",
+    "  ns <- asNamespace('ravedash')",
+    "  unlockBinding('new_session', ns)",
+    sprintf("  assign('new_session', function(...) list(session_id = '%s'), envir = ns)", id),
+    "})"
+  ), file.path(fx$home, ".Rprofile"))
+  without <- run_rave(fx, c("session", "new"), split = TRUE)
+  expect_identical(without$status, 0L, info = without$output)
+  id_file <- file.path(fx$tmp, "the session id")
+  with <- run_rave(fx, c("session", "new"), env = c(RAVE_SESSION_ID_FILE = id_file), split = TRUE)
+  expect_identical(with$status, 0L, info = with$output)
+  expect_identical(readLines(id_file), id)
+  # Standard output does not change: the id is its last line
+  expect_identical(with$stdout, without$stdout)
+  lines <- strsplit(with$stdout, "\n", fixed = TRUE)[[1]]
+  expect_identical(lines[[length(lines)]], id)
+})
+
 test_that("rave session stop rejects an invalid id", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)

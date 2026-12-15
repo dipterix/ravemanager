@@ -64,7 +64,7 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   # The errors launcher_warn() has logged for each repeating handler
   ctx$warned <- list()
   ctx$terminal <- new.env(parent = emptyenv())
-  ctx$terminal$path <- file.path(ctx$paths$launcher, "launcher.log")
+  ctx$terminal$path <- ctx$paths$launcher_log
   ctx$terminal$open <- identical(launcher_settings(ctx)[["TerminalOpen"]], "yes")
   ctx$terminal$serial <- 0L
   ctx$supervisor <- new_supervisor(rave, ctx$paths, on_start = function(job) {
@@ -326,9 +326,11 @@ launcher_navbar <- function(ctx = launcher_context()) {
         shiny::tags$label(`for` = "launcher_profile", class = "me-1 small", "Profile"),
         launcher_profile_menu(ctx)
       ),
+      # The badge counts the sessions and the commands running; launcher.js
+      # sets it, and its title says what runs and waits
       shiny::tags$li(class = "nav-item me-1", shiny::tags$button(
         id = "launcher_terminal_toggle", type = "button",
-        class = "btn btn-sm btn-outline-secondary", title = "Commands running",
+        class = "btn btn-sm btn-outline-secondary", title = "Terminal",
         shiny::icon("terminal"), " Terminal ",
         shiny::tags$span(id = "launcher_terminal_count", class = "badge text-bg-secondary", "0")
       )),
@@ -434,9 +436,10 @@ frontpage <- function() {
 
 # ---- the frame's server ----
 
-# Sessions running for the status bar: those the launcher started (their
-# Session-*/server.dcf names a live process with the session marker of any
-# build) and the active profile's running ones as Apps last listed them
+# Sessions running, for the status bar and the Terminal badge: those the
+# launcher started (their Session-*/server.dcf names a live process with the
+# session marker of any build) and the active profile's running ones as Apps
+# last listed them
 launcher_sessions_running <- function(ctx) {
   pids <- integer()
   for (dcf in Sys.glob(file.path(ctx$paths$logs, "Session-*", "server.dcf"))) {
@@ -489,8 +492,13 @@ launcher_frame_server <- function(input, output, session, ctx = launcher_context
       last$profiles <- list(profiles, active)
       send_profiles(profiles)
     }
+    # The Terminal badge (`badge`): the sessions running and the commands
+    # running, installs and downloads included; its title says the three
     queue <- queue_status(ctx$supervisor)
-    counts <- list(commands = queue$running, queued = queue$queued, sessions = last$sessions)
+    counts <- list(
+      commands = queue$running, queued = queue$queued, sessions = last$sessions,
+      badge = last$sessions + queue$running
+    )
     if (!identical(counts, last$counts)) {
       last$counts <- counts
       session$sendCustomMessage("ravelauncher.status", counts)
