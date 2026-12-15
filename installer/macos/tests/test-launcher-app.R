@@ -493,7 +493,8 @@ add_library_package <- function(fx, name, version = "1.0") {
 
 # What the Configuration page reads, in the fixture: Python for RAVE's LOCK
 # (`python`), the template folders, and the lists of template names; the
-# account's R data folder (rpyANTs' templates) is a scratch one
+# account's R data folder (rpyANTs' templates) and R cache folder (the
+# snippets) are scratch ones
 configure_fixture <- function(app, fx, python = TRUE, env = parent.frame()) {
   root <- dirname(fx$build)
   if (python) {
@@ -507,7 +508,8 @@ configure_fixture <- function(app, fx, python = TRUE, env = parent.frame()) {
   }
   data <- file.path(fx$tmp, "r user data")
   dir.create(file.path(data, "R", "rpyANTs", "templates", "fsaverage"), recursive = TRUE, showWarnings = FALSE)
-  withr::local_envvar(R_USER_DATA_DIR = data, .local_envir = env)
+  withr::local_envvar(R_USER_DATA_DIR = data, R_USER_CACHE_DIR = file.path(fx$tmp, "r user cache"),
+                      .local_envir = env)
   dir.create(file.path(fx$tmp, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "N27"),
              recursive = TRUE, showWarnings = FALSE)
   app$threebrain_template_names <- function(ctx) c("N27", "fsaverage", "bert")
@@ -702,18 +704,20 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   page <- launcher_http_get(port, "/")
   expect_match(page, "^HTTP/1.[01] 200")
   expect_match(page, fx$build_id, fixed = TRUE)
-  expect_match(page, "Last updated 14 Dec 2026 by alice", fixed = TRUE)
   for (id in c("launcher_terminal_toggle", "launcher_terminal_output", "launcher_statusbar",
                "launcher_profile", "?module=apps", "?module=profile", "?module=configure",
                "?module=about", "launcher/launcher.js")) {
     expect_match(page, id, fixed = TRUE)
   }
-  # The status bar's items: the account and its kind, the build and the
-  # launcher's R (the fake root has neither Python nor Node.js)
-  for (item in c(sprintf("%s (admin)", Sys.info()[["user"]]), paste("RAVE", fx$build_id),
-                 paste("R", as.character(getRversion())))) {
+  # The status bar's items: the account and its kind, the build with its age
+  # mark (its color depends on the day the test runs; no "Last updated",
+  # which About shows) and the launcher's R (the fake root has no Python)
+  for (item in c(sprintf("%s (admin)", Sys.info()[["user"]]), paste("R", as.character(getRversion())))) {
     expect_match(page, sprintf(">%s</span>", item), fixed = TRUE)
   }
+  build_items <- sprintf(">RAVE %s %s</span>", fx$build_id, c("\U0001F7E2", "\U0001F7E1", "\U0001F534"))
+  expect_true(any(vapply(build_items, grepl, TRUE, x = page, fixed = TRUE)))
+  expect_false(grepl("Last updated", page, fixed = TRUE))
   # rave-pipelines' own buttons are not in the launcher's frame
   expect_false(grepl("ravedash_shutdown_btn", page, fixed = TRUE))
   # Nothing on the page comes from the network: Font Awesome (the icons) is
@@ -912,7 +916,7 @@ test_that("without a build, actions that need rave say it was not found", {
   expect_true(is.na(ctx$build))
   expect_true(is.na(ctx$rave))
   expect_false(app$launcher_is_admin(ctx))
-  expect_identical(unname(app$launcher_tool_versions(ctx)), c("", "", ""))
+  expect_identical(app$launcher_tool_versions(ctx), c(python = ""))
   # The status bar: the account and R, no kind and no build
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(unname(app$launcher_status_items(ctx)),
@@ -2179,6 +2183,50 @@ test_that("templates, snippets and subjects go through the queue with the profil
   expect_identical(stops(), list())
 })
 
+test_that("Use the shared snippets shows for a snippet folder of the account's own, and queues rave snippets use-shared", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  configure_fixture(app, fx)
+  # Any account may: a standard one here
+  make_standard_account(fx)
+  ctx <- fixture_context(app, fx)
+  own <- file.path(fx$tmp, "r user cache", "R", "raveio", "rave-gists-main")
+  shared <- file.path(dirname(fx$build), "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  dir.create(own, recursive = TRUE)
+  server <- launcher_module_server(app, "configure")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    id <- session$ns("snippets_shared")
+    # No shared folder: nothing to offer
+    session$flushReact()
+    expect_false(grepl(id, output$snippets_shared$html, fixed = TRUE))
+
+    # A folder of the account's own, and the shared folder: the offer, which
+    # says what it does
+    dir.create(shared, recursive = TRUE)
+    session$elapse(1000)
+    html <- output$snippets_shared$html
+    expect_false(button_disabled(html, id))
+    expect_match(html, "Use the shared snippets", fixed = TRUE)
+    expect_match(html, "Your own snippet folder is kept as rave-gists-main.own-&lt;time&gt;", fixed = TRUE)
+    session$setInputs(snippets_shared = 1)
+    expect_identical(notice()$type, "info")
+    expect_match(notice()$text, "rave snippets use-shared", fixed = TRUE)
+    # It asks nothing first
+    expect_identical(last_modal(mock), "")
+    expect_true(run_queue(app, ctx))
+
+    # A link (what the command makes): nothing to offer, at the next poll
+    unlink(own, recursive = TRUE)
+    file.symlink(shared, own)
+    session$elapse(1000)
+    expect_false(grepl(id, output$snippets_shared$html, fixed = TRUE))
+  })
+  expect_identical(stand_in_calls(fx), paste0(fx$profile, "|snippets use-shared"))
+})
+
 test_that("Make default sets the template in the profile in use, or in a copy of it", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
@@ -2251,10 +2299,10 @@ test_that("About shows the build record", {
     expect_identical(ctx$test_record$open_paths, fx$logs)
     expect_true(dir.exists(fx$logs))
   })
-  # The status bar's build names the change too, in its tooltip
-  expect_match(as.character(app$launcher_statusbar(ctx)),
-               sprintf("title=\"Last updated 14 Dec 2026 by alice: rave install r-foo\">RAVE %s</span>", fx$build_id),
-               fixed = TRUE)
+  # The status bar's build has only its age mark: the change is About's
+  bar <- as.character(app$launcher_statusbar(ctx))
+  expect_match(bar, sprintf(">RAVE %s ", fx$build_id), fixed = TRUE)
+  expect_false(grepl("Last updated|rave install r-foo|title=", bar))
 })
 
 # ---- without a build ----
@@ -2292,9 +2340,10 @@ test_that("without a build, the modules work and their actions say rave was not 
     session$flushReact()
     expect_identical(as.character(output$reinstall$html), "")
     expect_identical(as.character(output$r_command$html), "")
+    expect_identical(as.character(output$snippets_shared$html), "")
     for (step in list(
       list(r_name = "foo", r_add = 1), list(update = 1), list(py_name = "x", py_add = 1),
-      list(snippets = 1), list(demo = "DemoSubject", demo_install = 1),
+      list(snippets = 1), list(snippets_shared = 1), list(demo = "DemoSubject", demo_install = 1),
       list(subject_path = "/x.zip", subject_install = 1),
       list(openneuro = "ds000001", openneuro_install = 1),
       list(action = list(action = "tb-add", id = "fsaverage", nonce = 1))
@@ -2614,33 +2663,61 @@ test_that("launcher.js reports the window size from RAVE.app's frame once a resi
 
 # ---- the status bar ----
 
-test_that("the status bar's items: the account and its kind, the build, R, Python, Node.js and pandoc", {
+test_that("the status bar's items: the account and its kind, the build and its age mark, R and Python", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   r_item <- paste("R", as.character(getRversion()))
+  # The age marks: green, yellow and red circles
+  marks <- c(green = "\U0001F7E2", yellow = "\U0001F7E1", red = "\U0001F534")
   # The bar's items, in order: the text of each status item span
   items_of <- function(bar) {
     spans <- regmatches(bar, gregexpr("<span class=\"launcher-status-item [^>]*>[^<]*</span>", bar))[[1]]
     sub("^<span[^>]*>([^<]*)</span>$", "\\1", spans)
   }
+  # The fixture's build changed `updated` days ago (UPDATED, as
+  # write_updated_record() writes it; none when NA), and made `made` days ago
+  # (BUILD's Date; none when NA)
+  set_dates <- function(fx, updated = NA, made = NA) {
+    path <- file.path(fx$build, "BUILD")
+    build <- as.data.frame(read.dcf(path), stringsAsFactors = FALSE)
+    build$Date <- if (!is.na(made)) format(Sys.Date() - made)
+    write.dcf(build, path)
+    unlink(file.path(fx$build, "UPDATED"))
+    if (!is.na(updated)) {
+      write.dcf(data.frame(
+        BuildId = fx$build_id, RVersion = fx$r_version,
+        Updated = paste0(format(Sys.Date() - updated), "T15:31:02-05:00"), UpdatedBy = "alice",
+        Change = "rave install r-foo", stringsAsFactors = FALSE
+      ), file.path(fx$build, "UPDATED"))
+    }
+  }
+  build_item <- function(fx) {
+    app$launcher_status_items(fixture_context(app, fx, env = parent.frame()))[["build"]]
+  }
 
-  # An admin account, with Python for RAVE, Node.js and pandoc installed
+  # An admin account, with Python for RAVE, Node.js and pandoc installed:
+  # Node.js and pandoc are left out
   fx <- new_launcher_fixture()
   root <- dirname(fx$build)
   fake_root_python(list(root = root), "3.11.18")
   fake_root_node(list(root = root), "26.15.0")
   fake_root_pandoc(list(root = root), "3.6.4")
+  set_dates(fx, updated = 10, made = 300)
   ctx <- fixture_context(app, fx)
-  expected <- c(sprintf("%s (admin)", ctx$user), paste("RAVE", fx$build_id), r_item,
-                "Python 3.11.18", "Node.js 26.15.0", "Pandoc 3.6.4")
+  expected <- c(sprintf("%s (admin)", ctx$user), paste("RAVE", fx$build_id, marks[["green"]]), r_item,
+                "Python 3.11.18")
   expect_identical(unname(app$launcher_status_items(ctx)), expected)
-  expect_identical(names(app$launcher_status_items(ctx)), c("user", "build", "r", "python", "node", "pandoc"))
+  expect_identical(names(app$launcher_status_items(ctx)), c("user", "build", "r", "python"))
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(items_of(bar), expected, info = bar)
+  expect_false(grepl("Node|Pandoc|26[.]15[.]0|3[.]6[.]4", bar))
+  # The build says nothing on hover: no "Last updated", and no title on it or
+  # its mark (About has the change)
+  expect_false(grepl("Last updated|rave install r-foo|title=", bar))
   # Each item is a span of its own (the style sheet draws the rule between
   # them), all in one row
   expect_match(bar, "<span class=\"launcher-status-items\">", fixed = TRUE)
-  for (name in c("user", "build", "r", "python", "node", "pandoc")) {
+  for (name in c("user", "build", "r", "python")) {
     expect_match(bar, sprintf("class=\"launcher-status-item launcher-status-%s\"", name), fixed = TRUE)
   }
   expect_identical(ctx$user, ravemanager:::profile_user())
@@ -2648,12 +2725,48 @@ test_that("the status bar's items: the account and its kind, the build, R, Pytho
   # The sessions running stay an item of their own, last
   expect_match(bar, "<span id=\"launcher_sessions_running\" class=\"launcher-sessions-running\"></span>\\s*</footer>")
 
-  # A standard account without any of them: they are left out
+  # The mark is the age of the build's last change: yellow from 91 days, red
+  # from 182
+  set_dates(fx, updated = 100, made = 1)
+  expect_identical(build_item(fx), paste("RAVE", fx$build_id, marks[["yellow"]]))
+  set_dates(fx, updated = 200, made = 1)
+  expect_identical(build_item(fx), paste("RAVE", fx$build_id, marks[["red"]]))
+  # Without UPDATED, the day the build was made (BUILD's Date)
+  set_dates(fx, made = 200)
+  expect_identical(build_item(fx), paste("RAVE", fx$build_id, marks[["red"]]))
+  set_dates(fx, made = 10)
+  expect_identical(build_item(fx), paste("RAVE", fx$build_id, marks[["green"]]))
+  # Neither date: no mark
+  set_dates(fx)
+  expect_identical(build_item(fx), paste("RAVE", fx$build_id))
+
+  # The days, from the day of the change: green up to 90, yellow from 91 to
+  # 181, red from 182; an Updated that cannot be read gives way to BUILD's
+  # Date, and neither gives no mark
+  today <- as.Date("2026-12-15")
+  mark <- function(updated = "", date = "") {
+    app$launcher_age_mark(c(Updated = updated, Date = date), today = today)
+  }
+  changed <- function(days) paste0(format(today - days), "T23:59:59-05:00")
+  expect_identical(mark(updated = changed(0)), marks[["green"]])
+  expect_identical(mark(updated = changed(90)), marks[["green"]])
+  expect_identical(mark(updated = changed(91)), marks[["yellow"]])
+  expect_identical(mark(updated = changed(181)), marks[["yellow"]])
+  expect_identical(mark(updated = changed(182)), marks[["red"]])
+  expect_identical(mark(updated = changed(90), date = format(today - 400)), marks[["green"]])
+  expect_identical(mark(updated = "soon", date = format(today - 400)), marks[["red"]])
+  expect_identical(mark(updated = "2026-02-30T10:00:00-05:00", date = format(today - 100)), marks[["yellow"]])
+  expect_identical(mark(), "")
+  expect_identical(mark(updated = "soon", date = "unknown"), "")
+
+  # A standard account without Python: it is left out
   fx <- new_launcher_fixture()
   make_standard_account(fx)
+  set_dates(fx, updated = 10)
   ctx <- fixture_context(app, fx)
   bar <- as.character(app$launcher_statusbar(ctx))
-  expect_identical(items_of(bar), c(sprintf("%s (standard)", ctx$user), paste("RAVE", fx$build_id), r_item),
+  expect_identical(items_of(bar), c(sprintf("%s (standard)", ctx$user),
+                                    paste("RAVE", fx$build_id, marks[["green"]]), r_item),
                    info = bar)
   expect_false(grepl("Python|Node|Pandoc", bar))
 

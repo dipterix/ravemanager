@@ -162,7 +162,8 @@ so none of them change when the build changes.
   admin-controlled, including the build and its library, the rest of `UserPreferences`,
   `ExternBin` and `profiles/` (decisions 14 and 17).
 - The reason for the shared folder: RAVE's pipeline, module and template updates, and
-  `rave snippets update`, write into it when a standard account runs them (the launcher
+  `rave snippets update` (through the account's snippet folder, normally a link to the
+  shared one), write into it when a standard account runs them (the launcher
   offers them to every account). What one account writes there stays changeable by the
   others because of the inherited `staff` entry.
 - A pkg install treats the shared folder like this: the shared-data component, which has no
@@ -198,7 +199,14 @@ so none of them change when the build changes.
   (`rave-gists-main`, in R's default cache folder) are there. That folder is a symbolic link
   to the shared one, `/Applications/rave/UserPreferences/shared/data/R/raveio/rave-gists-main`,
   made at the account's first start (`seed_build_profile()`); a folder or link the account
-  already has is kept.
+  already has is kept. An account with a snippet folder of its own (from an earlier RAVE,
+  or unpacked from the zip while the shared folder was missing) switches to the shared one
+  with "Use the shared snippets" in the launcher's Configuration page, or
+  `rave snippets use-shared`: its own folder is kept as
+  `rave-gists-main.own-<YYYYMMDD-HHMMSS>` next to the link, never deleted.
+- The launcher's per-account files are in `~/Library/Application Support/RAVE/`: its copy of
+  the launcher app (`LauncherApp/`, with the settings `user-settings.dcf`) and the
+  account's own profiles (`profiles/`); see The launcher.
 - The runtime folder `/tmp/tmp-rave-cache-<user_md5>/` is made by its account's first
   start, with mode 0775 (decision 13b).
 - Logs are in `~/Library/Logs/RAVE/`, one set per account:
@@ -656,8 +664,13 @@ At every start, for a pkg profile:
   ```
 
 - Snippets (`seed_build_profile()`): when the user's `rave-gists-main` folder is missing
-  from R's default cache folder, `ravepipeline::install_snippet()` unpacks
-  `<build/root>/share/rave-gists.zip` there.
+  from R's default cache folder, it becomes a link to the shared folder
+  (`UserPreferences/shared/data/R/raveio/rave-gists-main`, next to the build); the zip is
+  the fallback: when the shared folder is missing, `ravepipeline::install_snippet()`
+  unpacks `<build/root>/share/rave-gists.zip` there. A folder or link already there is
+  kept, a link to a folder that is gone included. The link is made under a temporary name
+  and renamed into place (`link_shared_dir()`), so two first starts at once leave one
+  link, and never a link inside the shared folder.
 
 Nothing else is written outside the user's own folders and RAVE's settings.
 `use_profile()` returns the applied profile's path invisibly, or `NULL` with the warning
@@ -696,7 +709,9 @@ of them by name, so renaming one means changing those scripts too.
 | `check_pkg_python()` | The check behind `rave configure python`. |
 | `merge_profile_fields()` | Adds missing fields at install time. |
 | `ensure_runtime_dir()` | Makes the runtime folder, or picks the fallback. |
-| `seed_build_profile()` | Unpacks the snippets. |
+| `seed_build_profile()` | Links the account's snippet folder to the shared one; the zip is the fallback. |
+| `shared_snippet_dir()`, `link_shared_dir()` | The shared snippet folder of a build, and the link to it, made under a temporary name and renamed into place. |
+| `use_shared_snippets()` | The step behind `rave snippets use-shared`: keeps the account's own snippet folder as `rave-gists-main.own-<YYYYMMDD-HHMMSS>`, then links. |
 | `foreign_namespaces()`, `warn_foreign_namespaces()` | The warning about packages loaded before the profile. |
 
 ## The `rave` command and the app
@@ -730,11 +745,12 @@ Around every command:
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
 - `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
-  `session stop`, `template add`, `snippets update` and `subject` refuse to run under
-  `sudo` (when `SUDO_USER` is set). Of these, `start`, `install`, `update`,
-  `configure python`, `session new`, `template add`, `snippets update` and `subject`
-  apply the profile, which saves RAVE's settings and unpacks snippets into the account's
-  R folders; the program `run` starts may do the same. `launcher` applies only the
+  `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`
+  refuse to run under `sudo` (when `SUDO_USER` is set). Of these, `start`, `install`,
+  `update`, `configure python`, `session new`, `template add`, `snippets update`,
+  `snippets use-shared` and `subject` apply the profile, which saves RAVE's settings and
+  links or unpacks snippets into the account's R folders; the program `run` starts may do
+  the same. `launcher` applies only the
   launcher's own profile, to its own process; `session list` and `session stop` read the
   profile and apply nothing. Under `sudo`, R runs as another account (usually root) and may keep the caller's
   `HOME`, so those files would belong to that account, and the caller's own RAVE could not
@@ -743,9 +759,14 @@ Around every command:
   still run under `sudo`, because they apply no profile. The maintainer's decision
   (decision 6, and answer M5 for `run` and `configure python`).
 - Every R process it starts reads `~/.Rprofile` as usual (decision 15), except the R-minor
-  probe and the one that gives `rave run` its variables, which run with `--vanilla`. No R
-  process it starts reads its standard input, which under `rave run` belongs to the
-  program.
+  probe and the one that gives `rave run` its variables, which run with `--vanilla`, and
+  `session list` and `session stop`, which run with `--no-init-file`: they apply no
+  profile, their output is read by programs, and quitting RAVE.app must not depend on
+  `~/.Rprofile`. (`rave launcher` runs `Rscript --vanilla`.) So a `~/.Rprofile` that fails
+  makes the other commands fail, those the launcher runs included (a new session, an
+  install, a download); the command's log in the launcher's terminal panel shows R's
+  error. No R process it starts reads its standard input, which under `rave run` belongs
+  to the program.
 - It exports `R_LIBS=<build>/library` and `RAVE_PKG_PROFILE=<root>/profiles/rave.dcf`
   (`/Applications/rave/profiles/rave.dcf` when installed). Its R code starts with
   `.libPaths(c("<build>/library", .libPaths()))`, with the path written into the code,
@@ -776,13 +797,14 @@ Commands:
 | `rave update` | Admins only; needs the network. First, in an R process of its own, installs a newer ravemanager from r-universe into `<build>/library` when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<build>/library", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then refreshes the ravemanager in R's library if that copy still has its marker. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
 | `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
 | `rave template add <name>...` | Any account; refuses `sudo`; needs the internet. Applies the profile, then downloads each brain template into the shared folder: `threeBrain::download_template_subject(<name>)` for a threeBrain template such as `N27`, and `rpyANTs::ensure_template(<name>)` for `ants-<name>`. A failure gives `rave template add <names> failed. Check the names and your internet connection.` and exit status 1. |
-| `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the shared snippet folder. |
+| `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the account's snippet folder, normally a link to the shared one (so the update reaches every account whose folder links there). |
+| `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the account's snippet folder becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` The launcher's Configuration page queues it with "Use the shared snippets". |
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
 | `rave launcher [--port <n>] [--no-browser]` | Any account; refuses `sudo`. Fails with `RAVE build <BuildId> is incomplete. Run the RAVE installer again.` when `<build>/share/launcher/launcher.dcf` (the launcher's own profile, written by the build; not the launcher's state file in `~/Library/Logs/RAVE/Launcher`) is missing. `exec`s `Rscript --vanilla` with code that sets `.libPaths("<build>/library", include.site = FALSE)`, has the comment line `# rave-pkg-launcher:<BuildId>`, applies the launcher profile's variables to the process (`apply_env(pkg_profile_env(launcher.dcf))`; the account's RAVE settings are not touched), then sources `<build>/library/ravemanager/launcher/start-launcher.R`. The arguments after the code are the word `launcher` (so Rscript doesn't read the options as its own), then `--port=<n>` and `--no-browser` when given. |
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. |
-| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. |
-| `rave session stop <id>` or `--all` | Stops the session (or every running session of this account, whatever profile started it) through `~/Library/Logs/RAVE/Session-<id>/server.dcf` and `stop_session_process()`, which only signals a process with `rave-pkg-start:<BuildId>` on its command line. A session without `server.dcf` that the profile's `server-info.log` shows as running is stopped as well. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
+| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>`) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). |
+| `rave session stop <id>` or `--all` | Stops the session (or every running session of this account, whatever profile started it) through `~/Library/Logs/RAVE/Session-<id>/server.dcf` and `stop_session_process()`, which only signals a process with `rave-pkg-start:<BuildId>` on its command line. A session without `server.dcf` that the profile's `server-info.log` shows as running is stopped as well. TERM, then KILL after 10 s, go to the session's process group only when the session leads it (or the group's leader is gone); otherwise to the process and its children, so a group it doesn't lead (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
@@ -812,7 +834,8 @@ Messages:
 - The library lacks `ravemanager`, `rave` or `docopt`:
   `RAVE build <BuildId> is incomplete. Run the RAVE installer again.`
 - `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
-  `session stop`, `template add`, `snippets update` or `subject` under `sudo`:
+  `session stop`, `template add`, `snippets update`, `snippets use-shared` or `subject`
+  under `sudo`:
   `RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave <command>`
   `<command>` is the command as given, as in the other messages (for example
   `rave start --no-browser`).
@@ -851,8 +874,10 @@ Other messages:
 - `Could not install the R packages. Check the names and your internet connection.`;
 - `rave install` with `py-` or `pip-` names that fail:
   `rave install <names> failed. Check the package names and your internet connection.`;
-- `rave template add`, `snippets update`, `subject install` and `subject openneuro` that
-  fail: `rave <command and its names> failed. Check the names and your internet connection.`;
+- `rave template add`, `snippets update`, `snippets use-shared`, `subject install` and
+  `subject openneuro` that fail: `rave <command and its names> failed. Check the names and
+  your internet connection.` (after R's own error; for `snippets use-shared`, which needs
+  no internet, that error is the one that says what is wrong);
 - `rave launcher: --port needs a number after it.` and
   `rave launcher: --port needs a number, not <text>.`; any other option prints the usage
   and exits with status 1;
@@ -878,15 +903,17 @@ command; with `--log`, the header is written and the command runs as a child, wh
 the rest); then usage and name errors, so `rave install --help`, `rave run --help`, a bare
 `rave run`, `rave launcher --port x` and `rave session stop <not an id>` need no R; then,
 for `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
-`session stop`, `template add`, `snippets update` and `subject`, the `sudo` check; then
+`session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the
+`sudo` check; then
 the R checks (for `launcher`, then that `<build>/share/launcher/launcher.dcf` exists);
 then, for `install` and `update`, the writable-library check, the warning about RAVE.app
 in other accounts (it only warns) and the running check. `rave run` then reads the
 profile's variables, and only then looks for the program. Unknown commands skip the
 checks.
 
-`install`, `update` and the content commands (`template add`, `snippets update`, `subject
-install` and `subject openneuro`) run their R under `/usr/bin/caffeinate -i`, so the Mac
+`install`, `update` and the content commands (`template add`, `snippets update`, `snippets
+use-shared`, `subject install` and `subject openneuro`) run their R under
+`/usr/bin/caffeinate -i`, so the Mac
 doesn't sleep during a long install or download. All but the first R process of `update`
 (the ravemanager check) also set `RETICULATE_USE_MANAGED_VENV=no`, as Homebrew's script
 does. `start`, `launcher` and the `session` commands don't use `caffeinate`: the Mac may
@@ -925,6 +952,55 @@ Known limits:
   that R may load other copies of RAVE's packages, or none. `rave start` doesn't have
   this limit: it writes RAVE's library into its R code. `rave run Rscript --no-environ ...`
   skips `~/.Renviron` (checked with R 4.6).
+
+### The launcher
+
+The launcher is the page RAVE.app shows (`rave launcher` serves it on `127.0.0.1`, for a
+browser too). Its pages:
+
+- Apps: the sessions of the profile in use, newest first, each with Open, Start, Stop,
+  Delete and Log, and New session, on a random port or a port given.
+- Profile: the profile in use, chosen from the installer's and the account's own ones or
+  opened from a file, with its editable fields and Save, Save as, Validate and Revert. The
+  account's own profiles are in `~/Library/Application Support/RAVE/profiles/`.
+- Configuration: R and Python packages, Update RAVE and the reinstall of packages a new
+  build lacks (administrators; a standard account sees them disabled, with the `rave`
+  command for an administrator), template brains and ANTs templates, snippets (Update
+  snippets, and "Use the shared snippets" for an account whose snippet folder is its own),
+  and subjects (a demo subject, a zip, folder or URL, or OpenNeuro).
+- About: the build, when it last changed, by whom and how (`<build>/UPDATED`), the logs
+  folder, and how to uninstall.
+
+What changes RAVE or its sessions runs as a `rave` command with the profile in use.
+Installs, updates and downloads wait in a queue and run one at a time, each with its log
+in `~/Library/Logs/RAVE/Launcher/commands/`. The terminal panel (the top bar's Terminal
+button) shows those logs, read only, with Copy and Show in Finder; it opens when a queued
+command starts.
+
+The status bar shows the account and its kind (admin or standard), the build
+(`RAVE <BuildId>` and its age mark), R and, when installed, Python for RAVE, then the
+sessions running. The age mark is the age of the build's last change, `Updated` in
+`<build>/UPDATED` (or, when there is none that can be read, `Date` in `<build>/BUILD`): a
+green circle under 91 days, a yellow one from 91 days, a red one from 182 days, and none
+when neither date can be read. Nothing shows on hover; About has the change.
+
+Each account runs its own copy of the app, in
+`~/Library/Application Support/RAVE/LauncherApp/`: every start of the launcher replaces
+it, except `user-settings.dcf`, the account's settings: the profile in use (`Profile`),
+the port choice (`PortMode`, `Port`), whether the terminal panel is open (`TerminalOpen`)
+and the window's size (`WindowWidth`, `WindowHeight`), which RAVE.app reads. Fields it does
+not know are kept.
+
+What is kept of the logs (`~/Library/Logs/RAVE/`):
+
+- At each start, the launcher deletes a command log that is older than 30 days or not
+  among the newest 200, unless it is still being written (no `# finished` line, and its
+  process lives), and a `Session-<id>/` folder whose `server.dcf` (or, without one, the
+  folder) is older than 30 days, unless the session runs (`prune_launcher_logs()`).
+- `Launcher/launcher.log` is renamed `launcher.log.1` (replacing an older one) when it is
+  past 10 MB, before the launcher adds a line; `Launcher/console.log` is renamed
+  `console.log.1` by RAVE.app when it has reached 10 MB, before it starts a launcher or
+  shuts down. Neither is deleted.
 
 ### `ravemanager::start_launcher()`
 
@@ -977,13 +1053,23 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
     account is only used (the window shows its page), and never signalled.
   - A launcher started from an R console with `ravemanager::start_launcher()` is left
     alone in the same way.
-- Closing the window or quitting (Cmd+Q) while sessions run asks: "Shut down RAVE",
-  "Keep RAVE running in the background" or Cancel. "Keep ..." closes the window; the app
-  stays in the Dock. Without a session, closing shuts down at once, and so does quitting
-  from the Dock menu, logging out and shutting down the Mac (no question).
+- With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while
+  sessions run asks: "Shut down RAVE", "Keep RAVE running in the background" or Cancel.
+  "Keep ..." closes the window; the app stays in the Dock. Without a session, it shuts
+  down at once.
+- In the background (the window closed), Quit in the Dock menu stops every session and the
+  launcher without asking. Logging out, restarting and shutting down the Mac do the same,
+  window or not.
 - Shut down waits while an install or update of RAVE runs (`rave-pkg-change:<BuildId>` on
   a process), then stops the sessions (`rave session stop --all`, for up to 2 minutes),
-  then the launcher, which stops the downloads it runs, and quits.
+  then the launcher, which stops the downloads it runs, and quits. When that command
+  fails, does not end in time, or `rave` is missing, the app stops the account's sessions
+  of the build itself (those whose process has `rave-pkg-start:<BuildId>`): TERM to the
+  session's process group when the session leads it, otherwise to its process, then KILL
+  after 10 s to those still marked; `console.log` gets a line for each. The "Shutting down
+  RAVE" window says which step runs ("Waiting for an install or update of RAVE to
+  finish.", "Stopping the RAVE sessions.", "Stopping the launcher."), also when it opens
+  late, after a Dock Quit in the background.
 - The Dock menu lists the running sessions (a click opens one in the browser), then
   "Open RAVE Window".
 - When `rave update` or an install changes the build, the launcher ends with status 75;
@@ -1198,11 +1284,18 @@ change). To remove those too:
   with anything else installed from mac.r-project.org, so remove it only when nothing else
   needs it: `sudo rm -rf /opt/R/arm64`. GNU Fortran: `sudo rm -rf /opt/gfortran`, then
   `sudo pkgutil --forget org.r-project.universal.gfortran`.
-- Each account's files: `~/Library/Logs/RAVE`; the runtime folder
+- Each account's files: `~/Library/Logs/RAVE`; `~/Library/Application Support/RAVE` (the
+  launcher's copy and settings, and the account's own profiles); the runtime folder
   `/tmp/tmp-rave-cache-<user_md5>` (`md5 -q -s "$USER" | cut -c1-8` gives `<user_md5>`);
-  RAVE's settings and unpacked snippets, under `~/Library/Preferences/org.R-project.R/R`
-  and `~/Library/Caches/org.R-project.R/R`, which a `ravemanager::install()` RAVE in the
-  same account uses too.
+  RAVE's settings and snippets, under `~/Library/Preferences/org.R-project.R/R` and
+  `~/Library/Caches/org.R-project.R/R`, which a `ravemanager::install()` RAVE in the same
+  account uses too.
+- The account's snippet folder, `~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`,
+  is normally a link into `UserPreferences`, which `uninstall.sh` removes, so it then points
+  at nothing. Delete that link (`rm` on the link; a `rave-gists-main.own-<time>` folder next
+  to it is the account's own) before RAVE is used again from a `ravemanager::install()`:
+  ravepipeline cannot write its snippets through a link to a folder that is gone. (After
+  the pkg is installed again, the link reaches the new shared folder.)
 
 ## The build
 
@@ -2683,6 +2776,12 @@ Decisions:
   Why: R behaves as users expect.
   - Implementation choice (open to change): a warning when a package was loaded from
     outside RAVE's library before the profile was applied. The app shows it too.
+  - Except `rave session list` and `rave session stop`, which run R with
+    `--no-init-file`: they apply no profile, their output is read by the launcher and
+    RAVE.app, and quitting RAVE.app must not depend on `~/.Rprofile` (fix wave of phase
+    3). Every other command reads it, so a `~/.Rprofile` that fails makes the commands
+    the launcher runs fail (a new session, an install, a download), and the command's log
+    in the terminal panel shows R's error.
 - **16. The profile check covers the file's fields only**, not whether the data folders
   exist.
   Why: the maintainer chose to check fields only.

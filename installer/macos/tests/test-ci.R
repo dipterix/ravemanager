@@ -1160,7 +1160,7 @@ test_that("the README describes every command of the rave script and the start_l
   for (text in c(
     "| `rave launcher [--port <n>] [--no-browser]` |", "| `rave session new` |", "| `rave session list` |",
     "| `rave session stop <id>` or `--all` |", "| `rave --log <file> <command> [args]` |",
-    "| `rave template add <name>...` |", "| `rave snippets update` |",
+    "| `rave template add <name>...` |", "| `rave snippets update` |", "| `rave snippets use-shared` |",
     "| `rave subject install ", "| `rave subject openneuro <accession>",
     "`py-<name>` (conda) and `pip-<name>` (pip)", "numpy and scipy never change",
     "### `ravemanager::start_launcher()`", "returns 0", "75", "asNamespace()",
@@ -1169,9 +1169,43 @@ test_that("the README describes every command of the rave script and the start_l
     expect_match(readme, text, fixed = TRUE, label = text)
   }
   # Order of checks, with the commands of phase 3 and the warning
-  expect_match(readme, "`session stop`, `template add`, `snippets update` and `subject`, the `sudo` check", fixed = TRUE)
+  expect_match(readme, paste0(
+    "`session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the\n",
+    "`sudo` check"
+  ), fixed = TRUE)
   expect_match(readme, "caffeinate", fixed = TRUE)
   expect_match(readme, "`start`, `launcher` and the `session` commands don't use `caffeinate`", fixed = TRUE)
+})
+
+test_that("the README describes the launcher, quitting RAVE.app, the shared snippets and the commands that skip ~/.Rprofile", {
+  readme <- paste(readLines(file.path(ci_test_installer, "README.md")), collapse = "\n")
+  for (text in c(
+    # The launcher: its pages, the account's copy, the status bar and what
+    # is kept of the logs
+    "### The launcher", "Apps:", "Profile:", "Configuration:", "About:", "read only, with Copy and Show in Finder",
+    "`~/Library/Application Support/RAVE/LauncherApp/`", "`user-settings.dcf`",
+    "a\ngreen circle under 91 days, a yellow one from 91 days, a red one from 182 days",
+    "older than 30 days or not\n  among the newest 200", "`console.log.1` by RAVE.app when it has reached 10 MB",
+    "past 10 MB, before the launcher adds a line", "Neither is deleted.",
+    # Quitting: the Dock menu asks only with the window open
+    "With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while",
+    "In the background (the window closed), Quit in the Dock menu stops every session and the\n  launcher without asking.",
+    "the app stops the account's sessions\n  of the build itself",
+    # Snippets
+    "\"Use the shared snippets\"", "`rave-gists-main.own-<YYYYMMDD-HHMMSS>`",
+    "the zip is\n  the fallback", "normally a link to the shared one",
+    "Delete that link",
+    # Sessions: stop's group rule and the busy session
+    "a group it doesn't lead (a shell's, a terminal's, RAVE.app's) is never signalled",
+    "even when R is too busy to answer HTTP",
+    # ~/.Rprofile
+    "`session list` and `session stop`, which run with `--no-init-file`",
+    "the command's log in the launcher's terminal panel shows R's\n  error"
+  )) {
+    expect_match(readme, text, fixed = TRUE, label = text)
+  }
+  # The old wording, which said Quit in the Dock menu never asks
+  expect_false(grepl("and so does quitting\n  from the Dock menu", readme, fixed = TRUE))
 })
 
 # ---- Fix round 1 -------------------------------------------------------------------

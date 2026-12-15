@@ -417,7 +417,7 @@ test_that("standard accounts may run template, snippets and subject commands", {
   fx <- new_fake_root(writable = FALSE)
   rscript <- fake_rscript(fx)
   env <- c(RAVE_RSCRIPT = rscript)
-  for (args in list(c("template", "add", "N27"), c("snippets", "update"),
+  for (args in list(c("template", "add", "N27"), c("snippets", "update"), c("snippets", "use-shared"),
                     c("subject", "install", "x.zip"), c("subject", "openneuro", "ds003688"))) {
     res <- run_rave(fx, args, env = env)
     expect_identical(res$status, 0L, info = paste(c(args, res$output), collapse = " "))
@@ -428,10 +428,27 @@ test_that("standard accounts may run template, snippets and subject commands", {
 test_that("template, snippets and subject commands refuse sudo", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
-  res <- run_rave(fx, c("snippets", "update"), env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
-  expect_identical(res$status, 1L, info = res$output)
-  expect_match(res$output, message_sudo("rave snippets update"), fixed = TRUE)
+  for (command in c("update", "use-shared")) {
+    res <- run_rave(fx, c("snippets", command), env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, message_sudo(paste("rave snippets", command)), fixed = TRUE)
+  }
   expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("snippets use-shared takes no arguments, and passes the build to R", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  res <- run_rave(fx, c("snippets", "use-shared", "extra"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "Usage:", fixed = TRUE)
+  expect_length(fake_rscript_calls(rscript), 0L)
+  res <- run_rave(fx, c("snippets", "use-shared"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  # The build's root holds UserPreferences, as the profile's build/root's does
+  code <- call_code(content_call(rscript))
+  expect_match(code, "ravemanager:::use_shared_snippets(", fixed = TRUE)
+  expect_match(code, normalizePath(fx$build), fixed = TRUE)
 })
 
 # ---- the content commands, with recorders for the functions they call -----------
@@ -569,6 +586,48 @@ test_that("snippets update forces the download, and subject install passes its a
     "update_local_snippet(force = TRUE)",
     'install_subject("https://example.com/a b.zip", ask = FALSE)'
   ))
+})
+
+test_that("snippets use-shared links the account's snippet folder to the shared one and keeps its own", {
+  fx <- new_fake_root()
+  shared <- file.path(fx$root, "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  dir.create(shared, recursive = TRUE)
+  writeLines("# shared", file.path(shared, "a.R"))
+  # The account's snippet folder, in R's cache folder of the scratch HOME
+  cache <- file.path(fx$home, "Library", "Caches", "org.R-project.R", "R", "raveio")
+  own <- file.path(cache, "rave-gists-main")
+  dir.create(own, recursive = TRUE)
+  writeLines("# mine", file.path(own, "mine.R"))
+  kept <- function() list.files(cache, pattern = "^rave-gists-main[.]own-", full.names = TRUE)
+
+  # A folder of the account's own is kept under another name, which is said
+  res <- run_rave(fx, c("snippets", "use-shared"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(normalizePath(Sys.readlink(own)), normalizePath(shared))
+  expect_identical(readLines(file.path(own, "a.R")), "# shared")
+  expect_length(kept(), 1L)
+  expect_identical(readLines(file.path(kept(), "mine.R")), "# mine")
+  expect_match(res$output, basename(kept()), fixed = TRUE)
+
+  # Again: it says the folder is shared already, and changes nothing
+  res <- run_rave(fx, c("snippets", "use-shared"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "already", fixed = TRUE)
+  expect_identical(normalizePath(Sys.readlink(own)), normalizePath(shared))
+  expect_length(kept(), 1L)
+
+  # Without the shared folder: an error that names it, and the account's
+  # folder stays as it is
+  unlink(own)
+  dir.create(own)
+  unlink(shared, recursive = TRUE)
+  res <- run_rave(fx, c("snippets", "use-shared"))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "shared snippet folder", fixed = TRUE)
+  expect_match(res$output, "rave snippets use-shared failed", fixed = TRUE)
+  expect_true(dir.exists(own))
+  expect_false(nzchar(Sys.readlink(own)))
+  expect_length(kept(), 1L)
 })
 
 test_that("subject openneuro passes the arguments given by name, and leaves the others out", {

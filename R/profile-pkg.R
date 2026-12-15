@@ -579,14 +579,69 @@ ensure_runtime_dir <- function(path, fallback = file.path(Sys.getenv("TMPDIR", t
   fallback
 }
 
+# The shared snippet folder of a RAVE installer's build: in the root next to
+# the build (`<root>/UserPreferences/shared`, writable by every account).
+# `build_root` is the build's folder, or `<root>/current`, which links to it.
+shared_snippet_dir <- function(build_root) {
+  file.path(dirname(build_root), "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+}
+
+# This account's snippet folder, where ravepipeline keeps the snippets: in R's
+# cache folder, which a pkg profile leaves as it is
+account_snippet_dir <- function() {
+  file.path(tools::R_user_dir("raveio", which = "cache"), "rave-gists-main")
+}
+
+# Makes `link` a symbolic link to the folder `target`, making its parent
+# folder when missing. The link is made under a temporary name next to it and
+# renamed onto `link`, which replaces a link already there in one step: when
+# two first starts link at once, the second replaces the first's link.
+# (file.symlink() onto a link to a folder would make the link inside that
+# folder instead.) Anything else at `link`, a folder or a file, is never
+# replaced: an error (and no temporary link is left). Returns `link`,
+# invisibly.
+link_shared_dir <- function(target, link) {
+  existing <- Sys.readlink(link)
+  if (file.exists(link) && !(!is.na(existing) && nzchar(existing))) {
+    stop(sprintf("%s is there and is not a link", link), call. = FALSE)
+  }
+  parent <- dirname(link)
+  dir.create(parent, showWarnings = FALSE, recursive = TRUE)
+  temp <- file.path(parent, basename(tempfile(paste0(".", basename(link), ".link-"))))
+  problem <- NULL
+  made <- withCallingHandlers(
+    file.symlink(target, temp),
+    warning = function(w) {
+      problem <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }
+  )
+  if (!isTRUE(made)) {
+    stop(sprintf("could not make a link in %s: %s", parent, if (is.null(problem)) "file.symlink() failed" else problem),
+         call. = FALSE)
+  }
+  renamed <- withCallingHandlers(
+    file.rename(temp, link),
+    warning = function(w) {
+      problem <<- conditionMessage(w)
+      invokeRestart("muffleWarning")
+    }
+  )
+  if (!isTRUE(renamed)) {
+    unlink(temp)
+    stop(sprintf("could not put the link at %s: %s", link, if (is.null(problem)) "file.rename() failed" else problem),
+         call. = FALSE)
+  }
+  invisible(link)
+}
+
 # Per-account set-up for a RAVE installer's build, when this account has no
 # snippets yet: link `snippet_dir` to the shared snippet folder (`shared_dir`,
 # in the root next to the build, writable by every account), or, when there is
 # none, unpack the archive the build ships. A folder or link that is there is
 # kept. Returns the actions taken, invisibly.
 seed_build_profile <- function(build_root, snippet_dir,
-                               shared_dir = file.path(dirname(build_root), "UserPreferences", "shared",
-                                                      "data", "R", "raveio", "rave-gists-main"),
+                               shared_dir = shared_snippet_dir(build_root),
                                install_snippet = function(path) {
                                  ravepipeline <- asNamespace("ravepipeline")
                                  ravepipeline$install_snippet(path)
@@ -601,10 +656,7 @@ seed_build_profile <- function(build_root, snippet_dir,
   }
   if (dir.exists(shared_dir)) {
     tryCatch({
-      dir.create(dirname(snippet_dir), showWarnings = FALSE, recursive = TRUE)
-      if (!isTRUE(file.symlink(shared_dir, snippet_dir))) {
-        stop("file.symlink() failed")
-      }
+      link_shared_dir(shared_dir, snippet_dir)
       actions <- c(actions, sprintf("linked %s to %s", snippet_dir, shared_dir))
     }, error = function(e) {
       warning(sprintf(
@@ -623,6 +675,72 @@ seed_build_profile <- function(build_root, snippet_dir,
     })
   }
   invisible(actions)
+}
+
+# Makes this account's snippet folder a link to the shared one, the folder
+# seed_build_profile() links a first start to (`rave snippets use-shared`,
+# and the launcher's "Use the shared snippets"). What the account has there of
+# its own (a folder, a file, or a link to another folder) is kept, renamed
+# rave-gists-main.own-<YYYYMMDD-HHMMSS> in the same folder, and never
+# deleted. A missing folder, or a link to a folder that is gone, is replaced
+# by the link; a link to the shared folder is left as it is. Stops, changing
+# nothing, when the shared folder is not there. Says what it did, and returns
+# c(action, kept) invisibly: `action` is "already" or "linked", `kept` the
+# path of what was kept (NA when nothing was).
+use_shared_snippets <- function(build_root, snippet_dir = account_snippet_dir(),
+                                shared_dir = shared_snippet_dir(build_root)) {
+  if (!dir.exists(shared_dir)) {
+    stop(sprintf(paste(
+      "The shared snippet folder %s is not there, so your snippet folder %s is left as it is.",
+      "Running the RAVE installer again puts the shared folder back."
+    ), shared_dir, snippet_dir), call. = FALSE)
+  }
+  is_link <- function(path) {
+    target <- Sys.readlink(path)
+    !is.na(target) && nzchar(target)
+  }
+  # file.exists() follows links: FALSE for a link to a folder that is gone
+  if (file.exists(snippet_dir) &&
+      identical(normalizePath(snippet_dir), normalizePath(shared_dir))) {
+    message(sprintf(
+      "Your snippet folder %s already links to the shared snippet folder %s.", snippet_dir, shared_dir
+    ))
+    return(invisible(c(action = "already", kept = NA_character_)))
+  }
+
+  kept <- NA_character_
+  if (file.exists(snippet_dir)) {
+    name <- sprintf("%s.own-%s", basename(snippet_dir), format(Sys.time(), "%Y%m%d-%H%M%S"))
+    kept <- file.path(dirname(snippet_dir), name)
+    n <- 1L
+    while (file.exists(kept) || is_link(kept)) {
+      n <- n + 1L
+      kept <- file.path(dirname(snippet_dir), sprintf("%s-%d", name, n))
+    }
+    if (!isTRUE(suppressWarnings(file.rename(snippet_dir, kept)))) {
+      stop(sprintf(
+        "Your snippet folder %s could not be renamed to %s, so it is left as it is.", snippet_dir, kept
+      ), call. = FALSE)
+    }
+  }
+  tryCatch(
+    link_shared_dir(shared_dir, snippet_dir),
+    error = function(e) {
+      # What was kept goes back
+      if (!is.na(kept)) {
+        file.rename(kept, snippet_dir)
+      }
+      stop(sprintf(
+        "Your snippet folder %s could not be linked to the shared snippet folder %s: %s",
+        snippet_dir, shared_dir, conditionMessage(e)
+      ), call. = FALSE)
+    }
+  )
+  message(sprintf(
+    "Your snippet folder %s now links to the shared snippet folder %s.%s", snippet_dir, shared_dir,
+    if (is.na(kept)) "" else sprintf(" Your own snippets are kept in %s.", kept)
+  ))
+  invisible(c(action = "linked", kept = kept))
 }
 
 # Loaded namespaces whose folder is in neither `lib` nor R's own library, as

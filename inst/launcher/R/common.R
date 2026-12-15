@@ -194,8 +194,8 @@ launcher_is_admin <- function(ctx) {
   launcher_build_known(ctx$build) && isTRUE(file.access(file.path(ctx$build, "library"), 2L) == 0L)
 }
 
-# The versions of the installer's Python, Node.js and pandoc, "" when one is
-# not installed (or there is no build); asked once
+# The version of the installer's Python, "" when it is not installed (or
+# there is no build); asked once
 launcher_tool_versions <- function(ctx) {
   if (is.null(ctx$tools)) {
     version <- function(program) {
@@ -211,13 +211,39 @@ launcher_tool_versions <- function(ctx) {
     ctx$tools <- c(
       python = version(file.path(
         ctx$root, "ExternBin", "conda", "envs", "rave-rpymat-conda-env", "bin", "python"
-      )),
-      node = sub("^v", "", version(file.path(ctx$root, "ExternBin", "nodejs", "bin", "node"))),
-      # "pandoc 3.6.4" on the first line
-      pandoc = sub("^pandoc[[:space:]]+", "", version(file.path(ctx$root, "ExternBin", "pandoc", "pandoc")))
+      ))
     )
   }
   ctx$tools
+}
+
+# The build's age mark: how long ago the build last changed, from Updated in
+# its UPDATED (BUILD's Date when there is no Updated that can be read), as a
+# green circle under 91 days, a yellow one from 91 days and a red one from
+# 182; "" when neither date can be read. (The escapes keep this file ASCII.)
+launcher_age_mark <- function(record, today = Sys.Date()) {
+  day <- function(name) {
+    value <- if (name %in% names(record)) record[[name]] else ""
+    if (length(value) != 1 || is.na(value) || !grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}", value)) {
+      return(NA)
+    }
+    as.Date(substr(value, 1, 10), format = "%Y-%m-%d")
+  }
+  changed <- day("Updated")
+  if (is.na(changed)) {
+    changed <- day("Date")
+  }
+  if (is.na(changed)) {
+    return("")
+  }
+  age <- as.numeric(as.Date(today) - changed)
+  if (age >= 182) {
+    "\U0001F534"
+  } else if (age >= 91) {
+    "\U0001F7E1"
+  } else {
+    "\U0001F7E2"
+  }
 }
 
 # "Last updated 14 Dec 2026 by alice" from the build record (the day as the
@@ -311,10 +337,10 @@ launcher_navbar <- function(ctx = launcher_context()) {
 
 # The status bar's items, a named character vector in this order:
 # user, "<account> (admin)" (the kind, "admin" or "standard", only with a
-# build); build, "RAVE <BuildId>" (only when the build record has an id); r,
-# "R <version>" (the launcher's own R); python, "Python <version>", node,
-# "Node.js <version>", and pandoc, "Pandoc <version>" (each only when
-# installed)
+# build); build, "RAVE <BuildId>" and the build's age mark
+# (launcher_age_mark(), when it has one; only when the build record has an
+# id); r, "R <version>" (the launcher's own R); python, "Python <version>"
+# (only when installed)
 launcher_status_items <- function(ctx) {
   tools <- launcher_tool_versions(ctx)
   python <- sub("^Python[[:space:]]+", "", tools[["python"]])
@@ -325,32 +351,25 @@ launcher_status_items <- function(ctx) {
       if (launcher_is_admin(ctx)) "(admin)" else "(standard)"
     }), collapse = " "),
     build = if (length(build_id) == 1 && !is.na(build_id) && nzchar(build_id)) {
-      paste("RAVE", build_id)
+      mark <- launcher_age_mark(ctx$record)
+      paste(c("RAVE", build_id, if (nzchar(mark)) mark), collapse = " ")
     },
     r = paste("R", as.character(getRversion())),
-    python = if (nzchar(python)) paste("Python", python),
-    node = if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]]),
-    pandoc = if (nzchar(tools[["pandoc"]])) paste("Pandoc", tools[["pandoc"]])
+    python = if (nzchar(python)) paste("Python", python)
   )
 }
 
 # The status bar at the bottom of the window: its items, each a span the
 # style sheet separates with a rule, then the sessions running, which the
-# page fills. The build's tooltip says when it was last changed, by whom and
-# how ("Last updated 14 Dec 2026 by alice: rave install r-foo").
+# page fills. Nothing shows on hover: About has when the build last changed,
+# by whom and how.
 launcher_statusbar <- function(ctx = launcher_context()) {
   items <- launcher_status_items(ctx)
-  record <- ctx$record
-  updated <- launcher_updated_text(record)
-  if (nzchar(updated) && nzchar(record[["Change"]])) {
-    updated <- paste0(updated, ": ", record[["Change"]])
-  }
   shiny::tags$footer(
     id = "launcher_statusbar", class = "launcher-statusbar",
     shiny::tags$span(class = "launcher-status-items", lapply(names(items), function(name) {
       shiny::tags$span(
         class = paste0("launcher-status-item launcher-status-", name),
-        title = if (identical(name, "build") && nzchar(updated)) updated,
         items[[name]]
       )
     })),

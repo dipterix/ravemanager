@@ -46,6 +46,9 @@ Usage:
                                 template such as N27, or ants-<name> for an
                                 ANTs template (needs the internet)
   rave snippets update          Download the latest RAVE snippets
+  rave snippets use-shared      Link your snippet folder to the shared one
+                                that every account uses; a folder of your
+                                own is kept as rave-gists-main.own-<time>
   rave subject install <name|zip|folder|url>
                                 Install a RAVE subject
   rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]
@@ -659,6 +662,12 @@ snippets_command() {
     update)
       [ $# -eq 1 ] || { usage >&2; exit 1; }
       run_content "snippets update" 'ravepipeline::update_local_snippet(force = TRUE)'
+      ;;
+    use-shared)
+      # The shared folder is in the root next to the build, as for the
+      # profile's build/root (<root>/current), which seed_build_profile() uses
+      [ $# -eq 1 ] || { usage >&2; exit 1; }
+      run_content "snippets use-shared" "ravemanager:::use_shared_snippets($(r_string "$BUILD_DIR"))"
       ;;
     -h | --help)
       usage

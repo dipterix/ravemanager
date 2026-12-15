@@ -29,6 +29,9 @@ rm -rf "$BUILD_DIR"
 bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
   --stages r,library,assets,pandoc,python,nodejs,info,check --no-sign
 
+bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+  --stages library,assets,info,check --no-sign
+
 # The other stages, for an unsigned pkg in $BUILD_DIR/out (stage buildtools
 # also reaches mac.r-project.org); skip this to only start RAVE
 bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \

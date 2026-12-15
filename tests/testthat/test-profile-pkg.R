@@ -374,17 +374,30 @@ test_that("link_shared_dir() replaces a link another process made meanwhile, and
   # The folder it goes in is made
   link_shared_dir(shared, link)
   expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared))
-  # Two accounts' first starts at once: the second finds the first's link
+  # Two accounts' first starts at once: the second finds the first's link,
+  # and replaces it, rather than putting a link inside the shared folder
+  # (file.symlink() onto a link to a folder makes the link in that folder)
   link_shared_dir(shared, link)
   expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared))
   expect_identical(list.files(parent, all.files = TRUE, no.. = TRUE), "rave-gists-main")
-  # A folder is never replaced
+  expect_identical(list.files(shared, all.files = TRUE, no.. = TRUE), character())
+  # A folder or a file is never replaced
   own <- file.path(parent, "own")
   dir.create(own)
   expect_error(link_shared_dir(shared, own))
   expect_true(dir.exists(own))
   expect_false(nzchar(Sys.readlink(own)))
-  expect_identical(sort(list.files(parent, all.files = TRUE, no.. = TRUE)), c("own", "rave-gists-main"))
+  file <- file.path(parent, "file")
+  writeLines("# mine", file)
+  expect_error(link_shared_dir(shared, file))
+  expect_identical(readLines(file), "# mine")
+  expect_false(nzchar(Sys.readlink(file)))
+  expect_identical(sort(list.files(parent, all.files = TRUE, no.. = TRUE)), c("file", "own", "rave-gists-main"))
+  # A link to a folder that is gone is replaced
+  unlink(link)
+  file.symlink(file.path(parent, "gone"), link)
+  link_shared_dir(shared, link)
+  expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared))
 })
 
 test_that("use_shared_snippets() links the account's snippet folder to the shared one and keeps its own", {
@@ -413,7 +426,8 @@ test_that("use_shared_snippets() links the account's snippet folder to the share
   expect_match(basename(kept()), "^rave-gists-main[.]own-[0-9]{8}-[0-9]{6}$")
   expect_false(nzchar(Sys.readlink(kept())))
   expect_identical(readLines(file.path(kept(), "mine.R")), "# mine")
-  expect_identical(unname(result[["kept"]]), kept())
+  expect_identical(normalizePath(unname(result[["kept"]])), normalizePath(kept()))
+  expect_identical(unname(result[["action"]]), "linked")
   expect_identical(sort(list.files(cache, all.files = TRUE, no.. = TRUE)),
                    sort(c("rave-gists-main", basename(kept()))))
 

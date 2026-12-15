@@ -76,7 +76,8 @@ configure_ui <- function(ns, ctx = launcher_context()) {
         class = "d-flex flex-wrap align-items-center gap-2",
         shiny::actionButton(ns("snippets"), "Update snippets", class = "btn-sm btn-outline-primary"),
         shiny::span(class = "small text-muted", "The latest RAVE code snippets, from the internet.")
-      )
+      ),
+      shiny::uiOutput(ns("snippets_shared"))
     ),
     page_card(
       "RAVE modules",
@@ -202,6 +203,41 @@ configure_reinstall_ui <- function(state, locked, ns) {
   )
 }
 
+# The account's snippet folder and the build's shared one, as list(own,
+# shared), when the account's is a folder of its own (not a link) and the
+# shared one is there: what "Use the shared snippets" changes. NULL
+# otherwise, and without a build.
+configure_snippets_state <- function(ctx) {
+  if (!launcher_build_known(ctx$build)) {
+    return(NULL)
+  }
+  tryCatch({
+    own <- ravemanager:::account_snippet_dir()
+    shared <- ravemanager:::shared_snippet_dir(ctx$build)
+    link <- Sys.readlink(own)
+    if (dir.exists(own) && identical(link, "") && dir.exists(shared)) list(own = own, shared = shared)
+  }, error = function(e) {
+    launcher_warn(ctx, "could not look at the snippet folders", e, key = "snippets")
+    NULL
+  })
+}
+
+# The offer to link the account's snippet folder to the shared one, next to
+# Update snippets ("" when there is nothing to offer). Any account may.
+configure_snippets_ui <- function(state, ns) {
+  if (is.null(state)) {
+    return("")
+  }
+  shiny::div(
+    class = "d-flex flex-wrap align-items-center gap-2 mt-2",
+    shiny::actionButton(ns("snippets_shared"), "Use the shared snippets", class = "btn-sm btn-outline-primary"),
+    shiny::span(class = "small text-muted", sprintf(paste(
+      "Your snippets are in a folder of your own, %s. This links it to the shared snippet",
+      "folder every account uses. Your own snippet folder is kept as rave-gists-main.own-<time>."
+    ), state$own))
+  )
+}
+
 # The template brains (installed with Make default, or Add) and the ANTs
 # templates (installed, or Add), with the profile in use's default. A list
 # that cannot be read says so in a note above its table.
@@ -320,6 +356,14 @@ server <- function(input, output, session, ...) {
     templates_changed()
     configure_templates_ui(ctx, ns("action"))
   })
+  # The offer follows the snippet folders: it goes once the command has
+  # linked the account's folder
+  snippets_state <- shiny::reactivePoll(
+    1000, session,
+    checkFunc = function() configure_snippets_state(ctx),
+    valueFunc = function() configure_snippets_state(ctx)
+  )
+  output$snippets_shared <- shiny::renderUI(configure_snippets_ui(snippets_state(), ns))
 
   # ---- installs and updates: administrators, after the dialog ----
 
@@ -467,6 +511,9 @@ server <- function(input, output, session, ...) {
 
   shiny::observeEvent(input$snippets, show(apps_try(
     if (!rave_found(ctx$rave)) apps_notice("danger", rave_not_found_text) else content_change(c("snippets", "update"))
+  )))
+  shiny::observeEvent(input$snippets_shared, show(apps_try(
+    if (!rave_found(ctx$rave)) apps_notice("danger", rave_not_found_text) else content_change(c("snippets", "use-shared"))
   )))
   shiny::observeEvent(input$demo_install, show(apps_try(install_demo(input$demo))))
   shiny::observeEvent(input$subject_install, show(apps_try(install_subject(input$subject_path))))
