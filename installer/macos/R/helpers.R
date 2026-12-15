@@ -971,6 +971,28 @@ remove_tree <- function(path) {
   invisible(path)
 }
 
+# Unpacks the rave-gists archive (GitHub's, with one folder in it) as
+# <shared>/R/raveio/rave-gists-main, the snippet folder every account links to
+# (seed_build_profile()). Replaces a folder that is there. Returns the folder.
+install_shared_snippets <- function(zip, shared, tmpdir = tempfile("gists-")) {
+  remove_tree(tmpdir)
+  dir.create(tmpdir, recursive = TRUE)
+  on.exit(remove_tree(tmpdir), add = TRUE)
+  utils::unzip(zip, exdir = tmpdir)
+  inner <- list.dirs(tmpdir, full.names = TRUE, recursive = FALSE)
+  inner <- inner[!startsWith(basename(inner), ".") & basename(inner) != "__MACOSX"]
+  if (length(inner) != 1L) {
+    stop(sprintf("%s must hold one folder, but it holds %d.", zip, length(inner)), call. = FALSE)
+  }
+  target <- file.path(shared, "R", "raveio", "rave-gists-main")
+  remove_tree(target)
+  dir.create(dirname(target), recursive = TRUE, showWarnings = FALSE)
+  if (!file.rename(inner, target)) {
+    stop(sprintf("Cannot move %s to %s", inner, target), call. = FALSE)
+  }
+  target
+}
+
 # Copies a folder to `to` (which must not exist) as APFS clones, or as a
 # plain copy where cloning is not possible
 clone_tree <- function(from, to) {

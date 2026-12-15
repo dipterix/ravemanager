@@ -579,17 +579,40 @@ ensure_runtime_dir <- function(path, fallback = file.path(Sys.getenv("TMPDIR", t
   fallback
 }
 
-# Per-account set-up for a RAVE installer's build: when this account has no
-# snippets yet, unpack the ones the build ships. Returns the actions taken,
-# invisibly.
+# Per-account set-up for a RAVE installer's build, when this account has no
+# snippets yet: link `snippet_dir` to the shared snippet folder (`shared_dir`,
+# in the root next to the build, writable by every account), or, when there is
+# none, unpack the archive the build ships. A folder or link that is there is
+# kept. Returns the actions taken, invisibly.
 seed_build_profile <- function(build_root, snippet_dir,
+                               shared_dir = file.path(dirname(build_root), "UserPreferences", "shared",
+                                                      "data", "R", "raveio", "rave-gists-main"),
                                install_snippet = function(path) {
                                  ravepipeline <- asNamespace("ravepipeline")
                                  ravepipeline$install_snippet(path)
                                }) {
   actions <- character()
   snippets <- file.path(build_root, "share", "rave-gists.zip")
-  if (!dir.exists(snippet_dir) && file.exists(snippets)) {
+  # A link to a folder that is gone does not "exist", but is the account's
+  target <- Sys.readlink(snippet_dir)
+  has_own <- dir.exists(snippet_dir) || (!is.na(target) && nzchar(target))
+  if (has_own) {
+    return(invisible(actions))
+  }
+  if (dir.exists(shared_dir)) {
+    tryCatch({
+      dir.create(dirname(snippet_dir), showWarnings = FALSE, recursive = TRUE)
+      if (!isTRUE(file.symlink(shared_dir, snippet_dir))) {
+        stop("file.symlink() failed")
+      }
+      actions <- c(actions, sprintf("linked %s to %s", snippet_dir, shared_dir))
+    }, error = function(e) {
+      warning(sprintf(
+        "RAVE's snippets could not be linked from %s to %s: %s", snippet_dir, shared_dir,
+        conditionMessage(e)
+      ), call. = FALSE)
+    })
+  } else if (file.exists(snippets)) {
     tryCatch({
       install_snippet(snippets)
       actions <- c(actions, sprintf("unpacked %s into %s", snippets, snippet_dir))

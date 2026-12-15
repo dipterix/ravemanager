@@ -154,6 +154,96 @@ test_that("on a fresh root, postinstall makes the data folders, the profile, cur
   expect_false(grepl("group:", acl(fx$outside), fixed = TRUE))
 })
 
+test_that("postinstall makes all of UserPreferences/shared writable by every account", {
+  fx <- install_root()
+  shared <- file.path(fx$root, "UserPreferences", "shared")
+  folders <- file.path(shared, "data", "R", c("raveio/rave-gists-main/nested", "raveio/pipelines",
+                                                "shidashi/bslib-bare", "threeBrain/N27"))
+  for (folder in folders) {
+    dir.create(folder, recursive = TRUE)
+  }
+  file <- file.path(shared, "data", "R", "raveio", "rave-gists-main", "nested", "snippet.R")
+  writeLines("# a snippet", file)
+  # A link in it is never followed
+  file.symlink(fx$outside, file.path(shared, "data", "R", "linked"))
+
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "UserPreferences/shared is writable by every account", fixed = TRUE)
+
+  for (path in c(shared, file.path(shared, "data"), file.path(shared, "data", "R"), folders)) {
+    expect_match(acl(path), "group:staff allow", fixed = TRUE, info = path)
+    expect_true(bitwAnd(as.integer(file.info(path)$mode), 16L) > 0L, info = path)
+  }
+  expect_true(bitwAnd(as.integer(file.info(file)$mode), 16L) > 0L)
+  # What an account makes there stays changeable by the others
+  made <- file.path(shared, "data", "R", "raveio", "rave-gists-main", "made by an account.R")
+  writeLines("x", made)
+  expect_match(acl(made), "group:staff inherited allow", fixed = TRUE)
+
+  # The rest of UserPreferences stays admin-controlled
+  for (path in c(file.path(fx$root, "UserPreferences"), file.path(fx$root, "ExternBin"), fx$build)) {
+    expect_match(acl(path), "group:admin allow", fixed = TRUE, info = path)
+    expect_false(grepl("group:staff", acl(path), fixed = TRUE), info = path)
+  }
+  expect_false(grepl("group:", acl(fx$outside), fixed = TRUE))
+  expect_identical(format(file.info(fx$outside)$mode), "755")
+})
+
+test_that("postinstall makes UserPreferences/shared even when the shared-data payload had no folder", {
+  fx <- install_root()
+  unlink(file.path(fx$root, "UserPreferences", "shared"), recursive = TRUE)
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(acl(file.path(fx$root, "UserPreferences", "shared")), "group:staff allow", fixed = TRUE)
+})
+
+test_that("postinstall writes UPDATED, writable by admins, and goes on when that fails", {
+  fx <- install_root()
+  res <- postinstall(fx)
+  expect_identical(res$status, 0L, info = res$output)
+  updated <- file.path(fx$build, "UPDATED")
+  expect_true(file.exists(updated))
+  record <- read.dcf(updated)
+  expect_identical(colnames(record), c("BuildId", "RVersion", "Updated", "UpdatedBy", "Change"))
+  expect_identical(unname(record[1, "BuildId"]), fx$build_id)
+  expect_identical(unname(record[1, "UpdatedBy"]), "root")
+  expect_identical(unname(record[1, "Change"]), paste("RAVE installer", fx$build_id))
+  expect_match(record[1, "Updated"], "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[-+][0-9]{2}:?[0-9]{2}$")
+  expect_true(bitwAnd(as.integer(file.info(updated)$mode), 16L) > 0L)
+
+  # An earlier record is replaced
+  writeLines("old", updated)
+  expect_identical(postinstall(fx)$status, 0L)
+  expect_identical(unname(read.dcf(updated)[1, "BuildId"]), fx$build_id)
+
+  # R that fails: logged, the install goes on
+  failing <- file.path(fx$tmp, "failing-rscript")
+  writeLines(c("#!/bin/bash", "echo 'R is broken' >&2", "exit 1"), failing)
+  Sys.chmod(failing, "0755", use_umask = FALSE)
+  unlink(updated)
+  res <- postinstall(fx, env = c(RAVE_RSCRIPT = failing))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "Cannot write", fixed = TRUE)
+  expect_false(file.exists(updated))
+  expect_identical(Sys.readlink(file.path(fx$root, "current")), basename(fx$build))
+})
+
+test_that("postinstall keeps profiles/additions.dcf and leaves it writable by admins", {
+  fx <- install_root()
+  dir.create(file.path(fx$root, "profiles"))
+  additions <- file.path(fx$root, "profiles", "additions.dcf")
+  writeLines(c("Package: foo", "Added: 2026-12-01T10:00:00-05:00", "AddedBy: admin", "Build: x"), additions)
+  Sys.chmod(additions, "0664", use_umask = FALSE)
+  before <- md5(additions)
+  expect_identical(postinstall(fx)$status, 0L)
+  expect_identical(md5(additions), before)
+  expect_true(bitwAnd(as.integer(file.info(additions)$mode), 16L) > 0L)
+  # A second install too
+  expect_identical(postinstall(fx)$status, 0L)
+  expect_identical(md5(additions), before)
+})
+
 test_that("postinstall leaves existing data folders and their files as they are", {
   fx <- install_root()
   dir.create(fx$data[[1]], recursive = TRUE)

@@ -10,8 +10,9 @@
 #   1. the root and profiles/ are admin-controlled; data/{data_dir,raw_dir,
 #      bids_dir} are made writable by every account when they are missing
 #      (folders already there keep their owner, mode and contents)
-#   2. the build, UserPreferences and ExternBin are admin-controlled, and
-#      UserPreferences/shared/data/R/threeBrain is writable by every account
+#   2. the build, UserPreferences and ExternBin are admin-controlled, then
+#      all of UserPreferences/shared (the shared R data folder: pipelines,
+#      templates, snippets) is made writable by every account
 #   3. current -> r<x.y>, a relative link, replaced in one step
 #   4. profiles/rave.dcf is copied from the build's profile.dcf when missing;
 #      otherwise ravemanager adds the fields it lacks, and if that fails, the
@@ -26,7 +27,9 @@
 #      is removed, so an item unticked or removed leaves no link behind.
 #   7. ravemanager in R's own library is replaced with the build's, with the
 #      marker file RAVE-INSTALLER holding the build id
-#   8. the build moved aside by the preinstall, and the builds for other R
+#   8. the build's record of changes, <build>/UPDATED, is written by the
+#      build's ravemanager (who: root, change: RAVE installer <BuildId>)
+#   9. the build moved aside by the preinstall, and the builds for other R
 #      minors (folders r<a.b> that hold a BUILD file), are removed, and the
 #      receipts of those builds forgotten
 # Only what RAVE cannot start without fails the install (exit 1): the build,
@@ -159,11 +162,11 @@ done
 for tree in "$BUILD" "$ROOT/UserPreferences" "$ROOT/ExternBin"; do
   admin_tree "$tree" || log "Cannot make $tree admin-controlled."
 done
-THREE_BRAIN="$ROOT/UserPreferences/shared/data/R/threeBrain"
-if mkdir -p "$THREE_BRAIN" && staff_tree "$THREE_BRAIN"; then
-  log "$THREE_BRAIN is writable by every account."
+SHARED="$ROOT/UserPreferences/shared"
+if mkdir -p "$SHARED/data/R/threeBrain" && staff_tree "$SHARED"; then
+  log "$SHARED is writable by every account."
 else
-  log "Cannot make $THREE_BRAIN writable by every account."
+  log "Cannot make $SHARED writable by every account."
 fi
 
 # ---- 3. current -> r<x.y> -------------------------------------------------------
@@ -336,7 +339,31 @@ copy_ravemanager() {
 
 copy_ravemanager
 
-# ---- 8. Earlier builds ----------------------------------------------------------
+# ---- 8. UPDATED -----------------------------------------------------------------
+
+# The build's library only: R's own, and nothing from the account or the site.
+# The record is made by root, and admins rewrite it later (rave install, rave
+# update), so it is group-writable, owner root:admin.
+write_updated() {
+  local said
+  if said=$("$RSCRIPT" --vanilla -e '
+args <- commandArgs(TRUE)
+.libPaths(args[[1]], include.site = FALSE)
+ravemanager:::write_updated_record(args[[2]], paste("RAVE installer", args[[3]]), user = "root")' \
+    "$BUILD/library" "$BUILD" "$BUILD_ID" 2>&1) &&
+    [ -f "$BUILD/UPDATED" ] &&
+    { [ "$IS_ROOT" != true ] || chown root:admin "$BUILD/UPDATED"; } &&
+    chmod 664 "$BUILD/UPDATED"; then
+    log "Wrote $BUILD/UPDATED."
+    return 0
+  fi
+  log "Cannot write $BUILD/UPDATED. R said:"
+  printf '%s\n' "$said"
+}
+
+write_updated
+
+# ---- 9. Earlier builds ----------------------------------------------------------
 
 for aside in "$ROOT"/.replaced-r*; do
   [ -e "$aside" ] || [ -L "$aside" ] || continue

@@ -296,6 +296,64 @@ test_that("seed_build_profile() unpacks the snippets only when the user has none
   expect_identical(calls, zip_path)
 })
 
+test_that("seed_build_profile() links the snippet folder to the shared one", {
+  base <- tempfile("root-")
+  build <- file.path(base, "r4.6")
+  dir.create(file.path(build, "share"), recursive = TRUE)
+  writeLines("not read by the stub", file.path(build, "share", "rave-gists.zip"))
+  shared <- file.path(base, "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  dir.create(shared, recursive = TRUE)
+  writeLines("# shared", file.path(shared, "a.R"))
+  snippet_dir <- file.path(tempfile("cache-"), "R", "raveio", "rave-gists-main")
+
+  calls <- 0L
+  stub <- function(path) calls <<- calls + 1L
+  actions <- seed_build_profile(build, snippet_dir, install_snippet = stub)
+  expect_identical(calls, 0L)
+  expect_length(actions, 1)
+  expect_identical(normalizePath(Sys.readlink(snippet_dir)), normalizePath(shared))
+  expect_identical(readLines(file.path(snippet_dir, "a.R")), "# shared")
+
+  # Seen again, the link stays
+  expect_identical(seed_build_profile(build, snippet_dir, install_snippet = stub), character())
+  expect_identical(normalizePath(Sys.readlink(snippet_dir)), normalizePath(shared))
+  expect_identical(calls, 0L)
+
+  # Without the shared folder, the build's archive is unpacked as before
+  unlink(snippet_dir)
+  unlink(shared, recursive = TRUE)
+  actions <- seed_build_profile(build, snippet_dir, install_snippet = stub)
+  expect_identical(calls, 1L)
+  expect_length(actions, 1)
+})
+
+test_that("seed_build_profile() keeps an account's own snippet folder", {
+  base <- tempfile("root-")
+  build <- file.path(base, "r4.6")
+  dir.create(file.path(build, "share"), recursive = TRUE)
+  writeLines("zip", file.path(build, "share", "rave-gists.zip"))
+  shared <- file.path(base, "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  dir.create(shared, recursive = TRUE)
+  stub <- function(path) stop("must not unpack")
+
+  # An own folder
+  own <- file.path(tempfile("cache-"), "rave-gists-main")
+  dir.create(own, recursive = TRUE)
+  writeLines("# mine", file.path(own, "mine.R"))
+  expect_identical(seed_build_profile(build, own, install_snippet = stub), character())
+  expect_false(nzchar(Sys.readlink(own)))
+  expect_identical(readLines(file.path(own, "mine.R")), "# mine")
+
+  # An own link, to a folder elsewhere
+  elsewhere <- tempfile("elsewhere-")
+  dir.create(elsewhere)
+  link <- file.path(tempfile("cache-"), "rave-gists-main")
+  dir.create(dirname(link))
+  file.symlink(elsewhere, link)
+  expect_identical(seed_build_profile(build, link, install_snippet = stub), character())
+  expect_identical(normalizePath(Sys.readlink(link)), normalizePath(elsewhere))
+})
+
 test_that("the fixture's ravemanager is built as for a release", {
   lib <- fixture_library()
   expect_true(file.exists(file.path(lib, "ravemanager", "DESCRIPTION")))

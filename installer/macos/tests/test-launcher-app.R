@@ -722,10 +722,12 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
                "?module=about", "launcher/launcher.js")) {
     expect_match(page, id, fixed = TRUE)
   }
-  # The status bar's line: the account, its kind and the launcher's R (the
-  # fake root has neither Python nor Node.js)
-  expect_match(page, sprintf(">%s (admin) R %s<", Sys.info()[["user"]], as.character(getRversion())),
-               fixed = TRUE)
+  # The status bar's items: the account and its kind, the build and the
+  # launcher's R (the fake root has neither Python nor Node.js)
+  for (item in c(sprintf("%s (admin)", Sys.info()[["user"]]), paste("RAVE", fx$build_id),
+                 paste("R", as.character(getRversion())))) {
+    expect_match(page, sprintf(">%s</span>", item), fixed = TRUE)
+  }
   # rave-pipelines' own buttons are not in the launcher's frame
   expect_false(grepl("ravedash_shutdown_btn", page, fixed = TRUE))
   # Nothing on the page comes from the network: Font Awesome (the icons) is
@@ -899,8 +901,9 @@ test_that("start_launcher() opens without a RAVE build", {
   expect_match(page, "launcher_statusbar", fixed = TRUE)
   expect_false(grepl(fx$build_id, page, fixed = TRUE))
   expect_false(grepl("Last updated", page, fixed = TRUE))
-  # The status bar has the account and R, without its kind
-  expect_match(page, sprintf(">%s R %s<", Sys.info()[["user"]], as.character(getRversion())), fixed = TRUE)
+  # The status bar has the account, without its kind, and R
+  expect_match(page, sprintf(">%s</span>", Sys.info()[["user"]]), fixed = TRUE)
+  expect_match(page, sprintf(">R %s</span>", as.character(getRversion())), fixed = TRUE)
   expect_false(grepl("(admin)", page, fixed = TRUE))
   expect_false(grepl("(standard)", page, fixed = TRUE))
   page <- launcher_http_get(port, "/?module=apps")
@@ -924,13 +927,11 @@ test_that("without a build, actions that need rave say it was not found", {
   expect_true(is.na(ctx$rave))
   expect_false(app$launcher_is_admin(ctx))
   expect_identical(unname(app$launcher_tool_versions(ctx)), c("", ""))
-  navbar <- as.character(app$launcher_navbar(ctx))
-  expect_match(navbar, "<strong>RAVE</strong>", fixed = TRUE)
-  expect_false(grepl("(R ", navbar, fixed = TRUE))
-  # The status bar: the account and R, no kind
+  # The status bar: the account and R, no kind and no build
   bar <- as.character(app$launcher_statusbar(ctx))
-  expect_match(bar, sprintf(">%s R %s<", ctx$user, as.character(getRversion())), fixed = TRUE)
-  expect_false(grepl("account|[(]admin[)]|[(]standard[)]", bar))
+  expect_identical(unname(app$launcher_status_items(ctx)),
+                   c(ctx$user, paste("R", as.character(getRversion()))))
+  expect_false(grepl("account|[(]admin[)]|[(]standard[)]|RAVE|launcher-status-build", bar))
 
   notice <- app$apps_start_session(ctx, NULL)
   expect_identical(notice, list(type = "danger", text = "RAVE's rave command was not found."))
@@ -2223,8 +2224,10 @@ test_that("About shows the build record", {
     expect_identical(ctx$test_record$open_paths, fx$logs)
     expect_true(dir.exists(fx$logs))
   })
-  # The top bar names the change too
-  expect_match(as.character(app$launcher_navbar(ctx)), "title=\"rave install r-foo\"", fixed = TRUE)
+  # The status bar's build names the change too, in its tooltip
+  expect_match(as.character(app$launcher_statusbar(ctx)),
+               sprintf("title=\"Last updated 14 Dec 2026 by alice: rave install r-foo\">RAVE %s</span>", fx$build_id),
+               fixed = TRUE)
 })
 
 # ---- without a build ----
@@ -2584,12 +2587,15 @@ test_that("launcher.js reports the window size from RAVE.app's frame once a resi
 
 # ---- the status bar ----
 
-test_that("the status bar is one line: the account, its kind, R, Python and Node.js", {
+test_that("the status bar's items: the account and its kind, the build, R, Python and Node.js", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
-  r_version <- as.character(getRversion())
-  # The item that holds a line of text, and nothing else in it
-  has_line <- function(bar, line) grepl(sprintf("<span[^>]*>%s</span>", line), bar)
+  r_item <- paste("R", as.character(getRversion()))
+  # The bar's items, in order: the text of each status item span
+  items_of <- function(bar) {
+    spans <- regmatches(bar, gregexpr("<span class=\"launcher-status-item [^>]*>[^<]*</span>", bar))[[1]]
+    sub("^<span[^>]*>([^<]*)</span>$", "\\1", spans)
+  }
 
   # An admin account, with Python for RAVE and Node.js installed
   fx <- new_launcher_fixture()
@@ -2597,9 +2603,18 @@ test_that("the status bar is one line: the account, its kind, R, Python and Node
   fake_root_python(list(root = root), "3.11.18")
   fake_root_node(list(root = root), "26.15.0")
   ctx <- fixture_context(app, fx)
+  expected <- c(sprintf("%s (admin)", ctx$user), paste("RAVE", fx$build_id), r_item,
+                "Python 3.11.18", "Node.js 26.15.0")
+  expect_identical(unname(app$launcher_status_items(ctx)), expected)
+  expect_identical(names(app$launcher_status_items(ctx)), c("user", "build", "r", "python", "node"))
   bar <- as.character(app$launcher_statusbar(ctx))
-  expect_true(has_line(bar, sprintf("%s [(]admin[)] R %s Python 3[.]11[.]18 Node[.]js 26[.]15[.]0",
-                                    ctx$user, gsub(".", "[.]", r_version, fixed = TRUE))), info = bar)
+  expect_identical(items_of(bar), expected, info = bar)
+  # Each item is a span of its own (the style sheet draws the rule between
+  # them), all in one row
+  expect_match(bar, "<span class=\"launcher-status-items\">", fixed = TRUE)
+  for (name in c("user", "build", "r", "python", "node")) {
+    expect_match(bar, sprintf("class=\"launcher-status-item launcher-status-%s\"", name), fixed = TRUE)
+  }
   expect_identical(ctx$user, ravemanager:::profile_user())
   expect_false(grepl("account", bar, fixed = TRUE))
   # The sessions running stay an item of their own, last
@@ -2610,13 +2625,13 @@ test_that("the status bar is one line: the account, its kind, R, Python and Node
   make_standard_account(fx)
   ctx <- fixture_context(app, fx)
   bar <- as.character(app$launcher_statusbar(ctx))
-  expect_true(has_line(bar, sprintf("%s [(]standard[)] R %s", ctx$user, gsub(".", "[.]", r_version, fixed = TRUE))),
-              info = bar)
+  expect_identical(items_of(bar), c(sprintf("%s (standard)", ctx$user), paste("RAVE", fx$build_id), r_item),
+                   info = bar)
   expect_false(grepl("Python|Node", bar))
 
-  # No build: no kind
+  # No build: no kind and no build
   ctx <- fixture_context(app, fx, build = NULL)
   bar <- as.character(app$launcher_statusbar(ctx))
-  expect_true(has_line(bar, sprintf("%s R %s", ctx$user, gsub(".", "[.]", r_version, fixed = TRUE))), info = bar)
-  expect_false(grepl("admin|standard|account", bar))
+  expect_identical(items_of(bar), c(ctx$user, r_item), info = bar)
+  expect_false(grepl("admin|standard|account|RAVE", bar))
 })

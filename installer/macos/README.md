@@ -118,10 +118,12 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/r4.6/` | the build for R 4.6.x | admins | build component |
 | `.../r4.6/library/` | the one RAVE library (225 packages in build 2026.12.0, including ravemanager, pak, docopt) | admins | build component |
 | `.../r4.6/bin/rave` | the pkg's `rave` command | admins | build component |
-| `.../r4.6/share/rave-gists.zip` | snippets, unpacked per user | admins | build component |
+| `.../r4.6/share/rave-gists.zip` | the snippets again, as an archive; an account's first start unpacks it only when the shared snippet folder is missing | admins | build component |
+| `.../r4.6/share/launcher/launcher.dcf` | the launcher's own profile: the same paths as `profile.dcf`. Do not change it: each new build replaces it | admins | build component (stage `info`) |
+| `.../r4.6/UPDATED` | the build's record of who changed it last, when and how (`write_updated_record()`; the postinstall writes `root`, `RAVE installer <BuildId>`; `rave install` and `rave update` rewrite it) | admins | postinstall |
 | `.../r4.6/{BUILD,LOCK,profile.dcf,uninstall.sh}` | build facts, shipped versions, profile template, uninstaller | admins | build component |
 | `/Applications/rave/current` | link to `r4.6` | admins | postinstall |
-| `/Applications/rave/UserPreferences/shared/data/` | `R_USER_DATA_DIR`: pipelines (`R/raveio/...`), templates (`R/threeBrain/<name>`), shared by builds | admins; `R/threeBrain` every account | shared-data component |
+| `/Applications/rave/UserPreferences/shared/data/` | `R_USER_DATA_DIR`: pipelines (`R/raveio/...`), templates (`R/threeBrain/<name>`), snippets (`R/raveio/rave-gists-main`), shared by builds | every account (all of `UserPreferences/shared`) | shared-data component; the postinstall sets access |
 | `/Applications/rave/ExternBin/pandoc/` | pandoc | admins | pandoc component |
 | `/Applications/rave/ExternBin/conda/` | Python for RAVE: Miniforge's conda (the base) | admins | python component (optional) |
 | `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
@@ -130,16 +132,18 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/bin/` | links to RAVE's programs; the one folder `rave run` puts on `PATH` | admins | postinstall, at every install |
 | `/Applications/rave/data/{data_dir,raw_dir,bids_dir}` | default subject folders | every account | postinstall, if missing |
 | `/Applications/rave/profiles/rave.dcf` | the pkg's profile | admins | postinstall (made if missing, else missing fields added) |
+| `/Applications/rave/profiles/additions.dcf` | the packages admins added with `rave install` (`record_additions()`); the postinstall never touches it, so it survives a new build | admins | `rave install` |
 | `/Applications/RAVE.app` | the app | admins | app component |
 | `/usr/local/bin/rave` | link to `/Applications/rave/current/bin/rave` | - | postinstall |
 | `<R>/Resources/library/ravemanager` | copy for plain R, with the marker file `RAVE-INSTALLER` | admins (as CRAN sets R) | postinstall |
 | `/opt/R/arm64`, `/opt/gfortran` | libraries for compiling | - | buildtools component (optional, unticked) |
 | `/tmp/tmp-rave-cache-<user_md5>/` | RAVE's runtime folder (tensor cache, sessions); `<user_md5>` is 8 characters | that user (made with mode 0775) | first start |
-| `~/Library/Logs/RAVE/` | the app's log and pid file | that user | the app |
+| `~/Library/Logs/RAVE/` | the launcher's and the sessions' logs (see Per-user folders) | that user | the launcher and RAVE.app |
 
 With placeholders: the build is `/Applications/rave/r<x.y>`, and inside it are the library
 `<build>/library`, the command `<build>/bin/rave`, the snippets
-`<build>/share/rave-gists.zip` and the profile template `<build>/profile.dcf`. The profile,
+`<build>/share/rave-gists.zip`, the profile template `<build>/profile.dcf`, the launcher's
+profile `<build>/share/launcher/launcher.dcf` and the record `<build>/UPDATED`. The profile,
 the command link and the app reach the build through the link `/Applications/rave/current`,
 so none of them change when the build changes.
 
@@ -151,11 +155,20 @@ so none of them change when the build changes.
 - "Every account" means: group `staff`, with the same kind of inherited ACL entry.
 - The inherited ACL entries are needed because macOS's default umask (022) leaves a file
   that one account makes read-only to the others.
-- Writable by every account: only the subject data folders
-  (`/Applications/rave/data/{data_dir,raw_dir,bids_dir}`) and the template folders
-  (`/Applications/rave/UserPreferences/shared/data/R/threeBrain`). Everything else under
-  `/Applications/rave` is admin-controlled, including the build and its library, the
-  pipelines, `ExternBin` and `profiles/` (decision 14).
+- Writable by every account: the subject data folders
+  (`/Applications/rave/data/{data_dir,raw_dir,bids_dir}`) and all of
+  `/Applications/rave/UserPreferences/shared` (pipelines, shidashi's modules and
+  template, template brains and snippets). Everything else under `/Applications/rave` is
+  admin-controlled, including the build and its library, the rest of `UserPreferences`,
+  `ExternBin` and `profiles/` (decisions 14 and 17).
+- The reason for the shared folder: RAVE's pipeline, module and template updates, and
+  `rave snippets update`, write into it when a standard account runs them (the launcher
+  offers them to every account). What one account writes there stays changeable by the
+  others because of the inherited `staff` entry.
+- The postinstall never changes `profiles/additions.dcf` (admins write it) and never
+  deletes the old RAVE.app's files in `~/Library/Logs/RAVE`: it runs as root while an old
+  RAVE.app may be running a session in some account, and the launcher removes those files
+  itself at its first start, when no session of the old app is alive.
 - Data folders that already exist keep their owner and mode.
 - The ACL entries, which the postinstall puts on every folder (`chmod +a`) of an
   admin-controlled tree, or of a tree every account can write in:
@@ -175,11 +188,30 @@ so none of them change when the build changes.
 - Each account's R settings and caches stay in R's default folders,
   `~/Library/Preferences/org.R-project.R` and `~/Library/Caches/org.R-project.R`. The pkg
   never redirects them (decision 13). RAVE's settings file (`settings.yaml` in
-  `tools::R_user_dir("raveio", "config")`) and the unpacked snippets (`rave-gists-main`, in
-  R's default cache folder) are there.
+  `tools::R_user_dir("raveio", "config")`) and the account's snippet folder
+  (`rave-gists-main`, in R's default cache folder) are there. That folder is a symbolic link
+  to the shared one, `/Applications/rave/UserPreferences/shared/data/R/raveio/rave-gists-main`,
+  made at the account's first start (`seed_build_profile()`); a folder or link the account
+  already has is kept.
 - The runtime folder `/tmp/tmp-rave-cache-<user_md5>/` is made by its account's first
   start, with mode 0775 (decision 13b).
-- The app keeps its log and pid file in `~/Library/Logs/RAVE/`.
+- Logs are in `~/Library/Logs/RAVE/`, one set per account:
+
+  ```
+  Launcher/
+    launcher.log     what the launcher did, one line per event, with the level
+    launcher.dcf     the record of the launcher that runs (its pid and address)
+    console.log      what `rave launcher` printed (RAVE.app appends its own "# RAVE.app" lines)
+    commands/        one log per install, update or download the launcher ran
+  Session-<id>/
+    server.dcf       the session's record: pid, port, status
+    console.log      what the session printed
+    warnings.txt     the warnings of its start
+  ```
+
+  The files of the app before the launcher (`rave.log`, `rave.pid`, `rave.port`,
+  `rave-warnings.txt`) are removed by the launcher at its first start, only while no
+  `rave-pkg-start:` process named in `rave.pid` is alive.
 
 ### Other layout rules
 
@@ -861,47 +893,50 @@ Known limits:
   (`CFBundleShortVersionString` and `CFBundleVersion`) is the build id, and
   `LSMinimumSystemVersion` is the R pkg's minimum macOS. Stage `sign` signs it with
   Developer ID Application (hardened runtime); it is notarized with the pkg.
-- It is a stay-open AppleScript applet (`installer/macos/app/RAVE.applescript`, compiled
-  by `osacompile -s` in stage `app`) with a bash helper,
-  `Contents/Resources/rave-app.sh` (`installer/macos/app/rave-app.sh`), which does the
-  work. The applet keeps no properties or globals, because an applet saves those back into
-  its own bundle, which would break its signature; the helper's files hold the state.
-- When the user opens it:
-  - If this account's RAVE runs (the pid in `rave.pid` is alive and is RAVE: its command
-    line has `rave-pkg-start:` or the path of the `rave` command), the app opens the
-    browser to it.
-  - Otherwise the helper runs
-    `/Applications/rave/current/bin/rave start --no-browser --port <port>` in the
-    background (`nohup`), on the first free port from 8788 (it tries 100), with all output
-    in `~/Library/Logs/RAVE/rave.log` (the log of the start before is `rave.log.1`). A
-    progress window waits up to 180 s, polling every second until the port answers HTTP
-    (any status), then the app opens the default browser.
-  - Warnings from the start (about the profile or `~/.Rprofile`) appear in a dialog,
-    because app users never see Terminal output otherwise. The pkg's `rave` writes its
-    warnings to the file named by `RAVE_WARNING_FILE`, which the helper sets to
-    `~/Library/Logs/RAVE/rave-warnings.txt` and empties before each start.
-  - If RAVE stops before it answers, the app shows the last 20 lines of the log and the
-    log's path. If it doesn't answer within 180 s, the app says so and gives the log's
-    path. Either way the app then quits, which stops a RAVE that is still starting. Stop
-    in the progress window does the same without a message.
-- The app stays in the Dock while RAVE runs. Clicking the Dock icon opens the browser
-  again. Every 10 s the app checks that RAVE still runs (the process, not HTTP, because a
-  busy RAVE may take a while to answer), and quits when it doesn't. Quitting the app stops
-  RAVE: the R process and its children get `TERM`, then `KILL` after 10 s.
-- The helper's files, one set per account, are in `~/Library/Logs/RAVE/`: `rave.log`,
-  `rave.log.1`, `rave.pid`, `rave.port` and `rave-warnings.txt`.
-- The `Info.plist` is `osacompile`'s, with the keys above set by `plutil`. It keeps the
-  usage descriptions `osacompile` writes for every applet (Apple events, camera, ...);
-  macOS shows one only when the app asks for that access. The script uses only
-  `do shell script`, dialogs and the progress window, so it should ask for none; not yet
-  tried in a real install. It opens the browser with `/usr/bin/open`, a separate program,
-  through `do shell script` rather than with `open location`: stage `sign` signs the app
-  with the hardened runtime and no entitlements, so opening the browser should not depend
-  on what the runtime lets the applet itself do. The icon is RAVE's logo,
-  `installer/rave-logo.icns` (stage `app`).
-- The log files, the pid and port files and the warning dialog are implementation choices
-  (open to change). For tests, `RAVE_APP_RAVE` replaces the `rave` command and
-  `RAVE_APP_PORT` the first port tried.
+- It is a Swift app (`installer/macos/app/RAVE.swift` for the window, menus and dialogs,
+  `installer/macos/app/Launcher.swift` for starting and stopping the launcher), compiled
+  by `swiftc` in stage `app`. It starts `rave launcher --no-browser`, and shows the
+  launcher's page in a window of its own (a `WKWebView`) instead of in the browser. The
+  launcher starts, stops and shows the RAVE sessions (see The launcher); the app only
+  holds the window. Links to other sites and to a session open in the default browser.
+- When the user opens it, the window says "Starting RAVE" until the launcher's page
+  answers (up to 180 s), then shows the page. The launcher's output goes to
+  `~/Library/Logs/RAVE/Launcher/console.log`, where the app adds its own lines, which
+  start with `# RAVE.app`.
+- The launcher it uses:
+  - One of this account that carries RAVE's marker (`rave-pkg-launcher:<BuildId>` on its
+    command line) is adopted, also when it was started with `rave launcher` in Terminal.
+    Quitting RAVE.app then stops it, and if it ends meanwhile, RAVE.app starts a new one.
+  - A launcher that has no marker, has another build's marker or belongs to another
+    account is only used (the window shows its page), and never signalled.
+  - A launcher started from an R console with `ravemanager::start_launcher()` is left
+    alone in the same way.
+- Closing the window or quitting (Cmd+Q) while sessions run asks: "Shut down RAVE",
+  "Keep RAVE running in the background" or Cancel. "Keep ..." closes the window; the app
+  stays in the Dock. Without a session, closing shuts down at once, and so does quitting
+  from the Dock menu, logging out and shutting down the Mac (no question).
+- Shut down waits while an install or update of RAVE runs (`rave-pkg-change:<BuildId>` on
+  a process), then stops the sessions (`rave session stop --all`, for up to 2 minutes),
+  then the launcher, which stops the downloads it runs, and quits.
+- The Dock menu lists the running sessions (a click opens one in the browser), then
+  "Open RAVE Window".
+- When `rave update` or an install changes the build, the launcher ends with status 75;
+  the app shows "Starting RAVE again", starts the launcher again and reloads the page.
+- When the launcher fails or ends, an alert shows the end of `console.log`, with the
+  buttons "Try Again", "Start RAVE without the launcher" and "Quit". "Start RAVE without
+  the launcher" runs the helper `Contents/Resources/rave-app.sh`
+  (`installer/macos/app/rave-app.sh`): it starts `rave start --no-browser` on the first
+  free port from 8788, waits until the port answers, opens the browser, shows the start's
+  warnings, and quits the app once that RAVE has stopped.
+- The window's size is kept in the launcher's `user-settings.dcf`; the app only reads it.
+  The window offers folder and file pickers to the launcher's page (a bridge for the
+  choose-folder and choose-file buttons).
+- The `Info.plist` is written by stage `app`, with `NSAllowsLocalNetworking` so the window
+  can load the launcher's page over HTTP on `127.0.0.1`. The icon is RAVE's logo,
+  `installer/rave-logo.icns`.
+- The log files and the helper's files are implementation choices (open to change). For
+  tests, `RAVE_APP_RAVE` replaces the `rave` command and `RAVE_APP_PORT` the first port
+  tried by the helper.
 
 ## Install, replace and uninstall
 
@@ -967,8 +1002,10 @@ logged, and the install goes on.
    Existing folders keep their owner, mode and contents.
 2. Sets access, recursively, links not followed: `r<x.y>`, `UserPreferences` and
    `ExternBin` are admin-controlled (`chown -R root:admin`, `chmod -R g+w`, the `admin`
-   entry on every folder), and `UserPreferences/shared/data/R/threeBrain` is writable by
-   every account (`root:staff`, the `staff` entry; decision 17).
+   entry on every folder). Then all of `UserPreferences/shared` is writable by every
+   account (`root:staff`, `chmod -R g+w`, the `staff` entry on every folder; decision 17),
+   so the rest of `UserPreferences` stays admin-controlled. `profiles/` is not walked, so
+   `profiles/additions.dcf` stays as it is.
 3. Points `current` at `r<x.y>`: a relative link, made under a temporary name and moved
    into place (`mv -fh`), so it is replaced in one step.
 4. Profile: copies `r<x.y>/profile.dcf` to `profiles/rave.dcf` (mode 664, `root:admin`) if
@@ -991,7 +1028,13 @@ logged, and the install goes on.
    is made next to it under a temporary name, owned `root:admin` and group-writable like
    the rest of R, and then swapped in; if the swap fails, the old copy is put back. A
    missing R library is logged.
-8. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
+8. Writes `r<x.y>/UPDATED`: CRAN R's `Rscript --vanilla`, with the build's library as the
+   only library (`.libPaths("<build>/library", include.site = FALSE)`), calls
+   `ravemanager:::write_updated_record(<build>, "RAVE installer <BuildId>", user =
+   "root")`. The file is made group-writable (`root:admin`, mode 664), because
+   `rave install` and `rave update` rewrite it as an admin. A failure is logged with R's
+   output, and the install goes on.
+9. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
    `/Applications/rave/r<a.b>` that is a folder holding a `BUILD` file, forgetting that
    build's receipt (`pkgutil --forget org.rave-ieeg.rave.r<a.b>`).
 
@@ -1387,11 +1430,16 @@ already there is used again. The log has every downloaded file's SHA-256.
      unused `import_from_freesurfer()` writes, is not made.)
    - creates what RAVE would otherwise create in the shared data at its first start:
      shidashi's `R/shidashi/bslib-bare` (`shidashi::template_root()`), and whatever loading
-     `rave` writes there; at run time only `R/threeBrain` is writable by every account;
-   - copies the snippets zip into `roots/build/share/rave-gists.zip`.
+     `rave` writes there; the postinstall makes all of `UserPreferences/shared` writable by
+     every account;
+   - unpacks the snippets into `R/raveio/rave-gists-main` (`install_shared_snippets()`:
+     the archive's one folder, renamed), and copies the zip into
+     `roots/build/share/rave-gists.zip`, which an account's first start unpacks only when
+     the shared folder is missing.
 
    It checks that `R/raveio/rave-pipelines/last_updated.txt`, a pipeline under
-   `R/raveio/pipelines`, `R/shidashi/bslib-bare` and every template folder exist, logs the
+   `R/raveio/pipelines`, `R/shidashi/bslib-bare`, `R/raveio/rave-gists-main` and every
+   template folder exist, logs the
    folders and the size, and records the commits and `Templates`.
 4. `pandoc`: downloads the pinned zip, puts its `pandoc` program at `roots/pandoc/pandoc`
    (mode 755) with the zip's license files (`COPYING*`, `COPYRIGHT*`, `LICENSE*`) if it has
@@ -1457,7 +1505,9 @@ already there is used again. The log has every downloaded file's SHA-256.
    the run, `Date` today, `Arch` `arm64`); it stops with `stage r recorded R <x>, but this
    build is for R <y>; run stage r again.` when the state is from another R version.
    Writes `roots/build/profile.dcf` with `write_installer_profile()` (the default root,
-   `/Applications/rave`), copies `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
+   `/Applications/rave`), writes `roots/build/share/launcher/launcher.dcf` the same way
+   (the launcher's own profile, the same paths; `rave launcher` applies it), copies
+   `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
    and copies `payload/uninstall.sh` to `roots/build/uninstall.sh` when it exists (until
    then the log says the build has none). It downloads nothing.
 8. `check`: each of these fails the build if it fails:
@@ -1529,18 +1579,19 @@ already there is used again. The log has every downloaded file's SHA-256.
    When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
    a check that fails leaves none, and a stage `pkg` that signs then stops (stage 12).
 
-9. `app`: needs `MinMacOS` from `r`. In its work folder, `osacompile -s` compiles
-   `app/RAVE.applescript` into a stay-open applet, `app/rave-app.sh` goes into
-   `Contents/Resources` (mode 755), and `plutil` sets `CFBundleIdentifier`
+9. `app`: needs `MinMacOS` from `r`, and Xcode's command line tools (`xcode-select -p` and
+   `xcrun --find swiftc` must work, or the stage says so). In its work folder, `swiftc`
+   compiles `app/RAVE.swift` and `app/Launcher.swift` into the app's executable (arm64,
+   targeting `MinMacOS`), and the stage writes the `Info.plist`: `CFBundleIdentifier`
    (`org.rave-ieeg.RAVE`), `CFBundleName` and `CFBundleDisplayName` (`RAVE`),
-   `CFBundleShortVersionString` and `CFBundleVersion` (the build id) and
-   `LSMinimumSystemVersion` (`MinMacOS`). RAVE's logo, `installer/rave-logo.icns`, becomes
-   `Contents/Resources/RAVE.icns`, and `CFBundleIconFile` names it (`RAVE`); `osacompile`'s
-   own icon goes: `applet.icns`, and `Assets.car` with the key `CFBundleIconName`, which
-   macOS would use first. The app is signed ad hoc (`codesign --sign -`), so it runs as
-   built, and must pass `codesign --verify --strict`; stage `sign` signs it again with the
-   Developer ID. Only the finished app replaces `roots/app/RAVE.app`. The log shows the
-   `Info.plist` and the app's files. It downloads nothing and records nothing.
+   `CFBundleShortVersionString` and `CFBundleVersion` (the build id),
+   `LSMinimumSystemVersion` (`MinMacOS`) and `NSAllowsLocalNetworking`. `app/rave-app.sh`
+   goes into `Contents/Resources` (mode 755). RAVE's logo, `installer/rave-logo.icns`,
+   becomes `Contents/Resources/RAVE.icns`, and `CFBundleIconFile` names it (`RAVE`). The app
+   is signed ad hoc (`codesign --sign -`), so it runs as built, and must pass `codesign
+   --verify --strict`; stage `sign` signs it again with the Developer ID. Only the finished
+   app replaces `roots/app/RAVE.app`. The log shows the `Info.plist` and the app's files. It
+   downloads nothing and records nothing.
 10. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
     - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
       `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
@@ -2168,7 +2219,7 @@ In `installer/macos/`:
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
 | `scripts/app/preinstall` | the app component's script |
 | `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python and Node.js components' scripts (they share them) |
-| `app/RAVE.applescript`, `app/rave-app.sh` | the app: the applet's script and its helper |
+| `app/RAVE.swift`, `app/Launcher.swift`, `app/rave-app.sh` | the app: its window and menus, its launcher logic, and the helper for starting RAVE without the launcher |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
 | `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` |
@@ -2515,12 +2566,13 @@ Decisions:
     and another account could create the folder first.)
   - Implementation choice (open to change): the profile tokens `{user}` and `{user_md5}`,
     so one shared profile file gives each account its own runtime folder.
-- **14. Only subject data (`data_dir`, `raw_dir`, `bids_dir`) is writable by every
-  account.** RAVE's library, pipelines, `ExternBin` and the profiles folder are
-  admin-controlled.
+- **14. Only subject data (`data_dir`, `raw_dir`, `bids_dir`) and the shared folder
+  `UserPreferences/shared` are writable by every account.** RAVE's library,
+  `ExternBin`, the profiles folder and the rest of `UserPreferences` are admin-controlled.
   Why: the libraries are admin-controlled, so no standard account can change RAVE's
-  packages, pipelines or profile for everyone. (The template folders are the one
-  exception; see decision 17.) What follows from it:
+  packages or profile for everyone. (The shared folder, with the pipelines, the module
+  templates, the template brains and the snippets, is the exception; see decision 17.)
+  What follows from it:
   - the runtime folder is per account, as decision 13b sets out;
   - implementation choice (open to change): standard accounts that want other folders use
     a personal copy of the profile through `RAVE_PROFILE_PATH`;
@@ -2534,14 +2586,20 @@ Decisions:
 - **16. The profile check covers the file's fields only**, not whether the data folders
   exist.
   Why: the maintainer chose to check fields only.
-- **17. Pipelines and the template brain come ready in the pkg.** Template folders are
-  writable by every account. Phase 1 shipped three templates; since 2026-12-14 the pkg
-  ships `cvs_avg35_inMNI152` only, as RAVE's default template brain, and leaves out
-  `fsaverage` and `N27` to save space (the maintainer's call). Snippets are unpacked per user at first start.
-  Why: the first start must work offline, so pipelines and templates ship ready. Template
-  folders are writable because threeBrain writes cache files inside a template's own
+- **17. Pipelines, the template brain and the snippets come ready in the pkg, in a shared
+  folder every account can write in.** All of `UserPreferences/shared` (`R_USER_DATA_DIR`) is
+  writable by every account: owner `root:staff`, group-writable, with the inherited
+  `staff` entry. Phase 1 made only the template folders writable. Phase 1 shipped three
+  templates; since 2026-12-14 the pkg ships `cvs_avg35_inMNI152` only, as RAVE's default
+  template brain, and leaves out `fsaverage` and `N27` to save space (the maintainer's
+  call). The snippets are unpacked in the pkg, at `R/raveio/rave-gists-main`, and each
+  account's own snippet folder is a link to it, made at the account's first start.
+  Why: the first start must work offline, so pipelines, templates and snippets ship ready.
+  The folder is writable because threeBrain writes cache files inside a template's own
   folder (`RAVE/*.json`, `*.digest`) when they are missing or out of date, and creates
-  `mri/transforms`, `surf` and `RAVE` there.
+  `mri/transforms`, `surf` and `RAVE` there; and because the launcher lets every account
+  add templates and update the snippets (and RAVE's pipeline and module updates write
+  there), which a read-only folder would refuse.
 - **18. External programs.** Quarto isn't needed and never ships. pandoc ships, in
   `ExternBin/pandoc`; RAVE and rmarkdown find it through `RSTUDIO_PANDOC`. Python for RAVE
   and Node.js ship as optional items, ticked by default, in `ExternBin/conda` and
@@ -2629,7 +2687,7 @@ Other implementation choices (open to change):
 - Uninstall removes everything under `/Applications/rave` except `data/` and `profiles/`,
   and keeps R and the compile libraries. It forgets every `org.rave-ieeg.rave.*` receipt,
   that of the compile libraries included.
-- The app is an AppleScript stay-open applet with a bash helper (see The app). Its
+- The app is a Swift app that shows the launcher in a window, with a bash helper for starting RAVE without the launcher (see The app). Its
   preinstall removes an earlier RAVE.app, because Installer never removes files and a
   signed app with an extra file fails its signature check.
 - RAVE's components are made by hand (`mkbom`, `cpio`, `pkgutil --flatten`) rather than

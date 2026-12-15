@@ -15,10 +15,6 @@ body.launcher-frame .shidashi-sidebar {
   bottom: var(--launcher-statusbar-height);
 }
 
-body.launcher-frame .launcher-build .navbar-text {
-  white-space: nowrap;
-}
-
 body.launcher-frame #launcher_profile {
   max-width: 16rem;
 }
@@ -39,8 +35,27 @@ body.launcher-frame #launcher_profile {
   z-index: 1041;
 }
 
+/* The account, the build, R, Python, Node.js: one row, a thin rule between
+   items; on a narrow window the row is cut, not wrapped */
+.launcher-statusbar .launcher-status-items {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.launcher-statusbar .launcher-status-item + .launcher-status-item {
+  margin-left: 0.65rem;
+  padding-left: 0.65rem;
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+
 .launcher-statusbar .launcher-sessions-running {
   margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .launcher-terminal {

@@ -17,9 +17,12 @@
 #   R/shidashi/bslib-bare
 #       shidashi's app template (shidashi::template_root()), and whatever
 #       else loading rave writes there
+#   R/raveio/rave-gists-main
+#       rave-gists (GistsRepo in pins.dcf) at one commit, unpacked; each
+#       account's first start links its own snippet folder to it
 #   roots/build/share/rave-gists.zip
-#       rave-gists (GistsRepo in pins.dcf) at one commit; each account unpacks
-#       it at its first start
+#       the same archive, for an account's first start when the shared folder
+#       is missing (seed_build_profile() unpacks it then)
 # The commits are RAVE_PIPELINES_COMMIT and RAVE_GISTS_COMMIT when set, else
 # the HEAD of each repository (git ls-remote). Archives come from
 # codeload.github.com at that commit, templates from the release URLs threeBrain
@@ -156,12 +159,15 @@ local({
     stop("Cannot copy ", gists_zip, " to ", share, call. = FALSE)
   }
   build_say(nrow(listing), " files in ", file.path(share, "rave-gists.zip"))
+  snippets <- install_shared_snippets(gists_zip, shared, tmpdir = file.path(ctx$tmp, "rave-gists"))
+  build_say("Unpacked the snippets into ", snippets)
 
   # What the shared folder must hold
   data <- file.path(shared, "R")
   expected <- c(
     file.path(data, "raveio", "rave-pipelines", "last_updated.txt"),
     file.path(data, "shidashi", "bslib-bare"),
+    file.path(data, "raveio", "rave-gists-main"),
     # The template folders themselves: threeBrain::threeBrain() reads them
     # directly, and nothing writes the old RAVE/common.digest cache any more
     file.path(three, pins$Templates)

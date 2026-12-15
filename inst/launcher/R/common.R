@@ -274,10 +274,9 @@ launcher_profile_menu <- function(ctx) {
   )
 }
 
-# The top bar's contents (index.html keeps the bar itself)
+# The top bar's contents (index.html keeps the bar itself); the build is in
+# the status bar
 launcher_navbar <- function(ctx = launcher_context()) {
-  record <- ctx$record
-  updated <- launcher_updated_text(record)
   shiny::tagList(
     launcher_dependency(),
     shiny::tags$ul(
@@ -285,22 +284,7 @@ launcher_navbar <- function(ctx = launcher_context()) {
       shiny::tags$li(class = "nav-item", shiny::tags$a(
         class = "nav-link", `data-shidashi-toggle` = "sidebar", href = "#", role = "button",
         `aria-label` = "Menu", shiny::icon("bars")
-      )),
-      # Without a build: "RAVE" alone. The change is the tooltip of "Last
-      # updated".
-      shiny::tags$li(
-        class = "nav-item launcher-build",
-        shiny::tags$span(
-          class = "navbar-text", shiny::tags$strong(trimws(paste("RAVE", record[["BuildId"]]))),
-          if (nzchar(record[["RVersion"]])) sprintf(" (R %s)", record[["RVersion"]])
-        ),
-        if (nzchar(updated)) {
-          shiny::tags$span(
-            class = "navbar-text text-muted ms-2", updated,
-            title = if (nzchar(record[["Change"]])) record[["Change"]]
-          )
-        }
-      )
+      ))
     ),
     shiny::tags$ul(
       class = "navbar-nav ms-auto",
@@ -323,30 +307,49 @@ launcher_navbar <- function(ctx = launcher_context()) {
   )
 }
 
-# The status bar's line, "<account> (admin) R <version> Python <version>
-# Node.js <version>": the kind ("admin" or "standard") only with a build,
-# the launcher's own R, and Python for RAVE and Node.js only when they are
-# installed
-launcher_status_line <- function(ctx) {
+# The status bar's items, a named character vector in this order:
+# user, "<account> (admin)" (the kind, "admin" or "standard", only with a
+# build); build, "RAVE <BuildId>" (only when the build record has an id); r,
+# "R <version>" (the launcher's own R); python, "Python <version>", and node,
+# "Node.js <version>" (each only when installed)
+launcher_status_items <- function(ctx) {
   tools <- launcher_tool_versions(ctx)
   python <- sub("^Python[[:space:]]+", "", tools[["python"]])
-  paste(c(
-    ctx$user,
-    if (launcher_build_known(ctx$build)) {
+  build_id <- ctx$record[["BuildId"]]
+  known <- launcher_build_known(ctx$build)
+  c(
+    user = paste(c(ctx$user, if (known) {
       if (launcher_is_admin(ctx)) "(admin)" else "(standard)"
+    }), collapse = " "),
+    build = if (length(build_id) == 1 && !is.na(build_id) && nzchar(build_id)) {
+      paste("RAVE", build_id)
     },
-    paste("R", as.character(getRversion())),
-    if (nzchar(python)) paste("Python", python),
-    if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]])
-  ), collapse = " ")
+    r = paste("R", as.character(getRversion())),
+    python = if (nzchar(python)) paste("Python", python),
+    node = if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]])
+  )
 }
 
-# The status bar at the bottom of the window: its line, then the sessions
-# running, which the page fills
+# The status bar at the bottom of the window: its items, each a span the
+# style sheet separates with a rule, then the sessions running, which the
+# page fills. The build's tooltip says when it was last changed, by whom and
+# how ("Last updated 14 Dec 2026 by alice: rave install r-foo").
 launcher_statusbar <- function(ctx = launcher_context()) {
+  items <- launcher_status_items(ctx)
+  record <- ctx$record
+  updated <- launcher_updated_text(record)
+  if (nzchar(updated) && nzchar(record[["Change"]])) {
+    updated <- paste0(updated, ": ", record[["Change"]])
+  }
   shiny::tags$footer(
     id = "launcher_statusbar", class = "launcher-statusbar",
-    shiny::tags$span(launcher_status_line(ctx)),
+    shiny::tags$span(class = "launcher-status-items", lapply(names(items), function(name) {
+      shiny::tags$span(
+        class = paste0("launcher-status-item launcher-status-", name),
+        title = if (identical(name, "build") && nzchar(updated)) updated,
+        items[[name]]
+      )
+    })),
     shiny::tags$span(id = "launcher_sessions_running", class = "launcher-sessions-running", "")
   )
 }
@@ -378,8 +381,9 @@ launcher_terminal <- function(ctx = launcher_context()) {
 
 # The template functions index.html and the views call
 page_title <- function(complete = TRUE) {
-  "RAVE"
+  "RAVE Launcher"
 }
+
 page_logo <- function(size = c("normal", "small", "large")) {
   "favicon.ico"
 }

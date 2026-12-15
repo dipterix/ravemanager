@@ -573,6 +573,68 @@ test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state"
   }
 })
 
+test_that("stage info writes share/launcher/launcher.dcf, the launcher's own profile", {
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_test_info_state(b, r)
+
+  res <- run_build(tmp, c("--stages", "info", "--build-dir", b, "--build-id", "2026.12.5"))
+  expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
+
+  # The same paths as the build's installer profile
+  launcher <- file.path(b, "roots", "build", "share", "launcher", "launcher.dcf")
+  expect_true(file.exists(launcher))
+  expected <- tempfile(fileext = ".dcf", tmpdir = tmp)
+  write_installer_profile(expected)
+  expect_identical(unname(tools::md5sum(launcher)), unname(tools::md5sum(expected)))
+  expect_identical(
+    unname(tools::md5sum(launcher)),
+    unname(tools::md5sum(file.path(b, "roots", "build", "profile.dcf")))
+  )
+  log <- readLines(file.path(b, "logs", "info.log"))
+  expect_true(any(grepl("share/launcher/launcher.dcf", log, fixed = TRUE)))
+})
+
+test_that("stage assets puts unpacked snippets in the shared-data payload", {
+  tmp <- build_test_scratch()
+  src <- file.path(tmp, "src", "rave-gists-0123456789abcdef0123456789abcdef01234567")
+  dir.create(file.path(src, "sub dir"), recursive = TRUE)
+  writeLines("# one", file.path(src, "one.R"))
+  writeLines("# two", file.path(src, "sub dir", "two.R"))
+  zip <- file.path(tmp, "gists.zip")
+  old <- setwd(file.path(tmp, "src"))
+  on.exit(setwd(old), add = TRUE)
+  utils::zip(zip, basename(src), flags = "-rq")
+  setwd(old)
+
+  shared <- file.path(tmp, "shared")
+  dir.create(file.path(shared, "R", "raveio"), recursive = TRUE)
+  target <- install_shared_snippets(zip, shared, tmpdir = file.path(tmp, "work"))
+  expect_identical(target, file.path(shared, "R", "raveio", "rave-gists-main"))
+  expect_identical(readLines(file.path(target, "one.R")), "# one")
+  expect_identical(readLines(file.path(target, "sub dir", "two.R")), "# two")
+  expect_identical(sort(list.files(file.path(shared, "R", "raveio"))), "rave-gists-main")
+
+  # A second call replaces what was there
+  file.create(file.path(target, "stale.R"))
+  install_shared_snippets(zip, shared, tmpdir = file.path(tmp, "work"))
+  expect_false(file.exists(file.path(target, "stale.R")))
+  expect_true(file.exists(file.path(target, "one.R")))
+
+  # An archive without a folder is refused
+  empty <- file.path(tmp, "empty.zip")
+  writeLines("x", file.path(tmp, "loose.txt"))
+  utils::zip(empty, file.path(tmp, "loose.txt"), flags = "-jq")
+  expect_error(install_shared_snippets(empty, shared, tmpdir = file.path(tmp, "work")), "one folder")
+
+  # The stage calls it with the gists archive, and expects the folder
+  assets <- readLines(file.path(build_test_installer, "steps", "assets.R"))
+  expect_true(any(grepl("install_shared_snippets(gists_zip, shared", assets, fixed = TRUE)))
+  expect_true(any(grepl('"rave-gists-main"', assets, fixed = TRUE)))
+})
+
 test_that("the info stage names the stage to run when the state lacks a fact", {
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
