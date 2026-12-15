@@ -7,7 +7,7 @@
 ^docs$
 ^pkgdown$
 ^\.github$
-\.png$
+^inst/old_tutorials/.*\.png$
 \.gif$
 \.docs$
 \.pptx$

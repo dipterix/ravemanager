@@ -1,0 +1,136 @@
+/* The RAVE launcher's frame (status bar, terminal panel) and its pages.
+   shidashi.css loads after this file, so the rules here are more specific. */
+
+body.launcher-frame {
+  --launcher-statusbar-height: 26px;
+  --launcher-terminal-width: min(560px, 60vw);
+}
+
+body.launcher-frame .shidashi-content {
+  height: calc(100vh - 54px - var(--launcher-statusbar-height));
+}
+
+body.launcher-frame .shidashi-sidebar {
+  min-height: 0;
+  bottom: var(--launcher-statusbar-height);
+}
+
+body.launcher-frame .launcher-build .navbar-text {
+  white-space: nowrap;
+}
+
+body.launcher-frame #launcher_profile {
+  max-width: 16rem;
+}
+
+.launcher-statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--launcher-statusbar-height);
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0 0.75rem;
+  font-size: 0.8rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+  z-index: 1041;
+}
+
+.launcher-statusbar .launcher-sessions-running {
+  margin-left: auto;
+}
+
+.launcher-terminal {
+  position: fixed;
+  top: 54px;
+  right: 0;
+  bottom: var(--launcher-statusbar-height);
+  width: var(--launcher-terminal-width);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bs-body-bg, #fff);
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.12);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.2s ease, visibility 0.2s;
+  z-index: 1045;
+}
+
+body.launcher-terminal-open .launcher-terminal {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+.launcher-terminal-head,
+.launcher-terminal-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.launcher-terminal-head .launcher-terminal-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.launcher-terminal-output {
+  flex: 1;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background-color: #1e1e1e;
+  color: #e6e6e6;
+}
+
+.launcher-terminal-path {
+  margin-left: auto;
+  max-width: 50%;
+}
+
+.launcher-sessions .launcher-session-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+
+.launcher-confirming {
+  font-weight: 600;
+}
+
+/* Only inside RAVE.app's window, or only outside it */
+.rave-native-only {
+  display: none !important;
+}
+body.rave-native .rave-native-only {
+  display: revert !important;
+}
+body.rave-native .rave-browser-only {
+  display: none !important;
+}
+
+/* Profile, Configuration and About */
+.launcher-scroll {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.launcher-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+pre.launcher-command {
+  padding: 0.5rem 0.75rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-radius: 0.25rem;
+}

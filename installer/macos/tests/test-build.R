@@ -1712,7 +1712,267 @@ build_test_plist_value <- function(plist, key) {
                            stdout = TRUE, stderr = TRUE))
 }
 
+# Skips a test that builds RAVE.app where Swift cannot be compiled: stage app
+# needs swiftc, from Xcode or the Command Line Tools. xcrun runs only once
+# xcode-select names a developer folder (without one, xcrun offers to install
+# the tools in a dialog).
+build_test_swiftc <- function() {
+  dev <- suppressWarnings(system2("/usr/bin/xcode-select", "-p", stdout = FALSE, stderr = FALSE))
+  if (!identical(as.integer(dev), 0L)) {
+    skip("no developer tools (xcode-select -p) to compile RAVE.app")
+  }
+  found <- suppressWarnings(system2("/usr/bin/xcrun", c("--find", "swiftc"), stdout = FALSE, stderr = FALSE))
+  if (!identical(as.integer(found), 0L)) {
+    skip("no swiftc (xcrun --find swiftc) to compile RAVE.app")
+  }
+}
+
+# RAVE.app as stage app builds it (build 2026.12.5, MinMacOS 14.0), built once
+# for the tests that only read it or copy it: list(status, log, app). Its
+# build folder is removed when this file's tests end. The app is never run.
+build_test_built_app <- local({
+  built <- NULL
+  function() {
+    build_test_swiftc()
+    r <- build_test_installed_r()
+    if (is.null(built)) {
+      tmp <- build_test_scratch(env = testthat::teardown_env())
+      b <- file.path(tmp, "b")
+      dir.create(file.path(b, "state"), recursive = TRUE)
+      build_state_write(b, "r", list(RVersion = r$version, RMinor = r$minor, FrameworkDir = r$minor,
+                                     MinMacOS = "14.0", RPkg = "cran/R-test-arm64.pkg"))
+      res <- run_build(tmp, c("--stages", "app", "--build-dir", b, "--build-id", "2026.12.5"))
+      log <- file.path(b, "logs", "app.log")
+      built <<- list(status = res$status,
+                     log = c(res$stderr, if (file.exists(log)) readLines(log, warn = FALSE)),
+                     app = file.path(b, "roots", "app", "RAVE.app"))
+    }
+    built
+  }
+})
+
+# Signs a copy of RAVE.app ad hoc again, after a test changed it
+build_test_resign_app <- function(app) {
+  status <- system2("/usr/bin/codesign", c("--force", "--sign", "-", shQuote(app)), stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  invisible(app)
+}
+
+build_test_plutil <- function(...) {
+  status <- system2("/usr/bin/plutil", shQuote(c(...)), stdout = FALSE, stderr = FALSE)
+  stopifnot(identical(as.integer(status), 0L))
+  invisible(TRUE)
+}
+
+test_that("stage app compiles RAVE.swift with swiftc", {
+  built <- build_test_built_app()
+  expect_identical(built$status, 0L, info = paste(built$log, collapse = "\n"))
+  exe <- file.path(built$app, "Contents", "MacOS", "RAVE")
+  expect_true(file.exists(exe))
+  expect_identical(unname(file.access(exe, 1L)), 0L)
+  expect_identical(build_test_plist_value(file.path(built$app, "Contents", "Info.plist"), "CFBundleExecutable"),
+                   "RAVE")
+  expect_match(system2("/usr/bin/file", c("-b", shQuote(exe)), stdout = TRUE),
+               "Mach-O 64-bit executable arm64", fixed = TRUE)
+  # A Swift program (it links the Swift runtime), for the build's oldest macOS
+  links <- system2("/usr/bin/otool", c("-L", shQuote(exe)), stdout = TRUE)
+  expect_true(any(grepl("/libswiftCore.dylib", links, fixed = TRUE)), info = paste(links, collapse = "\n"))
+  load_commands <- trimws(system2("/usr/bin/otool", c("-l", shQuote(exe)), stdout = TRUE))
+  expect_true("minos 14.0" %in% load_commands)
+  # No AppleScript is left: no compiled script, no source
+  expect_false(file.exists(file.path(built$app, "Contents", "Resources", "Scripts")))
+  expect_false(file.exists(file.path(build_test_installer, "app", "RAVE.applescript")))
+  expect_true(any(grepl("swiftc", built$log, fixed = TRUE)), info = paste(built$log, collapse = "\n"))
+})
+
+test_that("stage app sets NSAllowsLocalNetworking", {
+  built <- build_test_built_app()
+  expect_identical(built$status, 0L, info = paste(built$log, collapse = "\n"))
+  plist <- file.path(built$app, "Contents", "Info.plist")
+  expect_identical(build_test_plist_value(plist, "NSAppTransportSecurity.NSAllowsLocalNetworking"), "true")
+  ats <- system2("/usr/bin/plutil", c("-extract", "NSAppTransportSecurity", "xml1", "-o", "-", shQuote(plist)),
+                 stdout = TRUE)
+  expect_true(any(grepl("<true/>", ats, fixed = TRUE)), info = paste(ats, collapse = "\n"))
+  # Only the local network: no other exception of App Transport Security
+  keys <- system2("/usr/bin/plutil", c("-extract", "NSAppTransportSecurity", "json", "-o", "-", shQuote(plist)),
+                  stdout = TRUE)
+  expect_identical(keys, "{\"NSAllowsLocalNetworking\":true}")
+})
+
+test_that("stage app keeps rave-app.sh as the fallback", {
+  built <- build_test_built_app()
+  expect_identical(built$status, 0L, info = paste(built$log, collapse = "\n"))
+  helper <- file.path(built$app, "Contents", "Resources", "rave-app.sh")
+  expect_identical(unname(tools::md5sum(helper)),
+                   unname(tools::md5sum(file.path(build_test_installer, "app", "rave-app.sh"))))
+  expect_identical(format(file.info(helper)$mode), "755")
+  # The app offers it when the launcher ends: the alert's button is in the
+  # program (the app is never run here)
+  exe <- file.path(built$app, "Contents", "MacOS", "RAVE")
+  bytes <- readBin(exe, "raw", file.info(exe)$size)
+  expect_true(length(grepRaw("Start RAVE without the launcher", bytes, fixed = TRUE)) > 0L)
+})
+
+test_that("gate (i): RAVE.app must set NSAllowsLocalNetworking, and codesign must verify it", {
+  built <- build_test_built_app()
+  expect_identical(built$status, 0L, info = paste(built$log, collapse = "\n"))
+  tmp <- build_test_scratch()
+  root <- file.path(tmp, "roots", "app")
+  dir.create(root, recursive = TRUE)
+  expect_identical(app_problems(root),
+                   sprintf("No RAVE.app at %s: run stage app first.", file.path(root, "RAVE.app")))
+  app <- file.path(root, "RAVE.app")
+  stopifnot(identical(as.integer(system2("/bin/cp", c("-R", shQuote(built$app), shQuote(app)))), 0L))
+  plist <- file.path(app, "Contents", "Info.plist")
+  expect_identical(app_problems(root), character())
+
+  # Set to false, or not there: one problem, which names the key
+  build_test_plutil("-replace", "NSAppTransportSecurity.NSAllowsLocalNetworking", "-bool", "NO", plist)
+  build_test_resign_app(app)
+  problems <- app_problems(root)
+  expect_length(problems, 1L)
+  expect_match(problems, "NSAllowsLocalNetworking", fixed = TRUE)
+  build_test_plutil("-remove", "NSAppTransportSecurity", plist)
+  build_test_resign_app(app)
+  problems <- app_problems(root)
+  expect_length(problems, 1L)
+  expect_match(problems, "NSAllowsLocalNetworking", fixed = TRUE)
+
+  # Info.plist changed after signing: the signature no longer verifies
+  build_test_plutil("-insert", "NSAppTransportSecurity", "-json", "{\"NSAllowsLocalNetworking\":true}", plist)
+  problems <- app_problems(root)
+  expect_length(problems, 1L)
+  expect_match(problems, sprintf("codesign --verify --strict fails on %s", app), fixed = TRUE)
+  build_test_resign_app(app)
+  expect_identical(app_problems(root), character())
+})
+
+test_that("stage check fails an app without NSAllowsLocalNetworking", {
+  built <- build_test_built_app()
+  expect_identical(built$status, 0L, info = paste(built$log, collapse = "\n"))
+  r <- build_test_installed_r()
+  tmp <- build_test_scratch()
+  b <- file.path(tmp, "b")
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  # A build that has the facts stage check needs, but no library, pandoc,
+  # Python or Node.js: gates (b), (d), (f) and (g) fail whatever the app
+  build_test_info_state(b, r)
+  build_state_write(b, "sign", list(Signed = "true", SignIdentity = "-"))
+  roots <- file.path(b, "roots")
+  for (dir in file.path(roots, c("pandoc", "nodejs", "conda", "app"))) {
+    dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  }
+  writeLines("BuildId: 2026.12.5", file.path(roots, "build", "BUILD"))
+  app <- file.path(roots, "app", "RAVE.app")
+  stopifnot(identical(as.integer(system2("/bin/cp", c("-R", shQuote(built$app), shQuote(app)))), 0L))
+  plist <- file.path(app, "Contents", "Info.plist")
+  check <- function() {
+    res <- run_build(tmp, c("--stages", "check", "--build-dir", b, "--build-id", "2026.12.5"))
+    list(status = res$status, log = readLines(file.path(b, "logs", "check.log"), warn = FALSE))
+  }
+
+  # Without the key (signed again, so that only the key is wrong)
+  build_test_plutil("-remove", "NSAppTransportSecurity.NSAllowsLocalNetworking", plist)
+  build_test_resign_app(app)
+  res <- check()
+  expect_identical(res$status, 1L)
+  expect_true("app: 1 problems, see above" %in% res$log, info = paste(res$log, collapse = "\n"))
+  expect_true(any(grepl(sprintf("%s does not set NSAppTransportSecurity/NSAllowsLocalNetworking to true", plist),
+                        res$log, fixed = TRUE)), info = paste(res$log, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "state", "check.dcf")))
+
+  # With the key, gate (i) passes
+  build_test_plutil("-insert", "NSAppTransportSecurity.NSAllowsLocalNetworking", "-bool", "YES", plist)
+  build_test_resign_app(app)
+  res <- check()
+  expect_true("app: NSAllowsLocalNetworking set, signature verified" %in% res$log,
+              info = paste(res$log, collapse = "\n"))
+
+  # Roots that are not signed: stage check runs before stage app then, and
+  # the gate is skipped
+  build_test_plutil("-remove", "NSAppTransportSecurity", plist)
+  build_state_write(b, "sign", list(Signed = "false"))
+  res <- check()
+  expect_true("app: skipped, the roots are not signed" %in% res$log, info = paste(res$log, collapse = "\n"))
+  expect_false(any(grepl("NSAllowsLocalNetworking to true", res$log, fixed = TRUE)))
+})
+
+# ---- RAVE.app's launcher logic (Launcher.swift), headless ----
+
+# The processes whose command line has `harness` (the driver's harness folder)
+build_test_harness_pids <- function(harness) {
+  pattern <- gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", harness)
+  pids <- suppressWarnings(system2("/usr/bin/pgrep", c("-f", shQuote(pattern)), stdout = TRUE, stderr = FALSE))
+  pids <- suppressWarnings(as.integer(pids))
+  pids[!is.na(pids)]
+}
+
+# Compiles installer/macos/tests/swift/launcher-driver.swift with RAVE.app's
+# Launcher.swift (stage app's swiftc flags: arm64, macOS 14.0, -O) in `tmp`
+# (a build_test_scratch() folder), sets up its harness there (the stand-in
+# rave as build 2099.01.1's bin/rave, behind a `current` link) and runs it
+# with only HOME (tmp/home), TMPDIR, PATH and HARNESS_DIR set. Returns
+# list(compile, compile_status, output, status, harness). Every process the
+# driver starts has the harness folder on its command line: whatever a
+# failed run leaves is killed when the calling test ends.
+build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
+  swift <- file.path(build_test_installer, "tests", "swift")
+  harness <- file.path(tmp, "harness")
+  build <- file.path(harness, "root", "r9.9")
+  dir.create(file.path(build, "bin"), recursive = TRUE)
+  stopifnot(file.copy(file.path(swift, "stand-in-rave.sh"), file.path(build, "bin", "rave")))
+  Sys.chmod(file.path(build, "bin", "rave"), "0755", use_umask = FALSE)
+  writeLines(c("BuildId: 2099.01.1", "RMinor: 9.9"), file.path(build, "BUILD"))
+  stopifnot(file.symlink("r9.9", file.path(harness, "root", "current")))
+  withr::defer({
+    for (pid in build_test_harness_pids(harness)) {
+      tools::pskill(pid, tools::SIGKILL)
+    }
+  }, envir = env)
+
+  exe <- file.path(tmp, "launcher-driver")
+  compile <- suppressWarnings(system2("/usr/bin/xcrun", c(
+    "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5", "-parse-as-library",
+    "-target", "arm64-apple-macos14.0", "-o", shQuote(exe),
+    shQuote(file.path(build_test_installer, "app", "Launcher.swift")),
+    shQuote(file.path(swift, "launcher-driver.swift"))
+  ), stdout = TRUE, stderr = TRUE))
+  compile_status <- as.integer(attr(compile, "status") %||% 0L)
+  if (!identical(compile_status, 0L)) {
+    return(list(compile = compile, compile_status = compile_status, output = character(),
+                status = NA_integer_, harness = harness))
+  }
+  vars <- c(HOME = file.path(tmp, "home"), TMPDIR = file.path(tmp, "tmp"),
+            PATH = "/usr/bin:/bin:/usr/sbin:/sbin", HARNESS_DIR = harness)
+  output <- suppressWarnings(system2(
+    "/usr/bin/env", c("-i", shQuote(paste0(names(vars), "=", vars)), shQuote(exe)),
+    stdout = TRUE, stderr = TRUE, timeout = 300
+  ))
+  list(compile = compile, compile_status = compile_status, output = output,
+       status = as.integer(attr(output, "status") %||% 0L), harness = harness)
+}
+
+test_that("Launcher.swift, RAVE.app's launcher logic, passes its headless driver", {
+  build_test_swiftc()
+  tmp <- build_test_scratch()
+  run <- build_test_run_launcher_driver(tmp)
+  expect_identical(run$compile_status, 0L, info = paste(run$compile, collapse = "\n"))
+  shown <- paste(run$output, collapse = "\n")
+  expect_identical(grep("^FAIL ", run$output, value = TRUE), character(), info = shown)
+  expect_identical(run$status, 0L, info = shown)
+  summary <- grep("^[0-9]+ checks, [0-9]+ failures$", run$output, value = TRUE)
+  expect_length(summary, 1L)
+  expect_match(summary, "^[1-9][0-9]* checks, 0 failures$", info = shown)
+  # It leaves nothing running
+  deadline <- Sys.time() + 5
+  while (length(build_test_harness_pids(run$harness)) && Sys.time() < deadline) {
+    Sys.sleep(0.2)
+  }
+  expect_identical(build_test_harness_pids(run$harness), integer())
+})
+
 test_that("the app stage builds RAVE.app with our keys and helper, signed ad hoc, and replaces an earlier one", {
+  build_test_swiftc()
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
@@ -1730,7 +1990,8 @@ test_that("the app stage builds RAVE.app with our keys and helper, signed ad hoc
   plist <- file.path(app, "Contents", "Info.plist")
   expected <- c(CFBundleIdentifier = "org.rave-ieeg.RAVE", CFBundleName = "RAVE", CFBundleDisplayName = "RAVE",
                 CFBundleShortVersionString = "2026.12.5", CFBundleVersion = "2026.12.5",
-                LSMinimumSystemVersion = "14.0", OSAAppletStayOpen = "true")
+                LSMinimumSystemVersion = "14.0", CFBundleExecutable = "RAVE", CFBundlePackageType = "APPL",
+                NSPrincipalClass = "NSApplication", NSHighResolutionCapable = "true")
   for (key in names(expected)) {
     expect_identical(build_test_plist_value(plist, key), expected[[key]], info = key)
   }
@@ -1738,9 +1999,9 @@ test_that("the app stage builds RAVE.app with our keys and helper, signed ad hoc
   expect_identical(unname(tools::md5sum(helper)),
                    unname(tools::md5sum(file.path(build_test_installer, "app", "rave-app.sh"))))
   expect_identical(format(file.info(helper)$mode), "755")
-  expect_true(file.exists(file.path(app, "Contents", "Resources", "Scripts", "main.scpt")))
-  # RAVE's logo is the icon: osacompile's own icon files and CFBundleIconName
-  # (which would pick the icon in Assets.car) are gone
+  expect_true(file.exists(file.path(app, "Contents", "MacOS", "RAVE")))
+  # RAVE's logo is the icon, named by CFBundleIconFile; no CFBundleIconName
+  # (which would pick an icon in Assets.car) and no other icon file
   icon <- file.path(app, "Contents", "Resources", "RAVE.icns")
   expect_identical(unname(tools::md5sum(icon)),
                    unname(tools::md5sum(file.path(build_test_checkout, "installer", "rave-logo.icns"))))
@@ -2321,6 +2582,8 @@ build_test_signed_by_stage <- function(path) {
 }
 
 test_that("the sign stage signs every Mach-O file and RAVE.app, drops debug symbols, and rewrites LOCK", {
+  # Stage app compiles RAVE.app
+  build_test_swiftc()
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
@@ -2484,6 +2747,8 @@ build_test_productbuild_calls <- function(productbuild, what = c("calls", "homes
 }
 
 test_that("the pkg stage signs the product only after stage sign, and after stage check passed since", {
+  # Stage app compiles RAVE.app
+  build_test_swiftc()
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")

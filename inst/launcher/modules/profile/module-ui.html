@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ module_title() }}</title>
+
+  {{ shidashi::include_view("header.html") }}
+
+</head>
+<body class="launcher-module {{ shidashi::guess_body_class(body_class()) }}">
+{{ launcher_dependency() }}
+
+<div class="container-fluid py-3">
+  <h4>Profile</h4>
+  <p class="text-muted small">The profile tells RAVE where your data are and which template brain it shows. Change the fields below, Validate checks them, and Save or Save as keeps them.</p>
+  {{ shiny::uiOutput(ns("notice")) }}
+  {{ shiny::uiOutput(ns("picker")) }}
+  {{ shiny::uiOutput(ns("editor")) }}
+  {{ shiny::uiOutput(ns("problems")) }}
+</div>
+
+{{ shidashi::include_view("footer.html") }}
+</body>
+</html>

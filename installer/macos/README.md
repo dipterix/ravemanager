@@ -69,8 +69,8 @@ Other ways to install RAVE on a Mac:
 Not in this version:
 
 - rave-ants (ANTsPyNet), which `configure_antspynet()` would add to Python: a later phase.
-- Adding Python packages with `rave` (no `rave install py-<name>`): admins can use the
-  shipped conda or pip by hand, and a newer pkg replaces the environment (P11).
+- A newer pkg replaces the Python environment (P11), and with it the Python packages
+  `rave install py-<name>` added (phase 3 revised this: see below).
 - Quarto: not needed.
 - Intel Macs; demo data; several builds installed at once.
 - Switching profiles inside one running R session.
@@ -666,7 +666,8 @@ of them by name, so renaming one means changing those scripts too.
 A standalone bash script: `installer/macos/payload/bin/rave` in this repository, installed
 as `<build>/bin/rave`, and reached from `/usr/local/bin/rave` through
 `/Applications/rave/current/bin/rave`. It ships only in the pkg; Homebrew's
-`inst/shell/rave` and `inst/shell/launcher.R` don't change (decision 5). The script:
+`inst/shell/rave` doesn't change (decision 5); `inst/shell/launcher.R` gains only
+`--session=<id>` (below). The script:
 
 - finds its build by resolving its own path, links included (a `readlink` loop, without
   `-f`), and reads `BUILD`;
@@ -727,10 +728,28 @@ Commands:
 | `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
 | `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
-| `rave install r-<name> ...` | Admins only. Applies the profile, then runs `ravemanager::add_r_package()` into `<build>/library` for each name, in place (decision 6b). `py-<name>` gives the Python-packages message (Python packages come with the installer, P11); other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the one shared library, so it can replace packages a running RAVE has loaded. |
+| `rave install r-<name> ...` | Admins only. Applies the profile, then runs `ravemanager::add_r_package()` into `<build>/library` for each name, in place (decision 6b). `py-<name>` (conda) and `pip-<name>` (pip) add Python packages to the profile's Python environment (`<root>/ExternBin/conda/envs/rave-rpymat-conda-env`) through `ravemanager:::install_py_packages()`, in the same R process, after the R packages; without that environment the command exits 1 with the `configure python` message and installs nothing. numpy and scipy never change: conda gets `numpy=<v>` and `scipy=<v>` from the file names in the environment's `conda-meta`, pip a constraints file (`-c`) from `python -m pip list --format=freeze`, so a package that needs other versions fails to install (revised in phase 3). Other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the one shared library, so it can replace packages a running RAVE has loaded. |
 | `rave update` | Admins only; needs the network. First, in an R process of its own, installs a newer ravemanager from r-universe into `<build>/library` when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<build>/library", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then refreshes the ravemanager in R's library if that copy still has its marker. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
 | `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
+| `rave launcher [--port <n>] [--no-browser]` | Any account; refuses `sudo`. Fails with `RAVE build <BuildId> is incomplete. Run the RAVE installer again.` when `<build>/share/launcher/launcher.dcf` (the launcher's own profile, written by the build; not the launcher's state file in `~/Library/Logs/RAVE/Launcher`) is missing. `exec`s `Rscript --vanilla` with code that sets `.libPaths("<build>/library", include.site = FALSE)`, has the comment line `# rave-pkg-launcher:<BuildId>`, applies the launcher profile's variables to the process (`apply_env(pkg_profile_env(launcher.dcf))`; the account's RAVE settings are not touched), then sources `<build>/library/ravemanager/launcher/start-launcher.R`. The arguments after the code are the word `launcher` (so Rscript doesn't read the options as its own), then `--port=<n>` and `--no-browser` when given. |
+| `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. |
+| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. |
+| `rave session stop <id>` or `--all` | Stops the session (or every running session of this account, whatever profile started it) through `~/Library/Logs/RAVE/Session-<id>/server.dcf` and `stop_session_process()`, which only signals a process with `rave-pkg-start:<BuildId>` on its command line. A session without `server.dcf` that the profile's `server-info.log` shows as running is stopped as well. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
+| `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
+
+`install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. Before the
+running-RAVE check they print, and go on,
+`RAVE.app is open in other accounts (<users>). Ask them to quit RAVE.app first: packages replaced under it can make it fail until it restarts.`
+when `pgrep -f rave-pkg-launcher:<BuildId>` finds processes of other accounts. After a
+success, a separate R call writes `<build>/UPDATED` (`write_updated_record()`, change
+`rave install r-foo ...` or `rave update`) and, for `install`, adds the names as given to
+`<root>/profiles/additions.dcf` (`record_additions()`). A failure there is a warning
+(`RAVE is updated, but the change could not be recorded ...`), not a failure.
+
+`rave start` accepts `--session=<id>` (a session id; `rave start --session <id>` too): the
+launcher passes `session = <id>, new = FALSE` to `rave::start_rave()`. With `--new-session`
+it fails: `--session and --new-session can't be used together.`
 
 Messages:
 
@@ -755,8 +774,8 @@ Messages:
   `RAVE is running (process <pids>). Quit RAVE in every account, then run rave <command> again.`
   `<command>` is `update`, or `install` followed by the names as given, joined by single
   spaces (for example `rave install r-praise r-foo`), as in the administrator message.
-- `install py-<name>`:
-  `rave install adds R packages only; RAVE's Python packages come with the RAVE installer.`
+- `install py-<name>` or `pip-<name>` without the installer's Python: the message of
+  `configure python` below, and nothing is installed or recorded.
 - `configure python` without the installer's Python (`ExternBin/conda` holds no
   `condabin/conda`, or the environment folder is missing):
   `Python for RAVE isn't installed. Run the RAVE installer again and keep "Python for RAVE" ticked.`
@@ -782,7 +801,7 @@ Other messages:
   probe printed no version);
 - `Could not install the R packages. Check the names and your internet connection.`;
 - `RAVE did not finish updating. Check your internet connection and run rave update again.`;
-- `` `r-` needs a package name after it. `` and `Package names start with r-, as in r-<name>.`;
+- `` `r-` needs a package name after it. `` and `Package names start with r-, py- or pip-, as in r-<name>, py-<name> or pip-<name>.` (`py-` and `pip-` are refused alike when empty);
 - `Could not find the RAVE build of <path>.` (the script's own path can't be resolved);
 - a missing `BUILD`, or one without `BuildId` or `RMinor`, gives the "incomplete" message
   with the build folder's name (for example `r4.6`) in place of the id;
@@ -2413,9 +2432,9 @@ Decisions:
   through it, not through links in `/usr/local/bin` ("no breaking userspace except for
   R.app"), and the processes the program starts get RAVE's packages too.
   - Implementation choice (open to change): `configure python` only checks the
-    installer's Python, offline, and `install py-<name>` is refused, because Python
-    packages come with the installer (the phase 2 plan's picks P10 (a) and P11 (a), left
-    as proposed).
+    installer's Python, offline (the phase 2 plan's picks P10 (a) and P11 (a), left as
+    proposed). Revised in phase 3: `rave install py-<name>` and `pip-<name>` now add
+    Python packages, and never change the numpy and scipy already in the environment.
   - Implementation choice (open to change): `rave update` and `rave install` refuse while
     any RAVE of the build is running, because replacing packages under a running RAVE can
     crash it (`install` upgrades the dependencies of what it installs).
@@ -2568,7 +2587,9 @@ plan's picks, which are implementation choices (open to change):
   `~/Library/r-rpymat`, as decision 6b keeps one RAVE library per build (implementation
   choice).
 - **P10 and P11. `rave configure python` only checks, offline; no `rave install
-  py-<name>`** (implementation choices; see decision 6).
+  py-<name>`** (implementation choices; see decision 6). Revised in phase 3: `rave install
+  py-<name>` and `pip-<name>` exist, with numpy and scipy pinned to the versions already in
+  the environment.
 - **P12. `rave update` leaves Python and Node.js alone** (implementation choice): a newer
   pkg replaces them.
 - **P13. A newer pkg replaces Python and Node.js whole** (moved aside, then deleted), so

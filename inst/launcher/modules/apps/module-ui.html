@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ module_title() }}</title>
+
+  {{ shidashi::include_view("header.html") }}
+
+</head>
+<body class="launcher-module {{ shidashi::guess_body_class(body_class()) }}">
+{{ launcher_dependency() }}
+
+<div class="container-fluid py-3">
+  <div class="d-flex align-items-center flex-wrap gap-3 mb-3">
+    <h4 class="mb-0 me-auto">Apps</h4>
+    {{ apps_controls_ui(ns) }}
+  </div>
+  {{ shiny::uiOutput(ns("notice")) }}
+  {{ shiny::uiOutput(ns("sessions")) }}
+</div>
+
+{{ shidashi::include_view("footer.html") }}
+</body>
+</html>

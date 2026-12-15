@@ -544,3 +544,178 @@ test_that("warn_foreign_namespaces() is quiet when every package is RAVE's", {
   local_mocked_bindings(foreign_namespaces = function(lib) { character() })
   expect_no_warning(warn_foreign_namespaces(tempdir()))
 })
+
+# ---- Python packages added with `rave install py-<name>` -----------------------
+
+# A stand-in Python environment: conda's record (conda-meta/*.json) lists
+# `conda` packages, and a bin/python shell script prints `pip` as the freeze
+# lines of `python -m pip list --format=freeze`. Nothing real runs.
+stand_in_python_environment <- function(conda = character(), pip = character(),
+                                        pip_fails = FALSE, python = TRUE, conda_meta = TRUE,
+                                        env = parent.frame()) {
+  environment <- file.path(tempfile("python-env-"), "envs", "rave-rpymat-conda-env")
+  dir.create(file.path(environment, "bin"), recursive = TRUE)
+  if (conda_meta) {
+    dir.create(file.path(environment, "conda-meta"))
+  }
+  for (file in conda) {
+    writeLines("{}", file.path(environment, "conda-meta", file))
+  }
+  if (!python) {
+    withr::defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
+    return(environment)
+  }
+  writeLines(c(
+    "#!/bin/sh",
+    if (pip_fails) "exit 1",
+    'if [ "$1 $2 $3 $4" = "-m pip list --format=freeze" ]; then',
+    sprintf("  printf '%%s\\n' %s", paste(shQuote(pip), collapse = " ")),
+    "  exit 0",
+    "fi",
+    "exit 1"
+  ), file.path(environment, "bin", "python"))
+  Sys.chmod(file.path(environment, "bin", "python"), "0755", use_umask = FALSE)
+  withr::defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
+  environment
+}
+
+test_that("python_pins() takes the conda pins from conda's record", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    conda = c("numpy-1.26.4-py311h_0.json", "numpy-base-9.9.9-py311_0.json",
+              "scipy-1.15.2-py311_1.json", "python-3.11.9-h_0.json"),
+    pip = c("numpy==2.0.0", "scipy==1.15.3")
+  )
+  expect_identical(python_pins(environment, "conda"), c("numpy=1.26.4", "scipy=1.15.2"))
+})
+
+test_that("python_pins() takes the pip pins from pip's freeze output", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    conda = c("numpy-1.26.4-py311h_0.json", "scipy-1.15.2-py311_1.json"),
+    pip = c("Numpy==2.0.0", "requests==2.32.0", "scipy==1.15.3", "numpy-stl==3.1.0")
+  )
+  expect_identical(python_pins(environment, "pip"), c("numpy==2.0.0", "scipy==1.15.3"))
+})
+
+test_that("python_pins() gives each method its own scipy version when the sources differ", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    conda = c("numpy-1.26.4-py311h_0.json", "scipy-1.15.2-py311_1.json"),
+    pip = c("numpy==1.26.4", "scipy==1.15.3")
+  )
+  expect_identical(python_pins(environment, "conda")[[2]], "scipy=1.15.2")
+  expect_identical(python_pins(environment, "pip")[[2]], "scipy==1.15.3")
+})
+
+test_that("python_pins() pins only what is installed", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    conda = "scipy-1.15.2-py311_1.json", pip = "requests==2.32.0"
+  )
+  expect_identical(python_pins(environment, "conda"), "scipy=1.15.2")
+  expect_identical(python_pins(environment, "pip"), character())
+
+  environment <- stand_in_python_environment()
+  expect_identical(python_pins(environment, "conda"), character())
+  expect_identical(python_pins(environment, "pip"), character())
+})
+
+test_that("python_pins() stops when the environment's record cannot be read", {
+  skip_on_os("windows")
+  # No pins would let pip or conda replace numpy and scipy: it fails closed
+  missing <- file.path(tempdir(), "no such environment")
+  for (method in c("conda", "pip")) {
+    expect_error(python_pins(missing, method), "cannot be read", fixed = TRUE)
+    environment <- stand_in_python_environment(python = FALSE)
+    expect_error(python_pins(environment, method), "bin/python", fixed = TRUE)
+    expect_error(python_pins(environment, method), environment, fixed = TRUE)
+  }
+  environment <- stand_in_python_environment(conda_meta = FALSE)
+  expect_error(python_pins(environment, "conda"), "conda-meta", fixed = TRUE)
+  environment <- stand_in_python_environment(conda = "numpy-1.26.4-py311h_0.json", pip_fails = TRUE)
+  expect_error(python_pins(environment, "pip"), "pip list", fixed = TRUE)
+  # A read that lists neither package is no problem
+  expect_identical(python_pins(stand_in_python_environment(), "conda"), character())
+  expect_identical(python_pins(stand_in_python_environment(), "pip"), character())
+})
+
+test_that("install_py_packages() calls nothing when the pins cannot be read", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(pip_fails = TRUE)
+  called <- FALSE
+  local_mocked_bindings(
+    pkg_python_environment = function() environment,
+    rpymat_add_packages = function(packages, ...) { called <<- TRUE }
+  )
+  error <- expect_error(install_py_packages("fftw", method = "pip"), "pip list")
+  expect_s3_class(error, "rave_python_problem")
+  expect_false(called)
+})
+
+test_that("install_py_packages() adds the conda pins to the one conda install", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    conda = c("numpy-1.26.4-py311h_0.json", "scipy-1.15.2-py311_1.json")
+  )
+  seen <- list()
+  local_mocked_bindings(
+    pkg_python_environment = function() environment,
+    rpymat_add_packages = function(packages, ...) {
+      seen <<- c(seen, list(list(packages = packages, args = list(...))))
+    }
+  )
+  install_py_packages(c("fftw", "mne"), method = "conda")
+  expect_length(seen, 1L)
+  expect_identical(seen[[1]]$packages, c("fftw", "mne", "numpy=1.26.4", "scipy=1.15.2"))
+  expect_length(seen[[1]]$args, 0L)
+})
+
+test_that("install_py_packages() gives pip a constraints file with the pip pins", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment(
+    pip = c("numpy==1.26.4", "scipy==1.15.3")
+  )
+  seen <- list()
+  contents <- NULL
+  local_mocked_bindings(
+    pkg_python_environment = function() environment,
+    rpymat_add_packages = function(packages, ...) {
+      args <- list(...)
+      contents <<- readLines(args$pip_options[[2]])
+      seen <<- c(seen, list(list(packages = packages, args = args)))
+    }
+  )
+  install_py_packages("threebrainpy", method = "pip")
+  expect_length(seen, 1L)
+  expect_identical(seen[[1]]$packages, "threebrainpy")
+  expect_true(seen[[1]]$args$pip)
+  expect_identical(seen[[1]]$args$pip_options[[1]], "-c")
+  expect_identical(contents, c("numpy==1.26.4", "scipy==1.15.3"))
+})
+
+test_that("install_py_packages() quotes a constraints path the way reticulate quotes its own", {
+  skip_on_os("windows")
+  expect_identical(quote_pip_path("/tmp/a/constraints.txt"), "/tmp/a/constraints.txt")
+  expect_identical(quote_pip_path("/tmp/a b/c.txt"), shQuote("/tmp/a b/c.txt"))
+})
+
+test_that("install_py_packages() adds no pins when nothing is installed, and stops without Python", {
+  skip_on_os("windows")
+  environment <- stand_in_python_environment()
+  seen <- list()
+  local_mocked_bindings(
+    pkg_python_environment = function() environment,
+    rpymat_add_packages = function(packages, ...) {
+      seen <<- c(seen, list(list(packages = packages, args = list(...))))
+    }
+  )
+  install_py_packages("fftw", method = "conda")
+  install_py_packages("fftw", method = "pip")
+  expect_identical(seen[[1]]$packages, "fftw")
+  expect_identical(seen[[2]]$packages, "fftw")
+  expect_null(seen[[2]]$args$pip_options)
+
+  local_mocked_bindings(pkg_python_environment = function() "")
+  expect_error(install_py_packages("fftw", method = "pip"), "Python for RAVE isn't installed", fixed = TRUE)
+})

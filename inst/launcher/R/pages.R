@@ -1,0 +1,78 @@
+# Pieces the Profile, Configuration and About pages share: the notice, the
+# buttons launcher.js handles, a command with Copy, a card and a table.
+
+# A notice (list(type, text), apps_notice()) as an alert; NULL for none. A
+# notice with `restart` TRUE (an install or update queued) adds what happens
+# when the command ends (restart_note_ui()).
+launcher_notice_ui <- function(notice) {
+  if (is.null(notice)) {
+    return(NULL)
+  }
+  shiny::div(
+    class = sprintf("alert alert-%s py-2", notice$type), role = "alert", notice$text,
+    if (isTRUE(notice$restart)) restart_note_ui()
+  )
+}
+
+# The note a list that could not be read carries (its attribute "problem",
+# R/content.R), as a line in its card; NULL when there is none
+problem_note <- function(x) {
+  note <- attr(x, "problem", exact = TRUE)
+  if (length(note) == 1 && !is.na(note) && nzchar(note)) {
+    shiny::p(class = "small text-danger mb-1", note)
+  }
+}
+
+# A button whose click launcher.js sends as list(action, id, nonce) to the
+# input `input`
+page_button <- function(label, action, id, input, class = "btn-outline-secondary", disabled = FALSE) {
+  shiny::tags$button(
+    type = "button", class = paste("btn btn-sm", class), label,
+    `data-launcher-action` = action, `data-launcher-id` = id, `data-launcher-input` = input,
+    disabled = if (isTRUE(disabled)) NA
+  )
+}
+
+# A button, shown only in RAVE.app's window, that asks the app for a file
+# (`what` "file") or a folder ("folder"); the app answers with the path in
+# the input `input` (launcher.js, window.raveNative)
+choose_button <- function(label, what, input) {
+  shiny::tags$button(
+    type = "button", class = "btn btn-sm btn-outline-secondary rave-native-only",
+    `data-launcher-choose` = what, `data-launcher-input` = input, label
+  )
+}
+
+# The command an administrator runs, with Copy (the action "copy" with id
+# `key`, sent to `input`), for a standard account
+command_row_ui <- function(text, key, input) {
+  shiny::div(
+    class = "d-flex flex-wrap align-items-center gap-2 small mt-1",
+    shiny::span(class = "text-muted", "An administrator runs:"),
+    shiny::tags$code(class = "launcher-command", text),
+    page_button("Copy", "copy", key, input)
+  )
+}
+
+# A section of a page
+page_card <- function(title, ...) {
+  shiny::div(
+    class = "card mb-3 launcher-card",
+    shiny::div(class = "card-header py-2", shiny::tags$strong(title)),
+    shiny::div(class = "card-body py-2", ...)
+  )
+}
+
+# A data.frame's `columns` as a small table that scrolls
+page_table <- function(table, columns) {
+  shiny::div(
+    class = "launcher-scroll",
+    shiny::tags$table(
+      class = "table table-sm table-striped mb-0",
+      shiny::tags$thead(shiny::tags$tr(lapply(columns, shiny::tags$th))),
+      shiny::tags$tbody(lapply(seq_len(nrow(table)), function(i) {
+        shiny::tags$tr(lapply(columns, function(column) shiny::tags$td(table[[column]][[i]])))
+      }))
+    )
+  )
+}

@@ -1,7 +1,8 @@
 #!/bin/bash
 
-# The helper of /Applications/RAVE.app. The app's AppleScript
-# (installer/macos/app/RAVE.applescript) runs it as
+# The helper of /Applications/RAVE.app for "Start RAVE without the launcher",
+# the app's way out when the launcher cannot run: RAVE.app
+# (installer/macos/app/RAVE.swift) runs it as
 #   /bin/bash <RAVE.app>/Contents/Resources/rave-app.sh <command>
 # with one of these commands:
 #   open      starts this account's RAVE unless it runs already, on the first
@@ -128,8 +129,8 @@ cmd_open() {
     mv -f "$LOG" "$LOG.1"
   fi
   : >"$WARNING_FILE"
-  # Every output goes to the log: AppleScript's `do shell script` waits until
-  # the output of everything it started is closed
+  # Every output goes to the log: the app reads this script's output until
+  # everything it started has closed it
   RAVE_WARNING_FILE="$WARNING_FILE" nohup "$RAVE" start --no-browser --port "$port" \
     >"$LOG" 2>&1 </dev/null &
   pid=$!

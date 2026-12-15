@@ -18,6 +18,9 @@ Copied files:
 - `index.html`, with two edits: the navbar's links became
   `{{ launcher_navbar() }}`, and `{{ launcher_statusbar() }}` and
   `{{ launcher_terminal() }}` follow the content wrapper
+- `views/header.html`, with one edit: the Font Awesome stylesheet from a
+  CDN is left out, so no page loads anything from the network (shiny serves
+  its own copy of Font Awesome)
 - `views/404.html`
 - `views/500.html`
 - `views/accordion-item.html`
@@ -25,7 +28,6 @@ Copied files:
 - `views/card.html`
 - `views/card2.html`
 - `views/footer.html`
-- `views/header.html`
 - `views/info-box.html`
 - `views/menu-item-dropdown.html`
 - `views/menu-item.html`

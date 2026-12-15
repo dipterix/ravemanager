@@ -144,6 +144,9 @@ fake_root_sources <- function() {
 #   <tmp>/apps rave/bin/ (empty: the folder RAVE puts first on PATH)
 #   <tmp>/apps rave/profiles/rave.dcf, from write_installer_profile(), with the
 #     runtime folder <tmp>/runtime/tmp-rave-cache-{user_md5}
+#   <build>/share/launcher/launcher.dcf, the launcher's own profile, from
+#     write_installer_profile() as well (not the launcher's state file in
+#     ~/Library/Logs/RAVE/Launcher); `launcher_profile = FALSE` leaves it out
 # Python and Node.js are not there; fake_root_python() and fake_root_node()
 # add stand-ins.
 #   <tmp>/apps rave/data/{data_dir,raw_dir,bids_dir}
@@ -155,6 +158,7 @@ fake_root_sources <- function() {
 new_fake_root <- function(r_minor = fake_root_r_minor(),
                           packages = c("ravemanager", "rave", "docopt"),
                           writable = TRUE, name = "apps rave",
+                          launcher_profile = TRUE,
                           env = parent.frame()) {
   sources <- fake_root_sources()
   script_source <- file.path(fake_root_state$installer, "payload", "bin", "rave")
@@ -246,6 +250,14 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     fx$profile, root = root,
     runtime_root = file.path(tmp, "runtime", "tmp-rave-cache-{user_md5}")
   )
+
+  if (launcher_profile) {
+    dir.create(file.path(build, "share", "launcher"), showWarnings = FALSE)
+    write_installer_profile(
+      file.path(build, "share", "launcher", "launcher.dcf"), root = root,
+      runtime_root = file.path(tmp, "runtime", "tmp-rave-cache-{user_md5}")
+    )
+  }
 
   conda <- file.path(fx$stub_bin, "conda")
   writeLines(c("#!/bin/sh", "exit 1"), conda)
@@ -351,14 +363,20 @@ run_rave <- function(fx, args = character(), env = character(),
 
 # A stand-in for a running RAVE: a sleep process with
 # rave-pkg-start:<BuildId> among its arguments. It is stopped when the calling
-# test ends, and only while it still runs that command.
-start_fake_rave <- function(fx, env = parent.frame()) {
+# test ends, and only while it still runs that command. `own_group` is for
+# tests that stop it by process group (rave session stop).
+start_fake_rave <- function(fx, env = parent.frame(), own_group = FALSE) {
   marker <- paste0("rave-pkg-start:", fx$build_id)
   sleeper <- file.path(fx$tmp, "fake-rave.sh")
   writeLines(c("#!/bin/bash", sprintf('exec -a "sleep %s" /bin/sleep 300', marker)), sleeper)
   Sys.chmod(sleeper, "0755", use_umask = FALSE)
+  # With `own_group`, the process leads a process group of its own (job
+  # control), so stopping its group can't reach the test's own processes
   pid <- as.integer(system(
-    sprintf("%s >/dev/null 2>&1 </dev/null & echo $!", shQuote(sleeper)),
+    sprintf(
+      "%s%s >/dev/null 2>&1 </dev/null & echo $!",
+      if (own_group) "set -m; " else "", shQuote(sleeper)
+    ),
     intern = TRUE
   ))
   running <- function() {
@@ -415,9 +433,12 @@ fake_root_foreign_library <- function(fx) {
 # A stand-in for Rscript, for RAVE_RSCRIPT: it records the arguments of each
 # call (one folder per call, one file per argument) and the profile variables
 # it got, prints the fake root's R minor for the R-minor probe (a call with
-# --vanilla), and otherwise succeeds without doing anything.
+# --vanilla), and otherwise succeeds without doing anything. `output` is
+# printed to standard output by every call but the probe. A call whose
+# arguments contain the text in the environment variable FAKE_RSCRIPT_FAIL
+# (when set) exits 1 after it is recorded.
 # fake_rscript_calls() and fake_rscript_envs() read them back.
-fake_rscript <- function(fx) {
+fake_rscript <- function(fx, output = NULL) {
   calls <- file.path(fx$tmp, "rscript calls")
   envs <- file.path(fx$tmp, "rscript envs")
   dir.create(calls, showWarnings = FALSE)
@@ -438,6 +459,10 @@ fake_rscript <- function(fx) {
     'for arg in "$@"; do',
     sprintf('  if [ "$arg" = --vanilla ]; then echo %s; exit 0; fi', fx$r_minor),
     "done",
+    'if [ -n "${FAKE_RSCRIPT_FAIL:-}" ]; then',
+    '  case "$*" in *"$FAKE_RSCRIPT_FAIL"*) exit 1 ;; esac',
+    "fi",
+    if (!is.null(output)) sprintf("printf '%%s\\n' %s", shQuote(output)),
     "exit 0"
   ), path)
   Sys.chmod(path, "0755", use_umask = FALSE)

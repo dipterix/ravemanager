@@ -1,0 +1,288 @@
+# RAVE sessions as the launcher sees them: where a session's files are, whether
+# its process is alive, and how to stop it. Base R only; everything is
+# internal.
+#
+# A process is looked up with /bin/ps (it sees every account's processes) and
+# signalled with /bin/kill. Ports are tried with base R sockets, never a URL
+# function that could go through a proxy.
+
+session_id_pattern <- "^session-[0-9]{6}-[0-9]{6}-[^-]+-[A-Z0-9]{4}$"
+
+# The folder of a session's own logs, `<logs>/Session-<id without "session-">`
+session_log_dir <- function(id, paths = launcher_paths()) {
+  if (!is.character(id) || length(id) != 1 || is.na(id) ||
+      !grepl(session_id_pattern, id)) {
+    stop(sprintf("`%s` is not a session id", paste(id, collapse = " ")), call. = FALSE)
+  }
+  file_path(paths$logs, paste0("Session-", sub("^session-", "", id)))
+}
+
+# The folder `use_profile()` sets as `ravedash_session_root`:
+# `<runtime_root>/sessions/<user>`. The folder is only computed, unless
+# `ensure` is TRUE and the profile is the installer's (it has `build/root`):
+# then the runtime folder is made, with a fallback (`ensure_runtime_dir()`)
+# when it cannot be made or written to. The runtime folder itself is the
+# value's "runtime" attribute.
+session_root_for_config <- function(config, user, ensure = FALSE) {
+  runtime_root <- config$paths$runtime_root
+  is_build_profile <- is.list(config$build) && length(config$build$root) > 0
+  if (is_build_profile && ensure) {
+    runtime <- normalizePath(ensure_runtime_dir(runtime_root), mustWork = FALSE)
+  } else {
+    runtime <- normalizePath(runtime_root, mustWork = FALSE)
+  }
+  root <- file.path(runtime, "sessions", user)
+  attr(root, "runtime") <- runtime
+  root
+}
+
+# The same folder for a profile file; nothing is made
+session_root_for_profile <- function(profile_path, user = profile_user()) {
+  config <- expand_profile_paths(read_profile(profile_path), user = user)
+  session_root_for_config(config, user, ensure = FALSE)
+}
+
+# Numbers or text from `ps`: the value of one output column of a process, or NA
+# when the process is not there
+ps_value <- function(pid, field) {
+  pid <- suppressWarnings(as.integer(pid))
+  if (length(pid) != 1 || is.na(pid) || pid < 1L || !file.exists("/bin/ps")) {
+    return(NA_character_)
+  }
+  out <- tryCatch(
+    suppressWarnings(system2(
+      "/bin/ps", c("-ww", "-p", pid, "-o", paste0(field, "=")),
+      stdout = TRUE, stderr = FALSE
+    )),
+    error = function(e) character()
+  )
+  out <- trimws(out[nzchar(trimws(out))])
+  if (!length(out) || !is.null(attr(out, "status"))) {
+    return(NA_character_)
+  }
+  out[[1]]
+}
+
+# Whether a process exists and is not a zombie
+process_alive <- function(pid) {
+  state <- ps_value(pid, "stat")
+  !is.na(state) && !startsWith(state, "Z")
+}
+
+# The command line of a process, or NA when it is not there
+process_command <- function(pid) {
+  if (!process_alive(pid)) {
+    return(NA_character_)
+  }
+  ps_value(pid, "command")
+}
+
+# Whether the process's command line holds `marker`, for example
+# "rave-pkg-start:<BuildId>". A pid that another program has taken over does
+# not.
+process_has_marker <- function(pid, marker) {
+  command <- process_command(pid)
+  !is.na(command) && grepl(marker, command, fixed = TRUE)
+}
+
+# TRUE when something on host:port replies to `HEAD / HTTP/1.0` with a line
+# starting `HTTP/`
+port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
+  port <- suppressWarnings(as.integer(port))
+  if (length(port) != 1 || is.na(port)) {
+    return(FALSE)
+  }
+  con <- tryCatch(
+    suppressWarnings(socketConnection(
+      host, port, open = "r+", blocking = TRUE, timeout = timeout
+    )),
+    error = function(e) NULL
+  )
+  if (is.null(con)) {
+    return(FALSE)
+  }
+  on.exit(close(con), add = TRUE)
+  reply <- tryCatch({
+    writeLines(c("HEAD / HTTP/1.0", ""), con, sep = "\r\n")
+    flush(con)
+    suppressWarnings(readLines(con, n = 1L, warn = FALSE))
+  }, error = function(e) character())
+  length(reply) == 1 && startsWith(reply, "HTTP/")
+}
+
+# The process listening on a TCP port, `c(pid = , command = )`, or NULL
+port_owner <- function(port) {
+  lsof <- "/usr/sbin/lsof"
+  port <- suppressWarnings(as.integer(port))
+  if (length(port) != 1 || is.na(port) || !file.exists(lsof)) {
+    return(NULL)
+  }
+  out <- tryCatch(
+    suppressWarnings(system2(
+      lsof, c("-nP", sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-Fpc"),
+      stdout = TRUE, stderr = FALSE
+    )),
+    error = function(e) character()
+  )
+  pid <- sub("^p", "", out[startsWith(out, "p")])
+  command <- sub("^c", "", out[startsWith(out, "c")])
+  if (!length(pid)) {
+    return(NULL)
+  }
+  c(pid = pid[[1]], command = if (length(command)) command[[1]] else "")
+}
+
+# shidashi's `<session_path>/logs/server-info.log` (`key: value` lines) as a
+# named character vector; `character()` when it is not there
+read_server_info <- function(session_path) {
+  path <- file.path(session_path, "logs", "server-info.log")
+  if (!file.exists(path)) {
+    return(character())
+  }
+  lines <- readLines(path, warn = FALSE)
+  lines <- lines[grepl("^[^:]+:", lines)]
+  values <- sub("^[^:]+:[[:space:]]*", "", lines)
+  names(values) <- sub(":.*$", "", lines)
+  values
+}
+
+# The state of a session, one of "running", "starting", "stopped" and "failed",
+# with attributes `pid`, `port` and `url` (NA when unknown).
+# The record is `Session-<id>/server.dcf` (fields Status, Pid, Port, URL); a
+# session started from Terminal has none, and shidashi's server-info.log in
+# `session_path` stands in for it. A session runs only when all three hold: its
+# pid is alive, `marker` is on that process's command line, and its port
+# answers HTTP. A recorded "running" that fails any of them is "stopped".
+session_status <- function(id, session_path, paths = launcher_paths(), marker) {
+  dcf <- file.path(session_log_dir(id, paths), "server.dcf")
+  record <- read_state_dcf(dcf)
+  recorded <- NA_character_
+  if (length(record)) {
+    recorded <- tolower(if ("Status" %in% names(record)) record[["Status"]] else "")
+    pick <- function(name) if (name %in% names(record)) record[[name]] else ""
+    pid <- pick("Pid")
+    port <- pick("Port")
+    url <- pick("URL")
+  } else {
+    info <- read_server_info(session_path)
+    pick <- function(name) if (name %in% names(info)) info[[name]] else ""
+    pid <- pick("pid")
+    port <- pick("port")
+    url <- pick("url")
+  }
+  pid <- suppressWarnings(as.integer(pid))
+  port <- suppressWarnings(as.integer(port))
+  url <- if (nzchar(url)) url else NA_character_
+
+  ours <- process_has_marker(pid, marker)
+  answers <- ours && port_answers(port)
+  status <- if (answers) {
+    "running"
+  } else if (is.na(recorded)) {
+    "stopped"
+  } else if (recorded == "failed") {
+    "failed"
+  } else if (recorded == "starting") {
+    # no pid yet means the launcher has not started the process
+    if (ours || is.na(pid)) "starting" else "failed"
+  } else if (recorded == "running" && ours) {
+    # alive but its port is not answering (yet)
+    "starting"
+  } else {
+    "stopped"
+  }
+  structure(status, pid = pid, port = port, url = url)
+}
+
+# The id of a session folder as a time, or NA. The id is
+# session-<yymmdd>-<HHMMSS>-<time zone>-<4 characters>, in local time.
+session_id_time <- function(id) {
+  stamp <- sub("^session-([0-9]{6}-[0-9]{6})-.*$", "\\1", id)
+  as.POSIXct(strptime(stamp, "%y%m%d-%H%M%S"))
+}
+
+# The sessions of a profile, newest first, as a data.frame of id, created,
+# path, status, pid, port and url. A profile that cannot be read or has
+# problems gives no rows; its problems are the attribute `problems`.
+list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marker,
+                                   user = profile_user()) {
+  empty <- data.frame(
+    id = character(), created = as.POSIXct(character()), path = character(),
+    status = character(), pid = integer(), port = integer(), url = character(),
+    stringsAsFactors = FALSE
+  )
+  fail <- function(problems) {
+    attr(empty, "problems") <- as.character(problems)
+    empty
+  }
+  config <- tryCatch(
+    suppressWarnings(expand_profile_paths(read_profile(profile_path), user = user)),
+    error = function(e) e
+  )
+  if (inherits(config, "error")) {
+    return(fail(conditionMessage(config)))
+  }
+  problems <- profile_problems(config)
+  if (length(problems)) {
+    return(fail(problems))
+  }
+
+  root <- as.character(session_root_for_config(config, user, ensure = FALSE))
+  ids <- list.files(root, pattern = session_id_pattern)
+  ids <- ids[dir.exists(file.path(root, ids))]
+  if (!length(ids)) {
+    return(fail(character()))
+  }
+  created <- do.call(c, lapply(ids, session_id_time))
+  ids <- ids[order(created, ids, decreasing = TRUE)]
+  rows <- lapply(ids, function(id) {
+    session_path <- file.path(root, id)
+    status <- session_status(id, session_path, paths, marker)
+    data.frame(
+      id = id, created = session_id_time(id), path = session_path,
+      status = as.character(status), pid = attr(status, "pid"),
+      port = attr(status, "port"), url = attr(status, "url"),
+      stringsAsFactors = FALSE
+    )
+  })
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  attr(out, "problems") <- character()
+  out
+}
+
+# Stops a session's process: TERM to its process group (to the pid alone when
+# the group is this R's own), KILL after `wait` seconds. Does nothing and
+# returns FALSE when `pid` is not alive or lacks `marker`; TRUE when the
+# process is gone.
+stop_session_process <- function(pid, marker, wait = 10) {
+  if (!process_has_marker(pid, marker)) {
+    return(FALSE)
+  }
+  pid <- as.integer(pid)
+  pgid <- suppressWarnings(as.integer(ps_value(pid, "pgid")))
+  own <- suppressWarnings(as.integer(ps_value(Sys.getpid(), "pgid")))
+  target <- if (is.na(pgid) || (!is.na(own) && pgid == own)) {
+    as.character(pid)
+  } else {
+    paste0("-", pgid)
+  }
+  send <- function(signal) {
+    suppressWarnings(system2(
+      "/bin/kill", c(paste0("-", signal), "--", target), stdout = FALSE, stderr = FALSE
+    ))
+  }
+  send("TERM")
+  deadline <- Sys.time() + wait
+  while (process_alive(pid) && Sys.time() < deadline) {
+    Sys.sleep(0.1)
+  }
+  if (process_alive(pid)) {
+    send("KILL")
+    deadline <- Sys.time() + 5
+    while (process_alive(pid) && Sys.time() < deadline) {
+      Sys.sleep(0.1)
+    }
+  }
+  !process_alive(pid)
+}

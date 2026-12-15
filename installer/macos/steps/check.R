@@ -27,10 +27,16 @@
 #   (h) entitlements: when the roots are signed (state Signed: true), every
 #               program under roots/conda and roots/nodejs carries the JIT and
 #               library-validation entitlements; skipped when they are not
+#   (i) app:    when the roots are signed, roots/app/RAVE.app's Info.plist
+#               sets NSAppTransportSecurity/NSAllowsLocalNetworking to true
+#               and codesign --verify --strict passes (app_problems()); the
+#               app is not started. Skipped when the roots are not signed: a
+#               run that does not sign runs stage check before stage app.
 # The log ends with one line per check, in this order:
 #   ravemanager: <version> / links: 0 violations / loaded: <n>/<n> /
 #   pandoc: <version> / smoke: HTTP 200 / python: <version>, ... /
-#   node: v<version> / entitlements: <n> programs
+#   node: v<version> / entitlements: <n> programs /
+#   app: NSAllowsLocalNetworking set, signature verified
 # When every check passes it records CheckedAt in $BUILD/state/check.dcf
 # (stage pkg signs the product only when that is later than stage sign);
 # a check that fails leaves no CheckedAt.
@@ -197,6 +203,23 @@ local({
     })
   } else {
     summary <- c(summary, "entitlements: skipped, the roots are not signed")
+  }
+
+  # (i) RAVE.app, once the roots are signed
+  if (identical(unname(state["Signed"]), "true")) {
+    build_say("== RAVE.app: ", file.path(ctx$roots$app, "RAVE.app"))
+    app <- app_problems(ctx$roots$app)
+    for (problem in app) {
+      build_say(problem)
+    }
+    passed[["app"]] <- !length(app)
+    summary <- c(summary, if (passed[["app"]]) {
+      "app: NSAllowsLocalNetworking set, signature verified"
+    } else {
+      sprintf("app: %d problems, see above", length(app))
+    })
+  } else {
+    summary <- c(summary, "app: skipped, the roots are not signed")
   }
 
   build_say("== Summary")

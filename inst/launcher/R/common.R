@@ -1,0 +1,504 @@
+# The launcher's page frame and the state its pages share. shidashi sources
+# every file in R/ into each page's environment (the frame and each module
+# page), so these files only define functions. The state lives in the
+# launcher context, an environment ravemanager::start_launcher() creates once
+# and puts in options(rave.launcher.context).
+
+# ---- the launcher context ----
+
+launcher_context <- function() {
+  ctx <- getOption("rave.launcher.context")
+  if (!is.environment(ctx)) {
+    stop("The RAVE launcher is not running: start it with `rave launcher` ",
+         "or ravemanager::start_launcher().", call. = FALSE)
+  }
+  ctx
+}
+
+# A context for the build `build` (BUILD, bin/rave, library/) and the account
+# whose home is `home`: the build record, the launcher's folders, the
+# supervisor and the terminal panel's state. With no build (NULL or NA) the
+# build, its root and `rave` are NA and the record's fields are "".
+# `installer_profile` is the profile used until the account chooses another.
+# What reaches outside the page, so tests give recorders: `reveal(path)` shows
+# a file in Finder, `open(path)` opens a folder, `copy(text)` puts text on the
+# clipboard, and `processes(marker)` lists the processes, of any account,
+# whose command line has `marker` (marker_processes()). `name_packages` are
+# the packages the lists of template brains, ANTs templates and demo subjects
+# come from (R/content.R).
+new_launcher_context <- function(build, home = Sys.getenv("HOME"),
+                                 rave = if (launcher_build_known(build)) file.path(build, "bin", "rave") else NA_character_,
+                                 installer_profile = ravemanager:::launcher_installer_profile(),
+                                 reveal = reveal_in_finder, open = open_in_finder,
+                                 copy = copy_to_clipboard, processes = marker_processes) {
+  if (!launcher_build_known(build)) {
+    build <- NA_character_
+  }
+  ctx <- new.env(parent = emptyenv())
+  ctx$build <- build
+  ctx$root <- if (is.na(build)) NA_character_ else dirname(build)
+  ctx$rave <- rave
+  ctx$paths <- ravemanager:::launcher_paths(home)
+  ctx$record <- ravemanager:::launcher_build_record(build)
+  build_id <- ctx$record[["BuildId"]]
+  ctx$markers <- c(
+    start = paste0("rave-pkg-start:", build_id),
+    launcher = paste0("rave-pkg-launcher:", build_id),
+    change = paste0("rave-pkg-change:", build_id)
+  )
+  ctx$installer_profile <- installer_profile
+  ctx$reveal <- reveal
+  ctx$open <- open
+  ctx$copy <- copy
+  ctx$processes <- processes
+  ctx$name_packages <- c(threebrain = "threeBrain", ants = "rpyANTs", demo = "ravecore")
+  ctx$user <- ravemanager:::profile_user()
+  # Goes up when something pages list has changed (profile, deleted session)
+  ctx$serial <- 0L
+  ctx$message <- NULL
+  # The errors launcher_warn() has logged for each repeating handler
+  ctx$warned <- list()
+  ctx$terminal <- new.env(parent = emptyenv())
+  ctx$terminal$path <- file.path(ctx$paths$launcher, "launcher.log")
+  ctx$terminal$open <- identical(launcher_settings(ctx)[["TerminalOpen"]], "yes")
+  ctx$terminal$serial <- 0L
+  ctx$supervisor <- new_supervisor(rave, ctx$paths, on_start = function(job) {
+    terminal_show(ctx, job$log, open = TRUE)
+  })
+  ctx
+}
+
+# Whether `build` names a build (a launcher can run without one)
+launcher_build_known <- function(build) {
+  length(build) == 1 && !is.na(build) && nzchar(build)
+}
+
+# The launcher's settings for the account (user-settings.dcf)
+launcher_settings <- function(ctx) {
+  ravemanager:::read_launcher_settings(ctx$paths$settings)
+}
+
+# Changes some settings, keeping the others (and fields a newer launcher
+# wrote)
+update_launcher_settings <- function(ctx, ...) {
+  values <- c(...)
+  settings <- launcher_settings(ctx)
+  settings[names(values)] <- as.character(values)
+  ravemanager:::write_launcher_settings(settings, ctx$paths$settings)
+  invisible(settings)
+}
+
+# Keeps the window size the frame page reported inside RAVE.app (`size`,
+# list(width, height) in points) as WindowWidth and WindowHeight in
+# user-settings.dcf: RAVE.app reads them when it opens its window, and never
+# writes that file itself. Returns, invisibly, whether it saved: a value that
+# is not two positive finite numbers is ignored.
+save_window_size <- function(ctx, size) {
+  value <- function(name) {
+    if (!name %in% names(size)) {
+      return(NA_real_)
+    }
+    number <- suppressWarnings(as.numeric(unlist(size[[name]], use.names = FALSE)))
+    if (length(number) == 1 && is.finite(number) && number >= 1) round(number) else NA_real_
+  }
+  width <- value("width")
+  height <- value("height")
+  if (is.na(width) || is.na(height)) {
+    return(invisible(FALSE))
+  }
+  update_launcher_settings(ctx, WindowWidth = format(width, scientific = FALSE),
+                           WindowHeight = format(height, scientific = FALSE))
+  invisible(TRUE)
+}
+
+# The active profile: the one chosen last, while its file is there, otherwise
+# the installer's
+launcher_profile_path <- function(ctx) {
+  chosen <- launcher_settings(ctx)[["Profile"]]
+  if (nzchar(chosen) && file.exists(chosen)) chosen else ctx$installer_profile
+}
+
+# Makes `path` the profile in use; an error means it is not. The change is
+# made once the settings are saved: a log line that cannot be written does
+# not make it fail.
+set_launcher_profile <- function(ctx, path) {
+  update_launcher_settings(ctx, Profile = path)
+  ctx$serial <- ctx$serial + 1L
+  tryCatch(
+    ravemanager:::append_launcher_log(sprintf("profile %s", path), paths = ctx$paths),
+    error = function(e) NULL
+  )
+  invisible(path)
+}
+
+# Logs an error a handler caught, so the page's session goes on and the
+# error is still on record: a WARN line "<what>: <message>" in launcher.log.
+# A handler that repeats (a poll) gives `key`: each distinct message of that
+# key is logged once (the newest 50 are remembered), not at every round.
+launcher_warn <- function(ctx, what, error, key = NULL) {
+  text <- sprintf("%s: %s", what, conditionMessage(error))
+  if (length(key)) {
+    seen <- ctx$warned[[key]]
+    if (text %in% seen) {
+      return(invisible(FALSE))
+    }
+    ctx$warned[[key]] <- utils::tail(c(seen, text), 50L)
+  }
+  tryCatch(
+    ravemanager:::append_launcher_log(text, level = "WARN", paths = ctx$paths),
+    error = function(e) NULL
+  )
+  invisible(TRUE)
+}
+
+# A message for the pages (what a task found out later): list(type, text)
+launcher_message <- function(ctx, type, text) {
+  ctx$message <- list(type = type, text = text, serial = (ctx$message$serial %||% 0L) + 1L)
+  invisible(ctx$message)
+}
+
+# Ends the launcher so that `rave launcher` exits with status 75, "restart
+# me" (after an install or update replaced packages the launcher has loaded)
+launcher_restart <- function(ctx = launcher_context()) {
+  ctx$exit_status <- 75L
+  shiny::stopApp(75L)
+}
+
+# Opens a folder in Finder (`open`), the default of the context's `open`
+open_in_finder <- function(path) {
+  system2("/usr/bin/open", shQuote(path), wait = FALSE)
+  invisible(path)
+}
+
+# Puts `text` on the clipboard (`pbcopy`), the default of the context's
+# `copy`. The launcher runs in the account's own session, so the page needs
+# no permission for it, in RAVE.app's window or in a browser.
+copy_to_clipboard <- function(text) {
+  con <- pipe("/usr/bin/pbcopy", "w")
+  on.exit(close(con), add = TRUE)
+  cat(text, file = con)
+  invisible(text)
+}
+
+# Python for RAVE's environment as the launcher's profile names it (`rave
+# launcher` applies that profile), "" when there is none; a seam for tests
+launcher_python_environment <- function() {
+  ravemanager:::pkg_python_environment()
+}
+
+# ---- what the frame shows ----
+
+# Whether the account may change the build's library (admins may); FALSE
+# without a build
+launcher_is_admin <- function(ctx) {
+  launcher_build_known(ctx$build) && isTRUE(file.access(file.path(ctx$build, "library"), 2L) == 0L)
+}
+
+# The versions of the installer's Python and Node.js, "" when one is not
+# installed (or there is no build); asked once
+launcher_tool_versions <- function(ctx) {
+  if (is.null(ctx$tools)) {
+    version <- function(program) {
+      if (is.na(ctx$root) || !file.exists(program)) {
+        return("")
+      }
+      out <- tryCatch(suppressWarnings(system2(
+        program, "--version", stdout = TRUE, stderr = TRUE, timeout = 10
+      )), error = function(e) character())
+      out <- trimws(out[nzchar(trimws(out))])
+      if (length(out) && is.null(attr(out, "status"))) out[[1]] else ""
+    }
+    ctx$tools <- c(
+      python = version(file.path(
+        ctx$root, "ExternBin", "conda", "envs", "rave-rpymat-conda-env", "bin", "python"
+      )),
+      node = sub("^v", "", version(file.path(ctx$root, "ExternBin", "nodejs", "bin", "node")))
+    )
+  }
+  ctx$tools
+}
+
+# "Last updated 14 Dec 2026 by alice" from the build record (the day as the
+# record has it), or "" when the build was never changed
+launcher_updated_text <- function(record) {
+  updated <- record[["Updated"]]
+  if (!grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}", updated)) {
+    return("")
+  }
+  day <- sprintf(
+    "%d %s %s", as.integer(substr(updated, 9, 10)),
+    month.abb[as.integer(substr(updated, 6, 7))], substr(updated, 1, 4)
+  )
+  by <- record[["UpdatedBy"]]
+  paste0("Last updated ", day, if (nzchar(by)) paste0(" by ", by))
+}
+
+# The launcher's own script and style sheet (www/launcher)
+launcher_dependency <- function() {
+  htmltools::htmlDependency(
+    "ravelauncher", "1.0", src = c(href = "launcher"),
+    script = "launcher.js", stylesheet = "launcher.css"
+  )
+}
+
+# The profiles to choose from, as a data.frame of path and label: the
+# installer's and the personal ones (list_launcher_profiles()), then the
+# profile in use when it is another file (one the Profile page opened)
+launcher_profile_choices <- function(ctx, active = launcher_profile_path(ctx)) {
+  profiles <- ravemanager:::list_launcher_profiles(ctx$installer_profile, ctx$paths$profiles)
+  path <- profiles$path
+  label <- sprintf("%s (%s)", profiles$name, profiles$kind)
+  if (length(active) == 1 && !is.na(active) && nzchar(active) && file.exists(active) &&
+      !(active %in% path)) {
+    path <- c(path, active)
+    label <- c(label, sprintf("%s (file)", tools::file_path_sans_ext(basename(active))))
+  }
+  data.frame(path = as.character(path), label = as.character(label), stringsAsFactors = FALSE)
+}
+
+launcher_profile_menu <- function(ctx) {
+  profiles <- launcher_profile_choices(ctx)
+  active <- launcher_profile_path(ctx)
+  options <- lapply(seq_len(nrow(profiles)), function(i) {
+    shiny::tags$option(
+      value = profiles$path[[i]], selected = if (identical(profiles$path[[i]], active)) NA,
+      profiles$label[[i]]
+    )
+  })
+  if (!length(options)) {
+    options <- list(shiny::tags$option(value = "", "no profile"))
+  }
+  shiny::tags$select(
+    id = "launcher_profile", class = "form-select form-select-sm", `aria-label` = "Profile",
+    options
+  )
+}
+
+# The top bar's contents (index.html keeps the bar itself)
+launcher_navbar <- function(ctx = launcher_context()) {
+  record <- ctx$record
+  updated <- launcher_updated_text(record)
+  shiny::tagList(
+    launcher_dependency(),
+    shiny::tags$ul(
+      class = "navbar-nav",
+      shiny::tags$li(class = "nav-item", shiny::tags$a(
+        class = "nav-link", `data-shidashi-toggle` = "sidebar", href = "#", role = "button",
+        `aria-label` = "Menu", shiny::icon("bars")
+      )),
+      # Without a build: "RAVE" alone. The change is the tooltip of "Last
+      # updated".
+      shiny::tags$li(
+        class = "nav-item launcher-build",
+        shiny::tags$span(
+          class = "navbar-text", shiny::tags$strong(trimws(paste("RAVE", record[["BuildId"]]))),
+          if (nzchar(record[["RVersion"]])) sprintf(" (R %s)", record[["RVersion"]])
+        ),
+        if (nzchar(updated)) {
+          shiny::tags$span(
+            class = "navbar-text text-muted ms-2", updated,
+            title = if (nzchar(record[["Change"]])) record[["Change"]]
+          )
+        }
+      )
+    ),
+    shiny::tags$ul(
+      class = "navbar-nav ms-auto",
+      shiny::tags$li(
+        class = "nav-item d-flex align-items-center me-2",
+        shiny::tags$label(`for` = "launcher_profile", class = "me-1 small", "Profile"),
+        launcher_profile_menu(ctx)
+      ),
+      shiny::tags$li(class = "nav-item me-1", shiny::tags$button(
+        id = "launcher_terminal_toggle", type = "button",
+        class = "btn btn-sm btn-outline-secondary", title = "Commands running",
+        shiny::icon("terminal"), " Terminal ",
+        shiny::tags$span(id = "launcher_terminal_count", class = "badge text-bg-secondary", "0")
+      )),
+      shiny::tags$li(class = "nav-item", shiny::tags$a(
+        class = "nav-link", href = "#", `data-shidashi-action` = "theme-toggle",
+        role = "button", title = "Toggle theme", shiny::icon("moon")
+      ))
+    )
+  )
+}
+
+# The status bar's line, "<account> (admin) R <version> Python <version>
+# Node.js <version>": the kind ("admin" or "standard") only with a build,
+# the launcher's own R, and Python for RAVE and Node.js only when they are
+# installed
+launcher_status_line <- function(ctx) {
+  tools <- launcher_tool_versions(ctx)
+  python <- sub("^Python[[:space:]]+", "", tools[["python"]])
+  paste(c(
+    ctx$user,
+    if (launcher_build_known(ctx$build)) {
+      if (launcher_is_admin(ctx)) "(admin)" else "(standard)"
+    },
+    paste("R", as.character(getRversion())),
+    if (nzchar(python)) paste("Python", python),
+    if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]])
+  ), collapse = " ")
+}
+
+# The status bar at the bottom of the window: its line, then the sessions
+# running, which the page fills
+launcher_statusbar <- function(ctx = launcher_context()) {
+  shiny::tags$footer(
+    id = "launcher_statusbar", class = "launcher-statusbar",
+    shiny::tags$span(launcher_status_line(ctx)),
+    shiny::tags$span(id = "launcher_sessions_running", class = "launcher-sessions-running", "")
+  )
+}
+
+# The terminal panel; the page fills it (www/launcher/launcher.js)
+launcher_terminal <- function(ctx = launcher_context()) {
+  shiny::tags$aside(
+    id = "launcher_terminal", class = "launcher-terminal", `aria-label` = "Terminal",
+    shiny::tags$div(
+      class = "launcher-terminal-head",
+      shiny::tags$strong("Terminal"),
+      shiny::tags$select(class = "form-select form-select-sm launcher-terminal-select", `aria-label` = "Log"),
+      shiny::tags$button(type = "button", class = "btn-close launcher-terminal-close", `aria-label` = "Close")
+    ),
+    shiny::tags$pre(id = "launcher_terminal_output", class = "launcher-terminal-output"),
+    shiny::tags$div(
+      class = "launcher-terminal-foot",
+      shiny::tags$button(
+        type = "button", class = "btn btn-sm btn-outline-secondary launcher-terminal-copy", "Copy"
+      ),
+      shiny::tags$button(
+        type = "button", class = "btn btn-sm btn-outline-secondary launcher-terminal-reveal",
+        "Show in Finder"
+      ),
+      shiny::tags$span(class = "small text-muted text-truncate launcher-terminal-path")
+    )
+  )
+}
+
+# The template functions index.html and the views call
+page_title <- function(complete = TRUE) {
+  "RAVE"
+}
+page_logo <- function(size = c("normal", "small", "large")) {
+  "favicon.ico"
+}
+page_loader <- function() {
+  NULL
+}
+body_class <- function() {
+  "launcher-frame"
+}
+nav_class <- function() {
+  c("shidashi-header", "navbar", "navbar-expand")
+}
+sidebar_class <- function() {
+  character()
+}
+module_breadcrumb <- function() {}
+frontpage <- function() {
+  shiny::tags$p(class = "text-muted", "Choose a page on the left.")
+}
+
+# ---- the frame's server ----
+
+# Sessions running for the status bar: those the launcher started (their
+# Session-*/server.dcf names a live process with the session marker) and the
+# active profile's running ones as Apps last listed them
+launcher_sessions_running <- function(ctx) {
+  pids <- integer()
+  for (dcf in Sys.glob(file.path(ctx$paths$logs, "Session-*", "server.dcf"))) {
+    record <- ravemanager:::read_state_dcf(dcf)
+    pid <- suppressWarnings(as.integer(if ("Pid" %in% names(record)) record[["Pid"]] else NA))
+    if (ravemanager:::process_has_marker(pid, ctx$markers[["start"]])) {
+      pids <- c(pids, pid)
+    }
+  }
+  listed <- ctx$sessions_listed
+  if (is.data.frame(listed) && nrow(listed)) {
+    pids <- c(pids, listed$pid[listed$status == "running"])
+  }
+  length(unique(pids[!is.na(pids)]))
+}
+
+launcher_frame_server <- function(input, output, session, ctx = launcher_context()) {
+  # Apps opens first
+  shidashi::switch_module("apps", session = session)
+  terminal_server(input, output, session, ctx)
+
+  last <- new.env(parent = emptyenv())
+  last$counts <- NULL
+  last$sessions_at <- 0
+  last$sessions <- 0L
+  last$profiles <- NULL
+  # The profile menu: `profiles` (launcher_profile_choices()) with the
+  # profile in use chosen. `reset` asks the page to tell shiny the menu's
+  # value too (after a change that failed), so choosing that profile again
+  # is sent.
+  send_profiles <- function(profiles, reset = FALSE) {
+    session$sendCustomMessage("ravelauncher.profiles", list(
+      active = launcher_profile_path(ctx),
+      reset = isTRUE(reset),
+      profiles = unname(lapply(seq_len(nrow(profiles)), function(i) list(
+        path = profiles$path[[i]], label = profiles$label[[i]]
+      )))
+    ))
+  }
+  status_poll <- function() {
+    now <- as.numeric(Sys.time())
+    if (now - last$sessions_at >= 5) {
+      last$sessions_at <- now
+      last$sessions <- launcher_sessions_running(ctx)
+    }
+    # The menu follows the profile in use, which the Profile page changes too
+    active <- launcher_profile_path(ctx)
+    profiles <- launcher_profile_choices(ctx, active)
+    if (!identical(list(profiles, active), last$profiles)) {
+      last$profiles <- list(profiles, active)
+      send_profiles(profiles)
+    }
+    queue <- queue_status(ctx$supervisor)
+    counts <- list(commands = queue$running, queued = queue$queued, sessions = last$sessions)
+    if (!identical(counts, last$counts)) {
+      last$counts <- counts
+      session$sendCustomMessage("ravelauncher.status", counts)
+    }
+  }
+
+  shiny::observe({
+    shiny::invalidateLater(1000)
+    # An error must not end the page's session; it is logged once
+    tryCatch(status_poll(), error = function(e) {
+      launcher_warn(ctx, "could not update the status bar", e, key = "status")
+    })
+  })
+
+  # A change that fails leaves the profile in use: the page says why and its
+  # menu goes back to that profile
+  shiny::observeEvent(input$launcher_profile, {
+    path <- input$launcher_profile
+    if (is.character(path) && length(path) == 1 && nzchar(path) && file.exists(path) &&
+        !identical(path, launcher_profile_path(ctx))) {
+      tryCatch(set_launcher_profile(ctx, path), error = function(e) {
+        launcher_warn(ctx, sprintf("could not change the profile to %s", path), e)
+        shiny::showNotification(
+          sprintf("The profile was not changed: %s", conditionMessage(e)),
+          type = "error", session = session
+        )
+        tryCatch(
+          send_profiles(launcher_profile_choices(ctx), reset = TRUE),
+          error = function(e) launcher_warn(ctx, "could not reset the profile menu", e)
+        )
+      })
+    }
+  }, ignoreInit = TRUE)
+
+  # Inside RAVE.app, the page reports the window's size after a resize; a
+  # size that cannot be saved is logged once for each distinct error
+  shiny::observeEvent(input$launcher_window_size, {
+    tryCatch(save_window_size(ctx, input$launcher_window_size), error = function(e) {
+      launcher_warn(ctx, "could not save the window size", e, key = "window_size")
+    })
+  }, ignoreInit = TRUE)
+  invisible()
+}

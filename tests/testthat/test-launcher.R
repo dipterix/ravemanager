@@ -8,7 +8,10 @@ run_launcher <- function(args, env = character()) {
   code <- sprintf(
     paste(
       "assignInNamespace('start_rave', function(...) {",
-      "  cat('host:', list(...)$host, '\\n'); invisible() }, ns = 'rave')",
+      "  args <- list(...)",
+      "  cat('host:', args$host, '\\n')",
+      "  cat('session:', if (is.null(args$session)) '<none>' else args$session, '\\n')",
+      "  cat('new:', format(args$new), '\\n'); invisible() }, ns = 'rave')",
       "source(%s)",
       sep = "\n"
     ),
@@ -52,4 +55,37 @@ test_that("launcher rejects ports outside 1024-65535", {
     expect_false(res$status == 0L)
     expect_match(res$output, "Invalid port number", fixed = TRUE)
   }
+})
+
+test_that("--session passes the id and new = FALSE", {
+  res <- run_launcher(c("start", "--session=session-261214-153102-EST-AB12"))
+  expect_identical(res$status, 0L)
+  expect_match(res$output, "session: session-261214-153102-EST-AB12", fixed = TRUE)
+  expect_match(res$output, "new: FALSE", fixed = TRUE)
+
+  # The option may also come with a space
+  res <- run_launcher(c("start", "--session", "session-261214-153102-EST-AB12"))
+  expect_identical(res$status, 0L)
+  expect_match(res$output, "session: session-261214-153102-EST-AB12", fixed = TRUE)
+  expect_match(res$output, "new: FALSE", fixed = TRUE)
+
+  # Without it, no session is passed
+  res <- run_launcher("start")
+  expect_match(res$output, "session: <none>", fixed = TRUE)
+})
+
+test_that("--session rejects an invalid id", {
+  for (id in c("session-1", "../x", "session-261214-153102-EST-ab12", "x")) {
+    res <- run_launcher(c("start", paste0("--session=", id)))
+    expect_false(res$status == 0L, info = id)
+    expect_match(res$output, "Invalid session id", fixed = TRUE)
+    expect_false(grepl("session:", res$output, fixed = TRUE))
+  }
+})
+
+test_that("--session and --new-session conflict", {
+  res <- run_launcher(c("start", "--new-session", "--session=session-261214-153102-EST-AB12"))
+  expect_false(res$status == 0L)
+  expect_match(res$output, "--session and --new-session can't be used together.", fixed = TRUE)
+  expect_false(grepl("host:", res$output, fixed = TRUE))
 })

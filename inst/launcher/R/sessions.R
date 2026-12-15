@@ -1,0 +1,376 @@
+# RAVE sessions as Apps handles them: list, start, stop, delete, show the
+# log. A session is started by the supervisor (R/supervisor.R) as
+# `rave --log <Session-ID>/console.log --profile <p> start --session <ID>
+# --port <n> --no-browser`; its record, `<logs>/Session-<ID>/server.dcf`, is
+# written once its process carries the session marker (Status: starting) and
+# again when its port answers (Status: running) or it fails.
+#
+# The functions that act return a notice for the page, list(type, text),
+# with type one of "info", "success", "warning" and "danger".
+
+apps_notice <- function(type, text) {
+  list(type = type, text = text)
+}
+
+# The notice `expr` gives, or its error as a notice: an error in an observer
+# would end the page's session
+apps_try <- function(expr) {
+  tryCatch(expr, error = function(e) apps_notice("danger", conditionMessage(e)))
+}
+
+# The folder that holds the profile's sessions
+apps_session_root <- function(ctx, profile) {
+  as.character(ravemanager:::session_root_for_profile(profile, ctx$user))
+}
+
+# The ids of the sessions a start task is working on
+session_task_ids <- function(sup) {
+  ids <- vapply(sup$tasks, function(task) {
+    if (identical(task$type, "session-start") && length(task$id) == 1) task$id else NA_character_
+  }, "")
+  unname(ids[!is.na(ids)])
+}
+
+# The start task of session `id`, or NULL
+session_task_for <- function(sup, id) {
+  for (task in sup$tasks) {
+    if (identical(task$type, "session-start") && identical(task$id, id)) {
+      return(task)
+    }
+  }
+  NULL
+}
+
+session_console_log <- function(ctx, id) {
+  file.path(ravemanager:::session_log_dir(id, ctx$paths), "console.log")
+}
+
+# The active profile's sessions, newest first (list_launcher_sessions()), with
+# those a task is starting shown as "starting"
+apps_sessions <- function(ctx) {
+  profile <- launcher_profile_path(ctx)
+  listed <- ravemanager:::list_launcher_sessions(
+    profile, ctx$paths, marker = ctx$markers[["start"]], user = ctx$user
+  )
+  starting <- listed$id %in% session_task_ids(ctx$supervisor) & listed$status != "running"
+  listed$status[starting] <- "starting"
+  ctx$sessions_listed <- listed
+  listed
+}
+
+# What the Apps list depends on; it is read again when this changes, and
+# every 5 s for sessions started or ended elsewhere
+apps_poll_key <- function(ctx) {
+  list(
+    ctx$serial, ctx$supervisor$serial, launcher_profile_path(ctx),
+    floor(as.numeric(Sys.time()) / 5)
+  )
+}
+
+# The state of one session of `profile` now, as session_status() gives it
+session_state <- function(ctx, id, profile) {
+  path <- file.path(apps_session_root(ctx, profile), id)
+  ravemanager:::session_status(id, path, ctx$paths, ctx$markers[["start"]])
+}
+
+# The port to start a session on: list(port =) or list(notice =). "fixed"
+# takes `port`, which must be free; otherwise a free one is picked.
+choose_session_port <- function(port_mode, port) {
+  if (!identical(port_mode, "fixed")) {
+    return(list(port = httpuv::randomPort(host = "127.0.0.1")))
+  }
+  port <- suppressWarnings(as.integer(port))
+  if (length(port) != 1 || is.na(port) || port < 1024L || port > 65535L) {
+    return(list(notice = apps_notice("danger", "The port must be a number from 1024 to 65535.")))
+  }
+  owner <- ravemanager:::port_owner(port)
+  if (!is.null(owner)) {
+    return(list(notice = apps_notice("danger", sprintf(
+      "Port %d is in use by %s (process %s). Choose another port, or let RAVE pick a free one.",
+      port, owner[["command"]], owner[["pid"]]
+    ))))
+  }
+  if (ravemanager:::port_answers(port, timeout = 1)) {
+    return(list(notice = apps_notice("danger", sprintf(
+      "Port %d is in use by another program. Choose another port, or let RAVE pick a free one.",
+      port
+    ))))
+  }
+  list(port = port)
+}
+
+# Start: a running session just opens; a new one (`id` NULL) is made first
+apps_start_session <- function(ctx, id = NULL, port_mode = "random", port = NA) {
+  profile <- launcher_profile_path(ctx)
+  if (!length(profile) || !nzchar(profile) || !file.exists(profile)) {
+    # Without a build there is usually no profile either: say what is missing
+    return(apps_notice("danger", if (rave_found(ctx$rave)) {
+      "There is no profile to start RAVE with: choose one first."
+    } else {
+      rave_not_found_text
+    }))
+  }
+  if (!is.null(id)) {
+    if (id %in% session_task_ids(ctx$supervisor)) {
+      return(apps_notice("info", sprintf("%s is starting.", id)))
+    }
+    status <- session_state(ctx, id, profile)
+    if (identical(as.character(status), "running")) {
+      url <- attr(status, "url")
+      if (is.na(url)) {
+        url <- sprintf("http://127.0.0.1:%d/", attr(status, "port"))
+      }
+      utils::browseURL(url)
+      return(apps_notice("success", sprintf("Opened %s.", id)))
+    }
+    if (identical(as.character(status), "starting")) {
+      return(apps_notice("info", sprintf("%s is starting.", id)))
+    }
+  }
+  if (!rave_found(ctx$rave)) {
+    return(apps_notice("danger", rave_not_found_text))
+  }
+  chosen <- choose_session_port(port_mode, port)
+  if (!is.null(chosen$notice)) {
+    return(chosen$notice)
+  }
+  start_session_task(ctx, id, chosen$port, profile)
+  supervisor_tick(ctx$supervisor)
+  if (is.null(id)) {
+    apps_notice("info", sprintf("Making a new session, to run on port %d.", chosen$port))
+  } else {
+    apps_notice("info", sprintf("Starting %s on port %d.", id, chosen$port))
+  }
+}
+
+# Stop: `rave session stop <ID>` with a command log of its own. A session
+# still starting has its start cancelled.
+apps_stop_session <- function(ctx, id) {
+  profile <- launcher_profile_path(ctx)
+  task <- session_task_for(ctx$supervisor, id)
+  if (!is.null(task) && !identical(task$state, "port")) {
+    session_task_cancel(ctx, task)
+    return(apps_notice("info", sprintf("Stopped starting %s.", id)))
+  }
+  if (!rave_found(ctx$rave)) {
+    return(apps_notice("danger", rave_not_found_text))
+  }
+  if (!is.null(task)) {
+    task$cancelled <- TRUE
+  }
+  args <- c("session", "stop", id)
+  run_rave(args, ravemanager:::command_log_path(args, ctx$paths), profile, ctx$supervisor)
+  apps_notice("info", sprintf("Stopping %s.", id))
+}
+
+# Delete: a stopped (or failed) session's folder and its log folder
+apps_delete_session <- function(ctx, id) {
+  profile <- launcher_profile_path(ctx)
+  if (id %in% session_task_ids(ctx$supervisor)) {
+    return(apps_notice("warning", sprintf("%s is starting: stop it before you delete it.", id)))
+  }
+  status <- as.character(session_state(ctx, id, profile))
+  if (status %in% c("running", "starting")) {
+    return(apps_notice("warning", sprintf("%s is %s: stop it before you delete it.", id, status)))
+  }
+  folders <- c(
+    file.path(apps_session_root(ctx, profile), id),
+    ravemanager:::session_log_dir(id, ctx$paths)
+  )
+  unlink(folders, recursive = TRUE)
+  ctx$serial <- ctx$serial + 1L
+  left <- folders[dir.exists(folders)]
+  if (length(left)) {
+    return(apps_notice("danger", sprintf("Could not delete %s.", paste(left, collapse = " and "))))
+  }
+  ravemanager:::append_launcher_log(sprintf("deleted %s", id), paths = ctx$paths)
+  apps_notice("success", sprintf("Deleted %s.", id))
+}
+
+# The buttons of a session row: list(action = , id = )
+apps_action <- function(ctx, action, id, port_mode = "random", port = NA) {
+  if (!is.character(id) || length(id) != 1 || !grepl(ravemanager:::session_id_pattern, id)) {
+    return(apps_notice("danger", "That is not a RAVE session."))
+  }
+  if (!is.character(action) || length(action) != 1) {
+    action <- ""
+  }
+  switch(
+    action,
+    open = ,
+    start = apps_start_session(ctx, id, port_mode, port),
+    stop = apps_stop_session(ctx, id),
+    delete = apps_delete_session(ctx, id),
+    log = {
+      terminal_show(ctx, session_console_log(ctx, id), open = TRUE)
+      NULL
+    },
+    apps_notice("danger", sprintf("Unknown action %s.", action))
+  )
+}
+
+# ---- starting a session ----
+
+# A task that starts session `id` (NULL: `rave session new` makes one first)
+# on `port` with `profile`. Its steps, one per tick:
+# new -> new-wait (the id) -> spawn -> marker (10 s for the session marker on
+# the process; then server.dcf, Status: starting) -> port (180 s for the
+# port to answer; then Status: running and the browser opens). A process that
+# dies, or a wait that runs out, makes the session "failed" and shows its
+# console.log in the terminal panel.
+start_session_task <- function(ctx, id, port, profile) {
+  task <- new.env(parent = emptyenv())
+  task$type <- "session-start"
+  task$id <- id
+  task$port <- as.integer(port)
+  task$profile <- profile
+  task$state <- if (is.null(id)) "new" else "spawn"
+  task$cancelled <- FALSE
+  task$step <- function() session_task_step(ctx, task)
+  add_task(ctx$supervisor, task)
+}
+
+# The id `rave session new` printed: the last line of its log that is one
+new_session_id <- function(log) {
+  lines <- tryCatch(readLines(log, warn = FALSE), error = function(e) character())
+  ids <- trimws(lines)
+  ids <- ids[grepl(ravemanager:::session_id_pattern, ids)]
+  if (length(ids)) ids[[length(ids)]] else NA_character_
+}
+
+# Writes the session's record, server.dcf, from what the task knows
+write_server_record <- function(ctx, task, status, url = NULL, exit_status = NULL) {
+  job <- task$job
+  fields <- c(
+    SessionId = task$id, Status = status, Pid = job$pid, Port = task$port,
+    URL = url, Started = ravemanager:::iso_time(job$started),
+    Build = ctx$record[["BuildId"]], RVersion = ctx$record[["RVersion"]],
+    Updated = ctx$record[["Updated"]], Profile = task$profile,
+    Command = job$command, SessionPath = task$session_path,
+    ExitStatus = exit_status
+  )
+  if (!identical(status, "starting") && !identical(status, "running")) {
+    fields[["Finished"]] <- ravemanager:::iso_time()
+  }
+  ravemanager:::write_state_dcf(
+    file.path(ravemanager:::session_log_dir(task$id, ctx$paths), "server.dcf"), fields
+  )
+}
+
+session_task_fail <- function(ctx, task, why) {
+  job <- task$job
+  if (!is.null(job) && identical(job$kind, "session")) {
+    exit_status <- if (!is.na(job$exit_status)) job$exit_status
+    write_server_record(ctx, task, "failed", exit_status = exit_status)
+    terminal_show(ctx, session_console_log(ctx, task$id), open = TRUE)
+  } else if (!is.null(job)) {
+    terminal_show(ctx, job$log, open = TRUE)
+  }
+  what <- if (length(task$id)) task$id else "a new session"
+  ravemanager:::append_launcher_log(sprintf("%s failed: %s", what, why), "WARN", ctx$paths)
+  launcher_message(ctx, "danger", sprintf("RAVE could not start %s: %s.", what, why))
+  ctx$serial <- ctx$serial + 1L
+  TRUE
+}
+
+# Ends a start that has not written its record yet: its process group goes
+session_task_cancel <- function(ctx, task) {
+  task$cancelled <- TRUE
+  if (!is.null(task$job) && identical(task$job$status, "running")) {
+    cancel_job(task$job, ctx$supervisor)
+  }
+  ctx$supervisor$tasks[[task$key]] <- NULL
+  ctx$supervisor$serial <- ctx$supervisor$serial + 1L
+  invisible()
+}
+
+session_task_step <- function(ctx, task) {
+  sup <- ctx$supervisor
+  if (isTRUE(task$cancelled)) {
+    return(TRUE)
+  }
+  job <- task$job
+  alive <- !is.null(job) && identical(job$status, "running") && job$process$is_alive()
+  switch(
+    task$state,
+    new = {
+      args <- c("session", "new")
+      task$job <- run_rave(
+        args, ravemanager:::command_log_path(args, ctx$paths), task$profile, sup, show = FALSE
+      )
+      task$state <- "new-wait"
+      FALSE
+    },
+    "new-wait" = {
+      if (alive) {
+        return(FALSE)
+      }
+      if (identical(job$status, "running")) {
+        # ended since the supervisor last looked
+        return(FALSE)
+      }
+      id <- new_session_id(job$log)
+      if (!identical(job$exit_status, 0L) || is.na(id)) {
+        return(session_task_fail(ctx, task, sprintf(
+          "rave session new ended with exit status %s and no session id", job$exit_status
+        )))
+      }
+      task$id <- id
+      task$state <- "spawn"
+      session_task_step(ctx, task)
+    },
+    spawn = {
+      task$session_path <- file.path(apps_session_root(ctx, task$profile), task$id)
+      log_dir <- ravemanager:::session_log_dir(task$id, ctx$paths)
+      dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
+      args <- c("start", "--session", task$id, "--port", task$port, "--no-browser")
+      task$job <- run_rave(
+        args, file.path(log_dir, "console.log"), task$profile, sup,
+        kind = "session", show = FALSE
+      )
+      task$deadline <- Sys.time() + 10
+      task$state <- "marker"
+      FALSE
+    },
+    marker = {
+      if (alive && ravemanager:::process_has_marker(job$pid, ctx$markers[["start"]])) {
+        write_server_record(ctx, task, "starting")
+        task$deadline <- Sys.time() + 180
+        task$state <- "port"
+        return(FALSE)
+      }
+      if (!alive && !identical(job$status, "running")) {
+        return(session_task_fail(ctx, task, sprintf(
+          "its process ended (exit status %s)", job$exit_status
+        )))
+      }
+      if (Sys.time() > task$deadline) {
+        cancel_job(job, sup)
+        return(session_task_fail(ctx, task, "its process did not start RAVE within 10 s"))
+      }
+      FALSE
+    },
+    port = {
+      if (alive && ravemanager:::port_answers(task$port, timeout = 1)) {
+        url <- sprintf("http://127.0.0.1:%d/", task$port)
+        write_server_record(ctx, task, "running", url = url)
+        ravemanager:::append_launcher_log(sprintf("%s runs at %s", task$id, url), paths = ctx$paths)
+        launcher_message(ctx, "success", sprintf("%s runs at %s.", task$id, url))
+        ctx$serial <- ctx$serial + 1L
+        utils::browseURL(url)
+        return(TRUE)
+      }
+      if (!alive && !identical(job$status, "running")) {
+        return(session_task_fail(ctx, task, sprintf(
+          "its process ended (exit status %s)", job$exit_status
+        )))
+      }
+      if (Sys.time() > task$deadline) {
+        cancel_job(job, sup)
+        return(session_task_fail(ctx, task, sprintf("port %d did not answer within 180 s", task$port)))
+      }
+      FALSE
+    },
+    TRUE
+  )
+}

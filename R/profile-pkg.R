@@ -363,19 +363,146 @@ write_env_records <- function(env, con = NULL) {
 # (ANTsPyNet comes with rave-ants, later), so a complete environment lacks them
 python_unshipped_packages <- c("nipy", "antspynet")
 
+# The message for an account whose applied profile has no Python environment
+no_pkg_python_message <- paste0(
+  "Python for RAVE isn't installed. Run the RAVE installer again ",
+  "and keep \"Python for RAVE\" ticked."
+)
+
+# The folder of the Python environment the applied profile names (rpymat's
+# `env_path()`, once the profile has set R_RPYMAT_CONDA_EXE), or "" when there
+# is none or its folder is missing. It looks, and changes nothing.
+pkg_python_environment <- function() {
+  environment <- ""
+  if (nzchar(Sys.getenv("R_RPYMAT_CONDA_EXE")) && is_installed("rpymat")) {
+    environment <- asNamespace("rpymat")$env_path()
+  }
+  if (!nzchar(environment) || !dir.exists(environment)) {
+    return("")
+  }
+  environment
+}
+
+# An error `rave install` reports as it is, without a line that blames the
+# package names or the internet (the Python environment is the problem)
+python_problem <- function(message) {
+  structure(class = c("rave_python_problem", "error", "condition"),
+            list(message = message, call = NULL))
+}
+
+# The numpy and scipy versions already in a Python environment, as specs that
+# `method` understands: "numpy=<v>" for conda, "numpy==<v>" for pip. Only
+# installed names get a pin. Each method reads its own record: conda's is the
+# file names in <environment>/conda-meta (numpy-<version>-<build>.json), pip's
+# is `python -m pip list --format=freeze`. They can differ (pip may have put
+# its own scipy over conda's), and a pin from the wrong one would make conda
+# replace scipy, or pip downgrade it. Pinning keeps `rave install py-<name>`
+# from changing the two packages every account shares. It stops (a
+# `rave_python_problem`) when the record cannot be read, since no pins would
+# let the installer replace them: an environment without bin/python (conda
+# would rebuild it online), without conda-meta (conda), or a `pip list` that
+# fails (pip). No pins come back only when the record was read and lists
+# neither package.
+python_pins <- function(environment, method = c("conda", "pip")) {
+  method <- match.arg(method)
+  names <- c("numpy", "scipy")
+  versions <- stats::setNames(rep(NA_character_, length(names)), names)
+  cannot_read <- function(what) {
+    python_problem(sprintf(
+      "Python for RAVE's environment %s cannot be read (%s). Run the RAVE installer again.",
+      environment, what
+    ))
+  }
+  python <- file.path(environment, "bin", "python")
+  if (!file.exists(python)) {
+    stop(cannot_read("there is no bin/python"))
+  }
+  if (method == "conda") {
+    meta <- file.path(environment, "conda-meta")
+    if (!dir.exists(meta)) {
+      stop(cannot_read("there is no conda-meta folder"))
+    }
+    files <- list.files(meta, pattern = "\\.json$")
+    for (name in names) {
+      pattern <- sprintf("^%s-([^-]+)-[^-]+\\.json$", name)
+      found <- sub(pattern, "\\1", files[grepl(pattern, files)])
+      if (length(found)) {
+        versions[[name]] <- found[[length(found)]]
+      }
+    }
+    operator <- "="
+  } else {
+    lines <- suppressWarnings(tryCatch(
+      system2(python, c("-m", "pip", "list", "--format=freeze"), stdout = TRUE, stderr = FALSE),
+      error = function(e) NULL
+    ))
+    if (is.null(lines) || !is.null(attr(lines, "status"))) {
+      stop(cannot_read("`python -m pip list` failed"))
+    }
+    lines <- trimws(lines)
+    for (name in names) {
+      pattern <- sprintf("^%s==(.+)$", name)
+      found <- sub(pattern, "\\1", lines[grepl(pattern, lines, ignore.case = TRUE)],
+                   ignore.case = TRUE)
+      if (length(found)) {
+        versions[[name]] <- found[[1]]
+      }
+    }
+    operator <- "=="
+  }
+  versions <- versions[!is.na(versions)]
+  if (!length(versions)) {
+    return(character())
+  }
+  paste0(names(versions), operator, versions)
+}
+
+# A path as reticulate writes it into a pip command line: quoted only when it
+# has a character outside letters, digits and `/._-`
+quote_pip_path <- function(path) {
+  if (grepl("[^[:alnum:]/._-]", path)) shQuote(path) else path
+}
+
+# rpymat's add_packages(), a seam for tests
+rpymat_add_packages <- function(packages, ...) {
+  asNamespace("rpymat")$add_packages(packages, ...)
+}
+
+# Installs Python packages into the applied profile's Python environment with
+# `method` ("conda" or "pip"), as add_py_package() does, but never changes the
+# numpy or scipy already there: conda gets their versions as extra specs, pip a
+# constraints file (-c). A package that needs other versions fails to install,
+# which is the intended outcome. Stops when the profile has no Python.
+install_py_packages <- function(packages, method = c("conda", "pip")) {
+  method <- match.arg(method)
+  environment <- pkg_python_environment()
+  if (!nzchar(environment)) {
+    stop(python_problem(no_pkg_python_message))
+  }
+  pins <- python_pins(environment, method)
+  if (method == "conda") {
+    return(invisible(rpymat_add_packages(c(packages, pins))))
+  }
+  if (!length(pins)) {
+    return(invisible(rpymat_add_packages(packages, pip = TRUE)))
+  }
+  constraints <- tempfile("rave-pip-constraints-", fileext = ".txt")
+  on.exit(unlink(constraints), add = TRUE)
+  writeLines(pins, constraints)
+  invisible(rpymat_add_packages(
+    packages, pip = TRUE, pip_options = c("-c", quote_pip_path(constraints))
+  ))
+}
+
 # For `rave configure python`, once use_profile() has applied the RAVE
 # installer's profile: checks the installer's Python offline with
 # validate_python(), then says whether it works. Returns TRUE when it does.
 # Without the installer's Python it says so and never calls validate_python(),
 # which would try to make an environment online.
 check_pkg_python <- function() {
-  environment <- ""
-  if (nzchar(Sys.getenv("R_RPYMAT_CONDA_EXE")) && is_installed("rpymat")) {
-    environment <- asNamespace("rpymat")$env_path()
-  }
-  if (!nzchar(environment) || !dir.exists(environment)) {
-    message("Python for RAVE isn't installed. Run the RAVE installer again ",
-            "and keep \"Python for RAVE\" ticked.")
+  environment <- pkg_python_environment()
+  if (!nzchar(environment)) {
+    message(no_pkg_python_message)
     return(FALSE)
   }
 

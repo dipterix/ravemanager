@@ -416,13 +416,12 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   rave_root <- normalize_path(config$paths$share_root)
   rave_datadir <- normalizePath(config$paths$data, mustWork = FALSE)
   rave_rawdir <- normalizePath(config$paths$raw, mustWork = FALSE)
-  if (is_build_profile) {
-    # One runtime folder per account, made when missing; another folder when it
-    # cannot be made or written to
-    rave_runtime <- normalizePath(ensure_runtime_dir(config$paths$runtime_root), mustWork = FALSE)
-  } else {
-    rave_runtime <- normalizePath(config$paths$runtime_root, mustWork = FALSE)
-  }
+  # The session folder is `<runtime_root>/sessions/<user>`. A pkg profile's
+  # runtime folder is private to each account: made when missing, another
+  # folder when it cannot be made or written to
+  session_root <- session_root_for_config(config, whoami, ensure = is_build_profile)
+  rave_runtime <- attr(session_root, "runtime")
+  session_root <- as.character(session_root)
 
   # set 3D viewer: before any RAVE setting is saved, since saving one checks
   # the account's template brain in this folder (and resets it to N27 when it
@@ -434,7 +433,7 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   # set cache & session dir
   ravepipeline <- asNamespace("ravepipeline")
   ravepipeline$raveio_setopt(key = "tensor_temp_path", value = file.path(rave_runtime, "shared"))
-  ravepipeline$raveio_setopt(key = "ravedash_session_root", value = file.path(rave_runtime, "sessions", whoami))
+  ravepipeline$raveio_setopt(key = "ravedash_session_root", value = session_root)
 
   # set data & raw dir
   ravepipeline$raveio_setopt(key = "data_dir", value = rave_datadir)

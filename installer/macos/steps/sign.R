@@ -18,7 +18,10 @@
 #     as R's own), and a node not signed as Node.js signs it gets
 #     entitlements/node.plist; a program counts as signed only when its
 #     signature carries every entitlement its file names
-#   - signs roots/app/RAVE.app as a bundle, the same way
+#   - signs roots/app/RAVE.app as a bundle, the same way: its program
+#     (Contents/MacOS/RAVE, compiled by stage app) with the hardened runtime
+#     and no entitlements, since its WKWebView runs the page in WebKit's own
+#     processes; rave-app.sh is sealed with the bundle's resources
 #   - checks every one again (codesign --verify --strict)
 #   - rewrites roots/build/LOCK, because the signatures change the package
 #     folders' tree hashes

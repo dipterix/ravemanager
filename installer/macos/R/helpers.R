@@ -914,6 +914,38 @@ entitlement_problems <- function(dirs, keys = c("com.apple.security.cs.allow-jit
   out
 }
 
+# ---- For stage check: RAVE.app (gate i) -----------------------------------------
+
+# Gate (i): roots/app/RAVE.app (`app_root` is roots/app), which stage app
+# builds. Its Info.plist must set NSAppTransportSecurity/NSAllowsLocalNetworking
+# to true (App Transport Security: the app's window loads the launcher from
+# http://127.0.0.1, without TLS), and `codesign --verify --strict` must pass.
+# Returns the problems, one string each (none: character(0)). A static check:
+# the app is not started.
+app_problems <- function(app_root, plutil = "/usr/bin/plutil", codesign = "/usr/bin/codesign") {
+  app <- file.path(app_root, "RAVE.app")
+  plist <- file.path(app, "Contents", "Info.plist")
+  if (!file.exists(plist)) {
+    return(sprintf("No RAVE.app at %s: run stage app first.", app))
+  }
+  problems <- character()
+  ats <- suppressWarnings(system2(
+    plutil, c("-extract", "NSAppTransportSecurity.NSAllowsLocalNetworking", "raw", "-o", "-", shQuote(plist)),
+    stdout = TRUE, stderr = TRUE
+  ))
+  if (!is.null(attr(ats, "status")) || !identical(trimws(paste(ats, collapse = "")), "true")) {
+    problems <- c(problems, sprintf(
+      "%s does not set NSAppTransportSecurity/NSAllowsLocalNetworking to true, which the app needs to load the launcher from http://127.0.0.1 in its window.",
+      plist
+    ))
+  }
+  verify <- suppressWarnings(system2(codesign, c("--verify", "--strict", shQuote(app)), stdout = TRUE, stderr = TRUE))
+  if (!is.null(attr(verify, "status"))) {
+    problems <- c(problems, paste(c(sprintf("codesign --verify --strict fails on %s:", app), verify), collapse = "\n"))
+  }
+  problems
+}
+
 # chmod, recursively by default
 .chmod <- function(mode, paths, recursive = TRUE) {
   if (!length(paths)) {
