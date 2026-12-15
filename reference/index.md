@@ -51,6 +51,9 @@
 - [`run_tutorials()`](http://dipterix.org/ravemanager/reference/run_tutorials.md)
   : Run tutorials
 
+- [`start_launcher()`](http://dipterix.org/ravemanager/reference/start_launcher.md)
+  : Open the 'RAVE' launcher
+
 - [`system_requirements()`](http://dipterix.org/ravemanager/reference/system_requirements.md)
   : Get system requirements for 'RAVE'
 
