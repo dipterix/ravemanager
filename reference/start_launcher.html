@@ -74,9 +74,12 @@ was updated). Errors, such as a port that is in use, are signaled.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
-    <p>The launcher needs the packages <span class="pkg">shiny</span>, <span class="pkg">shidashi</span>,
-<span class="pkg">processx</span> and <span class="pkg">httpuv</span>, which the 'RAVE' library has; this
-package does not depend on them.</p>
+    <p>This is the vanilla launcher in one call, for the R of a 'RAVE' build or
+for a developer's R. The launcher needs the packages <span class="pkg">shiny</span>,
+<span class="pkg">shidashi</span>, <span class="pkg">processx</span> and <span class="pkg">httpuv</span>, which the 'RAVE'
+library has. This package uses base R and <span class="pkg">utils</span> only and reaches
+those packages through their namespaces once the launcher starts, so it
+depends on none of them.</p>
 <p>One launcher runs for each account. When it runs already, the function
 prints its address as <code>URL: &lt;address&gt;</code>, opens it when
 <code>launch_browser</code> is true, and returns. Otherwise it prunes old
@@ -86,6 +89,10 @@ port, records the launcher in
 <code>~/Library/Logs/RAVE/Launcher/launcher.dcf</code>, prints its address, and
 runs it until it is stopped, for example with an interrupt. The record is
 removed when the launcher stops.</p>
+<p>An interrupt (<code>Ctrl+C</code>, or the one the 'RAVE' window sends when it
+closes) stops the launcher. It cancels the downloads of templates,
+subjects and snippets that run or wait, and never an install or an update:
+one that runs goes on to its end, and its 'RAVE' sessions go on as well.</p>
 <p>The 'RAVE' build the launcher works with is the folder above the library
 this package was loaded from, when that folder has <code>bin/rave</code>;
 otherwise the build named in the installer's profile, when that build has

@@ -31,8 +31,11 @@ updated). Errors, such as a port that is in use, are signaled.
 
 ## Details
 
-The launcher needs the packages shiny, shidashi, processx and httpuv,
-which the 'RAVE' library has; this package does not depend on them.
+This is the vanilla launcher in one call, for the R of a 'RAVE' build or
+for a developer's R. The launcher needs the packages shiny, shidashi,
+processx and httpuv, which the 'RAVE' library has. This package uses
+base R and utils only and reaches those packages through their
+namespaces once the launcher starts, so it depends on none of them.
 
 One launcher runs for each account. When it runs already, the function
 prints its address as `URL: <address>`, opens it when `launch_browser`
@@ -42,6 +45,12 @@ launcher's files to the account's
 records the launcher in `~/Library/Logs/RAVE/Launcher/launcher.dcf`,
 prints its address, and runs it until it is stopped, for example with an
 interrupt. The record is removed when the launcher stops.
+
+An interrupt (`Ctrl+C`, or the one the 'RAVE' window sends when it
+closes) stops the launcher. It cancels the downloads of templates,
+subjects and snippets that run or wait, and never an install or an
+update: one that runs goes on to its end, and its 'RAVE' sessions go on
+as well.
 
 The 'RAVE' build the launcher works with is the folder above the library
 this package was loaded from, when that folder has `bin/rave`; otherwise
