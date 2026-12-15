@@ -559,25 +559,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if window != nil {
             showStatus("Shutting down RAVE", "")
         } else {
-            // From the background: a small window, unless it is quick
+            // From the background: a small window, unless it is quick. It
+            // shows the step under way (launcher.shutdownStep), which began
+            // while there was no window to show it.
             mainTimer(after: 1.5) { [weak self] in
                 guard let self = self, !self.shutdownFinished, self.window == nil else {
                     return
                 }
                 self.window = self.makeWindow(size: NSSize(width: 480, height: 220), minimum: nil)
-                self.showStatus("Shutting down RAVE", "")
+                self.showStatus("Shutting down RAVE", self.shutdownText(self.launcher.shutdownStep))
                 self.window?.makeKeyAndOrderFront(nil)
             }
         }
         launcher.shutDown(stopSessions: stopSessions, status: { [weak self] step in
-            switch step {
-            case .waitingForChanges:
-                self?.showStatus("Shutting down RAVE", "Waiting for an install or update of RAVE to finish.")
-            case .stoppingSessions:
-                self?.showStatus("Shutting down RAVE", "Stopping the RAVE sessions.")
-            case .stoppingLauncher:
-                self?.showStatus("Shutting down RAVE", "Stopping the launcher.")
+            guard let self = self else {
+                return
             }
+            self.showStatus("Shutting down RAVE", self.shutdownText(step))
         }, done: { [weak self] in
             guard let self = self else {
                 return
@@ -595,6 +593,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         runCommand("/bin/bash", [helper, "stop"]) { _, _, _ in
             done()
+        }
+    }
+
+    // What the shut down window says of a step ("" before the first)
+    private func shutdownText(_ step: ShutdownStep?) -> String {
+        guard let step = step else {
+            return ""
+        }
+        switch step {
+        case .waitingForChanges:
+            return "Waiting for an install or update of RAVE to finish."
+        case .stoppingSessions:
+            return "Stopping the RAVE sessions."
+        case .stoppingLauncher:
+            return "Stopping the launcher."
         }
     }
 

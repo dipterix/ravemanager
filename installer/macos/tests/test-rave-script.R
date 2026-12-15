@@ -1407,8 +1407,7 @@ test_that("rave session stop and --all stop this build's sessions and record it 
 test_that("rave session list prints id, status and port of the profile's sessions", {
   skip_on_os("windows")
   fx <- new_fake_root()
-  user <- Sys.info()[["user"]]
-  root <- file.path(fx$runtime, "sessions", user)
+  root <- file.path(fx$runtime, "sessions")
   id1 <- "session-261214-153102-EST-AB12"
   id2 <- "session-261214-153200-EST-CD34"
   dir.create(file.path(root, id1), recursive = TRUE)
@@ -1436,8 +1435,7 @@ test_that("rave session list prints id, status and port of the profile's session
 test_that("rave session list and stop take an id whose zone is a signed offset such as -03", {
   skip_on_os("windows")
   fx <- new_fake_root()
-  user <- Sys.info()[["user"]]
-  root <- file.path(fx$runtime, "sessions", user)
+  root <- file.path(fx$runtime, "sessions")
   # %Z gives "-03" in a zone without letters (America/Sao_Paulo)
   id <- "session-261215-063751--03-AB12"
   dir.create(file.path(root, id), recursive = TRUE)
@@ -1456,6 +1454,32 @@ test_that("rave session list and stop take an id whose zone is a signed offset s
   expect_identical(unname(read.dcf(dcf)[1, "Status"]), "stopped")
   out <- suppressWarnings(system2("/bin/ps", c("-o", "stat=", "-p", pid), stdout = TRUE, stderr = FALSE))
   expect_false(length(out) == 1 && nzchar(trimws(out)) && !startsWith(trimws(out), "Z"))
+})
+
+test_that("rave session list and stop read no ~/.Rprofile, so one that prints or fails changes nothing", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  root <- file.path(fx$runtime, "sessions")
+  id <- "session-261214-153102-EST-AB12"
+  dir.create(file.path(root, id), recursive = TRUE)
+  dcf <- write_fake_server_dcf(fx, id, c(Status = "running", Pid = "1", Port = "8788"))
+  profiles <- c(prints = 'cat("RPROFILE ON STDOUT\\n")', fails = 'stop("RPROFILE FAILS")')
+  for (kind in names(profiles)) {
+    writeLines(profiles[[kind]], file.path(fx$home, ".Rprofile"))
+    res <- run_rave(fx, c("session", "list"), split = TRUE)
+    expect_identical(res$status, 0L, info = paste(kind, res$output))
+    expect_identical(res$stdout, paste0(paste(id, "stopped", "8788", sep = "\t"), "\n"), info = kind)
+    expect_false(grepl("RPROFILE", res$output, fixed = TRUE), info = kind)
+
+    pid <- start_fake_rave(fx, own_group = TRUE)
+    write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = "8788"))
+    res <- run_rave(fx, c("session", "stop", id), split = TRUE)
+    expect_identical(res$status, 0L, info = paste(kind, res$output))
+    expect_identical(res$stdout, paste0("Stopped ", id, "\n"), info = kind)
+    expect_false(grepl("RPROFILE", res$output, fixed = TRUE), info = kind)
+    expect_identical(unname(read.dcf(dcf)[1, "Status"]), "stopped", info = kind)
+    write_fake_server_dcf(fx, id, c(Status = "running", Pid = "1", Port = "8788"))
+  }
 })
 
 # stand-ins for pgrep and ps that report one launcher process of `user`
@@ -1617,8 +1641,7 @@ test_that("a record that cannot be written is a warning, not a failure", {
 test_that("rave session stop stops a live session known only from server-info.log, even when its port is closed", {
   skip_on_os("windows")
   fx <- new_fake_root()
-  user <- Sys.info()[["user"]]
-  root <- file.path(fx$runtime, "sessions", user)
+  root <- file.path(fx$runtime, "sessions")
   ids <- c("session-261214-153102-EST-AB12", "session-261214-153200-EST-CD34")
   pids <- c(start_fake_rave(fx, own_group = TRUE), start_fake_rave(fx, own_group = TRUE))
   for (i in 1:2) {

@@ -285,6 +285,17 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
     path <- strsplit(Sys.getenv("PATH"), .Platform$path.sep, fixed = TRUE)[[1]]
     env[["PATH"]] <- paste(c(paths$bin, path[path != paths$bin]), collapse = .Platform$path.sep)
   }
+
+  # Temporary, until ravepipeline sets it while reading its own stores:
+  # targets 1.12.1 reads no target saved with tar_format() (RAVE saves most of
+  # its targets so) in a non-interactive R, such as RAVE.app's sessions, unless
+  # TAR_ASK is false. ravepipeline's pipeline_read() turns that error into "not
+  # found", so modules never see the data they loaded. Only for a pkg profile:
+  # use_profile() may run from a person's .Rprofile, where TAR_ASK would reach
+  # every targets project of theirs
+  if (is_build_profile) {
+    env[["TAR_ASK"]] <- "false"
+  }
   env
 }
 
@@ -416,11 +427,12 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   rave_root <- normalize_path(config$paths$share_root)
   rave_datadir <- normalizePath(config$paths$data, mustWork = FALSE)
   rave_rawdir <- normalizePath(config$paths$raw, mustWork = FALSE)
-  # The session folder is `<runtime_root>/sessions/<user>`. A pkg profile's
-  # runtime folder is private to each account: made when missing, another
-  # folder when it cannot be made or written to
+  # The session folder and RAVE's cache. A pkg profile's runtime folder is each
+  # account's own (made when missing, another folder when it cannot be made or
+  # written to): `sessions` and `cache` in it. Accounts may share another
+  # profile's: `sessions/<user>` and `shared` in it
   session_root <- session_root_for_config(config, whoami, ensure = is_build_profile)
-  rave_runtime <- attr(session_root, "runtime")
+  rave_cache <- attr(session_root, "cache")
   session_root <- as.character(session_root)
 
   # set 3D viewer: before any RAVE setting is saved, since saving one checks
@@ -432,7 +444,7 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
 
   # set cache & session dir
   ravepipeline <- asNamespace("ravepipeline")
-  ravepipeline$raveio_setopt(key = "tensor_temp_path", value = file.path(rave_runtime, "shared"))
+  ravepipeline$raveio_setopt(key = "tensor_temp_path", value = rave_cache)
   ravepipeline$raveio_setopt(key = "ravedash_session_root", value = session_root)
 
   # set data & raw dir

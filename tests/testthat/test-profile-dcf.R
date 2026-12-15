@@ -509,7 +509,7 @@ test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and
   # What `rave` passes to use_profile() leaves R's config and cache folders alone
   expect_setequal(names(env), c(
     "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "R_RPYMAT_CONDA_EXE",
-    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH"
+    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
   ))
   library_path <- normalizePath(file.path(fx$build, "library"))
   expect_identical(unname(env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]), rep(library_path, 3))
@@ -521,6 +521,27 @@ test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and
     env[["RSTUDIO_PANDOC"]],
     file.path(normalizePath(fx$root), "ExternBin", "pandoc")
   )
+})
+
+test_that("a pkg profile sets TAR_ASK to false, for now; a profile without build/root leaves it alone", {
+  # Temporary, until ravepipeline sets it while reading its own stores:
+  # targets 1.12.1 reads no target saved with tar_format() (RAVE saves most of
+  # its targets so) in a non-interactive R, such as RAVE.app's sessions,
+  # unless TAR_ASK is false
+  fx <- new_test_root()
+  fields <- design_fields(fx$root, fx$build)
+  env <- pkg_profile_env(write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields))
+  expect_identical(unname(env["TAR_ASK"]), "false")
+
+  # use_profile() may run from a person's .Rprofile, where TAR_ASK would
+  # reach every targets project of theirs
+  plain <- write_test_profile(
+    file.path(fx$root, "profiles", "lab.dcf"), fields[names(fields) != "build/root"]
+  )
+  config <- expand_profile_paths(read_profile(plain), user = "alice")
+  env <- profile_env(config, profile_name = plain, set_config_dir = FALSE,
+                     set_cache_dir = FALSE, user = "alice")
+  expect_false("TAR_ASK" %in% names(env))
 })
 
 test_that("profile_problems() checks the shape of a pkg profile's conda and bin fields only", {

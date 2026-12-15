@@ -1523,6 +1523,47 @@ test_that("Apps lists sessions newest first and starts a session", {
   })
 })
 
+test_that("Apps draws its table again only when the listing changes", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  id <- "session-251213-101500-EST-BB22"
+  dir.create(file.path(fx$session_root, id), recursive = TRUE)
+  server <- launcher_module_server(app, "apps")
+  # Counts the table's draws: each one replaces the rows, and with them the
+  # second click launcher.js waits 4 s for (Delete?)
+  module <- environment(server)
+  draw <- module$apps_sessions_ui
+  draws <- 0L
+  module$apps_sessions_ui <- function(...) {
+    draws <<- draws + 1L
+    draw(...)
+  }
+
+  shiny::testServer(server, {
+    session$flushReact()
+    expect_identical(draws, 1L)
+    # Polls whose key changes (here a job of the supervisor; also every 5 s)
+    # but whose listing is the same
+    for (i in 1:2) {
+      ctx$supervisor$serial <- ctx$supervisor$serial + 1L
+      session$elapse(1000)
+    }
+    expect_identical(draws, 1L)
+
+    # A status that changes shows at the next poll
+    dir <- ravemanager:::session_log_dir(id, ctx$paths)
+    dir.create(dir, recursive = TRUE)
+    ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(SessionId = id, Status = "failed"))
+    ctx$supervisor$serial <- ctx$supervisor$serial + 1L
+    session$elapse(1000)
+    expect_identical(draws, 2L)
+    expect_identical(sessions()$status, "failed")
+    expect_match(output$sessions$html, "failed", fixed = TRUE)
+  })
+})
+
 test_that("Start refuses a port another program uses and names it", {
   skip_without_launcher_packages()
   app <- launcher_app_env()

@@ -42,7 +42,7 @@ func spin(until condition: () -> Bool, timeout: TimeInterval) -> Bool {
 
 func setMode(_ mode: String) {
     try? mode.write(toFile: harness + "/mode", atomically: true, encoding: .utf8)
-    for name in ["count", "ready", "calls"] {
+    for name in ["count", "ready", "calls", "stop-mode", "session-signals", "member.pid"] {
         try? FileManager.default.removeItem(atPath: harness + "/" + name)
     }
     try? FileManager.default.removeItem(atPath: paths.launcherRecord)
@@ -637,7 +637,73 @@ func calls() -> [String] {
     return readHarness("calls").split(separator: "\n").map(String.init)
 }
 
+// Stand-in RAVE sessions for the app's own stop of the sessions. session.sh:
+// $1 the harness folder, $2 a name, $3 what it does at TERM (end: notes it
+// and ends; ignore: notes it and stays, so only a KILL ends it; drop: notes
+// it and runs a program without the marker), then the session marker. Each
+// TERM is a line "TERM <name>" in $HARNESS_DIR/session-signals; the file
+// session-<name>.ready says the trap is set. bystander.sh leads a process
+// group with session `member` in it (its pid in $HARNESS_DIR/member.pid),
+// and stays.
+func writeSessionScripts() {
+    try? """
+    case "$3" in
+      end) trap 'echo "TERM $2" >> "$1/session-signals"; exit 0' TERM ;;
+      ignore) trap 'echo "TERM $2" >> "$1/session-signals"' TERM ;;
+      drop) trap 'echo "TERM $2" >> "$1/session-signals"; exec /bin/bash -c "while :; do sleep 0.1; done" unmarked "$1"' TERM ;;
+    esac
+    touch "$1/session-$2.ready"
+    while :; do sleep 0.1; done
+
+    """.write(toFile: harness + "/session.sh", atomically: true, encoding: .utf8)
+    try? """
+    /bin/bash "$1/session.sh" "$1" member end rave-pkg-start:2099.01.1 &
+    echo $! > "$1/member.pid"
+    while :; do sleep 0.1; done
+
+    """.write(toFile: harness + "/bystander.sh", atomically: true, encoding: .utf8)
+}
+
+// A stand-in session (session.sh) that leads a process group of its own, with
+// its record Session-<name>/server.dcf. Its output goes to /dev/null, so one
+// that a failed check leaves running does not hold the driver's output open.
+func spawnSession(_ name: String, _ atTerm: String, marker: String = "rave-pkg-start:2099.01.1") -> Process {
+    let p = spawn(["-c", "exec >/dev/null 2>&1; exec /usr/bin/perl -e 'setpgrp(0,0); exec @ARGV' /bin/bash "
+                   + "\"$1/session.sh\" \"$1\" \(name) \(atTerm) \(marker)", "x"])
+    let ready = harness + "/session-\(name).ready"
+    _ = spin(until: { FileManager.default.fileExists(atPath: ready) && processHasMarker(p.processIdentifier, marker) },
+             timeout: 5)
+    session("Session-261215-050000-me-" + name, p.processIdentifier, "")
+    return p
+}
+
+// Ends a stand-in that leads its own process group (spawnSession(), the
+// bystander), whatever it does at TERM, and waits for it
+func killGroup(_ p: Process) {
+    kill(-p.processIdentifier, SIGKILL)
+    kill(p.processIdentifier, SIGKILL)
+    p.waitUntilExit()
+}
+
+func sessionSignals() -> [String] {
+    return readHarness("session-signals").split(separator: "\n").map(String.init).sorted()
+}
+
+// The console.log lines of the app's own stop of a session since `offset`
+func consoleStops(since offset: UInt64) -> [String] {
+    let text = String(decoding: ConsoleLog(path: paths.console).read(from: offset), as: UTF8.self)
+    return text.split(separator: "\n").map(String.init).filter { $0.contains(": stopping session ") }
+}
+
+func removeSessionRecords() {
+    for folder in (try? FileManager.default.contentsOfDirectory(atPath: paths.logs)) ?? []
+    where folder.hasPrefix("Session-") {
+        try? FileManager.default.removeItem(atPath: paths.logs + "/" + folder)
+    }
+}
+
 func checkShutdown() {
+    writeSessionScripts()
     do {
         setMode("owned")
         let r = Recorder()
@@ -651,8 +717,13 @@ func checkShutdown() {
         var steps: [String] = []
         var finished = false
         let began = Date()
+        expect(launcher.shutdownStep == nil, "shut down: no step before it begins")
         launcher.shutDown(stopSessions: true, status: { steps.append("\($0)") }, done: { finished = true })
+        // What RAVE.app's window, made 1.5 s later, shows
+        expect(spin(until: { launcher.shutdownStep == .waitingForChanges }, timeout: 5) && change.isRunning,
+               "shut down: the step under way is waiting for the change while it runs")
         expect(spin(until: { finished }, timeout: 20), "shut down: done")
+        expect(launcher.shutdownStep == .stoppingLauncher, "shut down: the last step is kept")
         expect(steps == ["waitingForChanges", "stoppingSessions", "stoppingLauncher"], "shut down: the steps \(steps)")
         expect(Date().timeIntervalSince(began) >= 1.2, "shut down: it waited for the change")
         expect(calls() == ["session stop --all", "launcher interrupted"],
@@ -685,6 +756,93 @@ func checkShutdown() {
         }, done: { finished }), "shut down, nested: it ends inside a nested run loop")
         _ = spin(until: { finished }, timeout: 15)
         expect(calls() == ["session stop --all", "launcher interrupted"], "shut down, nested: in order (calls \(calls()))")
+    }
+    do {
+        // `rave session stop --all` fails: the app stops the build's sessions
+        // itself, with TERM to the process group of one that leads its own,
+        // and to the process alone of one in another's group
+        setMode("owned")
+        try? "fails".write(toFile: harness + "/stop-mode", atomically: true, encoding: .utf8)
+        let r = Recorder()
+        let launcher = makeController(r)
+        launcher.start()
+        expect(spin(until: { r.events == ["ready"] }, timeout: 15), "own stop: ready \(r.events)")
+        let leader = spawnSession("LEAD", "end")
+        let bystander = spawn(["-c", "exec >/dev/null 2>&1; exec /usr/bin/perl -e 'setpgrp(0,0); exec @ARGV' "
+                               + "/bin/bash \"$1/bystander.sh\" \"$1\"", "x"])
+        var member: pid_t = 0
+        _ = spin(until: {
+            member = pid_t(readHarness("member.pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            return FileManager.default.fileExists(atPath: harness + "/session-member.ready") &&
+                processHasMarker(member, "rave-pkg-start:2099.01.1")
+        }, timeout: 5)
+        expect(member > 0 && getpgid(member) == bystander.processIdentifier && getpgid(leader.processIdentifier) ==
+               leader.processIdentifier, "own stop: one session leads its group, one is in the bystander's")
+        session("Session-261215-050000-me-MEMB", member, "")
+        let otherBuild = spawnSession("OTHR", "end", marker: "rave-pkg-start:2099.01.11")
+        let offset = ConsoleLog(path: paths.console).size()
+        var steps: [String] = []
+        var finished = false
+        launcher.shutDown(stopSessions: true, status: { steps.append("\($0)") }, done: { finished = true })
+        expect(spin(until: { finished }, timeout: 20), "own stop: done")
+        expect(steps == ["stoppingSessions", "stoppingLauncher"], "own stop: the steps \(steps)")
+        expect(calls() == ["session stop --all", "launcher interrupted"], "own stop: after the command failed (calls \(calls()))")
+        expect(sessionSignals() == ["TERM LEAD", "TERM member"], "own stop: each session of the build got TERM \(sessionSignals())")
+        expect(spin(until: { !leader.isRunning && !processExists(member) }, timeout: 5), "own stop: the sessions have ended")
+        expect(bystander.isRunning, "own stop: the leader of the group a session is in gets nothing")
+        expect(otherBuild.isRunning, "own stop: another build's session gets nothing")
+        let stops = consoleStops(since: offset)
+        expect(stops.count == 2 && stops.contains { $0.contains("-LEAD (process") && $0.hasSuffix("TERM to its process group") } &&
+               stops.contains { $0.contains("-MEMB (process") && $0.hasSuffix("TERM to its process") },
+               "own stop: one console.log line for each session \(stops)")
+        for process in [leader, bystander, otherBuild] {
+            killGroup(process)
+        }
+        removeSessionRecords()
+    }
+    do {
+        // `rave session stop --all` runs past its time: the app's own stop. A
+        // session that ignores TERM gets KILL after sessionKillTimeout; one
+        // whose process lost the marker at TERM (another program) gets none.
+        setMode("owned")
+        try? "hangs".write(toFile: harness + "/stop-mode", atomically: true, encoding: .utf8)
+        let r = Recorder()
+        let launcher = makeController(r)
+        launcher.sessionStopTimeout = 1
+        launcher.sessionKillTimeout = 1
+        launcher.start()
+        expect(spin(until: { r.events == ["ready"] }, timeout: 15), "own stop after the time: ready \(r.events)")
+        let stubborn = spawnSession("STUB", "ignore")
+        let dropped = spawnSession("DROP", "drop")
+        var finished = false
+        let began = Date()
+        launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
+        expect(spin(until: { finished }, timeout: 20), "own stop after the time: done")
+        expect(Date().timeIntervalSince(began) >= 1.9, "own stop after the time: the command's time, then the KILL time")
+        expect(sessionSignals() == ["TERM DROP", "TERM STUB"], "own stop after the time: TERM to both \(sessionSignals())")
+        expect(spin(until: { !stubborn.isRunning }, timeout: 5), "own stop after the time: a session that ignores TERM gets KILL")
+        expect(dropped.isRunning, "own stop after the time: a process that lost the marker gets no KILL")
+        for process in [stubborn, dropped] {
+            killGroup(process)
+        }
+        removeSessionRecords()
+    }
+    do {
+        // `rave` is missing: the app stops the sessions itself. With no build
+        // known, a session of any build counts, as RAVE.app lists them then.
+        setMode("owned")
+        let console = ConsoleLog(path: paths.console)
+        let launcher = LauncherController(rave: harness + "/missing/bin/rave", paths: paths, console: console)
+        let alone = spawnSession("MISS", "end")
+        var steps: [String] = []
+        var finished = false
+        launcher.shutDown(stopSessions: true, status: { steps.append("\($0)") }, done: { finished = true })
+        expect(spin(until: { finished }, timeout: 10), "rave missing: done")
+        expect(steps == ["stoppingSessions", "stoppingLauncher"], "rave missing: the steps \(steps)")
+        expect(sessionSignals() == ["TERM MISS"], "rave missing: the session got TERM \(sessionSignals())")
+        expect(spin(until: { !alone.isRunning }, timeout: 5), "rave missing: the session has ended")
+        killGroup(alone)
+        removeSessionRecords()
     }
     do {
         // Nothing to wait for, stop or run (no build): done before it returns,

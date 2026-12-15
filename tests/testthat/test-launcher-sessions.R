@@ -38,7 +38,9 @@ test_that("session_root_for_profile() matches use_profile()", {
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_launcher_profile(root)
   runtime <- file.path(root, "runtime", ravemanager:::user_md5("alice"))
-  expected <- file.path(normalizePath(runtime, mustWork = FALSE), "sessions", "alice")
+  # A pkg profile's runtime folder is one account's own: the sessions are
+  # right in `sessions`, with no folder named after the account
+  expected <- file.path(normalizePath(runtime, mustWork = FALSE), "sessions")
   expect_identical(
     as.character(ravemanager:::session_root_for_profile(profile, user = "alice")),
     expected
@@ -52,18 +54,24 @@ test_that("session_root_for_profile() matches use_profile()", {
   )
   made <- ravemanager:::session_root_for_config(config, "alice", ensure = TRUE)
   expect_true(dir.exists(file.path(root, "runtime", ravemanager:::user_md5("alice"))))
-  expected <- file.path(normalizePath(runtime), "sessions", "alice")
+  expected <- file.path(normalizePath(runtime), "sessions")
   expect_identical(as.character(made), expected)
-  expect_identical(attr(made, "runtime"), dirname(dirname(as.character(made))))
+  expect_identical(attr(made, "runtime"), dirname(as.character(made)))
+  # RAVE's cache (`tensor_temp_path`) is next to the sessions, the account's own too
+  expect_identical(attr(made, "cache"), file.path(normalizePath(runtime), "cache"))
 })
 
 test_that("session_root_for_config() leaves a plain profile's folder as written", {
   root <- tempfile("plain-")
   config <- list(paths = list(runtime_root = root))
+  made <- ravemanager:::session_root_for_config(config, "bob", ensure = TRUE)
+  # Accounts may share its runtime folder (make_profile() puts it under
+  # share_root): each account's sessions have a folder, and the cache is `shared`
   expect_identical(
-    as.character(ravemanager:::session_root_for_config(config, "bob", ensure = TRUE)),
+    as.character(made),
     file.path(normalizePath(root, mustWork = FALSE), "sessions", "bob")
   )
+  expect_identical(attr(made, "cache"), file.path(normalizePath(root, mustWork = FALSE), "shared"))
   expect_false(dir.exists(root))
 })
 

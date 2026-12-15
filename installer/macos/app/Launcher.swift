@@ -7,7 +7,7 @@
 //
 // Everything here runs on the main thread, except the commands that
 // runCommand() waits for on a queue of its own; their answers come back on
-// the main queue.
+// the main thread (onMain(), see "The main thread" below).
 
 import Darwin
 import Foundation
@@ -252,7 +252,7 @@ func markerPattern(_ marker: String) -> String? {
 // Runs a program on a queue of its own and waits for it there: stdout is
 // kept, stderr goes through a temporary file (so neither can fill up while
 // the other is read). `done` gets the exit status (127 when it could not
-// run), stdout and stderr, on the main queue.
+// run), stdout and stderr, on the main thread (onMain()).
 func runCommand(_ program: String, _ args: [String], done: @escaping (Int32, String, String) -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
         let process = Process()
@@ -455,9 +455,14 @@ final class LauncherController {
     // How often an adopted launcher is looked for
     var watchInterval: TimeInterval = 1
     // A shut down: how often it asks whether an install or update still
-    // runs, and how long `rave session stop --all` may take
+    // runs, how long `rave session stop --all` may take, and how long the
+    // app's own stop of a session waits after TERM before KILL
     var changePollInterval: TimeInterval = 2
     var sessionStopTimeout: TimeInterval = 120
+    var sessionKillTimeout: TimeInterval = 10
+    // The step of the shut down under way, kept before `status` hears of it
+    // (nil before shutDown()): RAVE.app's window, made late, shows it
+    private(set) var shutdownStep: ShutdownStep?
 
     private(set) var process: Process?
     private(set) var url: URL?
@@ -508,7 +513,8 @@ final class LauncherController {
         return URLSession(configuration: config)
     }()
 
-    // Whether the page at `url` answers HTTP (any status), on the main queue
+    // Whether the page at `url` answers HTTP (any status), on the main thread
+    // (onMain())
     private func check(_ url: URL, _ done: @escaping (Bool) -> Void) {
         if let custom = checkPage {
             custom(url, done)
@@ -868,22 +874,29 @@ final class LauncherController {
     // 1. waits while an install or update of this build runs (`pgrep -u <uid>
     //    -f rave-pkg-change:<BuildId>`, every changePollInterval);
     // 2. with `stopSessions`, runs `rave session stop --all`, its output in
-    //    console.log, for sessionStopTimeout at most;
+    //    console.log, for sessionStopTimeout at most; when it fails, runs
+    //    longer or cannot run, the app stops the sessions itself
+    //    (stopSessionsItself());
     // 3. stops the launcher (stop(): the app's own or adopted, never an
     //    attached one).
     // `status` gets each step as it begins (.waitingForChanges only when a
-    // change runs); `done` comes once the launcher is stopped. With nothing
-    // to wait for, run or stop, `done` comes before this returns.
+    // change runs), and shutdownStep keeps it; `done` comes once the launcher
+    // is stopped. With nothing to wait for, run or stop, `done` comes before
+    // this returns.
     func shutDown(stopSessions: Bool, status: @escaping (ShutdownStep) -> Void, done: @escaping () -> Void) {
         console.prepare()
         console.note("shutting down" + (stopSessions ? ", sessions included" : ""))
-        waitForChanges(status) { [weak self] in
+        let begin: (ShutdownStep) -> Void = { [weak self] step in
+            self?.shutdownStep = step
+            status(step)
+        }
+        waitForChanges(begin) { [weak self] in
             guard let self = self else {
                 done()
                 return
             }
-            self.stopAllSessions(stopSessions, status) {
-                status(.stoppingLauncher)
+            self.stopAllSessions(stopSessions, begin) {
+                begin(.stoppingLauncher)
                 self.stop(done)
             }
         }
@@ -912,11 +925,17 @@ final class LauncherController {
     }
 
     // `rave session stop --all` (when `stop`), its output in console.log;
-    // `done` when it ends, or after sessionStopTimeout
+    // `done` when it has ended with 0. When it ends otherwise, runs past
+    // sessionStopTimeout (it is left to end by itself), or cannot run (`rave`
+    // is missing), the app stops the sessions itself (stopSessionsItself()).
     private func stopAllSessions(_ stop: Bool, _ status: @escaping (ShutdownStep) -> Void,
                                  _ done: @escaping () -> Void) {
-        guard stop, FileManager.default.isExecutableFile(atPath: rave) else {
+        guard stop else {
             done()
+            return
+        }
+        guard FileManager.default.isExecutableFile(atPath: rave) else {
+            stopSessionsItself("\(rave) is missing", announced: false, status, done)
             return
         }
         status(.stoppingSessions)
@@ -928,30 +947,99 @@ final class LauncherController {
         process.standardOutput = console.handle ?? FileHandle.nullDevice
         process.standardError = console.handle ?? FileHandle.nullDevice
         var finished = false
-        let finish = {
-            if !finished {
-                finished = true
-                done()
+        // nil: it stopped them; otherwise why the app stops them itself
+        let finish = { [weak self] (failure: String?) in
+            if finished {
+                return
             }
+            finished = true
+            guard let failure = failure, let self = self else {
+                done()
+                return
+            }
+            self.stopSessionsItself(failure, announced: true, status, done)
         }
-        process.terminationHandler = { _ in
+        process.terminationHandler = { ended in
+            let code = ended.terminationStatus
+            let signaled = ended.terminationReason == .uncaughtSignal
             onMain {
-                finish()
+                if !signaled && code == 0 {
+                    finish(nil)
+                } else {
+                    finish("rave session stop --all ended with " + (signaled ? "signal \(code)" : "exit status \(code)"))
+                }
             }
         }
         do {
             try process.run()
         } catch {
-            console.note("could not run rave session stop --all: \(error.localizedDescription)")
-            finish()
+            finish("could not run rave session stop --all: \(error.localizedDescription)")
             return
         }
         mainTimer(after: sessionStopTimeout) { [weak self] in
-            if !finished {
-                self?.console.note("rave session stop --all did not end within \(Int(self?.sessionStopTimeout ?? 0)) s")
-                finish()
+            finish("rave session stop --all did not end within \(Int(self?.sessionStopTimeout ?? 0)) s")
+        }
+    }
+
+    // The app's own stop of the sessions, after `rave session stop --all`
+    // failed (`why`): the sessions of this account and build that run
+    // (runningSessions() with rave-pkg-start:<BuildId>; with no build known,
+    // of any build, as RAVE.app lists them then). Each gets TERM, to its
+    // process group when it leads one (as `rave start` does in the launcher
+    // and in Terminal), otherwise to its process alone, so the group of
+    // another program is never signalled; a console.log line says which.
+    // One that still has the marker after sessionKillTimeout gets KILL the
+    // same way. `done` once none runs, or once a KILL has had stopTimeout
+    // more; before this returns when none runs. `announced`: status has had
+    // .stoppingSessions.
+    private func stopSessionsItself(_ why: String, announced: Bool, _ status: @escaping (ShutdownStep) -> Void,
+                                    _ done: @escaping () -> Void) {
+        let marker = "rave-pkg-start:" + buildId
+        let sessions = runningSessions(paths: paths, marker: marker).filter { processUid($0.pid) == getuid() }
+        console.note("\(why): " + (sessions.isEmpty ? "no session runs" : "this app stops the sessions"))
+        guard !sessions.isEmpty else {
+            done()
+            return
+        }
+        if !announced {
+            status(.stoppingSessions)
+        }
+        let ownGroup = getpgrp()
+        var leads: [pid_t: Bool] = [:]
+        for session in sessions {
+            let group = getpgid(session.pid) == session.pid && session.pid != ownGroup
+            leads[session.pid] = group
+            console.note("stopping session \(session.id) (process \(session.pid)): TERM to its " +
+                         (group ? "process group" : "process"))
+            kill(group ? -session.pid : session.pid, SIGTERM)
+        }
+        let killAt = Date().addingTimeInterval(sessionKillTimeout)
+        var killed = false
+        func wait() {
+            // Asked again each time: a process id that another program has
+            // taken over is never signalled
+            let left = sessions.filter { processHasMarker($0.pid, marker) }
+            if left.isEmpty {
+                done()
+                return
+            }
+            if !killed && Date() >= killAt {
+                killed = true
+                for session in left {
+                    console.note("session \(session.id) (process \(session.pid)) did not stop within " +
+                                 "\(Int(sessionKillTimeout)) s: KILL")
+                    kill(leads[session.pid] == true ? -session.pid : session.pid, SIGKILL)
+                }
+            } else if killed && Date() >= killAt.addingTimeInterval(stopTimeout) {
+                console.note("a session still runs after KILL: giving up")
+                done()
+                return
+            }
+            mainTimer(after: 0.2) {
+                wait()
             }
         }
+        wait()
     }
 }
 

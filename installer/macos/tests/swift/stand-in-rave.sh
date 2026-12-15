@@ -22,13 +22,25 @@ record() {
 
 if [ "$1" != launcher ]; then
   # `session stop --all` notes whether an install or update still runs, so
-  # the driver can check the order of a shut down
+  # the driver can check the order of a shut down. The file
+  # $HARNESS_DIR/stop-mode makes it fail (`fails`) or take 3 s (`hangs`)
+  # without stopping anything.
   if [ "$1 $2 $3" = "session stop --all" ]; then
     if /usr/bin/pgrep -f 'rave-pkg-change:2099[.]01[.]1' >/dev/null 2>&1; then
       echo "session stop --all (a change runs)" >> "$calls"
     else
       echo "session stop --all" >> "$calls"
     fi
+    case "$(cat "$HARNESS_DIR/stop-mode" 2>/dev/null)" in
+      fails)
+        echo "rave session stop: R failed" >&2
+        exit 1
+        ;;
+      hangs)
+        sleep 3
+        exit 0
+        ;;
+    esac
     echo "No running sessions."
   else
     echo "$*" >> "$calls"

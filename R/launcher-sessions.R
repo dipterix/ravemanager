@@ -22,12 +22,17 @@ session_log_dir <- function(id, paths = launcher_paths()) {
   file_path(paths$logs, paste0("Session-", sub("^session-", "", id)))
 }
 
-# The folder `use_profile()` sets as `ravedash_session_root`:
-# `<runtime_root>/sessions/<user>`. The folder is only computed, unless
-# `ensure` is TRUE and the profile is the installer's (it has `build/root`):
-# then the runtime folder is made, with a fallback (`ensure_runtime_dir()`)
-# when it cannot be made or written to. The runtime folder itself is the
-# value's "runtime" attribute.
+# The folder `use_profile()` sets as `ravedash_session_root`. The installer's
+# profile (it has `build/root`) gives each account a runtime folder of its
+# own, so its sessions are right in `<runtime_root>/sessions` and RAVE's cache
+# (`tensor_temp_path`) is `<runtime_root>/cache`. Accounts may share the
+# runtime folder of another profile (make_profile() puts it under
+# `share_root`): there the sessions are in `<runtime_root>/sessions/<user>`
+# and the cache is `<runtime_root>/shared`. The folder is only computed,
+# unless `ensure` is TRUE and the profile is the installer's: then the runtime
+# folder is made, with a fallback (`ensure_runtime_dir()`) when it cannot be
+# made or written to. The runtime folder is the value's "runtime" attribute,
+# and the cache folder its "cache" attribute.
 session_root_for_config <- function(config, user, ensure = FALSE) {
   runtime_root <- config$paths$runtime_root
   is_build_profile <- is.list(config$build) && length(config$build$root) > 0
@@ -36,8 +41,15 @@ session_root_for_config <- function(config, user, ensure = FALSE) {
   } else {
     runtime <- normalizePath(runtime_root, mustWork = FALSE)
   }
-  root <- file.path(runtime, "sessions", user)
+  if (is_build_profile) {
+    root <- file.path(runtime, "sessions")
+    cache <- file.path(runtime, "cache")
+  } else {
+    root <- file.path(runtime, "sessions", user)
+    cache <- file.path(runtime, "shared")
+  }
   attr(root, "runtime") <- runtime
+  attr(root, "cache") <- cache
   root
 }
 

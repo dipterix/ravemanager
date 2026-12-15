@@ -218,7 +218,7 @@ child_script <- c(
   "  r_library = normalizePath(.Library),",
   "  env = Sys.getenv(c('RAVE_LIB_PATH', 'R_LIBS', 'R_LIBS_USER', 'R_USER_DATA_DIR',",
   "    'R_USER_CONFIG_DIR', 'R_USER_CACHE_DIR', 'RSTUDIO_PANDOC', 'R_RPYMAT_CONDA_EXE',",
-  "    'R_RPYMAT_CONDA_PREFIX', 'PATH'), unset = NA),",
+  "    'R_RPYMAT_CONDA_PREFIX', 'PATH', 'TAR_ASK'), unset = NA),",
   "  expected = expected,",
   "  applied_env = if (length(expected)) Sys.getenv(names(expected), unset = NA, names = TRUE),",
   "  env_path = if (requireNamespace('rpymat', quietly = TRUE)) asNamespace('rpymat')$env_path(),",
@@ -240,7 +240,7 @@ run_profile_child <- function(fx, how, env = character(), profile = fx$profile) 
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "R_PROFILE_USER",
     "R_ENVIRON_USER", "RAVE_PROFILE_PATH", "RAVE_PKG_PROFILE", "R_RPYMAT_CONDA_EXE",
     "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RAVE_INITIALIZED", "TEST_INSTALLATION",
-    "no_proxy", "NO_PROXY"
+    "no_proxy", "NO_PROXY", "TAR_ASK"
   )
   args <- c(
     as.vector(rbind("-u", unset)),
@@ -362,6 +362,86 @@ test_that("seed_build_profile() keeps an account's own snippet folder", {
   expect_identical(normalizePath(Sys.readlink(link)), normalizePath(elsewhere))
 })
 
+test_that("link_shared_dir() replaces a link another process made meanwhile, and leaves no temporary link", {
+  # Pkg profiles come only from the macOS installer; these tests make symbolic
+  # links, which Windows does not support (see 2c5b2b6)
+  skip_on_cran()
+  skip_on_os("windows")
+  shared <- tempfile("shared-")
+  dir.create(shared)
+  parent <- tempfile("cache-")
+  link <- file.path(parent, "rave-gists-main")
+  # The folder it goes in is made
+  link_shared_dir(shared, link)
+  expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared))
+  # Two accounts' first starts at once: the second finds the first's link
+  link_shared_dir(shared, link)
+  expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared))
+  expect_identical(list.files(parent, all.files = TRUE, no.. = TRUE), "rave-gists-main")
+  # A folder is never replaced
+  own <- file.path(parent, "own")
+  dir.create(own)
+  expect_error(link_shared_dir(shared, own))
+  expect_true(dir.exists(own))
+  expect_false(nzchar(Sys.readlink(own)))
+  expect_identical(sort(list.files(parent, all.files = TRUE, no.. = TRUE)), c("own", "rave-gists-main"))
+})
+
+test_that("use_shared_snippets() links the account's snippet folder to the shared one and keeps its own", {
+  # Pkg profiles come only from the macOS installer; these tests make symbolic
+  # links, which Windows does not support (see 2c5b2b6)
+  skip_on_cran()
+  skip_on_os("windows")
+  base <- tempfile("root-")
+  build <- file.path(base, "r4.6")
+  dir.create(build, recursive = TRUE)
+  shared <- file.path(base, "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  dir.create(shared, recursive = TRUE)
+  writeLines("# shared", file.path(shared, "a.R"))
+  expect_identical(shared_snippet_dir(build), shared)
+  cache <- tempfile("cache-")
+  snippet_dir <- file.path(cache, "rave-gists-main")
+  kept <- function() list.files(cache, pattern = "^rave-gists-main[.]own-", full.names = TRUE)
+
+  # A folder of the account's own is kept under another name
+  dir.create(snippet_dir, recursive = TRUE)
+  writeLines("# mine", file.path(snippet_dir, "mine.R"))
+  expect_message(result <- use_shared_snippets(build, snippet_dir), "rave-gists-main.own-", fixed = TRUE)
+  expect_identical(normalizePath(Sys.readlink(snippet_dir)), normalizePath(shared))
+  expect_identical(readLines(file.path(snippet_dir, "a.R")), "# shared")
+  expect_length(kept(), 1L)
+  expect_match(basename(kept()), "^rave-gists-main[.]own-[0-9]{8}-[0-9]{6}$")
+  expect_false(nzchar(Sys.readlink(kept())))
+  expect_identical(readLines(file.path(kept(), "mine.R")), "# mine")
+  expect_identical(unname(result[["kept"]]), kept())
+  expect_identical(sort(list.files(cache, all.files = TRUE, no.. = TRUE)),
+                   sort(c("rave-gists-main", basename(kept()))))
+
+  # A link to the shared folder: said so, nothing changes
+  expect_message(result <- use_shared_snippets(build, snippet_dir), "already", fixed = TRUE)
+  expect_identical(unname(result[["action"]]), "already")
+  expect_length(kept(), 1L)
+
+  # A link to a folder that is gone is replaced, and so is a missing folder
+  unlink(snippet_dir)
+  file.symlink(file.path(base, "gone"), snippet_dir)
+  expect_message(use_shared_snippets(build, snippet_dir), "now links to", fixed = TRUE)
+  expect_identical(normalizePath(Sys.readlink(snippet_dir)), normalizePath(shared))
+  unlink(snippet_dir)
+  expect_message(use_shared_snippets(build, snippet_dir), "now links to", fixed = TRUE)
+  expect_identical(normalizePath(Sys.readlink(snippet_dir)), normalizePath(shared))
+  expect_length(kept(), 1L)
+
+  # Without the shared folder: an error, and the account's folder stays
+  other <- file.path(tempfile("cache-"), "rave-gists-main")
+  dir.create(other, recursive = TRUE)
+  unlink(shared, recursive = TRUE)
+  expect_error(use_shared_snippets(build, other), "shared snippet folder", fixed = TRUE)
+  expect_true(dir.exists(other))
+  expect_false(nzchar(Sys.readlink(other)))
+  expect_length(list.files(dirname(other)), 1L)
+})
+
 test_that("the fixture's ravemanager is built as for a release", {
   lib <- fixture_library()
   expect_true(file.exists(file.path(lib, "ravemanager", "DESCRIPTION")))
@@ -398,6 +478,11 @@ test_that("a pkg profile applies offline and leaves R's config and cache folders
   expect_identical(out$settings$data_dir, normalizePath(fx$data_dir))
   expect_identical(out$settings$raw_data_dir, normalizePath(fx$raw_dir))
   expect_identical(out$settings$bids_data_dir, normalizePath(fx$bids_dir))
+  # The runtime folder is the account's own: RAVE's cache and sessions are
+  # right in it, with no folder named after the account
+  runtime <- normalizePath(fx$runtime)
+  expect_identical(out$settings$tensor_temp_path, file.path(runtime, "cache"))
+  expect_identical(out$settings$ravedash_session_root, file.path(runtime, "sessions"))
 
   # The snippets were unpacked into R's default cache in the scratch HOME
   expect_true(startsWith(out$snippet_dir, normalizePath(fx$home)))
@@ -427,6 +512,14 @@ test_that("a profile without build/root works as before and leaves RAVE's BIDS f
   expect_identical(settings$data_dir, normalizePath(fx$data_dir))
   expect_type(settings$bids_data_dir, "character")
   expect_false(identical(settings$bids_data_dir, normalizePath(fx$bids_dir)))
+
+  # Accounts may share its runtime folder: the cache is `shared` and each
+  # account's sessions have a folder
+  runtime <- file.path(normalizePath(fx$base), basename(fx$runtime))
+  expect_identical(settings$tensor_temp_path, file.path(runtime, "shared"))
+  expect_identical(settings$ravedash_session_root, file.path(runtime, "sessions", user))
+  # TAR_ASK is a pkg profile's only, for now
+  expect_true(is.na(res$result$env[["TAR_ASK"]]))
 })
 
 test_that("with every argument at its default, a pkg profile installs nothing and keeps R's folders", {
@@ -451,6 +544,9 @@ test_that("a pkg profile sets exactly what pkg_profile_env() gives, the shipped 
   out <- res$result
 
   expect_identical(out$applied_env, out$expected)
+  # Temporary, until ravepipeline sets it while reading its own stores: RAVE's
+  # targets are read in a non-interactive R only with TAR_ASK=false
+  expect_identical(out$env[["TAR_ASK"]], "false")
   expect_identical(out$env[["R_RPYMAT_CONDA_EXE"]], fx$conda_program)
   expect_identical(out$env[["R_RPYMAT_CONDA_PREFIX"]], file.path(fx$conda, "envs", "rave"))
   expect_identical(out$env[["PATH"]], paste(fx$bin, fx$path, sep = ":"))

@@ -94,12 +94,23 @@ server <- function(input, output, session, ...) {
   ctx <- launcher_context()
   notice <- shiny::reactiveVal(NULL)
 
-  sessions <- shiny::reactivePoll(
+  polled <- shiny::reactivePoll(
     1000, session,
     checkFunc = function() apps_poll_key(ctx),
     valueFunc = function() apps_sessions(ctx)
   )
+  # The table's listing changes only when the sessions do: the poll's key
+  # changes every 5 s and with every job, and drawing the table again would
+  # drop a click launcher.js waits on (Delete? needs a second one)
+  sessions <- shiny::reactiveVal(NULL)
+  shiny::observe({
+    listed <- polled()
+    if (!identical(listed, shiny::isolate(sessions()))) {
+      sessions(listed)
+    }
+  })
   output$sessions <- shiny::renderUI({
+    shiny::req(!is.null(sessions()))
     apps_sessions_ui(sessions(), session$ns("action"))
   })
   output$notice <- shiny::renderUI({

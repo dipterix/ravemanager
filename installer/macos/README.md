@@ -137,7 +137,7 @@ whichever R 4.6.x build is installed.
 | `/usr/local/bin/rave` | link to `/Applications/rave/current/bin/rave` | - | postinstall |
 | `<R>/Resources/library/ravemanager` | copy for plain R, with the marker file `RAVE-INSTALLER` | admins (as CRAN sets R) | postinstall |
 | `/opt/R/arm64`, `/opt/gfortran` | libraries for compiling | - | buildtools component (optional, unticked) |
-| `/tmp/tmp-rave-cache-<user_md5>/` | RAVE's runtime folder (tensor cache, sessions); `<user_md5>` is 8 characters | that user (made with mode 0775) | first start |
+| `/tmp/tmp-rave-cache-<user_md5>/` | RAVE's runtime folder: `cache/` (the tensor cache) and `sessions/` (a folder per session); `<user_md5>` is 8 characters | that user (made with mode 0775) | first start |
 | `~/Library/Logs/RAVE/` | the launcher's and the sessions' logs (see Per-user folders) | that user | the launcher and RAVE.app |
 
 With placeholders: the build is `/Applications/rave/r<x.y>`, and inside it are the library
@@ -447,7 +447,7 @@ build/root: /Applications/rave/current
 | `paths/data` | RAVE's `data_dir` setting. |
 | `paths/raw` | RAVE's `raw_data_dir` setting. |
 | `paths/bids` | RAVE's `bids_data_dir` setting, for a pkg profile. (For other profiles `use_profile()` only checks the path, as before.) |
-| `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/shared`) and session folder (`<runtime_root>/sessions/<user>`). |
+| `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/cache`) and session folder (`<runtime_root>/sessions`): the folder is one account's own (decision 13b). Profiles without `build/root` keep `<runtime_root>/shared` and `<runtime_root>/sessions/<user>`, because accounts may share their runtime folder (`make_profile()` puts it under `share_root`). |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
 | `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
@@ -616,9 +616,10 @@ It sets:
 | `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
 | `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
 | `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
+| `TAR_ASK` | `false`, for now. targets 1.12.1 reads no target saved with `tar_format()` (RAVE saves most of its targets so) in a non-interactive R, such as RAVE.app's sessions, unless `TAR_ASK` is `false`; `ravepipeline::pipeline_read()` turns that error into "not found", so modules never see the data they loaded. To be removed once ravepipeline sets it while reading its own stores. Profiles without `build/root` leave it alone: `use_profile()` may run from a person's `.Rprofile`, where it would reach every targets project. |
 | option `threeBrain.template_dir` | `tools::R_user_dir("threeBrain", "data")`, which is `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, set before any RAVE setting is saved: saving one checks the account's template brain in that folder, and resets it to `N27` when it isn't there |
 | RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, when the account's own template brain isn't installed (see Fields) |
-| RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/shared`, `<runtime_root>/sessions/<user>` |
+| RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/cache`, `<runtime_root>/sessions` |
 | RAVE settings `data_dir`, `raw_data_dir`, `bids_data_dir` | `paths/data`, `paths/raw`, `paths/bids` |
 | RAVE setting `max_worker` | as before: the number of cores, at most 12 |
 
@@ -2660,6 +2661,11 @@ Decisions:
     and another account could create the folder first.)
   - Implementation choice (open to change): the profile tokens `{user}` and `{user_md5}`,
     so one shared profile file gives each account its own runtime folder.
+  - The maintainer's decision (2026-12-15): the folder belongs wholly to its account, and
+    RAVE's cache is not shared between accounts. Inside it, the cache is `cache/` and the
+    sessions are `sessions/<id>`, with no folder named after the account. Profiles without
+    `build/root` keep `shared/` and `sessions/<user>/`, because accounts may share their
+    runtime folder (`make_profile()` puts it under `share_root`).
 - **14. Only subject data (`data_dir`, `raw_dir`, `bids_dir`) and the shared folder
   `UserPreferences/shared` are writable by every account.** RAVE's library,
   `ExternBin`, the profiles folder and the rest of `UserPreferences` are admin-controlled.

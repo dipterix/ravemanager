@@ -250,7 +250,8 @@ EOF
 
 # Before every command but --help: the build is complete, R is there, and R's
 # minor is the build's. The probe runs with --vanilla, so nothing from
-# ~/.Rprofile gets into its answer; every other R process reads ~/.Rprofile.
+# ~/.Rprofile gets into its answer; `rave session list` and `rave session
+# stop` run R with --no-init-file; every other R process reads ~/.Rprofile.
 check_build() {
   local found pkg
   if [ -z "$BUILD_ID" ] || [ -z "$R_MINOR" ]; then
@@ -426,7 +427,9 @@ cat(ravedash::new_session()\$session_id, '\\n', sep = '')" </dev/null
     list)
       [ $# -eq 0 ] || { usage >&2; exit 1; }
       check_build
-      exec "$RSCRIPT" -e "$CODE_LIBRARY
+      # Like stop, it reads no ~/.Rprofile (--no-init-file): RAVE.app and
+      # the launcher parse what it prints, and must work when it is broken
+      exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
 $CODE_SESSION_LIST" session-list "rave-pkg-start:$BUILD_ID" </dev/null
       ;;
     stop)
@@ -436,7 +439,7 @@ $CODE_SESSION_LIST" session-list "rave-pkg-start:$BUILD_ID" </dev/null
       fi
       refuse_sudo
       check_build
-      exec "$RSCRIPT" -e "$CODE_LIBRARY
+      exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
 $CODE_SESSION_STOP" session-stop "rave-pkg-start:$BUILD_ID" "$1" </dev/null
       ;;
     *)
