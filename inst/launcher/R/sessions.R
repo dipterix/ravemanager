@@ -46,11 +46,11 @@ session_console_log <- function(ctx, id) {
 }
 
 # The active profile's sessions, newest first (list_launcher_sessions()), with
-# those a task is starting shown as "starting"
+# those a task is starting shown as "starting". A session of any build runs.
 apps_sessions <- function(ctx) {
   profile <- launcher_profile_path(ctx)
   listed <- ravemanager:::list_launcher_sessions(
-    profile, ctx$paths, marker = ctx$markers[["start"]], user = ctx$user
+    profile, ctx$paths, marker = ctx$markers[["session"]], user = ctx$user
   )
   starting <- listed$id %in% session_task_ids(ctx$supervisor) & listed$status != "running"
   listed$status[starting] <- "starting"
@@ -67,10 +67,11 @@ apps_poll_key <- function(ctx) {
   )
 }
 
-# The state of one session of `profile` now, as session_status() gives it
+# The state of one session of `profile` now, as session_status() gives it (a
+# session of any build runs)
 session_state <- function(ctx, id, profile) {
   path <- file.path(apps_session_root(ctx, profile), id)
-  ravemanager:::session_status(id, path, ctx$paths, ctx$markers[["start"]])
+  ravemanager:::session_status(id, path, ctx$paths, ctx$markers[["session"]])
 }
 
 # The port to start a session on: list(port =) or list(notice =). "fixed"

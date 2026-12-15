@@ -41,8 +41,13 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   ctx$paths <- ravemanager:::launcher_paths(home)
   ctx$record <- ravemanager:::launcher_build_record(build)
   build_id <- ctx$record[["BuildId"]]
+  # start: this build's sessions (`rave start` writes it), for the start of a
+  # session and the sessions in other accounts before an install; session:
+  # the prefix of every build's, for whether a session runs (Shut down and
+  # `rave session stop` stop the sessions of every build)
   ctx$markers <- c(
     start = paste0("rave-pkg-start:", build_id),
+    session = ravemanager:::session_marker_prefix,
     launcher = paste0("rave-pkg-launcher:", build_id),
     change = paste0("rave-pkg-change:", build_id)
   )
@@ -430,14 +435,14 @@ frontpage <- function() {
 # ---- the frame's server ----
 
 # Sessions running for the status bar: those the launcher started (their
-# Session-*/server.dcf names a live process with the session marker) and the
-# active profile's running ones as Apps last listed them
+# Session-*/server.dcf names a live process with the session marker of any
+# build) and the active profile's running ones as Apps last listed them
 launcher_sessions_running <- function(ctx) {
   pids <- integer()
   for (dcf in Sys.glob(file.path(ctx$paths$logs, "Session-*", "server.dcf"))) {
     record <- ravemanager:::read_state_dcf(dcf)
     pid <- suppressWarnings(as.integer(if ("Pid" %in% names(record)) record[["Pid"]] else NA))
-    if (ravemanager:::process_has_marker(pid, ctx$markers[["start"]])) {
+    if (ravemanager:::process_has_marker(pid, ctx$markers[["session"]])) {
       pids <- c(pids, pid)
     }
   }

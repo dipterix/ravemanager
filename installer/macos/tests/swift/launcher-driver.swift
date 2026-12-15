@@ -15,6 +15,15 @@ import Foundation
 
 let harness = ProcessInfo.processInfo.environment["HARNESS_DIR"] ?? ""
 let rave = harness + "/root/current/bin/rave"
+// The harness folder with every link resolved (/var is /private/var), as
+// bin/rave's ROOT_DIR has it
+let resolvedHarness: String = {
+    guard let resolved = realpath(harness, nil) else {
+        return harness
+    }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}()
 let paths = RavePaths.current()
 var failures = 0
 var checks = 0
@@ -42,7 +51,8 @@ func spin(until condition: () -> Bool, timeout: TimeInterval) -> Bool {
 
 func setMode(_ mode: String) {
     try? mode.write(toFile: harness + "/mode", atomically: true, encoding: .utf8)
-    for name in ["count", "ready", "calls", "stop-mode", "session-signals", "member.pid"] {
+    for name in ["count", "ready", "calls", "stop-mode", "session-signals", "member.pid",
+                 "tree-orphan.pid", "tree-job.pid", "tree-job-orphan.pid"] {
         try? FileManager.default.removeItem(atPath: harness + "/" + name)
     }
     try? FileManager.default.removeItem(atPath: paths.launcherRecord)
@@ -135,6 +145,119 @@ func checkHelpers() {
     let own = processArguments(getpid()) ?? []
     expect(own.first?.hasSuffix("/launcher-driver") ?? false, "own arguments: \(own)")
     expect(paths.home == ProcessInfo.processInfo.environment["HOME"], "HOME decides: \(paths.home)")
+    checkProcessSets()
+}
+
+// A process of a hand-made table: started at second `start` (its pid unless given)
+func fakeProcess(_ pid: pid_t, _ ppid: pid_t, _ pgid: pid_t, _ uid: uid_t, start: Int = 0) -> ProcessEntry {
+    return ProcessEntry(pid: pid, ppid: ppid, pgid: pgid, uid: uid, startSeconds: start == 0 ? Int(pid) : start,
+                        startMicroseconds: 0, zombie: false)
+}
+
+func fakeTable(_ entries: [ProcessEntry]) -> [pid_t: ProcessEntry] {
+    var result: [pid_t: ProcessEntry] = [:]
+    for one in entries {
+        result[one.pid] = one
+    }
+    return result
+}
+
+// processSnapshot(), sessionProcessSet(), ledGroups() and sameProcesses(),
+// with the cases of R's session_process_set() tests
+// (tests/testthat/test-launcher-sessions.R)
+func checkProcessSets() {
+    let snapshot = processSnapshot()
+    let me = snapshot[getpid()]
+    expect(me?.ppid == getppid() && me?.pgid == getpgrp() && me?.uid == getuid() && me?.zombie == false,
+           "processSnapshot: this process \(String(describing: me))")
+    expect(snapshot[1]?.uid == 0 && snapshot.count > 10, "processSnapshot: launchd and the others (\(snapshot.count))")
+    expect(sameProcesses([getpid()], then: snapshot, now: processSnapshot()) == [getpid()],
+           "processSnapshot: the same start time each time")
+    // A session (100, leading its group) started from a shell (50): forks in
+    // its group, a job (110) leading a group of its own with an orphan in it,
+    // an orphan in the session's group, and processes that are not the
+    // session's (another account's child, the shell's, an orphan of a group
+    // whose leader is gone)
+    var tree = fakeTable([
+        fakeProcess(1, 0, 1, 0), fakeProcess(50, 1, 50, 501), fakeProcess(100, 50, 100, 501),
+        fakeProcess(101, 100, 100, 501), fakeProcess(102, 101, 100, 501), fakeProcess(110, 100, 110, 501),
+        fakeProcess(111, 110, 110, 501), fakeProcess(112, 1, 110, 501), fakeProcess(120, 1, 100, 501),
+        fakeProcess(130, 100, 100, 0), fakeProcess(200, 50, 200, 501), fakeProcess(51, 50, 50, 501),
+        fakeProcess(300, 1, 250, 501)
+    ])
+    let set = sessionProcessSet(100, in: tree, selfPid: 9999)
+    expect(set == [100, 101, 102, 110, 111, 112, 120], "sessionProcessSet: the session, its descendants and groups \(set.sorted())")
+    expect(ledGroups(set, in: tree, selfPid: 9999) == [100, 110], "ledGroups: the session's and the job's")
+    expect(sessionProcessSet(99, in: tree, selfPid: 9999).isEmpty && sessionProcessSet(1, in: tree, selfPid: 9999).isEmpty &&
+           sessionProcessSet(0, in: tree, selfPid: 9999).isEmpty, "sessionProcessSet: nothing for an unknown pid or launchd")
+    let shared = fakeTable([
+        fakeProcess(1, 0, 1, 0), fakeProcess(50, 1, 50, 501), fakeProcess(51, 50, 50, 501),
+        fakeProcess(100, 50, 50, 501), fakeProcess(101, 100, 50, 501), fakeProcess(102, 1, 50, 501)
+    ])
+    let sharedSet = sessionProcessSet(100, in: shared, selfPid: 9999)
+    expect(sharedSet == [100, 101] && ledGroups(sharedSet, in: shared, selfPid: 9999).isEmpty,
+           "sessionProcessSet: a session in another's group takes only its own processes \(sharedSet.sorted())")
+    // The stopper (400 or 402) and its ancestors are never taken; nor is the
+    // stopper's own group signalled
+    for one in [fakeProcess(400, 1, 100, 501), fakeProcess(401, 1, 100, 501), fakeProcess(402, 401, 402, 501)] {
+        tree[one.pid] = one
+    }
+    let from400 = sessionProcessSet(100, in: tree, selfPid: 400)
+    expect(from400 == [100, 101, 102, 110, 111, 112, 120, 401, 402] && ledGroups(from400, in: tree, selfPid: 400) == [110, 402],
+           "sessionProcessSet: not the stopper, nor its group \(from400.sorted())")
+    let from402 = sessionProcessSet(100, in: tree, selfPid: 402)
+    expect(from402 == [100, 101, 102, 110, 111, 112, 120, 400], "sessionProcessSet: not the stopper's parent \(from402.sorted())")
+    expect(sessionProcessSet(100, in: tree, selfPid: 111).isEmpty && sessionProcessSet(100, in: tree, selfPid: 100).isEmpty,
+           "sessionProcessSet: nothing when the session is the stopper or its ancestor")
+    var later = tree
+    later[102] = nil
+    later[101] = fakeProcess(101, 1, 101, 501, start: 99_999)
+    expect(sameProcesses([100, 101, 102, 103], then: tree, now: later) == [100],
+           "sameProcesses: not a pid that ended, nor one another program has taken over")
+    checkUnrecordedScan()
+}
+
+// unrecordedSessions() and raveRoot(), with the cases of R's
+// pkg_session_pids() and unrecorded_session_pids() tests
+func checkUnrecordedScan() {
+    let root = "/Applications/my rave"
+    // R's arguments for the code of `rave start` under `root`, as R's front
+    // end shows them: the library line (a space as ~+~), then the marker
+    func code(_ root: String, _ marker: String = "rave-pkg-start:2026.12.0") -> [String] {
+        return ["/R/bin/exec/R", "--no-echo", "-e", ".libPaths(c(\"" + root.replacingOccurrences(of: " ", with: "~+~") +
+                "/r4.6/library\",~+~.libPaths()))~n~#~+~" + marker]
+    }
+    let table = fakeTable([
+        fakeProcess(1, 0, 1, 0), fakeProcess(50, 1, 50, 501),
+        fakeProcess(100, 50, 100, 501),   // a session started in Terminal, with no record
+        fakeProcess(101, 100, 100, 501),  // a worker it forked
+        fakeProcess(102, 101, 100, 501),  // a fork of that worker
+        fakeProcess(300, 1, 300, 501),    // a recorded session
+        fakeProcess(301, 300, 300, 501),  // a worker it forked
+        fakeProcess(400, 1, 400, 501),    // another session with no record, of another build
+        fakeProcess(500, 1, 500, 501),    // a session of another root
+        fakeProcess(600, 1, 600, 0),      // another account's
+        fakeProcess(700, 1, 700, 501),    // a launcher: not a session's marker
+        fakeProcess(800, 1, 800, 501)     // its arguments cannot be read
+    ])
+    let arguments: [pid_t: [String]] = [
+        100: code(root), 101: code(root), 102: code(root), 300: code(root), 301: code(root),
+        400: code(root, "rave-pkg-start:2025.06.1"), 500: code(root + "-old"), 600: code(root),
+        700: code(root, "rave-pkg-launcher:2026.12.0")
+    ]
+    let read: (pid_t) -> [String]? = { arguments[$0] }
+    let found = unrecordedSessions(root: root, recorded: [300], in: table, uid: 501, arguments: read)
+    expect(found == [100, 400], "unrecordedSessions: the sessions no record names, not their forked workers \(found)")
+    let unrecorded = unrecordedSessions(root: root + "/", recorded: [], in: table, uid: 501, arguments: read)
+    expect(unrecorded == [100, 300, 400], "unrecordedSessions: without its record, that session too, not its worker \(unrecorded)")
+    expect(unrecordedSessions(root: nil, recorded: [], in: table, uid: 501, arguments: read).isEmpty &&
+           unrecordedSessions(root: "/", recorded: [], in: table, uid: 501, arguments: read).isEmpty,
+           "unrecordedSessions: none without a root")
+    expect(unrecordedSessions(root: root, recorded: [], in: table, uid: 0, arguments: read) == [600],
+           "unrecordedSessions: the account's processes only")
+    // bin/rave's ROOT_DIR: <root>/<build>/bin/rave with every link resolved
+    expect(raveRoot(rave) == resolvedHarness + "/root", "raveRoot: \(raveRoot(rave) ?? "nil")")
+    expect(raveRoot(harness + "/nowhere/bin/rave") == nil, "raveRoot: none for a missing rave")
 }
 
 // ---- console rotation -----------------------------------------------------------
@@ -174,8 +297,12 @@ func checkSessionsAndChanges() {
     session("Session-261215-030000-me-CCCC", 999_999, "http://127.0.0.1:47003/")
     session("Session-261215-040000-me-DDDD", getpid(), "")
     let found = runningSessions(paths: paths, marker: "rave-pkg-start:2099.01.1")
-    expect(found.map { $0.id } == ["session-261215-010000-me-AAAA"], "running sessions: \(found.map { $0.id })")
+    expect(found.map { $0.id } == ["session-261215-010000-me-AAAA"], "running sessions of a build: \(found.map { $0.id })")
     expect(found.first?.url?.absoluteString == "http://127.0.0.1:47001/", "session URL")
+    // The prefix, as RAVE.app asks: the sessions of every build, newest first
+    let any = runningSessions(paths: paths, marker: "rave-pkg-start:")
+    expect(any.map { $0.id } == ["session-261215-020000-me-BBBB", "session-261215-010000-me-AAAA"],
+           "running sessions of any build: \(any.map { $0.id })")
     var changing: Bool?
     changeRunning(buildId: "2099.01.1") { changing = $0 }
     _ = spin(until: { changing != nil }, timeout: 10)
@@ -194,7 +321,7 @@ func checkSessionsAndChanges() {
     otherBuild.terminate()
     withMarker.waitUntilExit()
     otherBuild.waitUntilExit()
-    expect(runningSessions(paths: paths, marker: "rave-pkg-start:2099.01.1").isEmpty, "no session once it ended")
+    expect(runningSessions(paths: paths, marker: "rave-pkg-start:").isEmpty, "no session once they ended")
     for name in ["AAAA", "BBBB", "CCCC", "DDDD"] {
         let folder = (try? FileManager.default.contentsOfDirectory(atPath: paths.logs))?.first { $0.hasSuffix(name) }
         if let folder = folder {
@@ -640,17 +767,30 @@ func calls() -> [String] {
 // Stand-in RAVE sessions for the app's own stop of the sessions. session.sh:
 // $1 the harness folder, $2 a name, $3 what it does at TERM (end: notes it
 // and ends; ignore: notes it and stays, so only a KILL ends it; drop: notes
-// it and runs a program without the marker), then the session marker. Each
-// TERM is a line "TERM <name>" in $HARNESS_DIR/session-signals; the file
-// session-<name>.ready says the trap is set. bystander.sh leads a process
-// group with session `member` in it (its pid in $HARNESS_DIR/member.pid),
-// and stays.
+// it and runs a program without the marker, in the same process; tree: as
+// end, after it has started the processes of a session that runs jobs, see
+// below), then the session marker. Each TERM is a line "TERM <name>" in
+// $HARNESS_DIR/session-signals; the file session-<name>.ready says the trap
+// is set. bystander.sh leads a process group with session `member` in it
+// (its pid in $HARNESS_DIR/member.pid), and stays.
+// A `tree` session leaves an orphan in its own process group
+// (tree-orphan.pid), and starts a job with job control (set -m), so the job
+// leads a process group of its own, as a callr job does (tree-job.pid); the
+// job leaves an orphan in its group (tree-job-orphan.pid). loop.sh writes its
+// pid to $1/$2.pid and stays; it ends at TERM.
 func writeSessionScripts() {
     try? """
     case "$3" in
       end) trap 'echo "TERM $2" >> "$1/session-signals"; exit 0' TERM ;;
       ignore) trap 'echo "TERM $2" >> "$1/session-signals"' TERM ;;
       drop) trap 'echo "TERM $2" >> "$1/session-signals"; exec /bin/bash -c "while :; do sleep 0.1; done" unmarked "$1"' TERM ;;
+      tree)
+        trap 'echo "TERM $2" >> "$1/session-signals"; exit 0' TERM
+        ( /bin/bash "$1/loop.sh" "$1" tree-orphan & )
+        set -m
+        /bin/bash "$1/tree-job.sh" "$1" &
+        set +m
+        ;;
     esac
     touch "$1/session-$2.ready"
     while :; do sleep 0.1; done
@@ -662,6 +802,69 @@ func writeSessionScripts() {
     while :; do sleep 0.1; done
 
     """.write(toFile: harness + "/bystander.sh", atomically: true, encoding: .utf8)
+    try? """
+    ( /bin/bash "$1/loop.sh" "$1" tree-job-orphan & )
+    echo $$ > "$1/tree-job.pid"
+    while :; do sleep 0.1; done
+
+    """.write(toFile: harness + "/tree-job.sh", atomically: true, encoding: .utf8)
+    try? """
+    echo $$ > "$1/$2.pid"
+    while :; do sleep 0.1; done
+
+    """.write(toFile: harness + "/loop.sh", atomically: true, encoding: .utf8)
+    // unrecorded.sh ($1 the harness folder, $2 a name, $3 R's code): a session
+    // that no record names. It forks a worker, a subshell that keeps its
+    // command line (its pid in $1/$2-fork.pid), and stays; both end at TERM.
+    try? """
+    ( while :; do sleep 0.1; done ) &
+    echo $! > "$1/$2-fork.pid"
+    while :; do sleep 0.1; done
+
+    """.write(toFile: harness + "/unrecorded.sh", atomically: true, encoding: .utf8)
+}
+
+// A session that no record names, as `rave start` in Terminal starts one
+// under `root`: unrecorded.sh, leading a process group of its own, with R's
+// code on its command line as R's front end shows it (the library line of
+// `root`, a space as ~+~, then the session marker). Its forked worker comes
+// back as well.
+func spawnUnrecorded(_ name: String, root: String) -> (session: Process, worker: pid_t) {
+    let code = ".libPaths(c(\"" + root.replacingOccurrences(of: " ", with: "~+~") +
+        "/r9.9/library\",~+~.libPaths()))~n~#~+~rave-pkg-start:2099.01.1"
+    try? FileManager.default.removeItem(atPath: harness + "/\(name)-fork.pid")
+    let p = spawn(["-c", "exec >/dev/null 2>&1; exec /usr/bin/perl -e 'setpgrp(0,0); exec @ARGV' /bin/bash "
+                   + "\"$2/unrecorded.sh\" \"$2\" \(name) \"$1\"", "x", code])
+    var worker: pid_t = 0
+    _ = spin(until: {
+        worker = harnessPid("\(name)-fork.pid")
+        return worker > 0 && (processArguments(worker)?.contains(code) ?? false)
+    }, timeout: 5)
+    return (p, worker)
+}
+
+// The pid in the harness file `name`, or 0
+func harnessPid(_ name: String) -> pid_t {
+    return pid_t(readHarness(name).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+}
+
+// The parent of a process (sysctl KERN_PROC_PID), or -1 when there is none
+func parentPid(_ pid: pid_t) -> pid_t {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard pid > 0, sysctl(&name, 4, &info, &size, nil, 0) == 0, size >= MemoryLayout<kinfo_proc>.stride else {
+        return -1
+    }
+    return info.kp_eproc.e_ppid
+}
+
+// KILL to a process a stand-in left, when its command line still has the
+// harness path (so a pid another program has taken over is left alone)
+func killStandIn(_ pid: pid_t) {
+    if pid > 1, processArguments(pid)?.contains(where: { $0.contains(harness) }) ?? false {
+        kill(pid, SIGKILL)
+    }
 }
 
 // A stand-in session (session.sh) that leads a process group of its own, with
@@ -758,9 +961,11 @@ func checkShutdown() {
         expect(calls() == ["session stop --all", "launcher interrupted"], "shut down, nested: in order (calls \(calls()))")
     }
     do {
-        // `rave session stop --all` fails: the app stops the build's sessions
-        // itself, with TERM to the process group of one that leads its own,
-        // and to the process alone of one in another's group
+        // `rave session stop --all` fails: the app stops the sessions itself,
+        // of every build. Each session goes with its descendants and the
+        // process groups they lead (TREE's job and the orphans); the group
+        // of another program (the bystander's, with session `member` in it)
+        // is never signalled.
         setMode("owned")
         try? "fails".write(toFile: harness + "/stop-mode", atomically: true, encoding: .utf8)
         let r = Recorder()
@@ -772,7 +977,7 @@ func checkShutdown() {
                                + "/bin/bash \"$1/bystander.sh\" \"$1\"", "x"])
         var member: pid_t = 0
         _ = spin(until: {
-            member = pid_t(readHarness("member.pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            member = harnessPid("member.pid")
             return FileManager.default.fileExists(atPath: harness + "/session-member.ready") &&
                 processHasMarker(member, "rave-pkg-start:2099.01.1")
         }, timeout: 5)
@@ -780,6 +985,20 @@ func checkShutdown() {
                leader.processIdentifier, "own stop: one session leads its group, one is in the bystander's")
         session("Session-261215-050000-me-MEMB", member, "")
         let otherBuild = spawnSession("OTHR", "end", marker: "rave-pkg-start:2099.01.11")
+        let tree = spawnSession("TREE", "tree")
+        var orphan: pid_t = 0
+        var job: pid_t = 0
+        var jobOrphan: pid_t = 0
+        _ = spin(until: {
+            orphan = harnessPid("tree-orphan.pid")
+            job = harnessPid("tree-job.pid")
+            jobOrphan = harnessPid("tree-job-orphan.pid")
+            return orphan > 0 && job > 0 && jobOrphan > 0 && parentPid(orphan) == 1 && parentPid(jobOrphan) == 1
+        }, timeout: 5)
+        let treePid = tree.processIdentifier
+        expect(getpgid(orphan) == treePid && parentPid(orphan) == 1 && parentPid(job) == treePid && getpgid(job) == job &&
+               getpgid(jobOrphan) == job && parentPid(jobOrphan) == 1,
+               "own stop: TREE has an orphan in its group, and a job that leads a group with an orphan in it")
         let offset = ConsoleLog(path: paths.console).size()
         var steps: [String] = []
         var finished = false
@@ -787,23 +1006,38 @@ func checkShutdown() {
         expect(spin(until: { finished }, timeout: 20), "own stop: done")
         expect(steps == ["stoppingSessions", "stoppingLauncher"], "own stop: the steps \(steps)")
         expect(calls() == ["session stop --all", "launcher interrupted"], "own stop: after the command failed (calls \(calls()))")
-        expect(sessionSignals() == ["TERM LEAD", "TERM member"], "own stop: each session of the build got TERM \(sessionSignals())")
-        expect(spin(until: { !leader.isRunning && !processExists(member) }, timeout: 5), "own stop: the sessions have ended")
+        expect(sessionSignals() == ["TERM LEAD", "TERM OTHR", "TERM TREE", "TERM member"],
+               "own stop: each session of either build got TERM \(sessionSignals())")
+        expect(spin(until: {
+            !leader.isRunning && !processExists(member) && !otherBuild.isRunning && !tree.isRunning
+        }, timeout: 5), "own stop: the sessions of both builds have ended")
+        expect(spin(until: { !processExists(orphan) && !processExists(job) && !processExists(jobOrphan) }, timeout: 5),
+               "own stop: TREE's job and both orphans have ended")
         expect(bystander.isRunning, "own stop: the leader of the group a session is in gets nothing")
-        expect(otherBuild.isRunning, "own stop: another build's session gets nothing")
         let stops = consoleStops(since: offset)
-        expect(stops.count == 2 && stops.contains { $0.contains("-LEAD (process") && $0.hasSuffix("TERM to its process group") } &&
-               stops.contains { $0.contains("-MEMB (process") && $0.hasSuffix("TERM to its process") },
+        // One line for each session, with the processes and groups it took
+        func took(_ name: String, _ groups: String) -> Bool {
+            return stops.contains {
+                $0.range(of: "-\(name) \\(process [0-9]+\\): TERM to [0-9]+ process(es)? and \(groups)$",
+                         options: .regularExpression) != nil
+            }
+        }
+        expect(stops.count == 4 && took("LEAD", "1 process group") && took("MEMB", "0 process groups") &&
+               took("OTHR", "1 process group") && took("TREE", "2 process groups"),
                "own stop: one console.log line for each session \(stops)")
-        for process in [leader, bystander, otherBuild] {
+        for process in [leader, bystander, otherBuild, tree] {
             killGroup(process)
+        }
+        for pid in [orphan, job, jobOrphan] {
+            killStandIn(pid)
         }
         removeSessionRecords()
     }
     do {
         // `rave session stop --all` runs past its time: the app's own stop. A
-        // session that ignores TERM gets KILL after sessionKillTimeout; one
-        // whose process lost the marker at TERM (another program) gets none.
+        // session that ignores TERM gets KILL after sessionKillTimeout, and so
+        // does one that runs another program after TERM: it is the same
+        // process (same pid and start time), without the marker now.
         setMode("owned")
         try? "hangs".write(toFile: harness + "/stop-mode", atomically: true, encoding: .utf8)
         let r = Recorder()
@@ -814,6 +1048,7 @@ func checkShutdown() {
         expect(spin(until: { r.events == ["ready"] }, timeout: 15), "own stop after the time: ready \(r.events)")
         let stubborn = spawnSession("STUB", "ignore")
         let dropped = spawnSession("DROP", "drop")
+        let offset = ConsoleLog(path: paths.console).size()
         var finished = false
         let began = Date()
         launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
@@ -821,15 +1056,59 @@ func checkShutdown() {
         expect(Date().timeIntervalSince(began) >= 1.9, "own stop after the time: the command's time, then the KILL time")
         expect(sessionSignals() == ["TERM DROP", "TERM STUB"], "own stop after the time: TERM to both \(sessionSignals())")
         expect(spin(until: { !stubborn.isRunning }, timeout: 5), "own stop after the time: a session that ignores TERM gets KILL")
-        expect(dropped.isRunning, "own stop after the time: a process that lost the marker gets no KILL")
+        expect(spin(until: { !dropped.isRunning }, timeout: 5),
+               "own stop after the time: a session that ran another program at TERM gets KILL")
+        let text = String(decoding: ConsoleLog(path: paths.console).read(from: offset), as: UTF8.self)
+        let kills = text.split(separator: "\n").filter { $0.range(of: "did not stop within 1 s: KILL to [0-9]+ process",
+                                                                  options: .regularExpression) != nil }
+        expect(kills.count == 2, "own stop after the time: a console.log line for each KILL \(kills)")
         for process in [stubborn, dropped] {
             killGroup(process)
         }
         removeSessionRecords()
     }
     do {
-        // `rave` is missing: the app stops the sessions itself. With no build
-        // known, a session of any build counts, as RAVE.app lists them then.
+        // Sessions that no record names (`rave start` in Terminal): the close
+        // decision counts the one under this installation's root, not its
+        // forked worker nor another root's session; the app's own stop takes
+        // it with its worker, and leaves the other root's alone.
+        setMode("owned")
+        try? "fails".write(toFile: harness + "/stop-mode", atomically: true, encoding: .utf8)
+        let r = Recorder()
+        let launcher = makeController(r)
+        launcher.start()
+        expect(spin(until: { r.events == ["ready"] }, timeout: 15), "unrecorded: ready \(r.events)")
+        expect(launcher.runningSessionCount() == 0, "unrecorded: no session runs yet (\(launcher.runningSessionCount()))")
+        let (mine, worker) = spawnUnrecorded("UNRE", root: resolvedHarness + "/root")
+        let (other, otherWorker) = spawnUnrecorded("ELSE", root: resolvedHarness + "/other root")
+        expect(worker > 0 && parentPid(worker) == mine.processIdentifier && otherWorker > 0,
+               "unrecorded: each session forked a worker with its command line")
+        let count = launcher.runningSessionCount()
+        expect(count == 1, "unrecorded: the close decision counts the session, not its worker nor another root's (\(count))")
+        let offset = ConsoleLog(path: paths.console).size()
+        var finished = false
+        launcher.shutDown(stopSessions: true, status: { _ in }, done: { finished = true })
+        expect(spin(until: { finished }, timeout: 20), "unrecorded: done")
+        expect(calls() == ["session stop --all", "launcher interrupted"],
+               "unrecorded: the app's own stop, after the command failed (calls \(calls()))")
+        expect(spin(until: { !mine.isRunning && !processExists(worker) }, timeout: 5),
+               "unrecorded: the session and its worker have ended")
+        expect(other.isRunning && processExists(otherWorker), "unrecorded: another root's session runs on")
+        let stops = consoleStops(since: offset)
+        let named = "stopping session without a record \\(process \(mine.processIdentifier)\\): " +
+            "TERM to [0-9]+ processes and 1 process group$"
+        expect(stops.count == 1 && stops[0].range(of: named, options: .regularExpression) != nil,
+               "unrecorded: one console.log line, the session named by its pid \(stops)")
+        for process in [mine, other] {
+            killGroup(process)
+        }
+        for pid in [worker, otherWorker] {
+            killStandIn(pid)
+        }
+    }
+    do {
+        // `rave` is missing: the app stops the sessions itself, of every
+        // build, as always.
         setMode("owned")
         let console = ConsoleLog(path: paths.console)
         let launcher = LauncherController(rave: harness + "/missing/bin/rave", paths: paths, console: console)

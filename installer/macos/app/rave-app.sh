@@ -14,7 +14,9 @@
 #             exits 1 when it does not run. It does not ask RAVE over HTTP:
 #             a busy RAVE may take a while to answer.
 #   warnings  prints the warnings of the last start, if there were any
-#   stop      stops this account's RAVE: the R process and its children
+#   stop      stops this account's RAVE: the R process, its descendants, and
+#             the process groups that one of them leads (TERM, then KILL
+#             after 10 s)
 # installer/macos/README.md ("The app") describes it.
 #
 # Its files, one set per account, in ~/Library/Logs/RAVE: rave.log (the
@@ -130,9 +132,15 @@ cmd_open() {
   fi
   : >"$WARNING_FILE"
   # Every output goes to the log: the app reads this script's output until
-  # everything it started has closed it
+  # everything it started has closed it. With job control (set -m), RAVE
+  # leads a process group of its own, as a session the launcher starts does,
+  # so a stop (this script's, or `rave session stop`) takes what it leaves in
+  # that group, such as a parallel worker whose parent has ended. A script
+  # prints nothing for its jobs.
+  set -m
   RAVE_WARNING_FILE="$WARNING_FILE" nohup "$RAVE" start --no-browser --port "$port" \
     >"$LOG" 2>&1 </dev/null &
+  set +m
   pid=$!
   printf '%s\n' "$pid" >"$PID_FILE"
   printf '%s\n' "$port" >"$PORT_FILE"
@@ -171,12 +179,30 @@ cmd_warnings() {
   return 0
 }
 
+# The process groups that the listed processes lead, as "-<pgid>" words: a
+# callr job (processx calls setsid) leads one of its own, with whatever it
+# left in it. Never this script's own group.
+led_groups() {
+  local p group own
+  own=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+  for p in "$@"; do
+    group=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+    if [ -n "$group" ] && [ "$group" = "$p" ] && [ "$group" != "$own" ]; then
+      printf '%s\n' "-$p"
+    fi
+  done
+}
+
 cmd_stop() {
-  local pid pids alive p tries=0
+  local pid pids groups alive p tries=0
   pid=$(read_number "$PID_FILE")
   if [ -n "$pid" ] && is_rave "$pid"; then
     pids="$pid $(descendants "$pid")"
+    groups=$(led_groups $pids)
     kill -TERM $pids 2>/dev/null
+    if [ -n "$groups" ]; then
+      kill -TERM -- $groups 2>/dev/null
+    fi
     alive=$pids
     while [ -n "$alive" ] && [ "$tries" -lt 50 ]; do
       sleep 0.2
@@ -190,6 +216,10 @@ cmd_stop() {
     done
     if [ -n "$alive" ]; then
       kill -KILL $alive 2>/dev/null
+    fi
+    # What is left of those groups (an orphan that ignored TERM)
+    if [ -n "$groups" ]; then
+      kill -KILL -- $groups 2>/dev/null
     fi
   fi
   rm -f "$PID_FILE" "$PORT_FILE"

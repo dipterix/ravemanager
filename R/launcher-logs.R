@@ -124,7 +124,7 @@ remove_legacy_logs <- function(paths = launcher_paths()) {
       suppressWarnings(as.integer(trimws(readLines(pid_file, n = 1L, warn = FALSE)))),
       error = function(e) NA_integer_
     )
-    if (length(pid) == 1 && !is.na(pid) && process_has_marker(pid, "rave-pkg-start:")) {
+    if (length(pid) == 1 && !is.na(pid) && process_has_marker(pid, session_marker_prefix)) {
       return(invisible(character()))
     }
   }

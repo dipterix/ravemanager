@@ -127,7 +127,7 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
           return(FALSE)
         }
         server <- read_state_dcf(file.path(session_log_dir(id, paths), "server.dcf"))
-        process_has_marker(state_field(server, "Pid"), paste0("rave-pkg-start:", build_id))
+        process_has_marker(state_field(server, "Pid"), session_marker_prefix)
       }, error = function(e) FALSE)
     }
     tryCatch(

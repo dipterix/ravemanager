@@ -1190,13 +1190,14 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     # Quitting: the Dock menu asks only with the window open
     "With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while",
     "In the background (the window closed), Quit in the Dock menu stops every session and the\n  launcher without asking.",
-    "the app stops the account's sessions\n  of the build itself",
+    "the app stops the account's\n  sessions of any build itself",
     # Snippets
     "\"Use the shared snippets\"", "`rave-gists-main.own-<YYYYMMDD-HHMMSS>`",
     "the zip is\n  the fallback", "normally a link to the shared one",
     "Delete that link",
-    # Sessions: stop's group rule and the busy session
-    "a group it doesn't lead (a shell's, a terminal's, RAVE.app's) is never signalled",
+    # Sessions: what a stop takes, its group rule and the busy session
+    "every process group one of them leads, with the processes in it",
+    "A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled",
     "even when R is too busy to answer HTTP",
     # ~/.Rprofile
     "`session list` and `session stop`, which run with `--no-init-file`",

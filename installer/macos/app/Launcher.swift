@@ -299,7 +299,148 @@ func changeRunning(buildId: String, done: @escaping (Bool) -> Void) {
     }
 }
 
+// ---- A session's processes --------------------------------------------------------
+//
+// The app's own stop of a session (LauncherController.stopSessionsItself())
+// takes the processes R's stop_session_processes() takes
+// (R/launcher-sessions.R): the session, its descendants, and every process
+// group that one of them leads, with the processes in it. RAVE's helpers
+// leave a session's work there: forked workers are its children, a
+// parallelly PSOCK worker is an orphan in the session's group, and a callr
+// job or future.callr worker leads a group of its own (setsid), sometimes with
+// orphans in it.
+
+// A process of processSnapshot(): its parent, process group, account
+// (effective user id) and start time. The pid and the start time together
+// name the process: a pid that another program has taken over since has
+// another start time.
+struct ProcessEntry {
+    let pid: pid_t
+    let ppid: pid_t
+    let pgid: pid_t
+    let uid: uid_t
+    let startSeconds: Int
+    let startMicroseconds: Int
+    // Ended, and not yet reaped by its parent
+    let zombie: Bool
+
+    func sameProcess(as other: ProcessEntry) -> Bool {
+        return pid == other.pid && startSeconds == other.startSeconds && startMicroseconds == other.startMicroseconds
+    }
+}
+
+// Every process, by pid, from one sysctl KERN_PROC_ALL call; empty when
+// sysctl fails
+func processSnapshot() -> [pid_t: ProcessEntry] {
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+    let stride = MemoryLayout<kinfo_proc>.stride
+    // Processes that start between the size and the read can make the read
+    // fail with ENOMEM: ask again
+    for _ in 0..<5 {
+        var size = 0
+        guard sysctl(&name, 4, nil, &size, nil, 0) == 0, size > 0 else {
+            return [:]
+        }
+        size += size / 8 + 16 * stride
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / stride)
+        let read = procs.withUnsafeMutableBytes { buffer in
+            sysctl(&name, 4, buffer.baseAddress, &size, nil, 0)
+        }
+        if read != 0 {
+            if errno == ENOMEM {
+                continue
+            }
+            return [:]
+        }
+        var table: [pid_t: ProcessEntry] = [:]
+        for info in procs.prefix(size / stride) {
+            let start = info.kp_proc.p_un.__p_starttime
+            table[info.kp_proc.p_pid] = ProcessEntry(
+                pid: info.kp_proc.p_pid, ppid: info.kp_eproc.e_ppid, pgid: info.kp_eproc.e_pgid,
+                uid: info.kp_eproc.e_ucred.cr_uid, startSeconds: Int(start.tv_sec),
+                startMicroseconds: Int(start.tv_usec), zombie: Int32(info.kp_proc.p_stat) == SZOMB
+            )
+        }
+        return table
+    }
+    return [:]
+}
+
+// `pid` and its ancestors in `table` (ppid links)
+private func processLineage(_ pid: pid_t, in table: [pid_t: ProcessEntry]) -> Set<pid_t> {
+    var lineage: Set<pid_t> = []
+    var current = pid
+    while current > 0 && !lineage.contains(current) {
+        lineage.insert(current)
+        guard let parent = table[current]?.ppid else {
+            break
+        }
+        current = parent
+    }
+    return lineage
+}
+
+// The pids to stop with session `pid`, from `table`: the session, its
+// descendants (ppid links), and the processes of each process group that one
+// of them leads (pgid == its pid), until no more join. Only processes of the
+// session's account; never `selfPid` (the stopper), its ancestors, or
+// launchd. Empty when `table` does not have the session, or when the session
+// is the stopper or one of its ancestors.
+func sessionProcessSet(_ pid: pid_t, in table: [pid_t: ProcessEntry], selfPid: pid_t = getpid()) -> Set<pid_t> {
+    let excluded = processLineage(selfPid, in: table)
+    guard pid > 1, let session = table[pid], !excluded.contains(pid) else {
+        return []
+    }
+    var members: Set<pid_t> = [pid]
+    var added = true
+    while added {
+        added = false
+        for entry in table.values where entry.pid > 1 && entry.uid == session.uid &&
+            !members.contains(entry.pid) && !excluded.contains(entry.pid) &&
+            (members.contains(entry.ppid) || members.contains(entry.pgid)) {
+            members.insert(entry.pid)
+            added = true
+        }
+    }
+    return members
+}
+
+// The process groups that processes of `set` lead (pgid == pid), but not the
+// group of `selfPid` (the stopper) or of any of its ancestors: a TERM to one
+// of these groups never reaches the stopper
+func ledGroups(_ set: Set<pid_t>, in table: [pid_t: ProcessEntry], selfPid: pid_t = getpid()) -> Set<pid_t> {
+    var own: Set<pid_t> = selfPid == getpid() ? [getpgrp()] : []
+    for pid in processLineage(selfPid, in: table) {
+        if let group = table[pid]?.pgid {
+            own.insert(group)
+        }
+    }
+    return set.filter { table[$0]?.pgid == $0 && !own.contains($0) }
+}
+
+// The pids of `pids` that are the same processes in `now` as in `then` (same
+// start time) and have not ended (zombies have)
+func sameProcesses(_ pids: Set<pid_t>, then: [pid_t: ProcessEntry], now: [pid_t: ProcessEntry]) -> Set<pid_t> {
+    return pids.filter { pid in
+        guard let before = then[pid], let after = now[pid] else {
+            return false
+        }
+        return before.sameProcess(as: after) && !after.zombie
+    }
+}
+
+// "1 process", "2 processes"
+private func counted(_ n: Int, _ one: String, _ many: String) -> String {
+    return "\(n) " + (n == 1 ? one : many)
+}
+
 // ---- The sessions ---------------------------------------------------------------
+
+// The session marker without a build id: `rave start` of every build writes
+// rave-pkg-start:<BuildId> on its R command line, and containsMarker() takes
+// this prefix for a marker of any build. RAVE.app lists, and its shut down
+// stops, the sessions of every build of the pkg.
+let sessionMarkerPrefix = "rave-pkg-start:"
 
 struct RunningSession {
     let id: String
@@ -307,9 +448,9 @@ struct RunningSession {
     let pid: pid_t
 }
 
-// This build's sessions that run now, newest first: the Session-*/server.dcf
-// records of the logs folder whose process runs with `marker`
-// (rave-pkg-start:<BuildId>)
+// The sessions that run now, newest first: the Session-*/server.dcf records
+// of the logs folder whose process runs with `marker` (sessionMarkerPrefix:
+// of any build; rave-pkg-start:<BuildId>: of that build)
 func runningSessions(paths: RavePaths, marker: String) -> [RunningSession] {
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: paths.logs) else {
         return []
@@ -328,6 +469,64 @@ func runningSessions(paths: RavePaths, marker: String) -> [RunningSession] {
         found.append(RunningSession(id: id, url: address.isEmpty ? nil : URL(string: address), pid: pid))
     }
     return found
+}
+
+// The root of the installation of `rave` (<root>/<build>/bin/rave), as
+// bin/rave finds its ROOT_DIR: the path with every link resolved
+// (realpath(3): /Applications/rave/current is the build's folder, /var is
+// /private/var), less bin/rave and the build's folder. Nil when `rave` does
+// not resolve, or when that leaves no root below "/".
+func raveRoot(_ rave: String) -> String? {
+    guard let resolved = realpath(rave, nil) else {
+        return nil
+    }
+    defer { free(resolved) }
+    var root = String(cString: resolved)
+    for _ in 0..<3 {
+        root = (root as NSString).deletingLastPathComponent
+    }
+    return root.isEmpty || root == "/" ? nil : root
+}
+
+// The sessions of this account that `rave start` of the installation at
+// `root` (raveRoot()) started, of any build, that no Session-*/server.dcf
+// record names: a session started in Terminal, for example. The same rule as
+// R's pkg_session_pids() and unrecorded_session_pids()
+// (R/launcher-sessions.R). A hit is a process of `table` (processSnapshot())
+// of account `uid` whose command line (`arguments`, KERN_PROCARGS2) holds
+// sessionMarkerPrefix and `"<root>/`, the start of the library line that
+// `rave start` writes, with each space of `root` as ~+~ (R's front end shows
+// the code that way): another installation's sessions never match. The
+// sessions are the hits that are not one of `recorded` (the pids of the
+// recorded sessions) and none of whose ancestors (ppid links) is another hit
+// or one of `recorded`: a worker that a session forks keeps its command line,
+// and goes with its session (sessionProcessSet()). In pid order; empty
+// without a root.
+func unrecordedSessions(root: String?, recorded: [pid_t], in table: [pid_t: ProcessEntry], uid: uid_t = getuid(),
+                        arguments: (pid_t) -> [String]? = processArguments) -> [pid_t] {
+    guard var root = root else {
+        return []
+    }
+    while root.hasSuffix("/") {
+        root.removeLast()
+    }
+    guard !root.isEmpty else {
+        return []
+    }
+    let needle = "\"" + root.replacingOccurrences(of: " ", with: "~+~") + "/"
+    var hits: Set<pid_t> = []
+    for entry in table.values where entry.pid > 1 && entry.uid == uid && !entry.zombie {
+        guard let line = arguments(entry.pid)?.joined(separator: " "),
+              containsMarker(line, sessionMarkerPrefix), line.range(of: needle, options: .literal) != nil else {
+            continue
+        }
+        hits.insert(entry.pid)
+    }
+    let known = Set(recorded)
+    let others = hits.union(known)
+    return hits.subtracting(known).filter { pid in
+        processLineage(pid, in: table).subtracting([pid]).isDisjoint(with: others)
+    }.sorted()
 }
 
 // ---- The console log -------------------------------------------------------------
@@ -490,6 +689,16 @@ final class LauncherController {
 
     var adopted: Bool {
         return adoptedPid > 0
+    }
+
+    // How many sessions run now, for RAVE.app's close and Quit: the recorded
+    // ones (runningSessions(), of any build) and this account's sessions of
+    // the installation of `rave` that no record names (unrecordedSessions():
+    // `rave start` in Terminal, for example), not their forked workers
+    func runningSessionCount() -> Int {
+        let recorded = runningSessions(paths: paths, marker: sessionMarkerPrefix)
+        return recorded.count + unrecordedSessions(root: raveRoot(rave), recorded: recorded.map { $0.pid },
+                                                   in: processSnapshot()).count
     }
 
     // Whether `pid` is a launcher of this account and build: it runs as this
@@ -873,9 +1082,11 @@ final class LauncherController {
     // Shuts RAVE down, in this order:
     // 1. waits while an install or update of this build runs (`pgrep -u <uid>
     //    -f rave-pkg-change:<BuildId>`, every changePollInterval);
-    // 2. with `stopSessions`, runs `rave session stop --all`, its output in
-    //    console.log, for sessionStopTimeout at most; when it fails, runs
-    //    longer or cannot run, the app stops the sessions itself
+    // 2. with `stopSessions`, runs `rave session stop --all` (the sessions
+    //    recorded in the account, of any build, and those this installation
+    //    started without a record), its output in console.log, for
+    //    sessionStopTimeout at most; when it fails,
+    //    runs longer or cannot run, the app stops the sessions itself
     //    (stopSessionsItself());
     // 3. stops the launcher (stop(): the app's own or adopted, never an
     //    attached one).
@@ -982,20 +1193,32 @@ final class LauncherController {
     }
 
     // The app's own stop of the sessions, after `rave session stop --all`
-    // failed (`why`): the sessions of this account and build that run
-    // (runningSessions() with rave-pkg-start:<BuildId>; with no build known,
-    // of any build, as RAVE.app lists them then). Each gets TERM, to its
-    // process group when it leads one (as `rave start` does in the launcher
-    // and in Terminal), otherwise to its process alone, so the group of
-    // another program is never signalled; a console.log line says which.
-    // One that still has the marker after sessionKillTimeout gets KILL the
-    // same way. `done` once none runs, or once a KILL has had stopTimeout
-    // more; before this returns when none runs. `announced`: status has had
-    // .stoppingSessions.
+    // failed (`why`): the sessions of this account that run, of any build:
+    // the recorded ones (runningSessions() with sessionMarkerPrefix, the
+    // Session-*/server.dcf records), and the sessions of the installation of
+    // `rave` that no record names (unrecordedSessions(): `rave start` in
+    // Terminal, for example), named by their pid. One snapshot of the
+    // processes (processSnapshot()), taken before any signal, gives the
+    // sessions without a record and each session's processes
+    // (sessionProcessSet(): the session, its descendants and the process
+    // groups they lead; never this app, its ancestors or its group). Each of
+    // those processes gets TERM, and so does each of those groups
+    // (kill(-group)), which reaches the orphans in it; a console.log line for
+    // each session says how many. Then the app waits until every session's
+    // process has ended or sessionKillTimeout has passed, and sends KILL to
+    // each of those processes that still runs: the same process (pid and
+    // start time) as in the snapshot, so a pid that another program has taken
+    // over is never signalled. `done` once no session's process runs, or once
+    // a KILL has had stopTimeout more; before this returns when no session
+    // runs. `announced`: status has had .stoppingSessions.
     private func stopSessionsItself(_ why: String, announced: Bool, _ status: @escaping (ShutdownStep) -> Void,
                                     _ done: @escaping () -> Void) {
-        let marker = "rave-pkg-start:" + buildId
-        let sessions = runningSessions(paths: paths, marker: marker).filter { processUid($0.pid) == getuid() }
+        let recorded = runningSessions(paths: paths, marker: sessionMarkerPrefix).filter { processUid($0.pid) == getuid() }
+        let before = processSnapshot()
+        let unrecorded = unrecordedSessions(root: raveRoot(rave), recorded: recorded.map { $0.pid }, in: before)
+        // Each session as the console.log lines name it, and its pid
+        let sessions = recorded.map { (name: "session \($0.id)", pid: $0.pid) } +
+            unrecorded.map { (name: "session without a record", pid: $0) }
         console.note("\(why): " + (sessions.isEmpty ? "no session runs" : "this app stops the sessions"))
         guard !sessions.isEmpty else {
             done()
@@ -1004,33 +1227,54 @@ final class LauncherController {
         if !announced {
             status(.stoppingSessions)
         }
-        let ownGroup = getpgrp()
-        var leads: [pid_t: Bool] = [:]
+        var sets: [pid_t: Set<pid_t>] = [:]
+        var groups: [pid_t: Set<pid_t>] = [:]
         for session in sessions {
-            let group = getpgid(session.pid) == session.pid && session.pid != ownGroup
-            leads[session.pid] = group
-            console.note("stopping session \(session.id) (process \(session.pid)): TERM to its " +
-                         (group ? "process group" : "process"))
-            kill(group ? -session.pid : session.pid, SIGTERM)
+            let set = sessionProcessSet(session.pid, in: before)
+            sets[session.pid] = set
+            groups[session.pid] = ledGroups(set, in: before)
+        }
+        for session in sessions {
+            let set = sets[session.pid] ?? []
+            let led = groups[session.pid] ?? []
+            console.note("stopping \(session.name) (process \(session.pid)): TERM to " +
+                         counted(set.count, "process", "processes") + " and " +
+                         counted(led.count, "process group", "process groups"))
+            for pid in set {
+                kill(pid, SIGTERM)
+            }
+            for group in led {
+                kill(-group, SIGTERM)
+            }
         }
         let killAt = Date().addingTimeInterval(sessionKillTimeout)
-        var killed = false
+        var killedAt: Date?
         func wait() {
-            // Asked again each time: a process id that another program has
-            // taken over is never signalled
-            let left = sessions.filter { processHasMarker($0.pid, marker) }
+            // A fresh snapshot each time: a session counts while its pid is
+            // the same process as in the first snapshot
+            let now = processSnapshot()
+            let left = sessions.filter { !sameProcesses([$0.pid], then: before, now: now).isEmpty }
+            if killedAt == nil && (left.isEmpty || Date() >= killAt) {
+                killedAt = Date()
+                for session in sessions {
+                    let still = sameProcesses(sets[session.pid] ?? [], then: before, now: now)
+                    guard !still.isEmpty else {
+                        continue
+                    }
+                    let what = left.contains { $0.pid == session.pid } ?
+                        "did not stop within \(Int(sessionKillTimeout)) s" : "has stopped"
+                    console.note("\(session.name) (process \(session.pid)) \(what): KILL to " +
+                                 counted(still.count, "process", "processes") + " that still ran")
+                    for pid in still {
+                        kill(pid, SIGKILL)
+                    }
+                }
+            }
             if left.isEmpty {
                 done()
                 return
             }
-            if !killed && Date() >= killAt {
-                killed = true
-                for session in left {
-                    console.note("session \(session.id) (process \(session.pid)) did not stop within " +
-                                 "\(Int(sessionKillTimeout)) s: KILL")
-                    kill(leads[session.pid] == true ? -session.pid : session.pid, SIGKILL)
-                }
-            } else if killed && Date() >= killAt.addingTimeInterval(stopTimeout) {
+            if let killed = killedAt, Date() >= killed.addingTimeInterval(stopTimeout) {
                 console.note("a session still runs after KILL: giving up")
                 done()
                 return

@@ -15,15 +15,18 @@
 //   for folders and files through the script message handler `rave`
 //   ({type: "chooseFolder" or "chooseFile", inputId}); the answer goes back
 //   with Shiny.setInputValue() in the frame that asked.
-// - Closing the window or quitting while sessions run asks: "Shut down RAVE"
-//   (the default), "Keep RAVE running in the background", or Cancel. With
-//   nothing running it quits. In the background, the Dock menu lists the
-//   running sessions and opens the window again; Quit there shuts down
-//   without asking.
+// - Closing the window or quitting while sessions run (recorded ones of
+//   every build, or this installation's without a record, such as `rave
+//   start` in Terminal) asks: "Shut down RAVE" (the default), "Keep RAVE
+//   running in the background", or Cancel. With nothing running it quits.
+//   In the background, the Dock menu lists the recorded sessions and opens
+//   the window again; Quit there shuts down without asking.
 // - Shutting down (LauncherController.shutDown()) waits while an install or
 //   update of the build runs (pgrep -u <uid> -f rave-pkg-change:<BuildId>),
-//   runs `rave session stop --all`, then stops this app's launcher (SIGINT,
-//   KILL after 10 s).
+//   runs `rave session stop --all` (the sessions recorded in the account,
+//   of every build, and this installation's unrecorded ones, each with the
+//   processes it started), then stops this app's launcher (SIGINT, KILL
+//   after 10 s).
 // - A launcher that ends with 75 (after an install or update), or an adopted
 //   one that ends, is started again and the window loads it. Another end
 //   while the window is open shows the end of console.log and offers to
@@ -143,7 +146,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         super.init()
     }
 
-    private var sessionMarker: String { "rave-pkg-start:" + buildId }
+    // The sessions the Dock menu lists: the recorded ones of every build of
+    // the pkg. The window's close and Quit count these and this
+    // installation's sessions that no record names
+    // (LauncherController.runningSessionCount()); Shut down stops them all.
+    private var sessionMarker: String { sessionMarkerPrefix }
 
     private var helperPath: String? {
         Bundle.main.path(forResource: "rave-app", ofType: "sh")
@@ -197,11 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         var stopSessions = true
         if window != nil && !systemIsQuitting() {
-            let sessions = runningSessions(paths: paths, marker: sessionMarker)
-            if sessions.isEmpty {
+            let count = launcher.runningSessionCount()
+            if count == 0 {
                 stopSessions = false
             } else {
-                switch askShutdown(sessions.count) {
+                switch askShutdown(count) {
                 case .shutDown:
                     break
                 case .background:
@@ -410,12 +417,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if fallback {
             return true
         }
-        let sessions = runningSessions(paths: paths, marker: sessionMarker)
-        if sessions.isEmpty {
+        let count = launcher.runningSessionCount()
+        if count == 0 {
             beginShutdown(stopSessions: false)
             return false
         }
-        switch askShutdown(sessions.count) {
+        switch askShutdown(count) {
         case .shutDown:
             beginShutdown(stopSessions: true)
             return false

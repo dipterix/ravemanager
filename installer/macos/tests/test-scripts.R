@@ -731,16 +731,30 @@ stand_in_rave <- function(dir, serve = TRUE, delay = 0, warning = NULL) {
   path
 }
 
-run_helper <- function(home, rave, port, command) {
+# Runs the helper's `command`, its output and errors together. `detached`: as
+# RAVE.app runs it, with standard input from /dev/null and no terminal (a
+# child of perl, which is no group leader, starts a session of its own, which
+# has none, and becomes the helper; perl waits and ends with its status).
+run_helper <- function(home, rave, port, command, detached = FALSE) {
   vars <- c(HOME = home, PATH = "/usr/bin:/bin:/usr/sbin:/sbin", RAVE_APP_RAVE = rave,
             RAVE_APP_PORT = port)
   vars[c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")] <-
     fake_root_dead_proxy
+  program <- "/usr/bin/env"
+  args <- c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
+            shQuote(scripts_path("app", "rave-app.sh")), command)
+  if (detached) {
+    detach <- paste(
+      'my $p = fork(); die "fork: $!" unless defined $p;',
+      "if ($p) { waitpid($p, 0); exit($? >> 8) }",
+      'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"'
+    )
+    args <- c("-MPOSIX", "-e", shQuote(detach), program, args)
+    program <- "/usr/bin/perl"
+  }
   output <- suppressWarnings(system2(
-    "/usr/bin/env",
-    c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
-      shQuote(scripts_path("app", "rave-app.sh")), command),
-    stdout = TRUE, stderr = TRUE, timeout = 60
+    program, args, stdout = TRUE, stderr = TRUE, stdin = if (detached) "/dev/null" else "",
+    timeout = 60
   ))
   status <- attr(output, "status")
   list(status = if (is.null(status)) 0L else as.integer(status),
@@ -830,6 +844,151 @@ test_that("the start's warnings are shown once, and a new start forgets them", {
   expect_identical(run_helper(tmp, rave, port, "open")$status, 0L)
   expect_identical(wait_ready(tmp, rave, port)$status, 0L)
   expect_identical(run_helper(tmp, rave, port, "warnings")$output, "")
+})
+
+# The pid a stand-in wrote to `<dir>/<name>.pid`, once it is there (NA after
+# 5 s)
+stand_in_pid <- function(dir, name) {
+  path <- file.path(dir, paste0(name, ".pid"))
+  for (i in 1:50) {
+    pid <- if (file.exists(path)) suppressWarnings(as.integer(readLines(path, warn = FALSE))) else integer()
+    if (length(pid) == 1 && !is.na(pid)) {
+      return(pid)
+    }
+    Sys.sleep(0.1)
+  }
+  NA_integer_
+}
+
+# One column of `ps` for a process, as text ("" when it does not run), or as
+# a number
+ps_text <- function(pid, field) {
+  if (is.na(pid)) {
+    return("")
+  }
+  out <- suppressWarnings(system2("/bin/ps", c("-o", paste0(field, "="), "-p", pid),
+                                  stdout = TRUE, stderr = FALSE))
+  if (length(out)) trimws(out[[1]]) else ""
+}
+ps_number <- function(pid, field) {
+  suppressWarnings(as.integer(ps_text(pid, field)))
+}
+
+# What ends the stand-ins `pids` when a test is done: a function that sends
+# KILL to each one while it is still the process it is now (the same start
+# time), so a pid that another program has taken over is left alone. Make it
+# while they run.
+stand_in_killer <- function(pids) {
+  started <- vapply(pids, ps_text, "", field = "lstart")
+  function() {
+    for (i in seq_along(pids)) {
+      if (nzchar(started[[i]]) && identical(ps_text(pids[[i]], "lstart"), started[[i]])) {
+        system2("/bin/kill", c("-KILL", pids[[i]]), stdout = FALSE, stderr = FALSE)
+      }
+    }
+  }
+}
+
+test_that("the app's helper's stop also reaches the group a listed process leads, and its orphans", {
+  tmp <- withr::local_tempdir("rave app ")
+  home <- file.path(tmp, "home")
+  dir.create(home)
+  port <- scripts_free_port()
+  # A stand-in RAVE that starts a job with job control (set -m), which leads
+  # a group of its own (as a callr job), and leaves an orphan in it: a sleep
+  # whose parent, a subshell, has ended. It stays as itself (its command
+  # line names it), and each pid goes to a file.
+  rave <- file.path(tmp, "bin", "rave")
+  dir.create(dirname(rave))
+  writeLines(c(
+    "#!/bin/bash",
+    sprintf("dir=%s", shQuote(tmp)),
+    "set -m",
+    '/bin/bash -c \'( /bin/sleep 60 & echo $! > "$1/orphan.pid" ); exec /bin/sleep 60\' job "$dir" &',
+    'echo $! > "$dir/job.pid"',
+    "set +m",
+    "while :; do sleep 0.2; done"
+  ), rave)
+  Sys.chmod(rave, "0755", use_umask = FALSE)
+
+  expect_identical(run_helper(home, rave, port, "open")$status, 0L)
+  pid <- as.integer(readLines(file.path(home, "Library", "Logs", "RAVE", "rave.pid")))
+  job <- stand_in_pid(tmp, "job")
+  orphan <- stand_in_pid(tmp, "orphan")
+  withr::defer(stand_in_killer(c(job, orphan, pid))())
+  for (i in 1:50) {
+    if (identical(ps_number(orphan, "ppid"), 1L)) break
+    Sys.sleep(0.1)
+  }
+  expect_identical(ps_number(job, "pgid"), job)
+  expect_identical(ps_number(job, "ppid"), pid)
+  expect_identical(c(ps_number(orphan, "pgid"), ps_number(orphan, "ppid")), c(job, 1L))
+
+  res <- run_helper(home, rave, port, "stop")
+  expect_identical(res$status, 0L, info = res$output)
+  for (i in 1:30) {
+    if (!any(vapply(c(pid, job, orphan), process_alive, NA))) break
+    Sys.sleep(0.1)
+  }
+  expect_false(process_alive(pid))
+  expect_false(process_alive(job))
+  # The orphan has no parent among the listed processes: only its group
+  # reaches it
+  expect_false(process_alive(orphan))
+})
+
+test_that("the app's helper starts RAVE as the leader of a process group, so a stop takes the workers it leaves there", {
+  tmp <- withr::local_tempdir("rave app ")
+  home <- file.path(tmp, "home")
+  dir.create(home)
+  port <- scripts_free_port()
+  logs <- file.path(home, "Library", "Logs", "RAVE")
+  # A stand-in RAVE that leaves a worker in its own process group, with
+  # launchd as its parent, as R's parallel (PSOCK) workers are: a sleep whose
+  # parent, a subshell, has ended. Then it runs until it is stopped.
+  rave <- file.path(tmp, "bin", "rave")
+  dir.create(dirname(rave))
+  writeLines(c(
+    "#!/bin/bash",
+    sprintf("dir=%s", shQuote(tmp)),
+    '( /bin/sleep 60 & echo $! > "$dir/worker.pid" )',
+    "while :; do sleep 0.2; done"
+  ), rave)
+  Sys.chmod(rave, "0755", use_umask = FALSE)
+  # Job control prints nothing where RAVE.app reads or the session writes
+  # (a job number, "Done", "no job control in this shell")
+  job_messages <- function(text) {
+    grep("\\[[0-9]+\\]|Done|job control", text, value = TRUE)
+  }
+
+  # As RAVE.app runs the helper: no terminal, standard input from /dev/null
+  res <- run_helper(home, rave, port, "open", detached = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, sprintf("started http://127.0.0.1:%d/", port))
+  pid <- as.integer(readLines(file.path(logs, "rave.pid")))
+  worker <- stand_in_pid(tmp, "worker")
+  withr::defer(stand_in_killer(c(worker, pid))())
+  for (i in 1:50) {
+    if (identical(ps_number(worker, "ppid"), 1L)) break
+    Sys.sleep(0.1)
+  }
+  # The pid the helper records leads its process group, and the worker is in
+  # that group, without a parent
+  expect_identical(ps_number(pid, "pgid"), pid)
+  expect_identical(c(ps_number(worker, "pgid"), ps_number(worker, "ppid")), c(pid, 1L))
+
+  res <- run_helper(home, rave, port, "stop", detached = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, "")
+  for (i in 1:30) {
+    if (!any(vapply(c(pid, worker), process_alive, NA))) break
+    Sys.sleep(0.1)
+  }
+  expect_false(process_alive(pid))
+  # No parent of the worker is listed: only the group RAVE leads reaches it
+  expect_false(process_alive(worker))
+  log <- readLines(file.path(logs, "rave.log"), warn = FALSE)
+  expect_identical(job_messages(log), character(), info = paste(log, collapse = "\n"))
 })
 
 test_that("the app's helper says when RAVE is not installed", {

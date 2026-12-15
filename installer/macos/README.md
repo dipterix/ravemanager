@@ -803,8 +803,8 @@ Commands:
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
 | `rave launcher [--port <n>] [--no-browser]` | Any account; refuses `sudo`. Fails with `RAVE build <BuildId> is incomplete. Run the RAVE installer again.` when `<build>/share/launcher/launcher.dcf` (the launcher's own profile, written by the build; not the launcher's state file in `~/Library/Logs/RAVE/Launcher`) is missing. `exec`s `Rscript --vanilla` with code that sets `.libPaths("<build>/library", include.site = FALSE)`, has the comment line `# rave-pkg-launcher:<BuildId>`, applies the launcher profile's variables to the process (`apply_env(pkg_profile_env(launcher.dcf))`; the account's RAVE settings are not touched), then sources `<build>/library/ravemanager/launcher/start-launcher.R`. The arguments after the code are the word `launcher` (so Rscript doesn't read the options as its own), then `--port=<n>` and `--no-browser` when given. |
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. |
-| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>`) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). |
-| `rave session stop <id>` or `--all` | Stops the session (or every running session of this account, whatever profile started it) through `~/Library/Logs/RAVE/Session-<id>/server.dcf` and `stop_session_process()`, which only signals a process with `rave-pkg-start:<BuildId>` on its command line. A session without `server.dcf` that the profile's `server-info.log` shows as running is stopped as well. TERM, then KILL after 10 s, go to the session's process group only when the session leads it (or the group's leader is gone); otherwise to the process and its children, so a group it doesn't lead (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
+| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
+| `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
@@ -1055,23 +1055,37 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
     alone in the same way.
 - With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while
   sessions run asks: "Shut down RAVE", "Keep RAVE running in the background" or Cancel.
-  "Keep ..." closes the window; the app stays in the Dock. Without a session, it shuts
-  down at once.
+  The sessions counted are those recorded in the account, of any build, and those this
+  installation started without a record, such as one started in Terminal (found as `rave
+  session stop --all` finds them, not counting the workers they forked); the number in
+  the dialog counts both. "Keep ..." closes the window; the app stays in the Dock. With
+  neither kind running, it shuts down at once.
 - In the background (the window closed), Quit in the Dock menu stops every session and the
   launcher without asking. Logging out, restarting and shutting down the Mac do the same,
   window or not.
 - Shut down waits while an install or update of RAVE runs (`rave-pkg-change:<BuildId>` on
-  a process), then stops the sessions (`rave session stop --all`, for up to 2 minutes),
-  then the launcher, which stops the downloads it runs, and quits. When that command
-  fails, does not end in time, or `rave` is missing, the app stops the account's sessions
-  of the build itself (those whose process has `rave-pkg-start:<BuildId>`): TERM to the
-  session's process group when the session leads it, otherwise to its process, then KILL
-  after 10 s to those still marked; `console.log` gets a line for each. The "Shutting down
-  RAVE" window says which step runs ("Waiting for an install or update of RAVE to
-  finish.", "Stopping the RAVE sessions.", "Stopping the launcher."), also when it opens
-  late, after a Dock Quit in the background.
-- The Dock menu lists the running sessions (a click opens one in the browser), then
-  "Open RAVE Window".
+  a process), then stops the sessions (`rave session stop --all`, for up to 2 minutes:
+  those recorded in the account, of any build, and those this installation started
+  without a record, such as one started in Terminal, each with the processes it
+  started), then the launcher, which stops the downloads it runs, and
+  quits. Sessions that RAVE did not start (from an R console) are left alone. When that
+  command fails, does not end in time, or `rave` is missing, the app stops the account's
+  sessions of any build itself (those of the `Session-<id>/server.dcf` records whose
+  process has `rave-pkg-start:`, and those this installation started without a record,
+  which the app finds by the rule of `rave session stop --all`: the account's processes
+  whose command line has `rave-pkg-start:` and `"<root>/`, less the workers they forked),
+  each with the processes it started, taken as `rave session stop` takes them from one
+  snapshot of the processes (never the app, its parents or its process group): TERM to
+  each of them and to the process groups they lead, then, after 10 s, KILL to those that
+  still run with the same pid and start time; `console.log` gets a line for each session
+  with how many processes and groups it took (a session without a record is named
+  `session without a record (process <pid>)`). The "Shutting down RAVE" window says which
+  step runs ("Waiting for an install or update of RAVE to finish.", "Stopping the RAVE
+  sessions.", "Stopping the launcher."), also when it opens late, after a Dock Quit in the
+  background.
+- The Dock menu lists the recorded sessions that run, of every build (a click opens one in
+  the browser; a session without a record has no address to open), then "Open RAVE
+  Window".
 - When `rave update` or an install changes the build, the launcher ends with status 75;
   the app shows "Starting RAVE again", starts the launcher again and reloads the page.
 - When the launcher fails or ends, an alert shows the end of `console.log`, with the
@@ -1079,7 +1093,12 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   the launcher" runs the helper `Contents/Resources/rave-app.sh`
   (`installer/macos/app/rave-app.sh`): it starts `rave start --no-browser` on the first
   free port from 8788, waits until the port answers, opens the browser, shows the start's
-  warnings, and quits the app once that RAVE has stopped.
+  warnings, and quits the app once that RAVE has stopped. That RAVE leads a process group
+  of its own (the helper starts it with bash job control, `set -m`), as a session the
+  launcher starts does, so a stop takes what it leaves in that group, such as a parallel
+  worker whose parent has ended: `rave session stop`, and the helper's `stop` that Shut
+  down runs (TERM to the R process, its descendants and the process groups they lead;
+  KILL after 10 s).
 - The window's size is kept in the launcher's `user-settings.dcf`; the app only reads it.
   The window offers folder and file pickers to the launcher's page (a bridge for the
   choose-folder and choose-file buttons).

@@ -1727,3 +1727,92 @@ test_that("rave session stop stops a live session known only from server-info.lo
   expect_match(res$output, paste("Stopped", ids[[2]]), fixed = TRUE)
   expect_false(alive(pids[[2]]))
 })
+
+# Whether a process runs (a zombie does not)
+script_process_alive <- function(pid) {
+  out <- suppressWarnings(system2("/bin/ps", c("-o", "stat=", "-p", pid), stdout = TRUE, stderr = FALSE))
+  length(out) == 1 && nzchar(trimws(out)) && !startsWith(trimws(out), "Z")
+}
+
+# A build id other than the fake root's, for a session an older build started
+script_other_build_id <- function() {
+  sprintf("2026.11.%d77", Sys.getpid())
+}
+
+test_that("rave session stop --all also stops a session of another build of this root that has no record, and no other root's", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  # pkg_session_pids() knows the installation's sessions by `"<root>/` in the
+  # library line `rave start` begins with (libpaths_line(), which the tests
+  # above pin to the script's), as start_fake_pkg_session() writes it
+  expect_true(startsWith(libpaths_line(fx), paste0('.libPaths(c("', normalizePath(fx$root), "/")))
+  # As if an older build's `rave start` ran in Terminal: no Session-* record
+  unrecorded <- start_fake_pkg_session(fx, script_other_build_id())
+  # The same marker under another root is another installation's
+  elsewhere <- start_fake_pkg_session(fx, script_other_build_id(), root = file.path(normalizePath(fx$tmp), "other rave"))
+
+  res <- run_rave(fx, c("session", "stop", "--all"), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, sprintf("Stopped RAVE (process %d)\n", unrecorded))
+  expect_false(script_process_alive(unrecorded))
+  expect_true(script_process_alive(elsewhere))
+
+  res <- run_rave(fx, c("session", "stop", "--all"), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, "No running sessions.\n")
+  expect_true(script_process_alive(elsewhere))
+})
+
+test_that("rave session list and stop <id> take a session of another build as running", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  id <- "session-261214-153102-EST-AB12"
+  dir.create(file.path(fx$runtime, "sessions", id), recursive = TRUE)
+  pid <- start_fake_pkg_session(fx, script_other_build_id())
+  # A port nothing listens on: the session is still starting
+  port <- as.character(launcher_free_port())
+  dcf <- write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = port))
+
+  res <- run_rave(fx, c("session", "list"), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, paste0(paste(id, "starting", port, sep = "\t"), "\n"))
+
+  res <- run_rave(fx, c("session", "stop", id), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$stdout, paste0("Stopped ", id, "\n"))
+  expect_false(script_process_alive(pid))
+  record <- read.dcf(dcf)
+  expect_identical(unname(record[1, "Status"]), "stopped")
+  expect_match(unname(record[1, "Stopped"]), paste0("^", iso_pattern, "$"))
+})
+
+test_that("rave session list and stop give R no session marker, so their own R never looks like a session", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list(c("session", "list"), c("session", "stop", "--all"),
+                    c("session", "stop", "session-261214-153102-EST-AB12"))) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = paste(c(args, res$output), collapse = " "))
+  }
+  calls <- Filter(function(call) !("--vanilla" %in% call), fake_rscript_calls(rscript))
+  expect_length(calls, 3L)
+  for (call in calls) {
+    expect_false(any(grepl("rave-pkg-start", call, fixed = TRUE)), info = paste(call, collapse = " | "))
+    expect_identical(call[[1]], "--no-init-file")
+    # The code begins with the build's library line, which puts the root on
+    # the command line
+    expect_identical(strsplit(call[[3]], "\n", fixed = TRUE)[[1]][[1]], libpaths_line(fx))
+  }
+  expect_identical(calls[[1]][-(1:3)], "session-list")
+  # stop: the id or --all, then the root with its links resolved
+  expect_identical(calls[[2]][-(1:3)], c("session-stop", "--all", normalizePath(fx$root)))
+  expect_identical(calls[[3]][-(1:3)], c("session-stop", "session-261214-153102-EST-AB12", normalizePath(fx$root)))
+  # Nothing in the script's session commands names the session marker
+  script <- readLines(fx$script)
+  first <- grep("^session_command\\(\\) \\{$", script)
+  last <- first + grep("^\\}$", script[first:length(script)])[[1]] - 1L
+  expect_length(first, 1L)
+  expect_false(any(grepl("rave-pkg-start", script[first:last], fixed = TRUE)))
+})

@@ -60,8 +60,9 @@ Usage:
   rave session list             List the sessions of the profile: id, status
                                 and port, separated by tabs
   rave session stop <id> | --all
-                                Stop one session, or every running session of
-                                this account
+                                Stop one session, or with --all the sessions
+                                recorded in your account (any RAVE build) and
+                                this installation's unrecorded ones
   rave --log <file> <command> [args...]
                                 Run the command and append what it prints to
                                 <file>, with a header and a footer
@@ -169,87 +170,20 @@ rm(.rave_warn)"
 CODE_RUN_ENV="$CODE_LIBRARY
 ravemanager:::write_env_records(ravemanager:::pkg_profile_env(ravemanager:::pkg_profile_path()))"
 
-# `rave session list`: reads the profile (pkg_profile_path() honors --profile)
-# but never applies it, because use_profile() rewrites the account's RAVE
-# settings. The first argument after the word `session-list` is the marker of
-# this build's sessions. One line per session, tab-separated; problems go to
-# standard error.
-read -r -d '' CODE_SESSION_LIST <<'EOF'
-local({
-  marker <- commandArgs(TRUE)[[2]]
-  sessions <- ravemanager:::list_launcher_sessions(ravemanager:::pkg_profile_path(), marker = marker)
-  for (problem in attr(sessions, "problems")) { message(problem) }
-  for (i in seq_len(nrow(sessions))) {
-    port <- if (is.na(sessions$port[[i]])) "" else as.character(sessions$port[[i]])
-    cat(sessions$id[[i]], "\t", sessions$status[[i]], "\t", port, "\n", sep = "")
-  }
-})
-EOF
-
-# `rave session stop <id> | --all`: the arguments after the word
-# `session-stop` are the marker of this build's sessions, then the id or
-# --all. Sessions are found through Session-<id>/server.dcf of the logs folder
-# (any profile made them), plus running sessions of the profile known only
-# from shidashi's server-info.log (chosen by pid, not by status: a busy RAVE
-# may not answer on its port in time). A process is stopped only when its command
-# line has the marker.
-read -r -d '' CODE_SESSION_STOP <<'EOF'
-local({
-  args <- commandArgs(TRUE)[-1]
-  marker <- args[[1]]
-  target <- args[[2]]
-  paths <- ravemanager:::launcher_paths()
-  sessions <- ravemanager:::list_launcher_sessions(ravemanager:::pkg_profile_path(), paths, marker)
-  for (problem in attr(sessions, "problems")) { message(problem) }
-  dcf_path <- function(id) file.path(ravemanager:::session_log_dir(id, paths), "server.dcf")
-  field <- function(record, name) if (name %in% names(record)) record[[name]] else ""
-  ids <- paste0("session-", sub("^Session-", "", list.files(paths$logs, pattern = "^Session-")))
-  ids <- ids[grepl(ravemanager:::session_id_pattern, ids)]
-  ids <- ids[file.exists(vapply(ids, dcf_path, ""))]
-  candidates <- lapply(ids, function(id) {
-    list(id = id, pid = suppressWarnings(as.integer(field(ravemanager:::read_state_dcf(dcf_path(id)), "Pid"))))
-  })
-  from_log <- sessions[!is.na(sessions$pid) & !(sessions$id %in% ids), , drop = FALSE]
-  for (i in seq_len(nrow(from_log))) {
-    candidates[[length(candidates) + 1L]] <- list(id = from_log$id[[i]], pid = from_log$pid[[i]])
-  }
-  single <- !identical(target, "--all")
-  if (single) {
-    candidates <- candidates[vapply(candidates, function(x) identical(x$id, target), TRUE)]
-    if (!length(candidates)) {
-      if (target %in% sessions$id) {
-        cat(target, " is not running\n", sep = "")
-        quit(save = "no", status = 0L)
-      }
-      message("rave session stop: no session ", target)
-      quit(save = "no", status = 1L)
-    }
-  }
-  stopped <- 0L
-  failed <- 0L
-  for (candidate in candidates) {
-    if (!ravemanager:::process_has_marker(candidate$pid, marker)) {
-      if (single) { cat(candidate$id, " is not running\n", sep = "") }
-      next
-    }
-    if (ravemanager:::stop_session_process(candidate$pid, marker)) {
-      path <- dcf_path(candidate$id)
-      if (file.exists(path)) {
-        record <- ravemanager:::read_state_dcf(path)
-        record[c("Status", "Stopped", "ExitStatus")] <- c("stopped", ravemanager:::iso_time(), "")
-        ravemanager:::write_state_dcf(path, record)
-      }
-      cat("Stopped ", candidate$id, "\n", sep = "")
-      stopped <- stopped + 1L
-    } else {
-      message("Could not stop ", candidate$id, " (process ", candidate$pid, ")")
-      failed <- failed + 1L
-    }
-  }
-  if (!single && stopped == 0L && failed == 0L) { cat("No running sessions.\n") }
-  quit(save = "no", status = if (failed > 0L) 1L else 0L)
-})
-EOF
+# `rave session list` and `rave session stop <id> | --all` run R functions of
+# ravemanager (R/launcher-commands.R): session_list_command() and
+# session_stop_command(). They read the profile (pkg_profile_path() honors
+# --profile) but never apply it, because use_profile() rewrites the account's
+# RAVE settings. The code here never names the session marker: CODE_LIBRARY
+# puts the root on R's command line, and with the marker as well that R would
+# look like a session of this installation. `session list` prints one line
+# per session, tab-separated; problems go to standard error. `session stop`
+# gets the id or --all, then the installation's root (ROOT_DIR): --all stops
+# the sessions recorded in the account, of any build (the records do not say
+# which installation started them), and those this installation started
+# without a record, each with the processes it started.
+CODE_SESSION_LIST="quit(save = 'no', status = ravemanager:::session_list_command())"
+CODE_SESSION_STOP="quit(save = 'no', status = ravemanager:::session_stop_command(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
 
 # Before every command but --help: the build is complete, R is there, and R's
 # minor is the build's. The probe runs with --vanilla, so nothing from
@@ -433,7 +367,7 @@ cat(ravedash::new_session()\$session_id, '\\n', sep = '')" </dev/null
       # Like stop, it reads no ~/.Rprofile (--no-init-file): RAVE.app and
       # the launcher parse what it prints, and must work when it is broken
       exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
-$CODE_SESSION_LIST" session-list "rave-pkg-start:$BUILD_ID" </dev/null
+$CODE_SESSION_LIST" session-list </dev/null
       ;;
     stop)
       [ $# -eq 1 ] || { usage >&2; exit 1; }
@@ -443,7 +377,7 @@ $CODE_SESSION_LIST" session-list "rave-pkg-start:$BUILD_ID" </dev/null
       refuse_sudo
       check_build
       exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
-$CODE_SESSION_STOP" session-stop "rave-pkg-start:$BUILD_ID" "$1" </dev/null
+$CODE_SESSION_STOP" session-stop "$1" "$ROOT_DIR" </dev/null
       ;;
     *)
       usage >&2

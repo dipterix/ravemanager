@@ -410,6 +410,47 @@ start_fake_rave <- function(fx, env = parent.frame(), own_group = FALSE) {
   pid
 }
 
+# A stand-in for a RAVE session that `rave start` of build `build_id` started
+# under the installation root `root` (by default the fake root, with its links
+# resolved, as bin/rave's ROOT_DIR is): an R whose code begins with the two
+# lines `rave start` writes, the build's library line and the marker line,
+# then sleeps. R's front end shows the code on its command line with each
+# space as ~+~. It leads a process group of its own, has no Session-* record
+# (as when started from Terminal), and is stopped when the calling test ends.
+start_fake_pkg_session <- function(fx, build_id, root = normalizePath(fx$root), env = parent.frame()) {
+  marker <- paste0("rave-pkg-start:", build_id)
+  code <- paste(
+    sprintf(".libPaths(c(%s, .libPaths()))", deparse(file.path(root, paste0("r", fx$r_minor), "library"))),
+    paste("#", marker),
+    "Sys.sleep(300)",
+    sep = "\n"
+  )
+  pid <- as.integer(system(sprintf(
+    "/usr/bin/perl -e %s %s --vanilla -e %s >/dev/null 2>&1 </dev/null & echo $!",
+    shQuote("setpgrp(0,0); exec @ARGV"), shQuote(file.path(R.home("bin"), "Rscript")), shQuote(code)
+  ), intern = TRUE))
+  needle <- paste0("\"", gsub(" ", "~+~", root, fixed = TRUE), "/")
+  running <- function() {
+    args <- paste(suppressWarnings(system2(
+      "/bin/ps", c("-ww", "-o", "args=", "-p", pid), stdout = TRUE, stderr = FALSE
+    )), collapse = "\n")
+    grepl(marker, args, fixed = TRUE) && grepl(needle, args, fixed = TRUE)
+  }
+  withr::defer({
+    if (running()) {
+      system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+    }
+  }, envir = env)
+  deadline <- Sys.time() + 20
+  while (!running() && Sys.time() < deadline) {
+    Sys.sleep(0.1)
+  }
+  if (!running()) {
+    stop("The stand-in RAVE session did not start")
+  }
+  pid
+}
+
 # A port that nothing listens on: it can be bound, and a connection to it on
 # 127.0.0.1 is refused. Nothing holds it once this returns, so a session
 # recorded on it never counts as running. test-rave-script.R and

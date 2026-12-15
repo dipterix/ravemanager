@@ -378,6 +378,13 @@ test_that("stop_session_process() refuses a pid without the marker", {
   expect_false(ravemanager:::stop_session_process(999999L, "rave-pkg-start:T1", wait = 1))
   # this very process has no marker either, and survives
   expect_false(ravemanager:::stop_session_process(Sys.getpid(), "rave-pkg-start:T1", wait = 1))
+  # One answer per pid; none of them is stopped
+  expect_identical(
+    ravemanager:::stop_session_processes(c(pid, 999999L, NA, Sys.getpid()), "rave-pkg-start:OTHER", wait = 1),
+    c(FALSE, FALSE, FALSE, FALSE)
+  )
+  expect_identical(ravemanager:::stop_session_processes(integer(), wait = 1), logical())
+  expect_true(process_alive(pid))
 })
 
 test_that("stop_session_process() stops a marked child and its group", {
@@ -434,6 +441,25 @@ test_that("stop_session_process() signals only the pid when it shares our proces
   expect_false(process_alive(pid))
   expect_true(TRUE)  # still alive to say so
 })
+
+# What ends `pids` when a test is done: a function that sends KILL to each
+# one (and to the group it leads) while it is still the process it is now
+# (the same start time), so a pid that another program has taken over in the
+# meantime is left alone. Make it while the processes run:
+# `stop_later <- killer(pids); on.exit(stop_later(), add = TRUE)`.
+killer <- function(pids) {
+  pids <- suppressWarnings(as.integer(pids))
+  starts <- vapply(pids, function(pid) {
+    if (is.na(pid)) NA_character_ else ravemanager:::ps_value(pid, "lstart")
+  }, "")
+  function() {
+    for (i in seq_along(pids)) {
+      if (!is.na(starts[[i]]) && identical(ravemanager:::ps_value(pids[[i]], "lstart"), starts[[i]])) {
+        kill_process_group(pids[[i]])
+      }
+    }
+  }
+}
 
 # Starts `script` with bash as the leader of a process group of its own, with
 # the folder `dir` as its argument, and returns the pid it writes to
@@ -504,7 +530,7 @@ test_that("stop_session_process() never signals a process group the session does
 
   expect_true(ravemanager:::stop_session_process(member, marker, wait = 5))
   expect_false(ravemanager:::process_alive(member))
-  # Its own child goes with it (pgrep -P), the group's leader stays
+  # Its own child goes with it (a descendant), the group's leader stays
   for (i in 1:50) {
     if (!ravemanager:::process_alive(child)) break
     Sys.sleep(0.1)
@@ -513,7 +539,7 @@ test_that("stop_session_process() never signals a process group the session does
   expect_true(ravemanager:::process_alive(leader))
 })
 
-test_that("stop_session_process() signals the group of a session whose group's leader is gone", {
+test_that("stop_session_process() leaves a group whose leader is gone, except the session's own processes in it", {
   skip_on_cran()
   skip_on_os("windows")
   skip_if_not_macos()
@@ -522,7 +548,8 @@ test_that("stop_session_process() signals the group of a session whose group's l
   dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE), add = TRUE)
   write_member_script(dir, marker)
-  # The leader starts the session and another process, then ends
+  # The leader starts the session and another process, then ends: both stay
+  # in the leader's group, orphans
   spawn_group_script(dir, c(
     'echo $$ > "$1/leader.pid"',
     '/bin/bash "$1/member.sh" "$1" &',
@@ -532,8 +559,11 @@ test_that("stop_session_process() signals the group of a session whose group's l
   ))
   leader <- read_pid_file(file.path(dir, "leader.pid"))
   member <- read_pid_file(file.path(dir, "member.pid"))
+  child <- read_pid_file(file.path(dir, "child.pid"))
   sibling <- read_pid_file(file.path(dir, "sibling.pid"))
+  stop_child <- killer(child)
   on.exit(kill_process_group(member), add = TRUE)
+  on.exit(stop_child(), add = TRUE)
   on.exit(kill_process_group(sibling), add = TRUE)
   on.exit(kill_process_group(leader), add = TRUE)
   expect_true(wait_for_marker(member, marker))
@@ -543,12 +573,541 @@ test_that("stop_session_process() signals the group of a session whose group's l
   }
   expect_false(ravemanager:::process_alive(leader))
   expect_identical(as.integer(ravemanager:::ps_value(sibling, "pgid")), leader)
+  expect_identical(as.integer(ravemanager:::ps_value(child, "pgid")), leader)
 
   expect_true(ravemanager:::stop_session_process(member, marker, wait = 5))
   expect_false(ravemanager:::process_alive(member))
+  # The session's child, in that group too, goes with it (a descendant)
   for (i in 1:50) {
-    if (!ravemanager:::process_alive(sibling)) break
+    if (!ravemanager:::process_alive(child)) break
     Sys.sleep(0.1)
   }
-  expect_false(ravemanager:::process_alive(sibling))
+  expect_false(ravemanager:::process_alive(child))
+  # The sibling is not the session's: no member of the set leads the group
+  Sys.sleep(0.3)
+  expect_true(ravemanager:::process_alive(sibling))
+})
+
+# ---- the processes a stop takes -------------------------------------------------
+
+# A process table as process_table() gives it, from rows c(pid, ppid, pgid,
+# uid); each process gets a start time of its own
+fake_process_table <- function(rows) {
+  rows <- do.call(rbind, rows)
+  data.frame(
+    pid = as.integer(rows[, 1]), ppid = as.integer(rows[, 2]), pgid = as.integer(rows[, 3]),
+    uid = as.integer(rows[, 4]),
+    start = sprintf("Mon Dec 14 10:%02d:%02d 2026", (rows[, 1] %/% 60) %% 60, rows[, 1] %% 60),
+    stringsAsFactors = FALSE
+  )
+}
+
+# A session (100, leading its group) started from a shell (50), as RAVE's
+# helpers leave it: forks in its group, a callr job (110) in a group of its
+# own with an orphan in it, an orphan in the session's group (a parallelly
+# PSOCK worker), and processes that are not the session's
+session_tree_rows <- list(
+  c(1, 0, 1, 0),          # launchd
+  c(50, 1, 50, 501),      # the shell that ran `rave start`
+  c(100, 50, 100, 501),   # the session
+  c(101, 100, 100, 501),  # its child
+  c(102, 101, 100, 501),  # a grandchild
+  c(110, 100, 110, 501),  # a callr job, leading a group of its own
+  c(111, 110, 110, 501),  # the job's child
+  c(112, 1, 110, 501),    # an orphan in the job's group
+  c(120, 1, 100, 501),    # an orphan in the session's group
+  c(130, 100, 100, 0),    # a child of another account
+  c(200, 50, 200, 501),   # another program the shell started
+  c(51, 50, 50, 501),     # another process in the shell's group
+  c(300, 1, 250, 501)     # an orphan of a group whose leader (250) is gone
+)
+
+test_that("session_process_set() takes the session, its descendants and the groups they lead", {
+  table <- fake_process_table(session_tree_rows)
+  set <- ravemanager:::session_process_set(100L, table, self = 9999L)
+  expect_setequal(set, c(100L, 101L, 102L, 110L, 111L, 112L, 120L))
+  expect_type(set, "integer")
+  # Not in the table, not a pid, launchd: nothing
+  expect_identical(ravemanager:::session_process_set(99L, table, self = 9999L), integer())
+  expect_identical(ravemanager:::session_process_set(NA, table, self = 9999L), integer())
+  expect_identical(ravemanager:::session_process_set(1L, table, self = 9999L), integer())
+  # A session that does not lead its group (here the shell's): the group's
+  # other processes and its leader are not the session's
+  shared <- fake_process_table(list(
+    c(1, 0, 1, 0), c(50, 1, 50, 501), c(51, 50, 50, 501),
+    c(100, 50, 50, 501), c(101, 100, 50, 501), c(102, 1, 50, 501)
+  ))
+  expect_setequal(ravemanager:::session_process_set(100L, shared, self = 9999L), c(100L, 101L))
+})
+
+test_that("session_process_set() never takes the stopper or its ancestors", {
+  table <- fake_process_table(c(session_tree_rows, list(
+    c(400, 1, 100, 501),    # an orphan in the session's group that runs the stop
+    c(401, 1, 100, 501),    # another orphan in that group ...
+    c(402, 401, 402, 501)   # ... whose child runs the stop
+  )))
+  expect_setequal(
+    ravemanager:::session_process_set(100L, table, self = 400L),
+    c(100L, 101L, 102L, 110L, 111L, 112L, 120L, 401L, 402L)
+  )
+  expect_setequal(
+    ravemanager:::session_process_set(100L, table, self = 402L),
+    c(100L, 101L, 102L, 110L, 111L, 112L, 120L, 400L)
+  )
+  # The session is an ancestor of the stopper (a session that runs `rave
+  # session stop`): nothing
+  expect_identical(ravemanager:::session_process_set(100L, table, self = 111L), integer())
+  expect_identical(ravemanager:::session_process_set(100L, table, self = 100L), integer())
+})
+
+test_that("same_processes() keeps a pid only while the same process has it", {
+  before <- fake_process_table(list(c(10, 1, 10, 501), c(11, 10, 10, 501), c(12, 10, 10, 501)))
+  after <- before[before$pid != 12L, ]
+  # Pid 11 ended, and another program got it
+  after$start[after$pid == 11L] <- "Tue Dec 15 09:00:00 2026"
+  expect_identical(ravemanager:::same_processes(c(10L, 11L, 12L, 13L), before, after), 10L)
+  expect_identical(ravemanager:::same_processes(integer(), before, after), integer())
+})
+
+test_that("process_table() and process_command_table() have this process, one line each", {
+  skip_on_cran()
+  skip_if_not_macos()
+  ps <- function(field) {
+    trimws(system2("/bin/ps", c("-ww", "-p", Sys.getpid(), "-o", paste0(field, "=")), stdout = TRUE))
+  }
+  table <- ravemanager:::process_table()
+  expect_identical(names(table), c("pid", "ppid", "pgid", "uid", "start"))
+  expect_identical(anyDuplicated(table$pid), 0L)
+  me <- table[table$pid == Sys.getpid(), , drop = FALSE]
+  expect_identical(nrow(me), 1L)
+  expect_identical(me$ppid, as.integer(ps("ppid")))
+  expect_identical(me$pgid, as.integer(ps("pgid")))
+  expect_identical(me$uid, as.integer(ps("uid")))
+  # The lstart text, such as "Fri Dec  4 10:48:23 2026"
+  expect_identical(me$start, ps("lstart"))
+  expect_gte(nchar(me$start), 20L)
+
+  # A newline in an argument is shown as \012: still one line
+  dir <- tempfile("args-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  spawn_group_script(dir, c('echo $$ > "$1/pid"', 'exec -a "first line\nsecond line" /bin/sleep 30'))
+  pid <- read_pid_file(file.path(dir, "pid"))
+  stop_later <- killer(pid)
+  on.exit(stop_later(), add = TRUE)
+  commands <- ravemanager:::process_command_table()
+  expect_identical(names(commands), c("pid", "uid", "command"))
+  mine <- commands[commands$pid == Sys.getpid(), , drop = FALSE]
+  expect_identical(nrow(mine), 1L)
+  expect_identical(mine$uid, me$uid)
+  expect_identical(mine$command, ps("command"))
+  for (i in 1:50) {
+    commands <- ravemanager:::process_command_table()
+    if (any(commands$pid == pid & startsWith(commands$command, "first"))) break
+    Sys.sleep(0.1)
+  }
+  expect_identical(commands$command[commands$pid == pid], "first line\\012second line 30")
+})
+
+test_that("process_command_table() and process_has_marker() read a command line that is not valid UTF-8", {
+  skip_on_cran()
+  skip_if_not_macos()
+  # In a UTF-8 locale ps prints such bytes as they are, and a character-wise
+  # regular expression of R stops with an error on them
+  old_ctype <- Sys.getlocale("LC_CTYPE")
+  old_lc_all <- Sys.getenv("LC_ALL", unset = NA)
+  on.exit({
+    Sys.setlocale("LC_CTYPE", old_ctype)
+    if (is.na(old_lc_all)) Sys.unsetenv("LC_ALL") else Sys.setenv(LC_ALL = old_lc_all)
+  }, add = TRUE)
+  skip_if(identical(suppressWarnings(Sys.setlocale("LC_CTYPE", "en_US.UTF-8")), ""), "no en_US.UTF-8 locale")
+  Sys.setenv(LC_ALL = "en_US.UTF-8")
+  dir <- tempfile("bytes-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  # Its arguments have the bytes 0xff 0xfe, which are no UTF-8 character
+  spawn_group_script(dir, c('echo $$ > "$1/pid"', "exec -a $'rave-pkg-start:T22 \\xff\\xfe' /bin/sleep 30"))
+  pid <- read_pid_file(file.path(dir, "pid"))
+  stop_later <- killer(pid)
+  on.exit(stop_later(), add = TRUE)
+  expect_true(wait_for_marker(pid, "rave-pkg-start:T22"))
+  commands <- ravemanager:::process_command_table()
+  expect_true(pid %in% commands$pid)
+  uid <- commands$uid[commands$pid == pid]
+  expect_identical(ravemanager:::pkg_session_pids("/nowhere", table = commands, uid = uid), integer())
+})
+
+# The scripts of a session that RAVE's helpers have used, all writing their
+# pids to files in the folder $1. tree.sh, run in this test's process group,
+# starts a bystander (a sleep that stays in this group), then session.sh as
+# the leader of a process group of its own, and stays as the session's
+# parent. session.sh carries `marker`; it leaves an orphan in its own group
+# (as a parallelly PSOCK worker: its parent, a subshell, has ended) and starts
+# a job with job control (set -m), which leads a group of its own (as a callr
+# job) and leaves an orphan in it.
+write_tree_scripts <- function(dir, marker) {
+  writeLines(c(
+    'echo $$ > "$1/starter.pid"',
+    '/bin/sleep 60 &',
+    'echo $! > "$1/bystander.pid"',
+    sprintf('/usr/bin/perl -e %s /bin/bash "$1/session.sh" "$1" &', shQuote("setpgrp(0,0); exec @ARGV")),
+    'wait'
+  ), file.path(dir, "tree.sh"))
+  writeLines(c(
+    'echo $$ > "$1/session.pid"',
+    '( /bin/sleep 60 & echo $! > "$1/orphan.pid" )',
+    'set -m',
+    '/bin/bash -c \'( /bin/sleep 60 & echo $! > "$1/job-orphan.pid" ); exec /bin/sleep 60\' job "$1" &',
+    'echo $! > "$1/job.pid"',
+    'set +m',
+    sprintf('exec -a "rave-session %s" /bin/sleep 60', marker)
+  ), file.path(dir, "session.sh"))
+}
+
+test_that("stop_session_processes() takes the session's descendants and the orphans of the groups they lead", {
+  skip_on_cran()
+  skip_if_not_macos()
+  marker <- "rave-pkg-start:T22"
+  dir <- tempfile("tree-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  write_tree_scripts(dir, marker)
+  system2("/bin/bash", c(shQuote(file.path(dir, "tree.sh")), shQuote(dir)),
+          wait = FALSE, stdout = FALSE, stderr = FALSE)
+  names <- c("starter", "bystander", "session", "orphan", "job", "job-orphan")
+  pids <- vapply(names, function(name) read_pid_file(file.path(dir, paste0(name, ".pid"))), 0L)
+  # What is left is killed, each process by its pid (the starter and the
+  # bystander are in this test's group)
+  stop_later <- killer(pids)
+  on.exit(stop_later(), add = TRUE)
+  expect_false(anyNA(pids))
+  expect_true(wait_for_marker(pids[["session"]], marker))
+  pgid <- function(pid) as.integer(ravemanager:::ps_value(pid, "pgid"))
+  ppid <- function(pid) as.integer(ravemanager:::ps_value(pid, "ppid"))
+  # The orphans' parents, two subshells, end at once
+  for (i in 1:50) {
+    if (identical(ppid(pids[["orphan"]]), 1L) && identical(ppid(pids[["job-orphan"]]), 1L)) break
+    Sys.sleep(0.1)
+  }
+  mine <- pgid(Sys.getpid())
+  expect_identical(pgid(pids[["session"]]), pids[["session"]])
+  expect_identical(ppid(pids[["session"]]), pids[["starter"]])
+  expect_identical(c(pgid(pids[["orphan"]]), ppid(pids[["orphan"]])), c(pids[["session"]], 1L))
+  expect_identical(c(pgid(pids[["job"]]), ppid(pids[["job"]])), c(pids[["job"]], pids[["session"]]))
+  expect_identical(c(pgid(pids[["job-orphan"]]), ppid(pids[["job-orphan"]])), c(pids[["job"]], 1L))
+  expect_identical(c(pgid(pids[["starter"]]), pgid(pids[["bystander"]])), c(mine, mine))
+
+  expect_identical(ravemanager:::stop_session_processes(pids[["session"]], marker, wait = 5), TRUE)
+  taken <- pids[c("session", "orphan", "job", "job-orphan")]
+  for (i in 1:30) {
+    if (!any(vapply(taken, ravemanager:::process_alive, NA))) break
+    Sys.sleep(0.1)
+  }
+  for (name in names(taken)) {
+    expect_false(ravemanager:::process_alive(taken[[name]]), label = name)
+  }
+  # The session's parent and the bystander, in this test's group, stay
+  expect_true(ravemanager:::process_alive(pids[["starter"]]))
+  expect_true(ravemanager:::process_alive(pids[["bystander"]]))
+})
+
+test_that("stop_session_processes() sends KILL to what ignores TERM, after one wait for all the sessions", {
+  skip_on_cran()
+  skip_if_not_macos()
+  marker <- "rave-pkg-start:T22"
+  sessions <- integer()
+  children <- integer()
+  for (k in 1:2) {
+    dir <- tempfile("stubborn-")
+    dir.create(dir)
+    on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+    # The session and its child ignore TERM (bash's trap '' is kept across
+    # fork and exec)
+    spawn_group_script(dir, c(
+      "trap '' TERM",
+      '/bin/sleep 60 &',
+      'echo $! > "$1/child.pid"',
+      'echo $$ > "$1/session.pid"',
+      sprintf('exec -a "rave-session %s" /bin/sleep 60', marker)
+    ))
+    sessions[[k]] <- read_pid_file(file.path(dir, "session.pid"))
+    children[[k]] <- read_pid_file(file.path(dir, "child.pid"))
+  }
+  stop_later <- killer(c(sessions, children))
+  on.exit(stop_later(), add = TRUE)
+  for (pid in sessions) {
+    expect_true(wait_for_marker(pid, marker))
+  }
+  started <- Sys.time()
+  expect_identical(ravemanager:::stop_session_processes(sessions, marker, wait = 1), c(TRUE, TRUE))
+  elapsed <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  # One wait of 1 s for both, then KILL
+  expect_gte(elapsed, 1)
+  expect_lt(elapsed, 2)
+  for (pid in c(sessions, children)) {
+    for (i in 1:20) {
+      if (!ravemanager:::process_alive(pid)) break
+      Sys.sleep(0.1)
+    }
+    expect_false(ravemanager:::process_alive(pid))
+  }
+})
+
+# ---- the pkg sessions of an installation ------------------------------------------
+
+# The library line `rave start` writes as `ps` shows it: R's front end shows
+# each space of its -e code as ~+~
+pkg_library_line <- function(root, build = "r4.6") {
+  sprintf('.libPaths(c("%s/%s/library",~+~.libPaths()))', gsub(" ", "~+~", root, fixed = TRUE), build)
+}
+
+test_that("pkg_session_pids() finds this account's processes with the session prefix and the root's library line", {
+  root <- "/Applications/my rave"
+  table <- data.frame(
+    pid = 11:16,
+    uid = c(501L, 501L, 501L, 0L, 501L, 501L),
+    command = c(
+      paste("R -e", pkg_library_line(root), "~n~#~+~rave-pkg-start:2026.12.0~n~source(x)"),
+      paste("R -e", pkg_library_line("/Applications/rave"), "~n~#~+~rave-pkg-start:2026.12.0"),
+      paste("R -e", pkg_library_line(root), "~n~#~+~rave-pkg-launcher:2026.12.0"),
+      paste("R -e", pkg_library_line(root), "~n~#~+~rave-pkg-start:2026.12.0"),
+      paste("R -e", pkg_library_line(paste0(root, "-old")), "~n~#~+~rave-pkg-start:2026.11.0"),
+      paste("R -e", pkg_library_line(root, "r4.5"), "~n~#~+~rave-pkg-start:2025.06.1")
+    ),
+    stringsAsFactors = FALSE
+  )
+  # Any build under the root; not another root, not without the prefix, not
+  # another account's
+  expect_identical(ravemanager:::pkg_session_pids(root, table = table, uid = 501L), c(11L, 16L))
+  expect_identical(ravemanager:::pkg_session_pids(paste0(root, "/"), table = table, uid = 501L), c(11L, 16L))
+  expect_identical(ravemanager:::pkg_session_pids("/Applications/rave", table = table, uid = 501L), 12L)
+  expect_identical(ravemanager:::pkg_session_pids(root, table = table, uid = 0L), 14L)
+  expect_identical(ravemanager:::pkg_session_pids("", table = table, uid = 501L), integer())
+  expect_identical(ravemanager:::pkg_session_pids("/", table = table, uid = 501L), integer())
+  expect_identical(ravemanager:::session_marker_prefix, "rave-pkg-start:")
+})
+
+test_that("unrecorded_session_pids() keeps a scan hit only when no other hit and no recorded session is among its ancestors", {
+  table <- fake_process_table(list(
+    c(1, 0, 1, 0),          # launchd
+    c(50, 1, 50, 501),      # a shell in Terminal
+    c(100, 50, 100, 501),   # a session it started, with no record
+    c(101, 100, 100, 501),  # a worker the session forked (same command line)
+    c(102, 101, 100, 501),  # a fork of that worker
+    c(300, 1, 300, 501),    # a recorded session
+    c(301, 300, 300, 501),  # a worker it forked
+    c(400, 1, 400, 501)     # another session with no record
+  ))
+  hits <- c(100L, 101L, 102L, 300L, 301L, 400L, 500L)
+  # 500 has ended since the scan: nothing says it is a fork. The recorded
+  # session is not one without a record, nor is its worker.
+  expect_identical(ravemanager:::unrecorded_session_pids(hits, known = 300L, table = table), c(100L, 400L, 500L))
+  # Without the record, that session has none, and its worker goes with it
+  expect_identical(ravemanager:::unrecorded_session_pids(hits, table = table), c(100L, 300L, 400L, 500L))
+  # A recorded session that the scan missed still takes its worker
+  expect_identical(ravemanager:::unrecorded_session_pids(c(100L, 301L), known = 300L, table = table), 100L)
+  expect_identical(ravemanager:::unrecorded_session_pids(integer(), known = 300L, table = table), integer())
+})
+
+test_that("pkg_session_pids() finds a stand-in of this account through ps, under a root with a space", {
+  skip_on_cran()
+  skip_if_not_macos()
+  root <- file.path(normalizePath(tempdir()), "pkg sessions root")
+  other <- file.path(normalizePath(tempdir()), "pkg sessions other")
+  dirs <- character()
+  on.exit(unlink(dirs, recursive = TRUE), add = TRUE)
+  # A process whose arguments are `text` (bash's exec -a), in a group of its own
+  spawn_args <- function(text) {
+    dir <- tempfile("standin-")
+    dir.create(dir)
+    dirs <<- c(dirs, dir)
+    spawn_group_script(dir, c('echo $$ > "$1/pid"', sprintf('exec -a %s /bin/sleep 30', shQuote(text))))
+    read_pid_file(file.path(dir, "pid"))
+  }
+  marker <- "rave-pkg-start:T22"
+  found <- spawn_args(paste("R -e", pkg_library_line(root), "~n~#~+~", marker))
+  elsewhere <- spawn_args(paste("R -e", pkg_library_line(other), "~n~#~+~", marker))
+  unmarked <- spawn_args(paste("R -e", pkg_library_line(root), "~n~#~+~rave-pkg-launcher:T22"))
+  stop_later <- killer(c(found, elsewhere, unmarked))
+  on.exit(stop_later(), add = TRUE)
+  for (pid in c(found, elsewhere)) {
+    expect_true(wait_for_marker(pid, marker))
+  }
+  expect_identical(ravemanager:::pkg_session_pids(root), found)
+  expect_identical(ravemanager:::pkg_session_pids(other), elsewhere)
+})
+
+# ---- rave session list and rave session stop -------------------------------------
+
+# Runs `expr` and returns list(value, output, messages): what it printed on
+# standard output, and its messages (standard error)
+run_command <- function(expr) {
+  messages <- character()
+  output <- utils::capture.output(value <- withCallingHandlers(expr, message = function(m) {
+    messages <<- c(messages, sub("\n$", "", conditionMessage(m)))
+    invokeRestart("muffleMessage")
+  }))
+  list(value = value, output = output, messages = messages)
+}
+
+# Records Session-<id>/server.dcf with these fields
+write_session_record <- function(paths, id, fields) {
+  dir <- ravemanager:::session_log_dir(id, paths)
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  path <- file.path(dir, "server.dcf")
+  ravemanager:::write_state_dcf(path, c(SessionId = id, fields))
+  path
+}
+
+test_that("session_list_command() prints the profile's sessions, and a session of any build runs", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  profile <- make_launcher_profile(root)
+  session_root <- as.character(ravemanager:::session_root_for_profile(profile))
+  ids <- c("session-261214-153102-EST-AB12", "session-261214-153200-EST-CD34")
+  for (id in ids) {
+    dir.create(file.path(session_root, id), recursive = TRUE)
+  }
+  # The newer session runs in an older build: its process has that build's
+  # marker, and its port takes no connection yet
+  pid <- spawn_marked_r("Sys.sleep(60)", marker = "rave-pkg-start:2025.01.1")
+  stop_later <- killer(pid)
+  on.exit(stop_later(), add = TRUE)
+  port <- free_port()
+  write_session_record(paths, ids[[1]], c(Status = "running", Pid = "1", Port = "8788"))
+  write_session_record(paths, ids[[2]], c(Status = "running", Pid = pid, Port = port))
+  res <- run_command(ravemanager:::session_list_command(paths, profile))
+  expect_identical(res$value, 0L)
+  expect_identical(res$output, c(
+    paste(ids[[2]], "starting", port, sep = "\t"),
+    paste(ids[[1]], "stopped", "8788", sep = "\t")
+  ))
+  expect_identical(res$messages, character())
+  # A profile with problems: they go to standard error
+  broken <- run_command(ravemanager:::session_list_command(paths, tempfile("missing-")))
+  expect_identical(broken$output, character())
+  expect_gt(length(broken$messages), 0)
+})
+
+test_that("session_stop_command() --all stops the recorded sessions of any build and the installation's unrecorded ones", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  profile <- make_launcher_profile(root)
+  # The installation's root: only a path, as bin/rave passes it
+  install <- file.path(normalizePath(tempdir()), "install root")
+  library_code <- function(root) {
+    sprintf(".libPaths(c(%s, .libPaths())); Sys.sleep(60)", deparse(file.path(root, "r4.6", "library")))
+  }
+  id <- "session-261214-153102-EST-AB12"
+  # A recorded session of an older build
+  recorded <- spawn_marked_r("Sys.sleep(60)", marker = "rave-pkg-start:2025.01.1")
+  stop_recorded <- killer(recorded)
+  on.exit(stop_recorded(), add = TRUE)
+  dcf <- write_session_record(paths, id, c(Status = "running", Pid = recorded, Port = "8788"))
+  # A session started from Terminal (no record), and one of another
+  # installation
+  unrecorded <- spawn_marked_r(library_code(install), marker = "rave-pkg-start:2026.12.0")
+  elsewhere <- spawn_marked_r(library_code(file.path(normalizePath(tempdir()), "other root")),
+                              marker = "rave-pkg-start:2026.12.0")
+  stop_later <- killer(c(unrecorded, elsewhere))
+  on.exit(stop_later(), add = TRUE)
+  for (pid in c(recorded, unrecorded, elsewhere)) {
+    expect_true(wait_for_marker(pid, "rave-pkg-start:"))
+  }
+
+  res <- run_command(ravemanager:::session_stop_command("--all", install, paths, profile, wait = 5))
+  expect_identical(res$value, 0L)
+  expect_identical(res$messages, character())
+  expect_identical(res$output, c(paste("Stopped", id), sprintf("Stopped RAVE (process %d)", unrecorded)))
+  expect_false(ravemanager:::process_alive(recorded))
+  expect_false(ravemanager:::process_alive(unrecorded))
+  expect_true(ravemanager:::process_alive(elsewhere))
+  record <- ravemanager:::read_state_dcf(dcf)
+  expect_identical(record[["Status"]], "stopped")
+  expect_match(record[["Stopped"]], "^[0-9]{4}-[0-9]{2}-[0-9]{2}T")
+  expect_identical(record[["ExitStatus"]], "")
+  expect_identical(record[["Pid"]], as.character(recorded))
+
+  res <- run_command(ravemanager:::session_stop_command("--all", install, paths, profile, wait = 5))
+  expect_identical(res$value, 0L)
+  expect_identical(res$output, "No running sessions.")
+})
+
+test_that("session_stop_command() --all reports an unrecorded session once, and its forked workers end with it", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  profile <- make_launcher_profile(root)
+  install <- file.path(normalizePath(tempdir()), "install root")
+  forks_file <- tempfile("forks-")
+  # A session started from Terminal (no record) that forks two workers, as
+  # future's multicore does (parallel::mcparallel()): a fork keeps the
+  # session's command line, so it is a scan hit as well
+  session <- spawn_marked_r(paste0(
+    sprintf(".libPaths(c(%s, .libPaths())); ", deparse(file.path(install, "r4.6", "library"))),
+    "jobs <- lapply(1:2, function(i) parallel::mcparallel(Sys.sleep(60))); ",
+    sprintf("writeLines(as.character(vapply(jobs, function(job) job$pid, 0L)), %s); ", deparse(forks_file)),
+    "Sys.sleep(60)"
+  ), marker = "rave-pkg-start:2026.12.0")
+  forks <- integer()
+  for (i in 1:100) {
+    forks <- if (file.exists(forks_file)) suppressWarnings(as.integer(readLines(forks_file, warn = FALSE))) else integer()
+    if (length(forks) == 2 && !anyNA(forks)) break
+    Sys.sleep(0.1)
+  }
+  stop_later <- killer(c(session, forks))
+  on.exit(stop_later(), add = TRUE)
+  expect_length(forks, 2)
+  expect_true(wait_for_marker(session, "rave-pkg-start:"))
+  expect_setequal(ravemanager:::pkg_session_pids(install), c(session, forks))
+
+  res <- run_command(ravemanager:::session_stop_command("--all", install, paths, profile, wait = 5))
+  expect_identical(res$value, 0L)
+  expect_identical(res$messages, character())
+  expect_identical(res$output, sprintf("Stopped RAVE (process %d)", session))
+  for (pid in c(session, forks)) {
+    expect_false(ravemanager:::process_alive(pid))
+  }
+})
+
+test_that("session_stop_command() <id> stops a session of any build, and says when it cannot", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  profile <- make_launcher_profile(root)
+  install <- file.path(normalizePath(tempdir()), "install root")
+  ids <- c("session-261214-153102-EST-AB12", "session-261214-153200-EST-CD34")
+  pid <- spawn_marked_r("Sys.sleep(60)", marker = "rave-pkg-start:2025.01.1")
+  other <- spawn_marked_r("Sys.sleep(60)", marker = "rave-pkg-start:2025.01.1")
+  stop_later <- killer(c(pid, other))
+  on.exit(stop_later(), add = TRUE)
+  dcf <- write_session_record(paths, ids[[1]], c(Status = "running", Pid = pid, Port = "8788"))
+  write_session_record(paths, ids[[2]], c(Status = "running", Pid = other, Port = "8789"))
+  expect_true(wait_for_marker(pid, "rave-pkg-start:"))
+
+  res <- run_command(ravemanager:::session_stop_command(ids[[1]], install, paths, profile, wait = 5))
+  expect_identical(res$value, 0L)
+  expect_identical(res$output, paste("Stopped", ids[[1]]))
+  expect_false(ravemanager:::process_alive(pid))
+  expect_true(ravemanager:::process_alive(other))
+  expect_identical(ravemanager:::read_state_dcf(dcf)[["Status"]], "stopped")
+
+  res <- run_command(ravemanager:::session_stop_command(ids[[1]], install, paths, profile, wait = 5))
+  expect_identical(res$value, 0L)
+  expect_identical(res$output, paste(ids[[1]], "is not running"))
+
+  res <- run_command(ravemanager:::session_stop_command("session-261214-153999-EST-ZZ99", install, paths, profile))
+  expect_identical(res$value, 1L)
+  expect_identical(res$output, character())
+  expect_identical(res$messages, "rave session stop: no session session-261214-153999-EST-ZZ99")
 })

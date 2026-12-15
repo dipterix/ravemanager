@@ -13,6 +13,14 @@
 # tests check that they agree).
 session_id_pattern <- "^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$"
 
+# The session marker without its build id. `rave start` of installer/macos
+# (payload/bin/rave) puts `# rave-pkg-start:<BuildId>` in the code it gives R,
+# so R's command line has it; with this prefix, a session of any build of the
+# pkg counts. It is written out only here: no R code that bin/rave passes on
+# a command line may hold it, or that R process would look like a session to
+# pkg_session_pids(). RAVE.app's Launcher.swift has the same value.
+session_marker_prefix <- "rave-pkg-start:"
+
 # The folder of a session's own logs, `<logs>/Session-<id without "session-">`
 session_log_dir <- function(id, paths = launcher_paths()) {
   if (!is.character(id) || length(id) != 1 || is.na(id) ||
@@ -82,7 +90,9 @@ session_root_for_profile <- function(profile_path, user = profile_user()) {
 }
 
 # Numbers or text from `ps`: the value of one output column of a process, or NA
-# when the process is not there
+# when the process is not there. The text is trimmed byte by byte: a command
+# line may hold bytes that are not valid in the locale's encoding, and a
+# character-wise regular expression stops with an error on them.
 ps_value <- function(pid, field) {
   pid <- suppressWarnings(as.integer(pid))
   if (length(pid) != 1 || is.na(pid) || pid < 1L || !file.exists("/bin/ps")) {
@@ -95,7 +105,10 @@ ps_value <- function(pid, field) {
     )),
     error = function(e) character()
   )
-  out <- trimws(out[nzchar(trimws(out))])
+  trim <- function(x) {
+    sub("^[ \t\r\n]+", "", sub("[ \t\r\n]+$", "", x, useBytes = TRUE), useBytes = TRUE)
+  }
+  out <- trim(out[nzchar(trim(out))])
   if (!length(out) || !is.null(attr(out, "status"))) {
     return(NA_character_)
   }
@@ -121,7 +134,7 @@ process_command <- function(pid) {
 # not.
 process_has_marker <- function(pid, marker) {
   command <- process_command(pid)
-  !is.na(command) && grepl(marker, command, fixed = TRUE)
+  !is.na(command) && grepl(marker, command, fixed = TRUE, useBytes = TRUE)
 }
 
 # TRUE when something on host:port replies to `HEAD / HTTP/1.0` with a line
@@ -332,58 +345,253 @@ list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marke
   out
 }
 
-# The pids of a process's children, their children, and so on
-# (`pgrep -P`), as installer/macos/app/rave-app.sh finds them
-process_descendants <- function(pid) {
-  kids <- suppressWarnings(system2(
-    "/usr/bin/pgrep", c("-P", as.integer(pid)), stdout = TRUE, stderr = FALSE
-  ))
-  kids <- suppressWarnings(as.integer(kids))
-  kids <- kids[!is.na(kids)]
-  as.integer(unlist(lapply(kids, function(kid) c(kid, process_descendants(kid)))))
+# ---- The processes a stop takes ------------------------------------------------
+#
+# A RAVE session starts R processes of its own, and its stop takes them too.
+# RAVE's helpers leave them in three places: forked workers (mcparallel,
+# future::multicore) are the session's children in its process group; a
+# parallelly PSOCK worker is an orphan (parent 1) in the session's group; a
+# callr job or future.callr worker (processx calls setsid) leads a process
+# group of its own, with the session as its parent. So a stop takes the
+# session, its descendants, and the process groups that any of them leads.
+
+# The lines `/bin/ps -axww -o <columns>` prints, without a header (each column
+# is given as `name=`), or `character()` when ps fails. ps shows a newline
+# inside an argument as \012, so each process is one line.
+ps_lines <- function(columns) {
+  if (!file.exists("/bin/ps")) {
+    return(character())
+  }
+  out <- tryCatch(
+    suppressWarnings(system2(
+      "/bin/ps", c("-axww", "-o", paste0(columns, "=", collapse = ",")),
+      stdout = TRUE, stderr = FALSE
+    )),
+    error = function(e) character()
+  )
+  if (!is.null(attr(out, "status"))) {
+    return(character())
+  }
+  out
 }
 
-# Stops a session's process: TERM, then KILL after `wait` seconds. The
-# signals go to the process group only when it is the session's: the session
-# leads it, or the group's leader is gone (what is left of a group whose
-# leader started the session). Otherwise (the group of a shell, a terminal or
-# this R) they go to the pid and its descendants, so the group's other
-# processes are never signalled. Does nothing and returns FALSE when `pid` is
-# not alive or lacks `marker`; TRUE when the process is gone.
-stop_session_process <- function(pid, marker, wait = 10) {
-  if (!process_has_marker(pid, marker)) {
-    return(FALSE)
+# Every process from one `ps` call, as a data.frame of pid, ppid, pgid, uid and
+# start (the `lstart` text, such as "Fri Dec  4 10:48:23 2026"). The pid and
+# the start time together name a process: a pid that another program has
+# taken over since has another start time. No rows when ps fails.
+process_table <- function() {
+  lines <- ps_lines(c("pid", "ppid", "pgid", "uid", "lstart"))
+  pattern <- "^[[:space:]]*(-?[0-9]+)[[:space:]]+(-?[0-9]+)[[:space:]]+(-?[0-9]+)[[:space:]]+(-?[0-9]+)[[:space:]]+(.*[^[:space:]])[[:space:]]*$"
+  lines <- lines[grepl(pattern, lines, useBytes = TRUE)]
+  part <- function(i) sub(pattern, paste0("\\", i), lines, useBytes = TRUE)
+  number <- function(i) suppressWarnings(as.integer(part(i)))
+  data.frame(
+    pid = number(1), ppid = number(2), pgid = number(3), uid = number(4), start = part(5),
+    stringsAsFactors = FALSE
+  )
+}
+
+# Every process from one `ps` call, as a data.frame of pid, uid and command
+# (the whole command line). No rows when ps fails. The lines are read byte by
+# byte (see ps_value()): one process whose arguments are not valid in the
+# locale's encoding must not stop the scan of all of them.
+process_command_table <- function() {
+  lines <- ps_lines(c("pid", "uid", "command"))
+  pattern <- "^[[:space:]]*(-?[0-9]+)[[:space:]]+(-?[0-9]+)[[:space:]](.*)$"
+  lines <- lines[grepl(pattern, lines, useBytes = TRUE)]
+  part <- function(i) sub(pattern, paste0("\\", i), lines, useBytes = TRUE)
+  data.frame(
+    pid = suppressWarnings(as.integer(part(1))),
+    uid = suppressWarnings(as.integer(part(2))),
+    command = sub("[[:space:]]+$", "", part(3), useBytes = TRUE),
+    stringsAsFactors = FALSE
+  )
+}
+
+# `pid` and its ancestors (parent, its parent, ...) in `table`
+process_lineage <- function(pid, table) {
+  lineage <- integer()
+  pid <- suppressWarnings(as.integer(pid))
+  while (length(pid) == 1 && !is.na(pid) && pid > 0L && !(pid %in% lineage)) {
+    lineage <- c(lineage, pid)
+    pid <- table$ppid[match(pid, table$pid)]
   }
-  pid <- as.integer(pid)
-  pgid <- suppressWarnings(as.integer(ps_value(pid, "pgid")))
-  own <- suppressWarnings(as.integer(ps_value(Sys.getpid(), "pgid")))
-  use_group <- !is.na(pgid) && !(!is.na(own) && pgid == own) &&
-    (pgid == pid || !process_alive(pgid))
-  targets <- if (use_group) paste0("-", pgid) else as.character(c(pid, process_descendants(pid)))
-  send <- function(signal, targets) {
+  lineage
+}
+
+# The pids to stop with session `pid`, from `table` (process_table()): the
+# session, its descendants (ppid links), and every process whose process group
+# is led by one of them (pgid == the pid of a member), until no more join.
+# Only processes of the session's account; never `self` (the stopper), its
+# ancestors, or launchd (pid 1) and the kernel. `integer()` when `table` does
+# not have the session, or when the session is the stopper or its ancestor.
+session_process_set <- function(pid, table, self = Sys.getpid()) {
+  pid <- suppressWarnings(as.integer(pid))
+  if (length(pid) != 1 || is.na(pid) || pid <= 1L || !(pid %in% table$pid)) {
+    return(integer())
+  }
+  excluded <- process_lineage(self, table)
+  if (pid %in% excluded) {
+    return(integer())
+  }
+  uid <- table$uid[match(pid, table$pid)]
+  candidates <- table[!is.na(table$pid) & table$pid > 1L & !is.na(table$uid) & table$uid == uid &
+                        !(table$pid %in% excluded), , drop = FALSE]
+  members <- pid
+  repeat {
+    joining <- candidates$pid[!(candidates$pid %in% members) &
+                                (candidates$ppid %in% members | candidates$pgid %in% members)]
+    if (!length(joining)) {
+      break
+    }
+    members <- c(members, joining)
+  }
+  sort(unique(members))
+}
+
+# The process groups that processes of `set` lead (pgid == pid), but not the
+# group of `self` (the stopper) or of any of its ancestors: a signal to one of
+# these groups never reaches the stopper
+session_led_groups <- function(set, table, self = Sys.getpid()) {
+  set <- as.integer(set)
+  own <- table$pgid[match(process_lineage(self, table), table$pid)]
+  if (identical(as.integer(self), Sys.getpid())) {
+    own <- c(own, suppressWarnings(as.integer(ps_value(self, "pgid"))))
+  }
+  pgid <- table$pgid[match(set, table$pid)]
+  led <- set[!is.na(pgid) & pgid == set]
+  sort(unique(setdiff(led, own)))
+}
+
+# The pids of `pids` that `after` shows with the same start time as `before`
+# (two process_table() snapshots): the same processes, still there
+same_processes <- function(pids, before, after) {
+  pids <- as.integer(pids)
+  then <- before$start[match(pids, before$pid)]
+  now <- after$start[match(pids, after$pid)]
+  pids[!is.na(then) & !is.na(now) & then == now]
+}
+
+# Whether process `pid` still runs (not a zombie) and is the process that
+# started at `start` (its lstart text)
+process_still_runs <- function(pid, start) {
+  !is.na(start) && process_alive(pid) && identical(ps_value(pid, "lstart"), start)
+}
+
+# Sends `signal` to `targets` (pids, and "-<pgid>" for a process group) with
+# one /bin/kill call
+send_signal <- function(signal, targets) {
+  if (length(targets)) {
     suppressWarnings(system2(
       "/bin/kill", c(paste0("-", signal), "--", targets), stdout = FALSE, stderr = FALSE
     ))
   }
-  # The pids of the TERM, for the KILL: the group, or those still alive
-  remaining <- function() {
-    if (use_group) {
-      return(if (process_alive(pid)) targets else character())
-    }
-    targets[vapply(as.integer(targets), process_alive, NA)]
+  invisible()
+}
+
+# Stops RAVE sessions with the processes they started. Only a pid that is
+# alive and has `marker` on its command line (by default the prefix of any
+# build) is stopped. One process_table() snapshot, taken before the first
+# signal, gives each session's processes (session_process_set()). TERM goes to
+# each of them, and to each process group one of them leads
+# (session_led_groups(): the group signal also reaches orphans in it); then
+# one wait, until every session's process has ended or `wait` seconds have
+# passed; then KILL to each of those processes that still runs with the start
+# time of the snapshot, so a pid that another program has taken over in the
+# meantime is never signalled; then up to 5 s more for the sessions to end.
+# A session that is this process or its ancestor is never signalled.
+# Returns one logical per pid: TRUE when that session's process is gone,
+# FALSE when it lacked the marker or still runs.
+stop_session_processes <- function(pids, marker = session_marker_prefix, wait = 10) {
+  pids <- suppressWarnings(as.integer(pids))
+  ours <- vapply(pids, function(pid) !is.na(pid) && process_has_marker(pid, marker), NA)
+  if (!any(ours)) {
+    return(rep(FALSE, length(pids)))
   }
-  send("TERM", targets)
+  table <- process_table()
+  sessions <- unique(pids[ours])
+  sets <- lapply(sessions, session_process_set, table = table)
+  members <- sort(unique(unlist(sets)))
+  groups <- session_led_groups(members, table)
+  starts <- table$start[match(sessions, table$pid)]
+  # Whether session i still runs: the process of the snapshot (same start
+  # time); one the snapshot does not have, while it has the marker
+  still_runs <- function(i) {
+    if (is.na(starts[[i]])) {
+      process_has_marker(sessions[[i]], marker)
+    } else {
+      process_still_runs(sessions[[i]], starts[[i]])
+    }
+  }
+  # The sessions that still run, `among` those signalled (a session with no
+  # processes to signal is not waited for)
+  signalled <- which(lengths(sets) > 0L)
+  running <- function(among = signalled) {
+    sessions[among][vapply(among, still_runs, NA)]
+  }
+  send_signal("TERM", c(members, paste0("-", groups)))
   deadline <- Sys.time() + wait
-  while (length(remaining()) && Sys.time() < deadline) {
+  while (length(running()) && Sys.time() < deadline) {
     Sys.sleep(0.1)
   }
-  left <- remaining()
+  left <- same_processes(members, table, process_table())
   if (length(left)) {
-    send("KILL", left)
+    send_signal("KILL", left)
     deadline <- Sys.time() + 5
-    while (process_alive(pid) && Sys.time() < deadline) {
+    while (length(running()) && Sys.time() < deadline) {
       Sys.sleep(0.1)
     }
   }
-  !process_alive(pid)
+  ours & !(pids %in% running(seq_along(sessions)))
+}
+
+# Stops one session's process with what it started (stop_session_processes()):
+# TRUE when it is gone, FALSE when it lacked `marker` or still runs
+stop_session_process <- function(pid, marker, wait = 10) {
+  if (length(pid) != 1) {
+    return(FALSE)
+  }
+  isTRUE(stop_session_processes(pid, marker, wait)[[1]])
+}
+
+# The pids of this account's processes that `rave start` of the installation
+# at `root` started, of any build: their command line holds the session marker
+# prefix and `"<root>/`, the start of the library line `rave start` writes
+# (.libPaths(c("<root>/<build>/library", ...))), with each space of `root`
+# written as ~+~ (R's front end shows the code that way). `root` is the
+# installation root (bin/rave's ROOT_DIR, links resolved): another
+# installation's sessions, the real /Applications/rave's included, never
+# match a test's root, or the other way round. `table` is
+# process_command_table(); `uid` the account's user id.
+pkg_session_pids <- function(root, table = process_command_table(),
+                             uid = suppressWarnings(as.integer(ps_value(Sys.getpid(), "uid")))) {
+  root <- sub("/+$", "", as.character(root))
+  if (length(root) != 1 || is.na(root) || !nzchar(root) || length(uid) != 1 || is.na(uid)) {
+    return(integer())
+  }
+  needle <- paste0("\"", gsub(" ", "~+~", root, fixed = TRUE), "/")
+  hit <- !is.na(table$uid) & table$uid == uid &
+    grepl(session_marker_prefix, table$command, fixed = TRUE, useBytes = TRUE) &
+    grepl(needle, table$command, fixed = TRUE, useBytes = TRUE)
+  as.integer(table$pid[hit])
+}
+
+# The sessions among `hits` (pkg_session_pids()) that no record names: the
+# hits that are not one of `known`, the pids of the recorded sessions, and
+# none of whose ancestors (parent, its parent, ... in `table`,
+# process_table()) is another hit or one of `known`. A worker that a session
+# forks (parallel::mcparallel(), future's multicore) keeps the session's
+# command line, so it is a hit too; it is one of the processes of its session
+# (session_process_set()), never a session of its own. A hit that `table`
+# lacks (it has ended) stays. RAVE.app's unrecordedSessions() (Launcher.swift)
+# has the same rule.
+unrecorded_session_pids <- function(hits, known = integer(), table = process_table()) {
+  hits <- unique(suppressWarnings(as.integer(hits)))
+  hits <- hits[!is.na(hits)]
+  known <- suppressWarnings(as.integer(known))
+  others <- c(hits, known)
+  alone <- vapply(hits, function(pid) {
+    !(pid %in% known) && !any(process_lineage(pid, table)[-1] %in% others)
+  }, NA)
+  hits[alone]
 }
