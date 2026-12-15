@@ -40,7 +40,9 @@ test_that("session_root_for_profile() matches use_profile()", {
   runtime <- file.path(root, "runtime", ravemanager:::user_md5("alice"))
   # A pkg profile's runtime folder is one account's own: the sessions are
   # right in `sessions`, with no folder named after the account
-  expected <- file.path(normalizePath(runtime, mustWork = FALSE), "sessions")
+  # the folder is not made yet, and is given with its links resolved
+  runtime <- file.path(normalizePath(dirname(root)), basename(root), "runtime", ravemanager:::user_md5("alice"))
+  expected <- file.path(runtime, "sessions")
   expect_identical(
     as.character(ravemanager:::session_root_for_profile(profile, user = "alice")),
     expected
@@ -65,14 +67,33 @@ test_that("session_root_for_config() leaves a plain profile's folder as written"
   root <- tempfile("plain-")
   config <- list(paths = list(runtime_root = root))
   made <- ravemanager:::session_root_for_config(config, "bob", ensure = TRUE)
+  resolved_root <- file.path(normalizePath(dirname(root)), basename(root))
   # Accounts may share its runtime folder (make_profile() puts it under
   # share_root): each account's sessions have a folder, and the cache is `shared`
   expect_identical(
     as.character(made),
-    file.path(normalizePath(root, mustWork = FALSE), "sessions", "bob")
+    file.path(resolved_root, "sessions", "bob")
   )
-  expect_identical(attr(made, "cache"), file.path(normalizePath(root, mustWork = FALSE), "shared"))
+  expect_identical(attr(made, "cache"), file.path(resolved_root, "shared"))
   expect_false(dir.exists(root))
+})
+
+test_that("session_root_for_config() resolves a runtime folder that does not exist yet", {
+  # tempdir() is under /var on macOS, a link to /private/var
+  root <- file.path(tempdir(), "missing-runtime", "deeper")
+  expect_false(dir.exists(dirname(root)))
+  real_tmp <- normalizePath(tempdir())
+  for (build in list(TRUE, FALSE)) {
+    config <- list(paths = list(runtime_root = root))
+    if (build) config$build <- list(root = "/some/build")
+    made <- ravemanager:::session_root_for_config(config, "carol")
+    for (value in list(as.character(made), attr(made, "runtime"), attr(made, "cache"))) {
+      expect_true(startsWith(value, real_tmp), info = value)
+      expect_false(grepl("//", value, fixed = TRUE), info = value)
+    }
+    expect_identical(attr(made, "runtime"), file.path(real_tmp, "missing-runtime", "deeper"))
+  }
+  expect_false(dir.exists(dirname(root)))
 })
 
 test_that("process_has_marker() finds a marker on a child R's command line", {

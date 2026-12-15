@@ -23,6 +23,9 @@ skip_without_launcher_packages <- function() {
     suppressWarnings(requireNamespace(pkg, quietly = TRUE))
     skip_if_not_installed(pkg)
   }
+  # The tests call ravemanager::: before any app environment exists, so this
+  # checkout's ravemanager is loaded here, not left to the library's
+  use_checkout_ravemanager()
 }
 
 launcher_repo <- function() {

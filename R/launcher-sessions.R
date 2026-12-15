@@ -22,6 +22,28 @@ session_log_dir <- function(id, paths = launcher_paths()) {
   file_path(paths$logs, paste0("Session-", sub("^session-", "", id)))
 }
 
+# `path` with its links resolved, also when the folder does not exist yet:
+# normalizePath() leaves a missing path as written (/var stays, a doubled slash
+# stays), so the deepest existing parent is resolved and the missing parts are
+# added to it one by one. Returns a single string.
+resolve_missing_path <- function(path) {
+  path <- path.expand(path)
+  rest <- character()
+  while (!file.exists(path)) {
+    parent <- dirname(path)
+    if (identical(parent, path)) {
+      break
+    }
+    rest <- c(basename(path), rest)
+    path <- parent
+  }
+  path <- normalizePath(path, mustWork = FALSE)
+  for (part in rest) {
+    path <- file.path(sub("/+$", "", path), part)
+  }
+  path
+}
+
 # The folder `use_profile()` sets as `ravedash_session_root`. The installer's
 # profile (it has `build/root`) gives each account a runtime folder of its
 # own, so its sessions are right in `<runtime_root>/sessions` and RAVE's cache
@@ -39,7 +61,7 @@ session_root_for_config <- function(config, user, ensure = FALSE) {
   if (is_build_profile && ensure) {
     runtime <- normalizePath(ensure_runtime_dir(runtime_root), mustWork = FALSE)
   } else {
-    runtime <- normalizePath(runtime_root, mustWork = FALSE)
+    runtime <- resolve_missing_path(runtime_root)
   }
   if (is_build_profile) {
     root <- file.path(runtime, "sessions")
