@@ -194,8 +194,8 @@ launcher_is_admin <- function(ctx) {
   launcher_build_known(ctx$build) && isTRUE(file.access(file.path(ctx$build, "library"), 2L) == 0L)
 }
 
-# The versions of the installer's Python and Node.js, "" when one is not
-# installed (or there is no build); asked once
+# The versions of the installer's Python, Node.js and pandoc, "" when one is
+# not installed (or there is no build); asked once
 launcher_tool_versions <- function(ctx) {
   if (is.null(ctx$tools)) {
     version <- function(program) {
@@ -212,7 +212,9 @@ launcher_tool_versions <- function(ctx) {
       python = version(file.path(
         ctx$root, "ExternBin", "conda", "envs", "rave-rpymat-conda-env", "bin", "python"
       )),
-      node = sub("^v", "", version(file.path(ctx$root, "ExternBin", "nodejs", "bin", "node")))
+      node = sub("^v", "", version(file.path(ctx$root, "ExternBin", "nodejs", "bin", "node"))),
+      # "pandoc 3.6.4" on the first line
+      pandoc = sub("^pandoc[[:space:]]+", "", version(file.path(ctx$root, "ExternBin", "pandoc", "pandoc")))
     )
   }
   ctx$tools
@@ -310,8 +312,9 @@ launcher_navbar <- function(ctx = launcher_context()) {
 # The status bar's items, a named character vector in this order:
 # user, "<account> (admin)" (the kind, "admin" or "standard", only with a
 # build); build, "RAVE <BuildId>" (only when the build record has an id); r,
-# "R <version>" (the launcher's own R); python, "Python <version>", and node,
-# "Node.js <version>" (each only when installed)
+# "R <version>" (the launcher's own R); python, "Python <version>", node,
+# "Node.js <version>", and pandoc, "Pandoc <version>" (each only when
+# installed)
 launcher_status_items <- function(ctx) {
   tools <- launcher_tool_versions(ctx)
   python <- sub("^Python[[:space:]]+", "", tools[["python"]])
@@ -326,7 +329,8 @@ launcher_status_items <- function(ctx) {
     },
     r = paste("R", as.character(getRversion())),
     python = if (nzchar(python)) paste("Python", python),
-    node = if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]])
+    node = if (nzchar(tools[["node"]])) paste("Node.js", tools[["node"]]),
+    pandoc = if (nzchar(tools[["pandoc"]])) paste("Pandoc", tools[["pandoc"]])
   )
 }
 

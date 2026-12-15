@@ -32,8 +32,7 @@ if (isTRUE(opts$start)) {
   if (!is.null(session) && isTRUE(opts$new_session)) {
     stop("--session and --new-session can't be used together.")
   }
-  if (!is.null(session) &&
-      !grepl("^session-[0-9]{6}-[0-9]{6}-[^-]+-[A-Z0-9]{4}$", session)) {
+  if (!is.null(session) && !grepl(ravemanager:::session_id_pattern, session)) {
     stop(sprintf("Invalid session id: %s", session))
   }
   if (isTRUE(opts$new_session)) {

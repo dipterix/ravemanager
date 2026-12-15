@@ -104,20 +104,6 @@ wait_until <- function(condition, timeout = 30, interval = 0.2) {
   }
 }
 
-launcher_free_port <- function() {
-  for (i in 1:50) {
-    port <- sample(30000:60000, 1)
-    ok <- tryCatch({
-      close(serverSocket(port))
-      TRUE
-    }, error = function(e) FALSE)
-    if (ok) {
-      return(port)
-    }
-  }
-  stop("no free port")
-}
-
 # An R script that answers every request with HTTP 200. Its arguments are a
 # marker (put on its command line, unused otherwise) and the port.
 launcher_http_script <- function(dir) {
@@ -926,7 +912,7 @@ test_that("without a build, actions that need rave say it was not found", {
   expect_true(is.na(ctx$build))
   expect_true(is.na(ctx$rave))
   expect_false(app$launcher_is_admin(ctx))
-  expect_identical(unname(app$launcher_tool_versions(ctx)), c("", ""))
+  expect_identical(unname(app$launcher_tool_versions(ctx)), c("", "", ""))
   # The status bar: the account and R, no kind and no build
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(unname(app$launcher_status_items(ctx)),
@@ -2587,7 +2573,7 @@ test_that("launcher.js reports the window size from RAVE.app's frame once a resi
 
 # ---- the status bar ----
 
-test_that("the status bar's items: the account and its kind, the build, R, Python and Node.js", {
+test_that("the status bar's items: the account and its kind, the build, R, Python, Node.js and pandoc", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   r_item <- paste("R", as.character(getRversion()))
@@ -2597,22 +2583,23 @@ test_that("the status bar's items: the account and its kind, the build, R, Pytho
     sub("^<span[^>]*>([^<]*)</span>$", "\\1", spans)
   }
 
-  # An admin account, with Python for RAVE and Node.js installed
+  # An admin account, with Python for RAVE, Node.js and pandoc installed
   fx <- new_launcher_fixture()
   root <- dirname(fx$build)
   fake_root_python(list(root = root), "3.11.18")
   fake_root_node(list(root = root), "26.15.0")
+  fake_root_pandoc(list(root = root), "3.6.4")
   ctx <- fixture_context(app, fx)
   expected <- c(sprintf("%s (admin)", ctx$user), paste("RAVE", fx$build_id), r_item,
-                "Python 3.11.18", "Node.js 26.15.0")
+                "Python 3.11.18", "Node.js 26.15.0", "Pandoc 3.6.4")
   expect_identical(unname(app$launcher_status_items(ctx)), expected)
-  expect_identical(names(app$launcher_status_items(ctx)), c("user", "build", "r", "python", "node"))
+  expect_identical(names(app$launcher_status_items(ctx)), c("user", "build", "r", "python", "node", "pandoc"))
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(items_of(bar), expected, info = bar)
   # Each item is a span of its own (the style sheet draws the rule between
   # them), all in one row
   expect_match(bar, "<span class=\"launcher-status-items\">", fixed = TRUE)
-  for (name in c("user", "build", "r", "python", "node")) {
+  for (name in c("user", "build", "r", "python", "node", "pandoc")) {
     expect_match(bar, sprintf("class=\"launcher-status-item launcher-status-%s\"", name), fixed = TRUE)
   }
   expect_identical(ctx$user, ravemanager:::profile_user())
@@ -2620,18 +2607,165 @@ test_that("the status bar's items: the account and its kind, the build, R, Pytho
   # The sessions running stay an item of their own, last
   expect_match(bar, "<span id=\"launcher_sessions_running\" class=\"launcher-sessions-running\"></span>\\s*</footer>")
 
-  # A standard account without either: they are left out
+  # A standard account without any of them: they are left out
   fx <- new_launcher_fixture()
   make_standard_account(fx)
   ctx <- fixture_context(app, fx)
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(items_of(bar), c(sprintf("%s (standard)", ctx$user), paste("RAVE", fx$build_id), r_item),
                    info = bar)
-  expect_false(grepl("Python|Node", bar))
+  expect_false(grepl("Python|Node|Pandoc", bar))
 
   # No build: no kind and no build
   ctx <- fixture_context(app, fx, build = NULL)
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_identical(items_of(bar), c(ctx$user, r_item), info = bar)
   expect_false(grepl("admin|standard|account|RAVE", bar))
+})
+
+# ---- the warnings of a session's start (Session-<ID>/warnings.txt) ----
+
+# The fixture's stand-in `rave`, wrapped so that `start` behaves as the real
+# one does with RAVE_WARNING_FILE: it records the size the file has when the
+# start begins (fx$tmp/warning-sizes.txt), then adds the lines of
+# fx$tmp/warning-text, when that file exists, to the file; the start then
+# fails (exit 3) when fx$tmp/start-fails exists, and serves HTTP otherwise.
+warning_stand_in <- function(fx) {
+  real <- paste0(fx$rave, ".real")
+  file.rename(fx$rave, real)
+  writeLines(c(
+    "#!/bin/bash",
+    "case \" $* \" in",
+    "  *\" start \"*)",
+    "    f=\"${RAVE_WARNING_FILE:-}\"",
+    "    if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then",
+    sprintf("      echo 'no-file' >> %s", shQuote(file.path(fx$tmp, "warning-sizes.txt"))),
+    "    else",
+    sprintf("      wc -c < \"$f\" | tr -d ' ' >> %s", shQuote(file.path(fx$tmp, "warning-sizes.txt"))),
+    sprintf("      [ ! -f %s ] || cat %s >> \"$f\"", shQuote(file.path(fx$tmp, "warning-text")),
+            shQuote(file.path(fx$tmp, "warning-text"))),
+    "    fi",
+    sprintf("    if [ -f %s ]; then exit 3; fi", shQuote(file.path(fx$tmp, "start-fails"))),
+    "    ;;",
+    "esac",
+    sprintf("exec %s \"$@\"", shQuote(real))
+  ), fx$rave)
+  Sys.chmod(fx$rave, "0755", use_umask = FALSE)
+  invisible(fx)
+}
+
+test_that("a session's start gets an empty warnings.txt to write to, and its warnings show once as a notice", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- warning_stand_in(new_launcher_fixture())
+  ctx <- fixture_context(app, fx)
+  sizes <- function() {
+    path <- file.path(fx$tmp, "warning-sizes.txt")
+    if (file.exists(path)) readLines(path) else character()
+  }
+  run_start <- function(id, port) {
+    app$apps_start_session(ctx, id, "fixed", port)
+    wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      length(ctx$supervisor$tasks) == 0L
+    }, 120)
+  }
+  # The real rave writes a warning with a line break and a trailing one
+  writeLines(c("Warning one", "Warning two"), file.path(fx$tmp, "warning-text"))
+
+  port <- launcher_free_port()
+  expect_true(run_start(NULL, port))
+  id <- list.files(fx$session_root, pattern = "NEW1$")
+  expect_length(id, 1)
+  warnings <- file.path(fx$logs, paste0("Session-", sub("^session-", "", id)), "warnings.txt")
+  # The file was there, empty, when rave started; then rave wrote to it
+  expect_identical(sizes(), "0")
+  expect_identical(readLines(warnings), c("Warning one", "Warning two"))
+  expect_identical(unname(server_dcf(fx, id)["Status"]), "running")
+  # One notice, a warning, with the text and the address
+  expect_identical(ctx$message$serial, 1L)
+  expect_identical(ctx$message$type, "warning")
+  expect_match(ctx$message$text, "Warning one", fixed = TRUE)
+  expect_match(ctx$message$text, "Warning two", fixed = TRUE)
+  expect_match(ctx$message$text, sprintf("http://127.0.0.1:%d/", port), fixed = TRUE)
+  # Ticks after the start show nothing more
+  for (i in 1:3) {
+    app$supervisor_tick(ctx$supervisor)
+  }
+  expect_identical(ctx$message$serial, 1L)
+
+  # Stop it; the next start of the same session empties the file first, and a
+  # start without warnings shows the plain notice
+  app$apps_stop_session(ctx, id)
+  expect_true(run_queue(app, ctx))
+  expect_true(wait_until(function() identical(unname(server_dcf(fx, id)["Status"]), "stopped"), 30))
+  file.remove(file.path(fx$tmp, "warning-text"))
+  port2 <- launcher_free_port()
+  expect_true(run_start(id, port2))
+  expect_identical(sizes(), c("0", "0"))
+  expect_identical(readLines(warnings), character())
+  expect_identical(unname(server_dcf(fx, id)["Status"]), "running")
+  expect_identical(ctx$message$serial, 2L)
+  expect_identical(ctx$message$type, "success")
+  expect_false(grepl("Warning", ctx$message$text, fixed = TRUE))
+})
+
+test_that("a start that fails shows its warnings with the failure, and long warnings are cut", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- warning_stand_in(new_launcher_fixture())
+  ctx <- fixture_context(app, fx)
+  file.create(file.path(fx$tmp, "start-fails"))
+  long <- paste(rep("word", 200), collapse = " ")
+  writeLines(c("Warning one", long), file.path(fx$tmp, "warning-text"))
+  app$apps_start_session(ctx, NULL, "fixed", launcher_free_port())
+  expect_true(wait_until(function() {
+    app$supervisor_tick(ctx$supervisor)
+    length(ctx$supervisor$tasks) == 0L
+  }, 120))
+  id <- list.files(fx$session_root, pattern = "NEW1$")
+  expect_identical(unname(server_dcf(fx, id)["Status"]), "failed")
+  expect_identical(ctx$message$serial, 1L)
+  expect_identical(ctx$message$type, "danger")
+  expect_match(ctx$message$text, "could not start", fixed = TRUE)
+  expect_match(ctx$message$text, "Warning one", fixed = TRUE)
+  expect_match(ctx$message$text, "see warnings.txt", fixed = TRUE)
+  expect_lt(nchar(ctx$message$text), 600)
+})
+
+test_that("a session's warnings are trimmed to a sensible length, and an empty file says nothing", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  path <- tempfile("warnings-")
+  withr::defer(unlink(path))
+  expect_identical(app$session_warning_text(path), "")
+  expect_identical(app$session_warning_text(file.path(tempdir(), "no-such-warnings.txt")), "")
+  file.create(path)
+  expect_identical(app$session_warning_text(path), "")
+  writeLines(c("", "  ", "A  warning", "  another one "), path)
+  expect_identical(app$session_warning_text(path), "A warning another one")
+  writeLines(paste(rep("long", 200), collapse = " "), path)
+  cut <- app$session_warning_text(path)
+  expect_lte(nchar(cut), 300)
+  expect_match(cut, "(see warnings.txt)", fixed = TRUE)
+  expect_true(startsWith(cut, "long long"))
+})
+
+test_that("launcher.log names the libraries the launcher runs on, which CI reads", {
+  skip_without_launcher_packages()
+  fx <- new_fake_root()
+  port <- launcher_free_port()
+  launcher <- start_vanilla_r(fx, sprintf(
+    "invisible(ravemanager::start_launcher(port = %d, launch_browser = FALSE))", port
+  ), libs = fx$lib)
+  expect_true(wait_for_launcher(fx, launcher, port),
+              info = paste(vanilla_output(launcher), collapse = "\n"))
+  log <- readLines(file.path(fx$home, "Library", "Logs", "RAVE", "Launcher", "launcher.log"))
+  line <- grep(" INFO  library paths: ", log, value = TRUE, fixed = TRUE)
+  expect_length(line, 1)
+  # The line holds the paths of .libPaths(), in order, after the text
+  paths <- strsplit(sub("^.* INFO  library paths: ", "", line), ", ", fixed = TRUE)[[1]]
+  expect_identical(paths, c(normalizePath(fx$lib), normalizePath(.Library)))
+  tools::pskill(launcher$pid, tools::SIGINT)
+  expect_true(wait_until(function() !launcher$process$is_alive(), 30))
 })

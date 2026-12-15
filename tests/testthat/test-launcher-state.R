@@ -158,6 +158,15 @@ test_that("start_launcher() is exported and checks its port first", {
   }
 })
 
+test_that("start_launcher()'s manual says what an interrupt cancels, and that it needs no new dependency", {
+  rd <- file.path(getNamespaceInfo("ravemanager", "path"), "man", "start_launcher.Rd")
+  skip_if_not(file.exists(rd), "the manual page is not installed")
+  text <- paste(readLines(rd), collapse = " ")
+  expect_match(text, "never an install or an update", fixed = TRUE)
+  expect_match(text, "through their namespaces", fixed = TRUE)
+  expect_match(text, "for a developer's R", fixed = TRUE)
+})
+
 test_that("launcher_exit_status() asks to start the launcher again only for 75", {
   # 75 is "restart me": only RAVE.app restarts the launcher, so the console
   # says to start it again
@@ -253,6 +262,38 @@ test_that("launcher_is_live() wants another process of the same build whose port
   expect_false(ravemanager:::launcher_is_live(c(Pid = "1", Port = "1", Build = "b1"), "b1"))
 })
 
+test_that("launcher_is_live() takes a busy launcher: its port takes connections, nothing replies", {
+  skip_on_cran()
+  skip_if_not_macos()
+  port <- free_port()
+  # A launcher whose R is busy: it holds its port and never reads it
+  pid <- spawn_marked_r(sprintf("srv <- serverSocket(%d); Sys.sleep(120)", port),
+                        marker = "rave-pkg-launcher:b1")
+  on.exit(kill_process_group(pid), add = TRUE)
+  for (i in 1:100) {
+    if (!is.null(ravemanager:::port_owner(port))) break
+    Sys.sleep(0.1)
+  }
+  expect_false(ravemanager:::port_answers(port, timeout = 1))
+  record <- c(Pid = as.character(pid), Port = as.character(port), Build = "b1")
+  started <- Sys.time()
+  expect_true(ravemanager:::launcher_is_live(record, "b1"))
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 1)
+  # Another build's record is never live
+  expect_false(ravemanager:::launcher_is_live(c(record[c("Pid", "Port")], Build = "b2"), "b1"))
+  # Without a build there is no marker to look for (a launcher started from
+  # R): the pid owns the port
+  expect_true(ravemanager:::launcher_is_live(c(record[c("Pid", "Port")], Build = ""), ""))
+  # A pid that neither has the marker nor owns the port is not the launcher
+  expect_false(ravemanager:::launcher_is_live(
+    c(Pid = "1", Port = as.character(port), Build = "b1"), "b1"
+  ))
+  # A refused port: not live
+  expect_false(ravemanager:::launcher_is_live(
+    c(Pid = as.character(pid), Port = as.character(free_port()), Build = "b1"), "b1"
+  ))
+})
+
 test_that("record_additions() replaces the record of a name added again", {
   path <- tempfile("additions-")
   on.exit(unlink(path))
@@ -340,4 +381,26 @@ test_that("missing_additions() lists the recorded additions a library or environ
 test_that("missing_additions() takes the Python environment from the applied profile by default", {
   expect_identical(formals(ravemanager:::missing_additions)$environment,
                    quote(pkg_python_environment()))
+})
+
+test_that("write_updated_record() leaves UPDATED group writable (664), new or replaced, under umask 022", {
+  old <- Sys.umask("022")
+  withr::defer(Sys.umask(old))
+  build <- tempfile("build-")
+  dir.create(build)
+  withr::defer(unlink(build, recursive = TRUE))
+  writeLines(c("BuildId: 2026.12.1", "RVersion: 4.6.2"), file.path(build, "BUILD"))
+  updated <- file.path(build, "UPDATED")
+  mode <- function() format(file.mode(updated))
+  ravemanager:::write_updated_record(build, "first", user = "alice")
+  expect_identical(mode(), "664")
+  # A replaced file, whatever its mode was
+  Sys.chmod(updated, "600", use_umask = FALSE)
+  ravemanager:::write_updated_record(build, "second", user = "bob")
+  expect_identical(mode(), "664")
+  expect_identical(unname(ravemanager:::read_state_dcf(updated)[["Change"]]), "second")
+  # Other atomic writes keep their mode
+  other <- file.path(build, "other.dcf")
+  ravemanager:::write_state_dcf(other, c(A = "1"))
+  expect_identical(format(file.mode(other)), "644")
 })

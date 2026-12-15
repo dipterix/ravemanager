@@ -157,6 +157,8 @@ test_that("remove_legacy_logs() removes the five old files only", {
 })
 
 test_that("remove_legacy_logs() keeps the old files while rave.pid names a running RAVE", {
+  # It starts an R process
+  skip_on_cran()
   skip_if_not_macos()
   paths <- ravemanager:::launcher_paths(home = launcher_test_home())
   dir.create(paths$logs, recursive = TRUE)

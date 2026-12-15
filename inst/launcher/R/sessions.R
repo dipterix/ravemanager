@@ -230,6 +230,26 @@ start_session_task <- function(ctx, id, port, profile) {
   add_task(ctx$supervisor, task)
 }
 
+# The warnings of a session's start, from Session-<ID>/warnings.txt, as one
+# line of text for a notice: "" when the file is missing or empty, and cut to
+# 300 characters, with "(see warnings.txt)" at the end, when it is longer
+session_warning_text <- function(path) {
+  lines <- tryCatch(
+    suppressWarnings(readLines(path, warn = FALSE)), error = function(e) character()
+  )
+  lines <- trimws(gsub("[[:space:]]+", " ", lines))
+  text <- paste(lines[nzchar(lines)], collapse = " ")
+  if (nchar(text) > 300L) {
+    text <- paste0(trimws(substr(text, 1L, 270L)), " ... (see warnings.txt)")
+  }
+  text
+}
+
+# The warnings of the start of `task`'s session, "" for none
+session_task_warnings <- function(ctx, task) {
+  session_warning_text(file.path(ravemanager:::session_log_dir(task$id, ctx$paths), "warnings.txt"))
+}
+
 # The id `rave session new` printed: the last line of its log that is one
 new_session_id <- function(log) {
   lines <- tryCatch(readLines(log, warn = FALSE), error = function(e) character())
@@ -268,7 +288,12 @@ session_task_fail <- function(ctx, task, why) {
   }
   what <- if (length(task$id)) task$id else "a new session"
   ravemanager:::append_launcher_log(sprintf("%s failed: %s", what, why), "WARN", ctx$paths)
-  launcher_message(ctx, "danger", sprintf("RAVE could not start %s: %s.", what, why))
+  # The page shows one notice at a time: the warnings go with the failure
+  warned <- if (length(task$id)) session_task_warnings(ctx, task) else ""
+  launcher_message(ctx, "danger", paste0(
+    sprintf("RAVE could not start %s: %s.", what, why),
+    if (nzchar(warned)) paste0(" It warned: ", warned)
+  ))
   ctx$serial <- ctx$serial + 1L
   TRUE
 }
@@ -324,9 +349,13 @@ session_task_step <- function(ctx, task) {
       log_dir <- ravemanager:::session_log_dir(task$id, ctx$paths)
       dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
       args <- c("start", "--session", task$id, "--port", task$port, "--no-browser")
+      # `rave start` adds the warnings it gives to this file (RAVE_WARNING_FILE);
+      # each start begins with it empty
+      warnings <- file.path(log_dir, "warnings.txt")
+      file.create(warnings, showWarnings = FALSE)
       task$job <- run_rave(
         args, file.path(log_dir, "console.log"), task$profile, sup,
-        kind = "session", show = FALSE
+        kind = "session", show = FALSE, env = c(RAVE_WARNING_FILE = warnings)
       )
       task$deadline <- Sys.time() + 10
       task$state <- "marker"
@@ -355,7 +384,12 @@ session_task_step <- function(ctx, task) {
         url <- sprintf("http://127.0.0.1:%d/", task$port)
         write_server_record(ctx, task, "running", url = url)
         ravemanager:::append_launcher_log(sprintf("%s runs at %s", task$id, url), paths = ctx$paths)
-        launcher_message(ctx, "success", sprintf("%s runs at %s.", task$id, url))
+        warned <- session_task_warnings(ctx, task)
+        if (nzchar(warned)) {
+          launcher_message(ctx, "warning", sprintf("%s runs at %s. RAVE warned: %s", task$id, url, warned))
+        } else {
+          launcher_message(ctx, "success", sprintf("%s runs at %s.", task$id, url))
+        }
         ctx$serial <- ctx$serial + 1L
         utils::browseURL(url)
         return(TRUE)

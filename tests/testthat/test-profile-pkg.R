@@ -297,6 +297,10 @@ test_that("seed_build_profile() unpacks the snippets only when the user has none
 })
 
 test_that("seed_build_profile() links the snippet folder to the shared one", {
+  # Pkg profiles come only from the macOS installer; these tests make symbolic
+  # links, which Windows does not support (see 2c5b2b6)
+  skip_on_cran()
+  skip_on_os("windows")
   base <- tempfile("root-")
   build <- file.path(base, "r4.6")
   dir.create(file.path(build, "share"), recursive = TRUE)
@@ -328,6 +332,10 @@ test_that("seed_build_profile() links the snippet folder to the shared one", {
 })
 
 test_that("seed_build_profile() keeps an account's own snippet folder", {
+  # Pkg profiles come only from the macOS installer; these tests make symbolic
+  # links, which Windows does not support (see 2c5b2b6)
+  skip_on_cran()
+  skip_on_os("windows")
   base <- tempfile("root-")
   build <- file.path(base, "r4.6")
   dir.create(file.path(build, "share"), recursive = TRUE)

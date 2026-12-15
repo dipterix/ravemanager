@@ -111,8 +111,9 @@ LIBRARY="$BUILD_DIR/library"
 # The launcher's own profile, which the build writes. It is not the launcher's
 # state file, ~/Library/Logs/RAVE/Launcher/launcher.dcf.
 LAUNCHER_PROFILE="$BUILD_DIR/share/launcher/launcher.dcf"
-# The same pattern as ravemanager:::session_id_pattern
-SESSION_ID_PATTERN='^session-[0-9]{6}-[0-9]{6}-[^-]+-[A-Z0-9]{4}$'
+# The same pattern as ravemanager:::session_id_pattern (tests/test-ci.R
+# checks that they agree)
+SESSION_ID_PATTERN='^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
 
 export R_LIBS="$LIBRARY"
 export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"

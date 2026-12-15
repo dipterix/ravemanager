@@ -1414,20 +1414,48 @@ test_that("rave session list prints id, status and port of the profile's session
   dir.create(file.path(root, id1), recursive = TRUE)
   dir.create(file.path(root, id2), recursive = TRUE)
   pid <- start_fake_rave(fx)
+  # A port nothing listens on: a listener there would make the second running
+  port <- as.character(launcher_free_port())
   write_fake_server_dcf(fx, id1, c(Status = "running", Pid = "1", Port = "8788"))
-  write_fake_server_dcf(fx, id2, c(Status = "running", Pid = pid, Port = "8789"))
+  write_fake_server_dcf(fx, id2, c(Status = "running", Pid = pid, Port = port))
 
   res <- run_rave(fx, c("session", "list"), split = TRUE)
   expect_identical(res$status, 0L, info = res$output)
-  # Newest first; the process of the second is alive, but nothing answers on its port
+  # Newest first; the process of the second is alive, but nothing answers on
+  # its port. The first's pid lacks the marker, so its port is never tried.
   expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]], c(
-    paste(id2, "starting", "8789", sep = "\t"),
+    paste(id2, "starting", port, sep = "\t"),
     paste(id1, "stopped", "8788", sep = "\t")
   ))
   # Reading the sessions applies no profile: no runtime folder is made
   res <- run_rave(fx, c("session", "list", "--profile", file.path(fx$tmp, "nothing.dcf")))
   expect_identical(res$status, 1L)
   expect_match(res$output, "no profile file", fixed = TRUE)
+})
+
+test_that("rave session list and stop take an id whose zone is a signed offset such as -03", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  user <- Sys.info()[["user"]]
+  root <- file.path(fx$runtime, "sessions", user)
+  # %Z gives "-03" in a zone without letters (America/Sao_Paulo)
+  id <- "session-261215-063751--03-AB12"
+  dir.create(file.path(root, id), recursive = TRUE)
+  dcf <- write_fake_server_dcf(fx, id, c(Status = "running", Pid = "1", Port = "8788"))
+
+  res <- run_rave(fx, c("session", "list"), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]],
+                   paste(id, "stopped", "8788", sep = "\t"))
+
+  pid <- start_fake_rave(fx, own_group = TRUE)
+  write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = "8788"))
+  res <- run_rave(fx, c("session", "stop", id))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, paste("Stopped", id), fixed = TRUE)
+  expect_identical(unname(read.dcf(dcf)[1, "Status"]), "stopped")
+  out <- suppressWarnings(system2("/bin/ps", c("-o", "stat=", "-p", pid), stdout = TRUE, stderr = FALSE))
+  expect_false(length(out) == 1 && nzchar(trimws(out)) && !startsWith(trimws(out), "Z"))
 })
 
 # stand-ins for pgrep and ps that report one launcher process of `user`

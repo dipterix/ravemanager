@@ -147,8 +147,8 @@ fake_root_sources <- function() {
 #   <build>/share/launcher/launcher.dcf, the launcher's own profile, from
 #     write_installer_profile() as well (not the launcher's state file in
 #     ~/Library/Logs/RAVE/Launcher); `launcher_profile = FALSE` leaves it out
-# Python and Node.js are not there; fake_root_python() and fake_root_node()
-# add stand-ins.
+# Python, Node.js and the pandoc program are not there; fake_root_python(),
+# fake_root_node() and fake_root_pandoc() add stand-ins.
 #   <tmp>/apps rave/data/{data_dir,raw_dir,bids_dir}
 # and, next to the root, a scratch HOME, TMPDIR and RAVE_RLIB, and a `conda`
 # that always fails (so use_profile() never looks for conda in /opt).
@@ -294,6 +294,16 @@ fake_root_node <- function(fx, version = "22.12.0") {
   node
 }
 
+# A stand-in for the installer's pandoc, whose `pandoc --version` prints
+# "pandoc <version>" and more lines, as pandoc does
+fake_root_pandoc <- function(fx, version = "3.6.4") {
+  pandoc <- file.path(fx$root, "ExternBin", "pandoc", "pandoc")
+  dir.create(dirname(pandoc), recursive = TRUE, showWarnings = FALSE)
+  writeLines(c("#!/bin/sh", sprintf("echo 'pandoc %s'", version), "echo 'Features: +server +lua'"), pandoc)
+  Sys.chmod(pandoc, "0755", use_umask = FALSE)
+  pandoc
+}
+
 # Runs the script (or `command`, for example a link to it) with `args`, in a
 # clean environment: only the variables below, plus `env` (an NA value removes
 # a variable). Returns the exit status, the output (stdout and stderr), and the
@@ -398,6 +408,30 @@ start_fake_rave <- function(fx, env = parent.frame(), own_group = FALSE) {
     stop("The stand-in RAVE process did not start")
   }
   pid
+}
+
+# A port that nothing listens on: it can be bound, and a connection to it on
+# 127.0.0.1 is refused. Nothing holds it once this returns, so a session
+# recorded on it never counts as running. test-rave-script.R and
+# test-launcher-app.R use it.
+launcher_free_port <- function() {
+  for (i in 1:50) {
+    port <- sample(30000:60000, 1)
+    ok <- tryCatch({
+      close(serverSocket(port))
+      TRUE
+    }, error = function(e) FALSE)
+    # serverSocket() binds every address with SO_REUSEADDR, which a listener
+    # on 127.0.0.1 alone does not stop
+    refused <- ok && tryCatch({
+      close(socketConnection("127.0.0.1", port, open = "r+b", blocking = TRUE, timeout = 1))
+      FALSE
+    }, error = function(e) TRUE, warning = function(w) TRUE)
+    if (refused) {
+      return(port)
+    }
+  }
+  stop("no free port")
 }
 
 # A library outside RAVE's with one stand-in package, ravescriptforeign, for

@@ -32,11 +32,16 @@ iso_time <- function(time = Sys.time()) {
 
 # Lines written to `path` through a temporary file in the same folder that is
 # then renamed over it, so a reader never sees half a file. Makes the folder.
-write_lines_atomic <- function(path, lines) {
+# `mode` (octal text, for example "664") is set on the file before the rename,
+# whatever the umask is; NULL leaves the mode the umask gives.
+write_lines_atomic <- function(path, lines, mode = NULL) {
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
   temp <- file.path(dirname(path), sprintf(".%s.%d.tmp", basename(path), Sys.getpid()))
   on.exit(unlink(temp), add = TRUE)
   writeLines(lines, temp, useBytes = TRUE)
+  if (!is.null(mode)) {
+    Sys.chmod(temp, mode, use_umask = FALSE)
+  }
   if (!file.rename(temp, path)) {
     stop(sprintf("cannot write %s", path), call. = FALSE)
   }
@@ -44,12 +49,12 @@ write_lines_atomic <- function(path, lines) {
 }
 
 # One DCF record from a named character vector, written atomically
-write_state_dcf <- function(path, fields) {
+write_state_dcf <- function(path, fields, mode = NULL) {
   fields <- vapply(fields, function(value) {
     value <- as.character(value)
     if (length(value) != 1 || is.na(value)) "" else value
   }, "")
-  write_lines_atomic(path, dcf_lines(fields))
+  write_lines_atomic(path, dcf_lines(fields), mode = mode)
 }
 
 # The fields of a one-record DCF file as a named character vector;
@@ -108,7 +113,8 @@ write_updated_record <- function(build_root, change, user = profile_user(),
     stop(sprintf("%s has no BUILD file", build_root), call. = FALSE)
   }
   record <- read_build_record(build_root)
-  write_state_dcf(file.path(build_root, "UPDATED"), c(
+  # Group writable: every administrator changes it (the postinstall's mode)
+  write_state_dcf(file.path(build_root, "UPDATED"), mode = "664", fields = c(
     BuildId = record[["BuildId"]],
     RVersion = record[["RVersion"]],
     Updated = iso_time(time),

@@ -6,7 +6,12 @@
 # signalled with /bin/kill. Ports are tried with base R sockets, never a URL
 # function that could go through a proxy.
 
-session_id_pattern <- "^session-[0-9]{6}-[0-9]{6}-[^-]+-[A-Z0-9]{4}$"
+# A session id: session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>, where the
+# zone is what %Z gives, letters ("EST") or, in a zone without letters, a
+# signed offset ("-03", "+0545"). The one copy: inst/shell/launcher.R reads
+# it, and bin/rave and ci/test-install.sh of installer/macos repeat it (their
+# tests check that they agree).
+session_id_pattern <- "^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$"
 
 # The folder of a session's own logs, `<logs>/Session-<id without "session-">`
 session_log_dir <- function(id, paths = launcher_paths()) {
@@ -110,6 +115,33 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   length(reply) == 1 && startsWith(reply, "HTTP/")
 }
 
+# TRUE when host:port takes a TCP connection within `timeout` seconds; it need
+# not reply. A RAVE whose R is busy still takes them: the system completes a
+# connection to a listening socket before the program reads it.
+port_accepts <- function(port, host = "127.0.0.1", timeout = 0.3) {
+  port <- suppressWarnings(as.integer(port))
+  if (length(port) != 1 || is.na(port) || port < 1L || port > 65535L) {
+    return(FALSE)
+  }
+  con <- tryCatch(
+    suppressWarnings(socketConnection(
+      host, port, open = "r+b", blocking = TRUE, timeout = timeout
+    )),
+    error = function(e) NULL
+  )
+  if (is.null(con)) {
+    return(FALSE)
+  }
+  close(con)
+  TRUE
+}
+
+# TRUE when process `pid` listens on `port` (port_owner())
+process_owns_port <- function(pid, port) {
+  owner <- port_owner(port)
+  !is.null(owner) && identical(unname(owner[["pid"]]), as.character(as.integer(pid)))
+}
+
 # The process listening on a TCP port, `c(pid = , command = )`, or NULL
 port_owner <- function(port) {
   lsof <- "/usr/sbin/lsof"
@@ -150,9 +182,18 @@ read_server_info <- function(session_path) {
 # with attributes `pid`, `port` and `url` (NA when unknown).
 # The record is `Session-<id>/server.dcf` (fields Status, Pid, Port, URL); a
 # session started from Terminal has none, and shidashi's server-info.log in
-# `session_path` stands in for it. A session runs only when all three hold: its
-# pid is alive, `marker` is on that process's command line, and its port
-# answers HTTP. A recorded "running" that fails any of them is "stopped".
+# `session_path` stands in for it. A session runs only when its pid is alive
+# and has `marker` on its command line (a pid another program has taken over
+# never runs), and its port shows it serves:
+# - recorded "running", or known from server-info.log (shidashi writes it for
+#   a running app and removes it when the app stops): the port takes a TCP
+#   connection, or `port_owner()` names the pid. A busy R does not reply to
+#   HTTP in time, and stays running.
+# - otherwise: the port answers HTTP. Only that makes a starting session
+#   running.
+# A recorded "running" whose process lives but whose port takes no
+# connection is "starting"; one whose process is gone (or not RAVE) is
+# "stopped".
 session_status <- function(id, session_path, paths = launcher_paths(), marker) {
   dcf <- file.path(session_log_dir(id, paths), "server.dcf")
   record <- read_state_dcf(dcf)
@@ -175,8 +216,14 @@ session_status <- function(id, session_path, paths = launcher_paths(), marker) {
   url <- if (nzchar(url)) url else NA_character_
 
   ours <- process_has_marker(pid, marker)
-  answers <- ours && port_answers(port)
-  status <- if (answers) {
+  serves <- ours && (
+    if (is.na(recorded) || recorded == "running") {
+      port_accepts(port) || process_owns_port(pid, port)
+    } else {
+      port_answers(port)
+    }
+  )
+  status <- if (serves) {
     "running"
   } else if (is.na(recorded)) {
     "stopped"
@@ -186,7 +233,7 @@ session_status <- function(id, session_path, paths = launcher_paths(), marker) {
     # no pid yet means the launcher has not started the process
     if (ours || is.na(pid)) "starting" else "failed"
   } else if (recorded == "running" && ours) {
-    # alive but its port is not answering (yet)
+    # alive, but its port takes no connection (yet)
     "starting"
   } else {
     "stopped"
@@ -251,10 +298,24 @@ list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marke
   out
 }
 
-# Stops a session's process: TERM to its process group (to the pid alone when
-# the group is this R's own), KILL after `wait` seconds. Does nothing and
-# returns FALSE when `pid` is not alive or lacks `marker`; TRUE when the
-# process is gone.
+# The pids of a process's children, their children, and so on
+# (`pgrep -P`), as installer/macos/app/rave-app.sh finds them
+process_descendants <- function(pid) {
+  kids <- suppressWarnings(system2(
+    "/usr/bin/pgrep", c("-P", as.integer(pid)), stdout = TRUE, stderr = FALSE
+  ))
+  kids <- suppressWarnings(as.integer(kids))
+  kids <- kids[!is.na(kids)]
+  as.integer(unlist(lapply(kids, function(kid) c(kid, process_descendants(kid)))))
+}
+
+# Stops a session's process: TERM, then KILL after `wait` seconds. The
+# signals go to the process group only when it is the session's: the session
+# leads it, or the group's leader is gone (what is left of a group whose
+# leader started the session). Otherwise (the group of a shell, a terminal or
+# this R) they go to the pid and its descendants, so the group's other
+# processes are never signalled. Does nothing and returns FALSE when `pid` is
+# not alive or lacks `marker`; TRUE when the process is gone.
 stop_session_process <- function(pid, marker, wait = 10) {
   if (!process_has_marker(pid, marker)) {
     return(FALSE)
@@ -262,23 +323,29 @@ stop_session_process <- function(pid, marker, wait = 10) {
   pid <- as.integer(pid)
   pgid <- suppressWarnings(as.integer(ps_value(pid, "pgid")))
   own <- suppressWarnings(as.integer(ps_value(Sys.getpid(), "pgid")))
-  target <- if (is.na(pgid) || (!is.na(own) && pgid == own)) {
-    as.character(pid)
-  } else {
-    paste0("-", pgid)
-  }
-  send <- function(signal) {
+  use_group <- !is.na(pgid) && !(!is.na(own) && pgid == own) &&
+    (pgid == pid || !process_alive(pgid))
+  targets <- if (use_group) paste0("-", pgid) else as.character(c(pid, process_descendants(pid)))
+  send <- function(signal, targets) {
     suppressWarnings(system2(
-      "/bin/kill", c(paste0("-", signal), "--", target), stdout = FALSE, stderr = FALSE
+      "/bin/kill", c(paste0("-", signal), "--", targets), stdout = FALSE, stderr = FALSE
     ))
   }
-  send("TERM")
+  # The pids of the TERM, for the KILL: the group, or those still alive
+  remaining <- function() {
+    if (use_group) {
+      return(if (process_alive(pid)) targets else character())
+    }
+    targets[vapply(as.integer(targets), process_alive, NA)]
+  }
+  send("TERM", targets)
   deadline <- Sys.time() + wait
-  while (process_alive(pid) && Sys.time() < deadline) {
+  while (length(remaining()) && Sys.time() < deadline) {
     Sys.sleep(0.1)
   }
-  if (process_alive(pid)) {
-    send("KILL")
+  left <- remaining()
+  if (length(left)) {
+    send("KILL", left)
     deadline <- Sys.time() + 5
     while (process_alive(pid) && Sys.time() < deadline) {
       Sys.sleep(0.1)

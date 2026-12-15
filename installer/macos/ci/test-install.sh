@@ -25,11 +25,25 @@
 #   7. rave start answers, for the administrator, then for the standard
 #      account (offline), whose start changes nothing that only
 #      administrators may change
-#   8. the standard account's `rave update` needs an administrator;
-#      `sudo rave update` is refused (rave never runs under sudo)
-#   9. plain R: ravemanager from R's own library, no RAVE library on
+#   8. the launcher, for each account: `rave launcher` answers and runs on
+#      the build's library and R's own, whatever a broken ~/.Rprofile and a
+#      personal library hold; a session the launcher starts makes
+#      Session-<ID>/ with server.dcf (running), console.log and warnings.txt;
+#      `rave session list` shows it, `rave session stop` leaves Status:
+#      stopped
+#   9. the build record and the shared folder: <build>/UPDATED (root:admin,
+#      664, "RAVE installer <BuildId>"); UserPreferences/shared (root:staff,
+#      group writable, the inherited staff entry); files a standard account
+#      adds under it, which the administrator changes and deletes; each
+#      account's snippet folder links to the shared one
+#  10. as the administrator, with the network: `rave install r-<small>`
+#      warns while another account's launcher runs, and changes UPDATED;
+#      `rave install pip-<small>` and `py-<small>` leave numpy and scipy as
+#      they were; the standard account's installs and `rave update` are
+#      refused, and `sudo rave` is refused (rave never runs under sudo)
+#  11. plain R: ravemanager from R's own library, no RAVE library on
 #      .libPaths()
-#  10. uninstall.sh --yes: R, data/ and profiles/ stay; the rest is gone,
+#  12. uninstall.sh --yes: R, data/ and profiles/ stay; the rest is gone,
 #      ExternBin and bin/ included, and so is every receipt
 
 set -euo pipefail
@@ -45,6 +59,17 @@ ACCOUNT=ravetest
 CONDA="$RAVE_ROOT/ExternBin/conda"
 ENVIRONMENT="$CONDA/envs/rave-rpymat-conda-env"
 BIN_LINKS="R Rscript conda dcm2niix jupyter node npm npx pandoc pip python python3 rave"
+SHARED="$RAVE_ROOT/UserPreferences/shared"
+# The packages the administrator installs, small and quick. The Python ones
+# are pure Python with no dependencies and are not in the shipped LOCK, so an
+# install really adds them (and would move numpy or scipy only if the pins
+# failed): pyfiglet from PyPI, humanize from conda-forge.
+R_PACKAGE=fortunes
+PIP_PACKAGE=pyfiglet
+PY_PACKAGE=humanize
+# The R code that starts a session as the launcher does (its app's R files,
+# its supervisor); /tmp, so that every account reads it
+SESSION_DRIVER=/tmp/rave-ci-launcher-session.R
 trap ci_restore_network EXIT
 
 # as_admin <command>: bash runs the command as the runner's administrator
@@ -54,6 +79,12 @@ as_admin() {
   /usr/bin/env http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 \
     HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
     /bin/bash -c "$1"
+}
+
+# as_admin_online <command>: bash runs the command as the runner's
+# administrator account, with the network (rave install needs it)
+as_admin_online() {
+  /bin/bash -c "$1"
 }
 
 # as_standard <command>: the standard account's login shell runs the command
@@ -120,6 +151,104 @@ check_items() {
   printf 'ok: PATH starts with %s/bin, once\n' "$RAVE_ROOT"
 }
 
+# check_staff_folder <path>: owner root, group staff, group writable, and the
+# inherited entry for group staff that lets every account change what any
+# account adds there (README.md, "Access")
+check_staff_folder() {
+  local path=$1 mode
+  /bin/ls -led "$path"
+  [ "$(/usr/bin/stat -f '%Su:%Sg' "$path")" = root:staff ] || return 1
+  mode=$(/usr/bin/stat -f '%Sp' "$path")
+  [ "${mode:5:1}" = w ] || return 1
+  /bin/ls -led "$path" | /usr/bin/grep -Eq 'group:staff allow .*file_inherit,directory_inherit'
+}
+
+# check_snippet_link <as_admin or as_standard>: the account's snippet folder
+# is a link to the shared one (made by the account's first start)
+check_snippet_link() {
+  local as=$1 link
+  link=$("$as" 'readlink "$HOME/Library/Caches/org.R-project.R/R/raveio/rave-gists-main"') || link=""
+  printf '%s: %s\n' "$as" "$link"
+  ci_check "the snippet folder of the account links to the shared one ($as)" \
+    test "$link" = "$SHARED/data/R/raveio/rave-gists-main"
+}
+
+# numpy_scipy: the versions of numpy and scipy in RAVE's Python, as the
+# administrator
+numpy_scipy() {
+  as_admin "$RAVE_LINK run python -c 'import numpy, scipy; print(numpy.__version__, scipy.__version__)'"
+}
+
+# is_session_id <text>: the text is a session id (the pattern is
+# ravemanager:::session_id_pattern; tests/test-ci.R checks that they agree)
+is_session_id() {
+  printf '%s\n' "$1" | /usr/bin/grep -Eq '^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
+}
+
+# session_status <as_admin or as_standard> <id>: the status `rave session
+# list` gives the session (tab-separated: id, status, port)
+session_status() {
+  "$1" "$RAVE_LINK session list" | /usr/bin/awk -F'\t' -v id="$2" '$1 == id { print $2 }'
+}
+
+# check_launcher <as_admin or as_standard>: `rave launcher` answers, and runs
+# on the build's library and R's own library only, though the account's
+# ~/.Rprofile is broken and a personal library is there; then a session that
+# the launcher's own code starts (the supervisor runs `rave session new`, then
+# `rave --log <Session-ID>/console.log ... start --session <ID>`) has its
+# folder, its record and its warnings file, and `rave session stop` ends it.
+# The account has no ~/.Rprofile and no personal library before this (a
+# fresh runner, a new account); both are removed again.
+check_launcher() {
+  local as=$1 port=8797 account="" user log out id home dir paths want
+  if [ "$as" = as_standard ]; then
+    port=8796
+    account=$ACCOUNT
+  fi
+  user=${account:-$(/usr/bin/id -un)}
+  log="/tmp/rave-launcher-$as.log"
+  ci_step "rave launcher, and a session it starts ($as)"
+
+  "$as" 'printf "%s\n" "stop(\"broken ~/.Rprofile\")" > "$HOME/.Rprofile"; mkdir -p "$HOME/Library/R/arm64/'"$R_MINOR"'/library"'
+  ci_start_launcher "$port" "$log" "$account"
+  ci_wait_http "$port" 120 "$log"
+  ci_check "rave launcher prints its address ($as)" /usr/bin/grep -qF "URL: http://127.0.0.1:$port/" "$log"
+  # The launcher's record, while it runs. Launcher/console.log is written by
+  # RAVE.app only, so CI does not look for it.
+  ci_check "launcher.dcf holds the launcher's Pid and the port it answers on ($as)" \
+    "$as" "/usr/bin/grep -q '^Pid: [0-9]' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\" && /usr/bin/grep -qx 'Port: $port' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\""
+  want=$("$CI_RSCRIPT" --vanilla -e 'cat(normalizePath(.Library))')
+  paths=$("$as" '/usr/bin/sed -n "s/^.* INFO  library paths: //p" "$HOME/Library/Logs/RAVE/Launcher/launcher.log" | /usr/bin/tail -n 1')
+  printf 'library paths: %s\n' "$paths"
+  ci_check "the launcher runs on the build library and R's own library, whatever ~/.Rprofile and the personal library hold ($as)" \
+    test "$paths" = "$RAVE_ROOT/r$R_MINOR/library, $want"
+  ci_stop_launcher "$account"
+  "$as" 'rm -f "$HOME/.Rprofile"; rmdir "$HOME/Library/R/arm64/'"$R_MINOR"'/library" 2>/dev/null || true'
+
+  out=$("$as" "$RAVE_LINK run Rscript --vanilla $SESSION_DRIVER $RAVE_ROOT/r$R_MINOR") ||
+    ci_fail "the launcher could not start a session ($as)"
+  printf '%s\n' "$out"
+  id=$(printf '%s\n' "$out" | /usr/bin/sed -n 's/^session: //p' | /usr/bin/tail -n 1)
+  ci_check "rave session new gave a session id ($as)" is_session_id "$id"
+  home=$("$as" 'printf %s "$HOME"')
+  dir="$home/Library/Logs/RAVE/Session-${id#session-}"
+  ci_check "the launcher started the session: server.dcf says running ($as)" \
+    "$as" "/usr/bin/grep -qx 'Status: running' '$dir/server.dcf'"
+  ci_check "the session has console.log, with the start command ($as)" \
+    "$as" "/usr/bin/grep -qF 'start --session $id --port' '$dir/console.log'"
+  ci_check "the session has warnings.txt ($as)" "$as" "test -f '$dir/warnings.txt'"
+  # command_log_path(): <yyyymmdd>-<HHMMSS>-session-new.log
+  ci_check "a command log of rave session new is in Launcher/commands ($as)" \
+    "$as" "ls \"\$HOME\"/Library/Logs/RAVE/Launcher/commands/*-session-new*.log >/dev/null"
+  ci_check "rave session list shows the session running ($as)" test "$(session_status "$as" "$id")" = running
+
+  "$as" "$RAVE_LINK session stop $id"
+  ci_check "rave session stop leaves Status: stopped ($as)" \
+    "$as" "/usr/bin/grep -qx 'Status: stopped' '$dir/server.dcf'"
+  sleep 3
+  ci_check "no process of the session is left ($as)" test -z "$(/usr/bin/pgrep -u "$user" -f 'rave-pkg-start:' || true)"
+}
+
 if [ "$SIGNED" = true ]; then
   ci_step "The pkg is signed with a Developer ID Installer identity"
   signature=$(/usr/sbin/pkgutil --check-signature "$PKG") ||
@@ -173,6 +302,14 @@ ci_check "RAVE.app is there" test -d /Applications/RAVE.app
 ci_check "current points to r$R_MINOR" test "$(/usr/bin/readlink "$RAVE_ROOT/current")" = "r$R_MINOR"
 ci_bin_links "$BIN_LINKS"
 
+ci_step "After the pkg install: the shared folder and the build record"
+UPDATED="$RAVE_ROOT/r$R_MINOR/UPDATED"
+ci_check "UserPreferences/shared is root:staff, group writable, with the inherited staff entry" check_staff_folder "$SHARED"
+ci_check "a folder inside it is root:staff, group writable, with the inherited staff entry" check_staff_folder "$SHARED/data"
+/bin/cat "$UPDATED"
+ci_check "UPDATED is root:admin with mode 664" test "$(/usr/bin/stat -f '%Su:%Sg %Lp' "$UPDATED")" = "root:admin 664"
+ci_check "UPDATED holds Change: RAVE installer $BUILD_ID" /usr/bin/grep -qx "Change: RAVE installer $BUILD_ID" "$UPDATED"
+
 check_items as_admin
 
 ci_step "configure_python(), as the administrator, changes nothing in RAVE's Python"
@@ -220,9 +357,88 @@ if [ -n "$changed" ]; then
 fi
 printf 'ok: nothing changed outside data/ and R/threeBrain\n'
 
-ci_step "Changing RAVE's packages"
+# A session as the launcher starts it: the app's R files, its context and
+# supervisor, as the launcher page uses them (the page itself needs a browser)
+/bin/cat >"$SESSION_DRIVER" <<'RCODE'
+build <- commandArgs(TRUE)[[1]]
+app <- system.file("launcher", package = "ravemanager")
+env <- new.env(parent = globalenv())
+for (file in sort(list.files(file.path(app, "R"), pattern = "[.]R$", full.names = TRUE))) {
+  sys.source(file, envir = env)
+}
+options(browser = function(url) cat("opened:", url, "\n"))
+ctx <- env$new_launcher_context(build = build)
+notice <- env$apps_start_session(ctx, NULL, "random")
+cat("notice: ", notice$type, " ", notice$text, "\n", sep = "")
+# The session this start makes (the task's own id, set once `rave session new` ends)
+task <- ctx$supervisor$tasks[[1]]
+deadline <- Sys.time() + 300
+while (length(ctx$supervisor$tasks) > 0L && Sys.time() < deadline) {
+  env$supervisor_tick(ctx$supervisor)
+  Sys.sleep(0.5)
+}
+cat("session: ", task$id, "\n", sep = "")
+cat("message: ", ctx$message$type, " ", ctx$message$text, "\n", sep = "")
+RCODE
+/bin/chmod 644 "$SESSION_DRIVER"
+
+check_launcher as_admin
+check_launcher as_standard
+
+ci_step "Snippet folders link to the shared one"
+check_snippet_link as_admin
+check_snippet_link as_standard
+
+ci_step "Files a standard account adds to the shared folder"
+ci_check "the standard account adds files under R/rpyANTs and R/raveio" as_standard \
+  "/bin/mkdir -p '$SHARED/data/R/rpyANTs/ci-added' '$SHARED/data/R/raveio/ci-added' && printf standard >'$SHARED/data/R/rpyANTs/ci-added/file.txt' && printf standard >'$SHARED/data/R/raveio/ci-added/file.txt'"
+ci_check "the administrator changes the standard account's files" as_admin \
+  "printf admin >>'$SHARED/data/R/rpyANTs/ci-added/file.txt' && printf admin >>'$SHARED/data/R/raveio/ci-added/file.txt' && /usr/bin/touch '$SHARED/data/R/raveio/ci-added/by-admin.txt'"
+ci_check "the administrator deletes the standard account's files" as_admin \
+  "/bin/rm -r '$SHARED/data/R/rpyANTs/ci-added' '$SHARED/data/R/raveio/ci-added'"
+
+ci_step "Changing RAVE's packages, as the standard account and as the administrator"
 ci_expect_refusal "needs an administrator" sudo /usr/bin/su -l "$ACCOUNT" -c "$RAVE_LINK update"
+ci_expect_refusal "needs an administrator" sudo /usr/bin/su -l "$ACCOUNT" -c "$RAVE_LINK install r-$R_PACKAGE"
+ci_expect_refusal "needs an administrator" sudo /usr/bin/su -l "$ACCOUNT" -c "$RAVE_LINK install py-$PY_PACKAGE"
+ci_expect_refusal "needs an administrator" sudo /usr/bin/su -l "$ACCOUNT" -c "$RAVE_LINK install pip-$PIP_PACKAGE"
 ci_expect_refusal "doesn't run under sudo" sudo "$RAVE_LINK" update
+ci_expect_refusal "doesn't run under sudo" sudo "$RAVE_LINK" install "r-$R_PACKAGE"
+
+# No RAVE session of this build runs now (rave install refuses while one
+# does), and the standard account's launcher does run: the install warns
+launcher_log="/tmp/rave-launcher-install-$ACCOUNT.log"
+ci_start_launcher 8796 "$launcher_log" "$ACCOUNT"
+ci_wait_http 8796 120 "$launcher_log"
+updated_before=$(/bin/cat "$UPDATED")
+sleep 2
+install_log="$RUNNER_TEMP/rave-install-r.log"
+as_admin_online "$RAVE_LINK install r-$R_PACKAGE" >"$install_log" 2>&1 || {
+  /bin/cat "$install_log"
+  ci_fail "rave install r-$R_PACKAGE failed"
+}
+/bin/cat "$install_log"
+ci_check "rave install warns that RAVE.app is open in another account" \
+  /usr/bin/grep -qF "RAVE.app is open in other accounts ($ACCOUNT)" "$install_log"
+ci_stop_launcher "$ACCOUNT"
+updated_after=$(/bin/cat "$UPDATED")
+printf '%s\n' "$updated_after"
+ci_check "UPDATED changed after rave install r-$R_PACKAGE" test "$updated_after" != "$updated_before"
+ci_check "UPDATED says rave install r-$R_PACKAGE" /usr/bin/grep -qx "Change: rave install r-$R_PACKAGE" "$UPDATED"
+ci_check "UpdatedBy is the administrator" /usr/bin/grep -qx "UpdatedBy: $(/usr/bin/id -un)" "$UPDATED"
+ci_check "UPDATED is still group writable" test "$(/usr/bin/stat -f '%Sp' "$UPDATED" | /usr/bin/cut -c6)" = w
+
+# Python packages: numpy and scipy keep their versions
+in_lock=$(/usr/bin/grep -Eix "Package: ($PIP_PACKAGE|$PY_PACKAGE)" "$CONDA/LOCK" || true)
+ci_check "the pip and conda test packages are not in the LOCK" test -z "$in_lock"
+pins_before=$(numpy_scipy)
+printf 'numpy and scipy: %s\n' "$pins_before"
+as_admin_online "$RAVE_LINK install pip-$PIP_PACKAGE" || ci_fail "rave install pip-$PIP_PACKAGE failed"
+ci_check "rave install pip-$PIP_PACKAGE leaves numpy and scipy as they were" test "$(numpy_scipy)" = "$pins_before"
+ci_check "pip-$PIP_PACKAGE can be imported" as_admin "$RAVE_LINK run python -c 'import $PIP_PACKAGE'"
+as_admin_online "$RAVE_LINK install py-$PY_PACKAGE" || ci_fail "rave install py-$PY_PACKAGE failed"
+ci_check "rave install py-$PY_PACKAGE leaves numpy and scipy as they were" test "$(numpy_scipy)" = "$pins_before"
+ci_check "py-$PY_PACKAGE can be imported" as_admin "$RAVE_LINK run python -c 'import $PY_PACKAGE'"
 
 ci_step "Plain R"
 plain=$("$CI_RSCRIPT" -e 'cat(.libPaths(), sep = "\n"); cat("\nR", paste(R.version$major, R.version$minor, sep = "."), "\nravemanager:", requireNamespace("ravemanager", quietly = TRUE), "\n")')

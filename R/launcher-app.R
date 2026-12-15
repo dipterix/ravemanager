@@ -14,9 +14,12 @@
 #' \code{Rscript --vanilla -e 'ravemanager::start_launcher()'}.
 #'
 #' @details
-#' The launcher needs the packages \pkg{shiny}, \pkg{shidashi},
-#' \pkg{processx} and \pkg{httpuv}, which the 'RAVE' library has; this
-#' package does not depend on them.
+#' This is the vanilla launcher in one call, for the R of a 'RAVE' build or
+#' for a developer's R. The launcher needs the packages \pkg{shiny},
+#' \pkg{shidashi}, \pkg{processx} and \pkg{httpuv}, which the 'RAVE'
+#' library has. This package uses base R and \pkg{utils} only and reaches
+#' those packages through their namespaces once the launcher starts, so it
+#' depends on none of them.
 #'
 #' One launcher runs for each account. When it runs already, the function
 #' prints its address as \verb{URL: <address>}, opens it when
@@ -27,6 +30,11 @@
 #' \verb{~/Library/Logs/RAVE/Launcher/launcher.dcf}, prints its address, and
 #' runs it until it is stopped, for example with an interrupt. The record is
 #' removed when the launcher stops.
+#'
+#' An interrupt (\verb{Ctrl+C}, or the one the 'RAVE' window sends when it
+#' closes) stops the launcher. It cancels the downloads of templates,
+#' subjects and snippets that run or wait, and never an install or an update:
+#' one that runs goes on to its end, and its 'RAVE' sessions go on as well.
 #'
 #' The 'RAVE' build the launcher works with is the folder above the library
 #' this package was loaded from, when that folder has \verb{bin/rave};
@@ -155,6 +163,8 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
     ))
     wrote_record <- TRUE
     log(sprintf("started (pid %d, %s, build %s)", Sys.getpid(), url, if (nzchar(build_id)) build_id else "none"))
+    # What CI reads to see that the launcher runs on the build's library
+    log(sprintf("library paths: %s", paste(.libPaths(), collapse = ", ")))
     cat("URL: ", url, "\n", sep = "")
     flush(stdout())
 
@@ -289,9 +299,10 @@ launcher_installer_profile <- function(env = Sys.getenv("RAVE_PKG_PROFILE"),
 
 # Whether launcher.dcf's record `other` names a launcher that runs now for the
 # build `build_id` ("" for none): another process, recorded for the same
-# build, whose port answers, and that has the launcher marker (`rave launcher`
-# puts it on R's command line) or listens on that port itself (a launcher
-# started from R has no marker)
+# build, that has the launcher marker (`rave launcher` puts it on R's command
+# line) or listens on the recorded port itself (a launcher started from R has
+# no marker), and whose port takes a TCP connection. A reply is not needed: a
+# launcher whose R is busy does not reply in time, and is still reused.
 launcher_is_live <- function(other, build_id) {
   pid <- suppressWarnings(as.integer(state_field(other, "Pid")))
   if (length(pid) != 1 || is.na(pid) || pid == Sys.getpid() ||
@@ -299,14 +310,8 @@ launcher_is_live <- function(other, build_id) {
     return(FALSE)
   }
   port <- state_field(other, "Port")
-  if (!port_answers(port)) {
-    return(FALSE)
-  }
-  if (nzchar(build_id) && process_has_marker(pid, paste0("rave-pkg-launcher:", build_id))) {
-    return(TRUE)
-  }
-  owner <- port_owner(port)
-  !is.null(owner) && identical(unname(owner[["pid"]]), as.character(pid))
+  marked <- nzchar(build_id) && process_has_marker(pid, paste0("rave-pkg-launcher:", build_id))
+  (marked || process_owns_port(pid, port)) && port_accepts(port)
 }
 
 # Copies the launcher app in `source` (the package's launcher folder) into

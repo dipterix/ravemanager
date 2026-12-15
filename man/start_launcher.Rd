@@ -26,9 +26,12 @@ function opens the same launcher from a plain R session, for example
 \code{Rscript --vanilla -e 'ravemanager::start_launcher()'}.
 }
 \details{
-The launcher needs the packages \pkg{shiny}, \pkg{shidashi},
-\pkg{processx} and \pkg{httpuv}, which the 'RAVE' library has; this
-package does not depend on them.
+This is the vanilla launcher in one call, for the R of a 'RAVE' build or
+for a developer's R. The launcher needs the packages \pkg{shiny},
+\pkg{shidashi}, \pkg{processx} and \pkg{httpuv}, which the 'RAVE'
+library has. This package uses base R and \pkg{utils} only and reaches
+those packages through their namespaces once the launcher starts, so it
+depends on none of them.
 
 One launcher runs for each account. When it runs already, the function
 prints its address as \verb{URL: <address>}, opens it when
@@ -39,6 +42,11 @@ port, records the launcher in
 \verb{~/Library/Logs/RAVE/Launcher/launcher.dcf}, prints its address, and
 runs it until it is stopped, for example with an interrupt. The record is
 removed when the launcher stops.
+
+An interrupt (\verb{Ctrl+C}, or the one the 'RAVE' window sends when it
+closes) stops the launcher. It cancels the downloads of templates,
+subjects and snippets that run or wait, and never an install or an update:
+one that runs goes on to its end, and its 'RAVE' sessions go on as well.
 
 The 'RAVE' build the launcher works with is the folder above the library
 this package was loaded from, when that folder has \verb{bin/rave};

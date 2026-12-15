@@ -11,6 +11,28 @@ test_that("session_log_dir() drops the session- prefix", {
   expect_true(grepl(ravemanager:::session_id_pattern, "session-261214-153000-EST-AB12"))
 })
 
+test_that("a session id's zone may be a signed offset, as %Z gives it for a zone without letters", {
+  pattern <- ravemanager:::session_id_pattern
+  # America/Sao_Paulo gives "-03", Asia/Kathmandu "+0545"
+  for (id in c("session-261215-063751--03-AB12", "session-261215-063751-+0545-AB12",
+               "session-261215-063751-EST-AB12")) {
+    expect_true(grepl(pattern, id), info = id)
+  }
+  # An empty zone, or a dash too many, is not an id
+  for (id in c("session-261215-063751--AB12", "session-261215-063751---03-AB12")) {
+    expect_false(grepl(pattern, id), info = id)
+  }
+  paths <- ravemanager:::launcher_paths(home = "/h")
+  expect_identical(
+    ravemanager:::session_log_dir("session-261215-063751--03-AB12", paths),
+    "/h/Library/Logs/RAVE/Session-261215-063751--03-AB12"
+  )
+  expect_identical(
+    format(ravemanager:::session_id_time("session-261215-063751--03-AB12"), "%Y-%m-%d %H:%M:%S"),
+    "2026-12-15 06:37:51"
+  )
+})
+
 test_that("session_root_for_profile() matches use_profile()", {
   root <- tempfile("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
@@ -185,6 +207,81 @@ test_that("session_status() reads server-info.log for a session started from Ter
   )
 })
 
+# R code for a child that holds a listening socket and never reads it, as a
+# RAVE whose R is busy: connections are taken (by the system), nothing replies
+busy_server_code <- function(port) {
+  sprintf("srv <- serverSocket(%d); Sys.sleep(120)", port)
+}
+
+test_that("session_status() keeps a busy session running: its port takes connections, nothing replies", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  id <- "session-261214-153000-EST-AB12"
+  port <- free_port()
+  marker <- "rave-pkg-start:T1"
+  pid <- spawn_marked_r(busy_server_code(port), marker = marker)
+  on.exit(kill_process_group(pid), add = TRUE)
+  for (i in 1:100) {
+    if (!is.null(ravemanager:::port_owner(port))) break
+    Sys.sleep(0.1)
+  }
+  expect_true(ravemanager:::port_accepts(port))
+  expect_false(ravemanager:::port_answers(port, timeout = 1))
+  dir <- ravemanager:::session_log_dir(id, paths)
+  dir.create(dir, recursive = TRUE)
+  dcf <- file.path(dir, "server.dcf")
+  ravemanager:::write_state_dcf(dcf, c(
+    SessionId = id, Status = "running", Pid = as.character(pid), Port = as.character(port)
+  ))
+  started <- Sys.time()
+  status <- ravemanager:::session_status(id, tempfile(), paths, marker)
+  elapsed <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  expect_identical(as.character(status), "running")
+  expect_lt(elapsed, 1)
+
+  # A pid without the marker never runs, whatever its port does
+  ravemanager:::write_state_dcf(dcf, c(
+    SessionId = id, Status = "running", Pid = as.character(Sys.getpid()), Port = as.character(port)
+  ))
+  expect_identical(as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "stopped")
+
+  # Only an HTTP reply makes a starting session running
+  ravemanager:::write_state_dcf(dcf, c(
+    SessionId = id, Status = "starting", Pid = as.character(pid), Port = as.character(port)
+  ))
+  expect_identical(as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "starting")
+
+  # A refused port: not running
+  ravemanager:::write_state_dcf(dcf, c(
+    SessionId = id, Status = "running", Pid = as.character(pid), Port = as.character(free_port())
+  ))
+  expect_identical(as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "starting")
+
+  # A session started from Terminal (shidashi's server-info.log, which it
+  # removes when the app stops) is running too
+  unlink(dcf)
+  session_path <- tempfile("session-")
+  dir.create(file.path(session_path, "logs"), recursive = TRUE)
+  on.exit(unlink(session_path, recursive = TRUE), add = TRUE)
+  writeLines(c(paste("pid:", pid), paste("port:", port)),
+             file.path(session_path, "logs", "server-info.log"))
+  expect_identical(as.character(ravemanager:::session_status(id, session_path, paths, marker)), "running")
+})
+
+test_that("port_accepts() is TRUE only while something listens on the port", {
+  skip_on_cran()
+  skip_if_not_macos()
+  port <- free_port()
+  expect_false(ravemanager:::port_accepts(port))
+  expect_false(ravemanager:::port_accepts(NA))
+  expect_false(ravemanager:::port_accepts("x"))
+  srv <- serverSocket(port)
+  expect_true(ravemanager:::port_accepts(port))
+  close(srv)
+  expect_false(ravemanager:::port_accepts(port))
+})
+
 test_that("list_launcher_sessions() returns no rows and the problems for a broken profile", {
   paths <- ravemanager:::launcher_paths(home = launcher_test_home())
   sessions <- ravemanager:::list_launcher_sessions(
@@ -307,4 +404,122 @@ test_that("stop_session_process() signals only the pid when it shares our proces
   expect_true(ravemanager:::stop_session_process(pid, "rave-pkg-start:T3", wait = 5))
   expect_false(process_alive(pid))
   expect_true(TRUE)  # still alive to say so
+})
+
+# Starts `script` with bash as the leader of a process group of its own, with
+# the folder `dir` as its argument, and returns the pid it writes to
+# `<dir>/<pidfile>`. The scripts below write each pid they start to a file.
+spawn_group_script <- function(dir, script) {
+  path <- file.path(dir, "script.sh")
+  writeLines(script, path)
+  system2("/usr/bin/perl", c("-e", shQuote("setpgrp(0,0); exec @ARGV"), "/bin/bash",
+                             shQuote(path), shQuote(dir)),
+          wait = FALSE, stdout = FALSE, stderr = FALSE)
+}
+read_pid_file <- function(path) {
+  for (i in 1:100) {
+    if (file.exists(path)) {
+      pid <- suppressWarnings(as.integer(readLines(path, warn = FALSE)))
+      if (length(pid) == 1 && !is.na(pid)) {
+        return(pid)
+      }
+    }
+    Sys.sleep(0.1)
+  }
+  NA_integer_
+}
+# member.sh: a marked session process with a child of its own
+write_member_script <- function(dir, marker) {
+  writeLines(c(
+    'echo $$ > "$1/member.pid"',
+    '/bin/sleep 60 &',
+    'echo $! > "$1/child.pid"',
+    sprintf('exec -a "rave-session %s" /bin/sleep 60', marker)
+  ), file.path(dir, "member.sh"))
+}
+wait_for_marker <- function(pid, marker) {
+  for (i in 1:100) {
+    if (ravemanager:::process_has_marker(pid, marker)) {
+      return(TRUE)
+    }
+    Sys.sleep(0.1)
+  }
+  FALSE
+}
+
+test_that("stop_session_process() never signals a process group the session does not lead", {
+  skip_on_cran()
+  skip_on_os("windows")
+  skip_if_not_macos()
+  marker <- "rave-pkg-start:F5"
+  dir <- tempfile("group-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  write_member_script(dir, marker)
+  # The bystander leads the group and stays; the session is a member of it
+  spawn_group_script(dir, c(
+    'echo $$ > "$1/leader.pid"',
+    '/bin/bash "$1/member.sh" "$1" &',
+    'exec /bin/sleep 60'
+  ))
+  leader <- read_pid_file(file.path(dir, "leader.pid"))
+  on.exit(kill_process_group(leader), add = TRUE)
+  member <- read_pid_file(file.path(dir, "member.pid"))
+  child <- read_pid_file(file.path(dir, "child.pid"))
+  on.exit(kill_process_group(member), add = TRUE)
+  on.exit(kill_process_group(child), add = TRUE)
+  expect_true(wait_for_marker(member, marker))
+  expect_identical(as.integer(ravemanager:::ps_value(member, "pgid")), leader)
+  mine <- as.integer(ravemanager:::ps_value(Sys.getpid(), "pgid"))
+  expect_false(identical(mine, leader))
+
+  expect_true(ravemanager:::stop_session_process(member, marker, wait = 5))
+  expect_false(ravemanager:::process_alive(member))
+  # Its own child goes with it (pgrep -P), the group's leader stays
+  for (i in 1:50) {
+    if (!ravemanager:::process_alive(child)) break
+    Sys.sleep(0.1)
+  }
+  expect_false(ravemanager:::process_alive(child))
+  expect_true(ravemanager:::process_alive(leader))
+})
+
+test_that("stop_session_process() signals the group of a session whose group's leader is gone", {
+  skip_on_cran()
+  skip_on_os("windows")
+  skip_if_not_macos()
+  marker <- "rave-pkg-start:F5"
+  dir <- tempfile("group-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  write_member_script(dir, marker)
+  # The leader starts the session and another process, then ends
+  spawn_group_script(dir, c(
+    'echo $$ > "$1/leader.pid"',
+    '/bin/bash "$1/member.sh" "$1" &',
+    '/bin/sleep 60 &',
+    'echo $! > "$1/sibling.pid"',
+    'exit 0'
+  ))
+  leader <- read_pid_file(file.path(dir, "leader.pid"))
+  member <- read_pid_file(file.path(dir, "member.pid"))
+  sibling <- read_pid_file(file.path(dir, "sibling.pid"))
+  on.exit(kill_process_group(member), add = TRUE)
+  on.exit(kill_process_group(sibling), add = TRUE)
+  on.exit(kill_process_group(leader), add = TRUE)
+  expect_true(wait_for_marker(member, marker))
+  for (i in 1:50) {
+    if (!ravemanager:::process_alive(leader)) break
+    Sys.sleep(0.1)
+  }
+  expect_false(ravemanager:::process_alive(leader))
+  expect_identical(as.integer(ravemanager:::ps_value(sibling, "pgid")), leader)
+
+  expect_true(ravemanager:::stop_session_process(member, marker, wait = 5))
+  expect_false(ravemanager:::process_alive(member))
+  for (i in 1:50) {
+    if (!ravemanager:::process_alive(sibling)) break
+    Sys.sleep(0.1)
+  }
+  expect_false(ravemanager:::process_alive(sibling))
 })

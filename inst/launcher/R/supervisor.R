@@ -64,7 +64,7 @@ supervisor_log <- function(sup, text, level = "INFO") {
   invisible()
 }
 
-new_job <- function(sup, args, log, profile, kind, label, on_exit, show) {
+new_job <- function(sup, args, log, profile, kind, label, on_exit, show, env = NULL) {
   sup$counter <- sup$counter + 1L
   job <- new.env(parent = emptyenv())
   job$id <- sup$counter
@@ -81,6 +81,7 @@ new_job <- function(sup, args, log, profile, kind, label, on_exit, show) {
   job$kill_at <- NULL
   job$on_exit <- on_exit
   job$show <- isTRUE(show)
+  job$env <- env
   job
 }
 
@@ -107,6 +108,8 @@ start_job <- function(sup, job) {
     tryCatch(
       processx::process$new(
         sup$rave, argv, stdin = NULL, stdout = NULL, stderr = NULL,
+        # The launcher's own environment, and the variables the job adds
+        env = if (length(job$env)) c("current", job$env),
         cleanup = FALSE, cleanup_tree = FALSE
       ),
       error = function(e) e
@@ -153,10 +156,12 @@ finish_job <- function(sup, job) {
 # job, an environment with id, kind, args, label, log, pid, command, status
 # ("running", then "done" or "failed"), exit_status, started and finished.
 # `log` NULL is a new command log under Launcher/commands. `on_exit(job)` is
-# called once the child has ended.
+# called once the child has ended. `env` is a named character vector of
+# environment variables the child gets besides the launcher's own (a session
+# start gets RAVE_WARNING_FILE).
 run_rave <- function(args, log = NULL, profile = NULL, sup = launcher_supervisor(),
-                     kind = "command", label = NULL, on_exit = NULL, show = TRUE) {
-  job <- new_job(sup, args, log, profile, kind, label, on_exit, show)
+                     kind = "command", label = NULL, on_exit = NULL, show = TRUE, env = NULL) {
+  job <- new_job(sup, args, log, profile, kind, label, on_exit, show, env)
   start_job(sup, job)
 }
 

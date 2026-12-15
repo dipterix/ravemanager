@@ -34,6 +34,8 @@ bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
 bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
   --stages app,buildtools,sign,pkg --no-sign
 
+open "$BUILD_DIR/out"
+
 # ---- Test (offline) -------------------------------------------------------
 
 # The installer's tests as CI runs them: TEST_INSTALLATION, CI and
