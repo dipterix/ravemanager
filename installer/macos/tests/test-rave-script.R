@@ -897,6 +897,9 @@ test_that("--profile names the profile for start, install, update and configure 
   cases <- list(
     list(args = c("--profile", personal, "start", "--port=8799"), r_args = c("start", "--port=8799")),
     list(args = c("start", paste0("--profile=", personal), "--no-browser"), r_args = c("start", "--no-browser")),
+    # As the launcher starts a session: the logged child gets the profile too
+    list(args = c("--log", file.path(fx$tmp, "start.log"), "--profile", personal, "start", "--port=8799"),
+         r_args = c("start", "--port=8799")),
     list(args = c("install", "r-praise", "--profile", personal), r_args = c("names", "praise")),
     list(args = c("update", "--profile", personal), r_args = character()),
     list(args = c("configure", "python", "--profile", personal), r_args = character()),
@@ -1514,6 +1517,135 @@ test_that("rave session stop and --all stop this build's sessions and record it 
   res <- run_rave(fx, c("session", "stop", "session-261214-153999-EST-ZZ99"))
   expect_identical(res$status, 1L)
   expect_match(res$output, "no session", fixed = TRUE)
+})
+
+test_that("rave host passes the topic, the action and their arguments to R after the root, and --profile as --profile=<path>", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  res <- run_rave(fx, c("host", "job", "stop", "--type=rave_session", "--session_id=session-261214-153102-EST-AB12"),
+                  env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  calls <- fake_rscript_calls(rscript)
+  call <- calls[[length(calls)]]
+  # R reads no ~/.Rprofile, and runs the contract function
+  expect_true("--no-init-file" %in% call)
+  expect_match(call[[which(call == "-e")[[1]] + 1L]], "ravemanager:::host_command(", fixed = TRUE)
+  start <- which(call == "host")
+  expect_length(start, 1L)
+  expect_identical(call[start:length(call)], c(
+    "host", normalizePath(fx$root), "job", "stop", "--type=rave_session",
+    "--session_id=session-261214-153102-EST-AB12"
+  ))
+  # No profile given: none passed, and none set for R
+  expect_identical(fake_rscript_envs(rscript)[[length(calls)]][["RAVE_PROFILE_PATH"]], "<unset>")
+
+  # --profile, before the command or among its arguments
+  personal <- personal_profile(fx)
+  for (args in list(c("--profile", personal, "host", "job", "list"), c("host", "job", "list", "--profile", personal))) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = res$output)
+    calls <- fake_rscript_calls(rscript)
+    call <- calls[[length(calls)]]
+    start <- which(call == "host")
+    expect_identical(call[start:length(call)], c(
+      "host", normalizePath(fx$root), "job", "list", paste0("--profile=", personal)
+    ), info = paste(args, collapse = " "))
+  }
+})
+
+test_that("rave host user and group reach R, and a --profile given reaches R as --profile=<path>, also through --log", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  # What R got from the word "host" on, in its last run
+  host_args <- function() {
+    calls <- fake_rscript_calls(rscript)
+    call <- calls[[length(calls)]]
+    call[which(call == "host"):length(call)]
+  }
+  res <- run_rave(fx, c("host", "user", "add", "--group=lab-a", "alice"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(host_args(), c("host", normalizePath(fx$root), "user", "add", "--group=lab-a", "alice"))
+
+  personal <- personal_profile(fx)
+  res <- run_rave(fx, c("host", "group", "add", "--profile", personal, "lab-a"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "add", "lab-a", paste0("--profile=", personal)))
+
+  # The launcher runs its commands as rave --log <log> --profile <profile> ...
+  log <- file.path(fx$tmp, "host.log")
+  res <- run_rave(fx, c("--log", log, "--profile", personal, "host", "group", "set", "lab-a"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "set", "lab-a", paste0("--profile=", personal)))
+  lines <- readLines(log)
+  expect_identical(lines[[1]], paste("# command: rave --profile", personal, "host group set lab-a"))
+  expect_identical(lines[[2]], paste("# profile:", personal))
+
+  # No profile given: none passed, through --log too
+  res <- run_rave(fx, c("--log", log, "host", "group", "list"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "list"))
+  envs <- fake_rscript_envs(rscript)
+  expect_identical(envs[[length(envs)]][["RAVE_PROFILE_PATH"]], "<unset>")
+})
+
+test_that("rave host without a topic it knows prints the usage, and runs no R", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list("host", c("host", "bogus", "list"), c("host", "--all"))) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_match(res$output, "rave host job list", fixed = TRUE)
+    expect_match(res$output, "rave host user add [--group=<group>] [--address=<ip>] <name>", fixed = TRUE)
+    expect_match(res$output, "rave host group add --profile=<file> <group>", fixed = TRUE)
+  }
+  # Nothing ran R but the probes
+  for (call in fake_rscript_calls(rscript)) {
+    expect_true("--vanilla" %in% call)
+  }
+})
+
+test_that("rave remote passes its arguments to R after the word remote, with no ~/.Rprofile and no profile", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  args <- c("--addr=10.0.0.5:17283", "job", "run", "--group=lab-a", "--user=alice", "--no-wait")
+  res <- run_rave(fx, c("remote", args), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  calls <- fake_rscript_calls(rscript)
+  call <- calls[[length(calls)]]
+  expect_true("--no-init-file" %in% call)
+  expect_match(call[[which(call == "-e")[[1]] + 1L]], "ravemanager:::remote_command(commandArgs(TRUE)[-1])", fixed = TRUE)
+  start <- which(call == "remote")
+  expect_length(start, 1L)
+  expect_identical(call[start:length(call)], c("remote", args))
+  envs <- fake_rscript_envs(rscript)
+  expect_identical(envs[[length(envs)]][["RAVE_PROFILE_PATH"]], "<unset>")
+
+  # The topic may come first, before --addr
+  res <- run_rave(fx, c("remote", "user", "list"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  call <- fake_rscript_calls(rscript)[[length(fake_rscript_calls(rscript))]]
+  expect_identical(call[which(call == "remote"):length(call)], c("remote", "user", "list"))
+})
+
+test_that("rave remote without a topic it knows prints the usage, and runs no R", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list("remote", c("remote", "--addr=10.0.0.5"), c("remote", "--addr=10.0.0.5", "group", "list"))) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_match(res$output, "rave remote --addr=<ip>[:<port>] user add [--group=<group>] --key=<key> <name>",
+                 fixed = TRUE)
+    expect_match(res$output, "rave remote --addr=<ip>[:<port>] job run [--group=<group>] --user=<name>",
+                 fixed = TRUE)
+  }
+  for (call in fake_rscript_calls(rscript)) {
+    expect_true("--vanilla" %in% call)
+  }
 })
 
 test_that("rave session list prints id, status and port of the profile's sessions", {

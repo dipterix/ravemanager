@@ -110,3 +110,19 @@ http_server_code <- function(port) {
     "close(con) }"
   ), port)
 }
+
+# R code that makes `ns` this package's namespace in a child R: the source
+# tree's code through pkgload when the tests run from a checkout
+# (test_file(load_package = "source"), devtools::test()), else the installed
+# package with this R's library paths (R CMD check)
+child_package_code <- function() {
+  path <- getNamespaceInfo(asNamespace("ravemanager"), "path")
+  if (length(list.files(file.path(path, "R"), pattern = "[.][Rr]$"))) {
+    testthat::skip_if_not_installed("pkgload")
+    return(sprintf(
+      "ns <- asNamespace('pkgload')$load_all(%s, quiet = TRUE, helpers = FALSE, attach_testthat = FALSE)$env",
+      deparse(path)
+    ))
+  }
+  sprintf(".libPaths(%s); ns <- asNamespace('ravemanager')", paste(deparse(.libPaths()), collapse = ""))
+}

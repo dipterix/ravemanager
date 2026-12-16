@@ -759,14 +759,16 @@ Around every command:
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
 - `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
-  `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`
-  refuse to run under `sudo` (when `SUDO_USER` is set). Of these, `start`, `install`,
+  `session stop`, `template add`, `snippets update`, `snippets use-shared`, `subject`,
+  `host` and `remote` refuse to run under `sudo` (when `SUDO_USER` is set). Of these,
+  `start`, `install`,
   `update`, `configure python`, `session new`, `template add`, `snippets update`,
   `snippets use-shared` and `subject` apply the profile, which saves RAVE's settings and
   links or unpacks snippets into the account's R folders; the program `run` starts may do
   the same. `launcher` applies only the
   launcher's own profile, to its own process; `session list` and `session stop` read the
-  profile and apply nothing. Under `sudo`, R runs as another account (usually root) and may keep the caller's
+  profile and apply nothing, nor do `host` and `remote`. Under `sudo`, R runs as another
+  account (usually root) and may keep the caller's
   `HOME`, so those files would belong to that account, and the caller's own RAVE could not
   change them afterwards. Root without `sudo` (MDM scripts) is not refused, and
   administrators don't need `sudo`: they can write the library. `--version` and `--help`
@@ -774,8 +776,8 @@ Around every command:
   (decision 6, and answer M5 for `run` and `configure python`).
 - Every R process it starts reads `~/.Rprofile` as usual (decision 15), except the R-minor
   probe and the one that gives `rave run` its variables, which run with `--vanilla`, and
-  `session list` and `session stop`, which run with `--no-init-file`: they apply no
-  profile, their output is read by programs, and quitting RAVE.app must not depend on
+  `session list` and `session stop`, which run with `--no-init-file` (so do `host` and `remote`):
+  they apply no profile, their output is read by programs, and quitting RAVE.app must not depend on
   `~/.Rprofile`. (`rave launcher` runs `Rscript --vanilla`.) So a `~/.Rprofile` that fails
   makes the other commands fail, those the launcher runs included (a new session, an
   install, a download): R's error is in `launcher.log`, which the launcher's terminal
@@ -819,6 +821,20 @@ Commands:
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: the launcher sets it and reads the id there, because the command's output goes to `launcher.log`, which other commands write too. |
 | `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
+| `rave host user add [--group=<group>] [--address=<ip>] <name>` | Adds a user of this account's RAVE server (see "Jobs, the RAVE server and remote use"): in the group, or `(no-group)` without `--group` (a group that does not exist is refused, so a typo makes none); bound to `--address`, or else to the server's address (`ServerAddress` in `user-settings.dcf`); with a key made for them (an X25519 key pair, whose private half stays in `remote/secrets.dcf`). It prints the key (`rave-key-1:<44 characters>`), its fingerprint, and the line to give the user, `rave remote --addr=<ip>:<port> user add --group=<group> --key=<key> <name>`. When `RAVE_RESULT_FILE` names a file (the launcher sets it), the key and the line go into that file, not into `launcher.log`. |
+| `rave host user list` | One line per user: user, address, where they connected from and when they were added, tab-separated. |
+| `rave host user delete [--group=<group>] <name>` | Stops the user's running jobs (as `rave host job stop` does), then deletes their key and the user. Their jobs become this account's: their sessions stay. |
+| `rave host group add --profile=<file> <group>` or `group set` | Adds a group of users, whose new sessions start with the profile, or with `set` changes a group's profile. The profile is a file the launcher lists (in `/Applications/rave/profiles/` or `~/Library/Application Support/RAVE/profiles/`) that has no problems. `add` refuses a group that exists, `(no-group)` included: it is always there, with the default profile until `set` gives it one. |
+| `rave host group list` | One line per group, `(no-group)` first: group, profile and number of users, tab-separated. |
+| `rave host group delete <group>` | Deletes a group that has no users; `(no-group)` stays. |
+| `rave host job list` | One line per job of this account (every RAVE session the launcher lists is one): job, type, metadata, user, address and status, tab-separated. |
+| `rave host job stop <job>...`, `--type=rave_session --session_id=<id>` or `--all` | Stops jobs by id, or the job of a session, or with `--all` every running job of a remote user (never this account's own sessions), each with the processes its session started, as `rave session stop` stops a session. |
+| `rave remote --addr=<ip>[:<port>] user add [--group=<group>] --key=<key> <name>` | Connects to a RAVE server as a user its server user added, with the key they gave: makes a key pair of this computer's, does the handshake (the key works once), and saves the user, the server's port (17282 when `--addr` gives none) and the keys here (`remote/connections.dcf` and `remote/secrets.dcf`). `--addr` is the server's IP address, as the user is bound to it; a name is not taken. |
+| `rave remote [--addr=<ip>[:<port>]] user list` | One line per user saved here (with `--addr`, those of that server), each checked with its server: server, user, profile, the server's name, when they connected, and `ok` or what is wrong, tab-separated. |
+| `rave remote --addr=<ip>[:<port>] user delete [--group=<group>] [--local] <name>` | Asks the server to delete the user, which stops their sessions there, then forgets the user here. Without a reply the server signed, it fails and forgets nothing, unless `--local` is given (the server user then deletes the user there). |
+| `rave remote --addr=<ip>[:<port>] job list [--group=<group>] --user=<name>` | One line per job the user sees on the server: job, type, metadata, the user who started it, address, status and URL, tab-separated. |
+| `rave remote --addr=<ip>[:<port>] job run [--group=<group>] --user=<name> [--port=<n>] [--no-wait] [<job>]` | Starts a RAVE session on the server, or with `<job>` that job's session again, listening on the server's address only (with the group's profile there; `--port` from 1024 to 65535, else a random free one). Prints the job's id, then waits up to 200 s and prints the session's address, unless `--no-wait`. |
+| `rave remote --addr=<ip>[:<port>] job stop [--group=<group>] --user=<name> <job>` or `--type=rave_session --session_id=<id>` | Stops one of the user's own jobs on the server. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
@@ -947,7 +963,7 @@ the rest); then usage and name errors, so `rave install --help`, `rave run --hel
 `rave run`, `rave launcher --port x` and `rave session stop <not an id>` need no R; then,
 for `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
 `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the
-`sudo` check; then
+`sudo` check (`host` and `remote` too); then
 the R checks (for `launcher`, then that `<build>/share/launcher/launcher.dcf` exists);
 then, for `install` and `update`, the targets probe, then for a shared target the
 writable-library check, the warning about RAVE.app in other accounts (it only warns) and
@@ -1005,11 +1021,14 @@ browser too). Its pages:
 
 - Apps: a card for each kind of app. RAVE Sessions lists the sessions of every profile
   to choose from, and those of profiles deleted since (so that they can still be
-  stopped), newest first, with New session in its header; each row has the session's id
-  (it holds the time it was made), the profile it was started with (its file's path on
-  hover; `unknown` for a session made in Terminal or by an older launcher), its address,
-  its status, and its operations as icons with tooltips: Start (Stop while it runs or
-  starts), Open in browser, Log, Open folder (in Finder) and Delete (a second click within
+  stopped), newest first, with New session in its header; each row has the session's job
+  (Job ID, Type `RAVE Session` and Meta Data, the session's id, which holds the time it was
+  made; see "Jobs, the RAVE server and remote use" below), the profile it was started with
+  (its file's path on hover; `unknown` for a session made in Terminal or by an older
+  launcher), its address, its status (with a `remote` badge, the user on hover, for a
+  session a user of this Mac's RAVE server started), and its operations as icons with
+  tooltips: Start (Stop while it runs or starts, which runs `rave host job stop <job>`),
+  Open in browser, Log, Open folder (in Finder) and Delete (a second click within
   4 s deletes); those that do not apply are faded. The address is the host and port the
   session listens on (`Host` and `Port` in its `server.dcf`; shidashi's `server-info.log`
   for a session started in Terminal, while it runs): while the session runs, a link that
@@ -1025,9 +1044,12 @@ browser too). Its pages:
   it with it. A session whose profile was not recorded, or is gone, starts with a profile
   that keeps its sessions in its folder, since `rave start --session` looks for it there.
   A profile `rave --profile` would refuse (one with problems) is refused, with its
-  problems. The launcher reaches a session at `127.0.0.1` either way; there is no choice
-  of one network address, where it could not. A session on all interfaces has its port in
-  the toast that says it runs, and in its row.
+  problems. The launcher reaches a session at `127.0.0.1` either way; the dialog offers no
+  choice of one network address (a session a remote user started listens on the address
+  they are bound to, which Start keeps, and the launcher reaches it there). A session on
+  all interfaces has its port in the toast that says it runs, and in its row. Under RAVE
+  Sessions comes a card for each user this account has on another RAVE server (see "Jobs,
+  the RAVE server and remote use").
 - Profile: one card, RAVE Profile, with the menu "Profile" in its header. Profiles are
   chosen from two folders only: the application's, the folder of the installer's profile
   (`/Applications/rave/profiles/`, where an administrator adds profiles by hand), and the
@@ -1078,6 +1100,9 @@ browser too). Its pages:
   of the account's RAVE sessions of this build running; there is no dialog and no
   restart. A profile with problems has them listed under the menu, and nothing runs
   with it. (A RAVE modules card is hidden until RAVE modules can be added from here.)
+- Remote Connection: this Mac's RAVE server (its switch, address and port), its users,
+  their groups and their jobs, and the users this account has on other RAVE servers; see
+  "Jobs, the RAVE server and remote use" below.
 - About: two cards. About RAVE has the cover of the RAVE paper (the launcher ships that
   picture, so the page loads nothing from the network), RAVE's website (rave.wiki), how to
   cite RAVE (its two papers) and the RAVE modules installed, each of which opens a dialog
@@ -1120,14 +1145,18 @@ Each account runs its own copy of the app, in
 it, except `user-settings.dcf`, the account's settings: the default profile (`Profile`,
 the one the Profile page saved last; a file outside the two profile folders, which an
 earlier launcher could open, is not used, and the installer's profile is used instead),
-whether the terminal panel is open (`TerminalOpen`) and the window's size (`WindowWidth`,
-`WindowHeight`), which RAVE.app reads. Fields it does not know are kept (an earlier
+whether the terminal panel is open (`TerminalOpen`), the window's size (`WindowWidth`,
+`WindowHeight`), which RAVE.app reads, the sessions' age limit (`SessionMaxDays`, 2), how
+long the logs of sessions are kept (`LogKeepDays`, 30), and the RAVE server's switch,
+address and port (`ServerEnabled`, `ServerAddress` and `ServerPort`; see "Jobs, the RAVE
+server and remote use"). Fields it does not know are kept (an earlier
 launcher's port choice, `PortMode` and `Port`, among them; nothing reads them now).
 
 What is kept of the logs (`~/Library/Logs/RAVE/`):
 
 - At each start, the launcher deletes a `Session-<id>/` folder whose `server.dcf` (or,
-  without one, the folder) is older than 30 days, unless the session runs
+  without one, the folder) is older than `LogKeepDays` days (30 unless `user-settings.dcf`
+  sets it; 0 keeps every one), unless the session runs
   (`prune_launcher_logs()`), and what an earlier build of the launcher wrote instead of
   `launcher.log`: `Launcher/commands/`, `Launcher/console.log` and `console.log.1`
   (`remove_legacy_logs()`).
@@ -1145,6 +1174,115 @@ What is kept of the logs (`~/Library/Logs/RAVE/`):
   runs while RAVE.app shuts down. The file stays the same, so whatever writes into it
   (RAVE.app, a command that runs) goes on writing into it; lines written between the copy
   and the emptying are lost. Neither file is deleted.
+
+### Jobs, the RAVE server and remote use
+
+Every RAVE session the launcher lists is a job, a record in
+`~/Library/Application Support/RAVE/jobs.dcf`: its id
+(`job-<yymmdd>-<HHMMSS>-<4 characters>`), its type (`rave_session`, shown as RAVE Session,
+the only one for now), its metadata (the session's id), when it was made, for a session a
+remote user started the user, the address it listens on and the computer that asked, and
+why its last start failed or why the launcher stopped it. The launcher makes a new
+session's job before `rave session new` makes the session, and a job for each session it
+lists without one (made in Terminal, or by an earlier launcher). A job keeps its id when
+its session starts again, and goes when the session is deleted or its folder is gone. The
+file is outside `LauncherApp/` and the logs, so neither the launcher's copy of its app nor
+the pruning of the logs removes it. `rave host job list` lists the jobs;
+`rave session list` and `rave session stop` stay as they are, since installed builds call
+them.
+
+The age limit: a session still running `SessionMaxDays` days after its start (2 unless
+`user-settings.dcf` sets it; 0 never) is stopped with `rave host job stop <job>`, because a
+RAVE session can hold more than 10 GB of memory. Its job's Error says why, `launcher.log`
+has a line, and Apps shows a warning. The launcher checks when it starts and then every 10
+minutes, and leaves alone a session it is starting. A session's start is `Started` in its
+`server.dcf`, or else its process's start (`ps`). The account's own sessions count too.
+
+The RAVE server. Remote Connection makes this Mac a RAVE server for other computers on the
+intranet. Its first card, RAVE Server, has the switch On or Off in its header, the address
+(one of this Mac's IP addresses, `127.0.0.1` included, to try both sides on one Mac;
+`0.0.0.0` is not offered, since users are bound to one address) and the port (17282 unless
+changed; 1024 to 65535), locked while it is on. On listens there, with a second listener
+in the launcher's R (httpuv; the launcher's page stays on `127.0.0.1`), and saves
+`ServerEnabled`, `ServerAddress` and `ServerPort` in `user-settings.dcf`, so that it
+listens again when the launcher starts again. Off, or the end of the launcher, stops it;
+the sessions it started go on running. The card also lists the known limitations (below).
+Then Remote users, with three tabs:
+
+- Users: Add user (a group and a name) runs `rave host user add`, which binds the user to
+  the server's address and makes their key; a dialog shows the key and the line to give
+  the user, each with Copy. While the server is off, Add user first saves the address and
+  port chosen, since the user is bound to them. Each user's row has their address, where
+  they connected from (`(not yet)` before their handshake) and when they were added, with
+  Key (the dialog again, until they connect) and Delete, which asks first and says how many
+  of their sessions stop.
+- Groups: `(no-group)` and each group, with its profile and how many users it has; Add
+  group (a name and a profile the launcher lists), Change profile, and Delete (a second
+  click; refused while the group has users).
+- Jobs: the jobs of the remote users, with Stop on each, and Stop all, which asks first
+  (`rave host job stop --all`).
+
+Users and groups: a user is `<group>:<name>`, and is in one group (a computer that needs
+two groups adds two users); without a group, a user is in `(no-group)`. Each group has one
+profile, which the new sessions of its users start with. The users of a group see and open
+each other's sessions; only the user who started a session starts or stops it; a
+`(no-group)` user sees only their own; no user sees the server user's own sessions. A
+session a remote user starts listens only on the address the user is bound to. Deleting a
+user stops their running sessions at once, and their jobs become the server user's: the
+sessions stay on the server, where the server user can start or delete them. On the
+server's Apps page, such a session has the `remote` badge, and its Start keeps its address
+(it is refused when that address is not one of this Mac's any more).
+
+On a user's computer, Remote Connection's last card, Users on other RAVE servers, lists the
+users this account has on other RAVE servers. The form in its footer (the server's address
+and port, the group, the name and the key the server user gave) runs
+`rave remote ... user add`. Each row has the server, the user, their profile there, the
+server's name and when they connected, with Check (`rave remote ... user list`) and
+Delete, which asks first; "Forget the user here even if the server cannot be reached" adds
+`--local`. Apps has, under RAVE Sessions, a card for each of these users,
+`RAVE Sessions on <ip>:<port> (<group>:<name>)`, whose jobs the launcher asks the server
+for every 5 s while the page is open: the jobs the user sees, who started each (`you` for
+that user), Start or Stop on their own, Open in browser while one runs, and New session in
+its header, which asks for the port (the profile is the group's on the server) and runs
+`rave remote ... job run --no-wait`; the session then opens in the browser on this
+computer once it runs. A card whose server cannot be reached says `Not reachable:` and
+why, and one whose server does not know the user (deleted there, or the keys here are not
+the ones it made) says to add the user again with a new key. `--addr` is `<ip>` or
+`<ip>:<port>`; without a port, a command uses the port saved for the user, and a request
+that succeeds on another port saves that one.
+
+The pages run the commands, which write their outcome as DCF to the file
+`RAVE_RESULT_FILE` names (`Status` and `Message`, for the page's toast, and what the page
+needs, such as the key `rave host user add` made or the job `rave remote ... job run`
+started); their output goes to `launcher.log`, as every command's does. The files, all in
+`~/Library/Application Support/RAVE/remote/`: `users.dcf` (the server's users), `groups.dcf`
+(the groups and their profiles), `connections.dcf` (the users this account has on other
+servers), and `secrets.dcf`, the private keys, in a plain file for now (each user's key on
+the server, and the keys of each saved user on the client), so nothing asks for the
+keychain. A lock folder guards each change of these files and of `jobs.dcf`, since the
+pages, the server and the commands all change them. The protocol, for another server or
+client, is in `inst/launcher/REMOTE-API.md`: versioned JSON over plain HTTP, each request
+and reply signed with a key both sides derive from X25519 key pairs (HKDF-SHA256 and
+HMAC-SHA256, through the openssl package), so that neither the key the server user gives
+nor any private key travels.
+
+Known limitations, which Remote Connection lists too:
+
+- Groups are not a security boundary. Every session runs as the server's account and can
+  reach any file that account can, other groups' data included. Groups decide what the
+  API lists and which profile a session uses.
+- A RAVE session has no login. Anyone who can reach its address and port can open it, as
+  with "All network interfaces" in the start dialog. The API decides who can start, list
+  and stop sessions.
+- Plain HTTP. Requests and replies are signed, not encrypted. HTTPS is not available: a
+  Developer ID certificate is for code signing, which clients refuse for a server, and it
+  names the developer, not the server; and httpuv's `startServer()` takes no certificate.
+- The server, and the age limit, need the launcher running. Closing RAVE.app's window with
+  no session running shuts the launcher down.
+- The age limit counts from a session's start, not its last use: a session still in use
+  after `SessionMaxDays` days stops too.
+- Clocks may differ by up to 5 minutes. Beyond that, a request is refused with the
+  server's time.
 
 ### `ravemanager::start_launcher()`
 

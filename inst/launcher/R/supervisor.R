@@ -31,6 +31,25 @@ rave_found <- function(rave) {
   length(rave) == 1 && !is.na(rave) && nzchar(rave) && file.exists(rave)
 }
 
+# Whether the build's `rave` (ctx$rave) takes `rave host`: a bin/rave that
+# runs ravemanager:::host_command() does. An older build's has no `rave host`
+# (`rave update` brings a newer launcher, not a newer bin/rave), so Stop and
+# the age limit then stop a session with `rave session stop <id>`, as before
+# jobs. The script is read again when it changes.
+rave_has_host <- function(ctx) {
+  rave <- ctx$rave
+  if (!rave_found(rave)) {
+    return(FALSE)
+  }
+  info <- file.info(rave)
+  key <- paste(rave, info$size, as.numeric(info$mtime))
+  if (!identical(ctx$rave_host$key, key)) {
+    text <- tryCatch(readLines(rave, warn = FALSE), error = function(e) character())
+    ctx$rave_host <- list(key = key, value = any(grepl("ravemanager:::host_command(", text, fixed = TRUE)))
+  }
+  isTRUE(ctx$rave_host$value)
+}
+
 # A supervisor for the `rave` command `rave` that logs to the launcher's
 # folders `paths` (launcher_paths()). `on_start(job)` is called when a job
 # that is shown (`show`) starts, so the terminal panel can follow it.
@@ -181,6 +200,68 @@ run_rave <- function(args, log = NULL, profile = NULL, sup = launcher_supervisor
                      kind = "command", label = NULL, on_exit = NULL, show = TRUE, env = NULL) {
   job <- new_job(sup, args, log, profile, kind, label, on_exit, show, env)
   start_job(sup, job)
+}
+
+# Runs `rave <args>` as run_rave() does, with RAVE_RESULT_FILE naming a file
+# of its own, where `rave host` and `rave remote` write their outcome (Status
+# "ok" or "error", Message, and fields such as Key). Once the command has
+# ended, `on_result(result)` gets that record as a named list, and the file
+# goes. For a command that wrote none (it could not start, was stopped, or is
+# an older build's), Status comes from its exit status, and Message says
+# where its output is. Returns the job.
+run_rave_result <- function(ctx, args, on_result, profile = NULL, label = NULL) {
+  file <- tempfile("rave-result-", fileext = ".dcf")
+  run_rave(args, NULL, profile, ctx$supervisor, label = label, env = c(RAVE_RESULT_FILE = file),
+           on_exit = function(job) {
+             fields <- ravemanager:::read_state_dcf(file)
+             unlink(file)
+             if (!("Status" %in% names(fields))) {
+               ok <- identical(job$exit_status, 0L)
+               why <- if (!rave_found(ctx$rave)) rave_not_found_text else "It failed: the terminal panel shows why."
+               fields <- c(Status = if (ok) "ok" else "error", Message = if (ok) "" else why)
+             }
+             on_result(as.list(fields))
+           })
+}
+
+# A command's outcome (run_rave_result()) as a notice for the page: its
+# Message, or what its exit status says
+command_result_notice <- function(result) {
+  message <- result$Message %||% ""
+  if (identical(result$Status, "ok")) {
+    apps_notice("success", if (nzchar(message)) message else "Done: the terminal panel shows its output.")
+  } else {
+    apps_notice("danger", if (nzchar(message)) message else "It failed: the terminal panel shows why.")
+  }
+}
+
+# The commands a page runs (run_rave_result()), whose outcomes it shows:
+# `run(args, done, profile)` starts one, and `deliver()`, which the page's
+# poll calls, hands each outcome that came in since to its `done(result)`,
+# in the page's session. `done` shows the outcome (command_result_notice())
+# unless given; `show(notice)` is the page's toast, which also gets an error
+# of a `done`.
+page_commands <- function(ctx, show) {
+  ended <- new.env(parent = emptyenv())
+  ended$items <- list()
+  run <- function(args, done = function(result) show(command_result_notice(result)), profile = NULL) {
+    run_rave_result(ctx, args, profile = profile, on_result = function(result) {
+      ended$items[[length(ended$items) + 1L]] <- list(result = result, done = done)
+    })
+    invisible()
+  }
+  deliver <- function() {
+    items <- ended$items
+    ended$items <- list()
+    for (item in items) {
+      show(apps_try({
+        item$done(item$result)
+        NULL
+      }))
+    }
+    invisible()
+  }
+  list(run = run, deliver = deliver)
 }
 
 # Puts a change (an install, an update: anything that changes the build or
@@ -426,12 +507,13 @@ restart_when_idle <- function(ctx, after) {
   add_task(sup, task)
 }
 
-# Adds the supervisor's round, supervisor_tick(), to the launcher's poll
-# (ctx$poll, R/poll.R) and starts the poll: a round once a second while the
-# launcher runs, in later's event loop, which shiny runs. Once ctx$stopping
-# is TRUE (the launcher has ended), the next round ends the poll instead of
-# running the supervisor's round, so no change that waits starts after the
-# launcher has ended.
+# Adds the supervisor's round, supervisor_tick(), and the age check of the
+# sessions (jobs_age_poll(), R/jobs.R: at the first round, then every 10
+# minutes) to the launcher's poll (ctx$poll, R/poll.R) and starts the poll: a
+# round once a second while the launcher runs, in later's event loop, which
+# shiny runs. Once ctx$stopping is TRUE (the launcher has ended), the next
+# round ends the poll instead of running the supervisor's round, so no
+# change that waits starts after the launcher has ended.
 launcher_start_ticking <- function(ctx) {
   poll <- ctx$poll
   poll$add(function() {
@@ -441,6 +523,7 @@ launcher_start_ticking <- function(ctx) {
       supervisor_tick(ctx$supervisor)
     }
   }, key = "supervisor")
+  poll$add(function() jobs_age_poll(ctx), key = "jobs-age")
   poll$start()
   invisible()
 }

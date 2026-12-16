@@ -102,8 +102,8 @@ session_console_log <- function(ctx, id) {
 # "starting". A session of any build runs. Each row has `root`, the folder
 # its session folder is in, and `profile`, the profile it was started with
 # (its record's, or its start task's; NA when neither names one: a session
-# made in Terminal, or by an older launcher), and `profile_label`, how the
-# page names it.
+# made in Terminal, or by an older launcher), `profile_label`, how the page
+# names it, and `job` and `job_user`, its job in jobs.dcf (apps_job_sync()).
 apps_sessions <- function(ctx) {
   marker <- ctx$markers[["session"]]
   choices <- launcher_profile_choices(ctx)
@@ -138,6 +138,7 @@ apps_sessions <- function(ctx) {
   listed$profile_label <- vapply(listed$profile, function(path) {
     if (is.na(path)) "" else launcher_profile_label(path, choices)
   }, "", USE.NAMES = FALSE)
+  listed <- apps_job_sync(ctx, listed)
   ctx$sessions_listed <- listed
   listed
 }
@@ -269,9 +270,10 @@ apps_stop_profile <- function(ctx, row) {
 
 # The hosts a session can listen on, named by what the start dialog shows:
 # this Mac only, or every network interface, so that other computers can
-# open it too. Either way the launcher reaches the session at 127.0.0.1,
-# where it checks that it answers and opens it; a session on one address of
-# the network only would never look like it runs, so there is no such choice.
+# open it too. Either way the launcher reaches the session at 127.0.0.1
+# (session_url_for()). A remote user's session listens instead on the one
+# address of this Mac their user is bound to (apps_session_remote()), which
+# the dialog shows and does not offer to change.
 session_hosts <- c(
   "localhost (this Mac only)" = "127.0.0.1",
   "All network interfaces (0.0.0.0)" = "0.0.0.0"
@@ -291,7 +293,7 @@ apps_field_notice <- function(field, text) {
 # The port to start a session on, from the start dialog: list(port =), or
 # list(notice =) with the field "port". Empty, NA or 0 is a random free port
 # on `host`; any other value must be a whole number from 1024 to 65535 that
-# no program uses.
+# no program uses (nothing answers on it at `host`: session_probe_host()).
 choose_session_port <- function(port, host = "127.0.0.1") {
   value <- suppressWarnings(as.numeric(port))
   given <- is.character(port) && length(port) == 1 && !is.na(port) && nzchar(trimws(port))
@@ -312,13 +314,25 @@ choose_session_port <- function(port, host = "127.0.0.1") {
       port, owner[["command"]], owner[["pid"]]
     ))))
   }
-  if (ravemanager:::port_answers(port, timeout = 1)) {
+  if (ravemanager:::port_answers(port, host = ravemanager:::session_probe_host(host), timeout = 1)) {
     return(list(notice = apps_field_notice("port", sprintf(
       "Port %d is in use by another program. Choose another port, or leave it empty for a random free one.",
       port
     ))))
   }
   list(port = port)
+}
+
+# The address of a session that listens on `host` and `port`, as the launcher
+# opens it and checks that it answers: 127.0.0.1 for every interface and
+# localhost (session_probe_host()), the host itself otherwise, an IPv6 one in
+# brackets
+session_url_for <- function(host, port) {
+  host <- ravemanager:::session_probe_host(host)
+  if (grepl(":", host, fixed = TRUE)) {
+    host <- sprintf("[%s]", host)
+  }
+  sprintf("http://%s:%d/", host, as.integer(port))
 }
 
 # The address the launcher opens a session at: its recorded `url`, or else
@@ -353,14 +367,21 @@ session_address <- function(host, port) {
 # listen where it did; localhost and no port (a random free one) for a new
 # session, or what is not known. A host the dialog does not offer
 # (session_hosts) or a port it refuses (choose_session_port()), from a start
-# in Terminal, is not known.
+# in Terminal, is not known. A remote user's session (apps_session_remote())
+# has its user's address as the host, with `fixed` TRUE and `user`: it
+# listens there only.
 apps_start_address <- function(ctx, id = NULL) {
   address <- list(host = session_hosts[[1]], port = NULL)
   row <- if (!is.null(id)) apps_session_row(ctx, id)
   if (is.null(row)) {
     return(address)
   }
-  if (isTRUE(row$host %in% session_hosts)) {
+  remote <- apps_session_remote(ctx, row)
+  if (!is.null(remote)) {
+    address$host <- remote$address
+    address$fixed <- TRUE
+    address$user <- remote$user
+  } else if (isTRUE(row$host %in% session_hosts)) {
     address$host <- row$host
   }
   port <- row$port
@@ -373,8 +394,11 @@ apps_start_address <- function(ctx, id = NULL) {
 # Start, from the start dialog: session `id` (NULL: a new one, made first)
 # with `profile` (apps_profile_problem()), on `host` (one of session_hosts)
 # and `port` (choose_session_port()). A session that runs just opens. A
-# notice about the profile, the host or the port has the field "profile",
-# "host" or "port" (apps_field_notice()), and nothing was started.
+# remote user's session (apps_session_remote()) keeps its user and listens on
+# their address whatever `host` is, and cannot start when that is not an
+# address of this Mac any more (ctx$addresses()). A notice about the
+# profile, the host or the port has the field "profile", "host" or "port"
+# (apps_field_notice()), and nothing was started.
 apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1",
                                profile = launcher_default_profile(ctx)) {
   row <- NULL
@@ -402,14 +426,23 @@ apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1",
   if (!is.null(problem)) {
     return(problem)
   }
-  if (!is.character(host) || length(host) != 1 || !(host %in% session_hosts)) {
+  remote <- if (!is.null(row)) apps_session_remote(ctx, row)
+  if (!is.null(remote)) {
+    host <- remote$address
+    if (!(host %in% ctx$addresses())) {
+      return(apps_field_notice("host", sprintf(
+        "%s is not an address of this Mac any more, and the session of %s listens there only.",
+        host, remote$user
+      )))
+    }
+  } else if (!is.character(host) || length(host) != 1 || !(host %in% session_hosts)) {
     return(apps_field_notice("host", "Choose where RAVE listens: this Mac only, or all network interfaces."))
   }
   chosen <- choose_session_port(port, host)
   if (!is.null(chosen$notice)) {
     return(chosen$notice)
   }
-  start_session_task(ctx, id, chosen$port, profile, host)
+  start_session_task(ctx, id, chosen$port, profile, host, remote = remote)
   supervisor_tick(ctx$supervisor)
   if (is.null(id)) {
     apps_notice("info", "Making a new session and starting it.")
@@ -442,9 +475,12 @@ apps_open_folder <- function(ctx, id) {
   NULL
 }
 
-# Stop: `rave session stop <ID>` (with apps_stop_profile()), which writes
-# into launcher.log as every command does (the terminal panel shows it). A
-# session still starting has its start cancelled.
+# Stop: `rave host job stop <job>` of the session's job (with
+# apps_stop_profile()), or `--type=rave_session --session_id=<ID>` when it
+# has none, which writes into launcher.log as every command does (the
+# terminal panel shows it); with an older build's `rave`, which has no `rave
+# host` (rave_has_host()), `rave session stop <ID>`. A session still starting
+# has its start cancelled.
 apps_stop_session <- function(ctx, id) {
   task <- session_task_for(ctx$supervisor, id)
   if (!is.null(task) && !identical(task$state, "port")) {
@@ -457,12 +493,21 @@ apps_stop_session <- function(ctx, id) {
   if (!is.null(task)) {
     task$cancelled <- TRUE
   }
-  profile <- apps_stop_profile(ctx, apps_session_row(ctx, id))
-  run_rave(c("session", "stop", id), NULL, profile, ctx$supervisor)
+  row <- apps_session_row(ctx, id)
+  job <- if (!is.null(row) && length(row$job) == 1 && !is.na(row$job)) row$job
+  args <- if (!rave_has_host(ctx)) {
+    c("session", "stop", id)
+  } else if (length(job)) {
+    c("host", "job", "stop", job)
+  } else {
+    c("host", "job", "stop", "--type=rave_session", paste0("--session_id=", id))
+  }
+  run_rave(args, NULL, apps_stop_profile(ctx, row), ctx$supervisor)
   apps_notice("info", sprintf("Stopping %s.", id))
 }
 
-# Delete: a stopped (or failed) session's folder and its log folder
+# Delete: a stopped (or failed) session's folder and its log folder, and
+# then its job
 apps_delete_session <- function(ctx, id) {
   if (id %in% session_task_ids(ctx$supervisor)) {
     return(apps_notice("warning", sprintf("%s is starting: stop it before you delete it.", id)))
@@ -482,6 +527,12 @@ apps_delete_session <- function(ctx, id) {
   if (length(left)) {
     return(apps_notice("danger", sprintf("Could not delete %s.", paste(left, collapse = " and "))))
   }
+  tryCatch({
+    job <- ravemanager:::jobs_for_session(ravemanager:::jobs_read(ctx$paths), id)
+    if (!is.na(job)) {
+      ravemanager:::jobs_drop(job, ctx$paths)
+    }
+  }, error = function(e) launcher_warn(ctx, sprintf("could not drop the job of %s", id), e))
   ravemanager:::append_launcher_log(sprintf("deleted %s", id), paths = ctx$paths)
   apps_notice("success", sprintf("Deleted %s.", id))
 }
@@ -512,22 +563,31 @@ apps_action <- function(ctx, action, id) {
 # ---- starting a session ----
 
 # A task that starts session `id` (NULL: `rave session new` makes one first)
-# on `host` (one of session_hosts) and `port` with `profile`. Its steps, one
-# per tick:
+# on `host` (one of session_hosts, or the address of a remote user) and
+# `port` with `profile`. Its job in jobs.dcf, `task$job_id` (apps_start_job();
+# `task$job` is the supervisor's command run), is made first: for a new
+# session, without the session, which it gets once `rave session new` has
+# made it (jobs_claim()). A failure is the job's Error. `remote`, for a
+# remote user's session, is list(job, user, address, client, by): its job is
+# their job, and `by` is who starts it: the user through the RAVE server
+# (also when `by` is left out), or "" for this Mac's user. Such a session
+# opens no browser here. Its steps, one per tick:
 # new -> new-wait (the id, from the file RAVE_SESSION_ID_FILE names) ->
 # spawn -> marker (10 s for the session marker on the process; then
-# server.dcf, Status: starting) -> port (180 s for the port to answer; then
-# Status: running and the browser opens). A process that dies, or a wait
-# that runs out, makes the session "failed" and shows its console.log in the
-# terminal panel.
-start_session_task <- function(ctx, id, port, profile, host = "127.0.0.1") {
+# server.dcf, Status: starting) -> port (180 s for the port to answer at
+# `host`; then Status: running and the browser opens). A process that dies,
+# or a wait that runs out, makes the session "failed" and shows its
+# console.log in the terminal panel.
+start_session_task <- function(ctx, id, port, profile, host = "127.0.0.1", remote = NULL) {
   task <- new.env(parent = emptyenv())
   task$type <- "session-start"
   task$id <- id
   task$host <- host
   task$port <- as.integer(port)
   task$profile <- profile
+  task$remote <- remote
   task$state <- if (is.null(id)) "new" else "spawn"
+  task$job_id <- apps_start_job(ctx, id, job = remote$job)
   task$cancelled <- FALSE
   task$step <- function() session_task_step(ctx, task)
   add_task(ctx$supervisor, task)
@@ -603,6 +663,7 @@ session_task_fail <- function(ctx, task, why) {
     terminal_show(ctx, job$log, open = TRUE)
   }
   what <- if (length(task$id)) task$id else "a new session"
+  apps_job_update(ctx, task$job_id, c(Error = why))
   ravemanager:::append_launcher_log(sprintf("%s failed: %s", what, why), "WARN", ctx$paths)
   # The page shows one notice at a time: the warnings go with the failure
   warned <- if (length(task$id)) session_task_warnings(ctx, task) else ""
@@ -616,7 +677,8 @@ session_task_fail <- function(ctx, task, why) {
 
 # Ends a start that has not written its record yet: its process group goes.
 # A session whose process had started is recorded as stopped, so it keeps
-# the profile it was started with.
+# the profile it was started with. The job of a new session that was not
+# made yet goes.
 session_task_cancel <- function(ctx, task) {
   task$cancelled <- TRUE
   if (!is.null(task$job) && identical(task$job$status, "running")) {
@@ -627,10 +689,37 @@ session_task_cancel <- function(ctx, task) {
       launcher_warn(ctx, sprintf("could not record that %s stopped", task$id), e)
     })
   }
+  if (!length(task$id) && length(task$job_id) == 1 && !is.na(task$job_id)) {
+    tryCatch(ravemanager:::jobs_drop(task$job_id, ctx$paths), error = function(e) {
+      launcher_warn(ctx, sprintf("could not drop %s", task$job_id), e)
+    })
+  }
   session_task_forget_id_file(task)
   ctx$supervisor$tasks[[task$key]] <- NULL
   ctx$supervisor$serial <- ctx$supervisor$serial + 1L
   invisible()
+}
+
+# What the start of `task` says once its session runs at `url`: where it
+# runs, and for every interface the port other computers use (the session's
+# row shows it too). A remote user's session says whose it is: "<user>
+# started <job> (<id>) at <host>:<port>." when they started it through the
+# RAVE server.
+session_task_where <- function(task, url) {
+  remote <- task$remote
+  if (!is.null(remote)) {
+    address <- session_address(task$host, task$port)
+    by <- if (is.null(remote$by)) remote$user else remote$by
+    if (nzchar(by)) {
+      return(sprintf("%s started %s (%s) at %s.", by, remote$job, task$id, address))
+    }
+    return(sprintf("%s runs at %s for %s.", task$id, address, remote$user))
+  }
+  where <- sprintf("%s runs at %s.", task$id, url)
+  if (identical(task$host, "0.0.0.0")) {
+    where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", task$port))
+  }
+  where
 }
 
 session_task_step <- function(ctx, task) {
@@ -670,6 +759,11 @@ session_task_step <- function(ctx, task) {
         )))
       }
       task$id <- id
+      if (length(task$job_id) == 1 && !is.na(task$job_id)) {
+        tryCatch(ravemanager:::jobs_claim(task$job_id, id, ctx$paths), error = function(e) {
+          launcher_warn(ctx, sprintf("could not give %s its session %s", task$job_id, id), e)
+        })
+      }
       task$state <- "spawn"
       session_task_step(ctx, task)
     },
@@ -709,16 +803,12 @@ session_task_step <- function(ctx, task) {
       FALSE
     },
     port = {
-      if (alive && ravemanager:::port_answers(task$port, timeout = 1)) {
-        url <- sprintf("http://127.0.0.1:%d/", task$port)
+      probe <- ravemanager:::session_probe_host(task$host)
+      if (alive && ravemanager:::port_answers(task$port, host = probe, timeout = 1)) {
+        url <- session_url_for(task$host, task$port)
         write_server_record(ctx, task, "running", url = url)
         ravemanager:::append_launcher_log(sprintf("%s runs at %s", task$id, url), paths = ctx$paths)
-        # Other computers need the port of this Mac (the session's row shows
-        # it too)
-        where <- sprintf("%s runs at %s.", task$id, url)
-        if (identical(task$host, "0.0.0.0")) {
-          where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", task$port))
-        }
+        where <- session_task_where(task, url)
         warned <- session_task_warnings(ctx, task)
         if (nzchar(warned)) {
           launcher_message(ctx, "warning", paste(where, "RAVE warned:", warned))
@@ -726,7 +816,10 @@ session_task_step <- function(ctx, task) {
           launcher_message(ctx, "success", where)
         }
         ctx$serial <- ctx$serial + 1L
-        utils::browseURL(url)
+        # A remote user's session opens on their computer
+        if (is.null(task$remote)) {
+          utils::browseURL(url)
+        }
         return(TRUE)
       }
       if (!alive && !identical(job$status, "running")) {

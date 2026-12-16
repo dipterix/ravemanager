@@ -91,6 +91,21 @@ footer_text_input <- function(id, label, placeholder) {
   htmltools::tagQuery(field)$find("input")$addClass("form-control-sm")$addAttrs(`aria-label` = label)$allTags()
 }
 
+# A session's status as a badge (Apps, and the Jobs of Remote Connection)
+apps_status_badge <- function(status) {
+  badge <- switch(status, running = "success", starting = "info", failed = "danger", "secondary")
+  shiny::span(class = paste("badge", paste0("text-bg-", badge)), status)
+}
+
+# A job's id in its row; "-" when the session's job is not known (jobs.dcf
+# could not be read)
+apps_job_cell <- function(job) {
+  if (length(job) != 1 || is.na(job)) {
+    return(shiny::span(class = "text-muted", title = "Not known: the table of jobs could not be read", "-"))
+  }
+  job
+}
+
 # A data.frame's `columns` as a small table that scrolls
 page_table <- function(table, columns) {
   shiny::div(

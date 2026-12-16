@@ -229,3 +229,12 @@ test_that("remove_legacy_logs() keeps the old files while rave.pid names a runni
   ravemanager:::remove_legacy_logs(paths = paths)
   expect_false(any(file.exists(file.path(paths$logs, old))))
 })
+
+test_that("the launcher keeps its logs LogKeepDays days (user-settings.dcf), 30 by default, and 0 keeps them", {
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  expect_identical(ravemanager:::launcher_log_keep_days(paths), 30)
+  ravemanager:::write_state_dcf(paths$settings, c(Profile = "", LogKeepDays = "7"))
+  expect_identical(ravemanager:::launcher_log_keep_days(paths), 7)
+  ravemanager:::write_state_dcf(paths$settings, c(LogKeepDays = "0"))
+  expect_identical(ravemanager:::launcher_log_keep_days(paths), 0)
+})

@@ -125,8 +125,9 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
       rotate_log(paths$launcher_log),
       error = function(e) log(sprintf("could not rotate launcher.log: %s", conditionMessage(e)), "WARN")
     )
-    # Old logs go; a session's log folder stays while the session runs. A
-    # folder that is not a session's never counts as running.
+    # Old logs go (LogKeepDays of user-settings.dcf; 0 keeps them); a
+    # session's log folder stays while the session runs. A folder that is
+    # not a session's never counts as running.
     session_running <- function(id) {
       tryCatch({
         if (!grepl(session_id_pattern, id)) {
@@ -136,10 +137,12 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
         process_has_marker(state_field(server, "Pid"), session_marker_prefix)
       }, error = function(e) FALSE)
     }
-    tryCatch(
-      prune_launcher_logs(paths, session_running = session_running),
-      error = function(e) log(sprintf("could not prune old logs: %s", conditionMessage(e)), "WARN")
-    )
+    tryCatch({
+      keep_days <- launcher_log_keep_days(paths)
+      if (keep_days > 0) {
+        prune_launcher_logs(paths, days = keep_days, session_running = session_running)
+      }
+    }, error = function(e) log(sprintf("could not prune old logs: %s", conditionMessage(e)), "WARN"))
     tryCatch(
       remove_legacy_logs(paths),
       error = function(e) log(sprintf("could not remove old logs: %s", conditionMessage(e)), "WARN")
@@ -184,6 +187,12 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
     # nowhere
     old_options <- options(rave.launcher.context = ctx, device = function(...) grDevices::pdf(NULL))
     launcher$launcher_start_ticking(ctx)
+    # The RAVE server listens again when it was on (ServerEnabled); why it
+    # cannot is logged and shows on the Remote Connection page
+    tryCatch(
+      launcher$remote_server_resume(ctx),
+      error = function(e) log(sprintf("could not start the RAVE server: %s", conditionMessage(e)), "WARN")
+    )
     old_root <- shidashi$template_settings$get("root_path")
     set_root <- TRUE
     shidashi$template_settings$set(root_path = app)
@@ -210,6 +219,11 @@ run_launcher <- function(paths, build, record, installer_profile, port, launch_b
   }, finally = {
     if (is.environment(ctx)) {
       ctx$stopping <- TRUE
+      # The RAVE server goes with the launcher; the sessions it started go on
+      tryCatch(
+        launcher$remote_server_stop(ctx),
+        error = function(e) log(sprintf("could not stop the RAVE server: %s", conditionMessage(e)), "WARN")
+      )
     }
     if (!is.null(old_options)) {
       options(old_options)

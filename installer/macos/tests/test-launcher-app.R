@@ -13,551 +13,12 @@
 # recorder), and every process a test starts is killed, with its process
 # group, when the test ends.
 #
-# skip_without_launcher_packages(), launcher_app_env() and the other loaders
-# are in helper-launcher.R, which test-launcher-poll.R uses too.
+# skip_without_launcher_packages(), launcher_app_env() and the other loaders,
+# the fixture (new_launcher_fixture(), fixture_context()) and the other
+# helpers these tests share with test-launcher-remote.R are in
+# helper-launcher.R, which test-launcher-poll.R uses too.
 
 library(testthat)
-
-# A module's server function: the app's R/ files, then modules/<id>/server.R,
-# in one environment
-launcher_module_server <- function(app, id) {
-  env <- new.env(parent = app)
-  sys.source(file.path(launcher_source(), "modules", id, "server.R"), envir = env)
-  env$server
-}
-
-# Kills a process and its process group
-launcher_kill_group <- function(pid) {
-  if (length(pid) == 1 && !is.na(pid)) {
-    system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
-    system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
-  }
-  invisible()
-}
-
-launcher_alive <- function(pid) {
-  out <- suppressWarnings(system2("/bin/ps", c("-o", "stat=", "-p", pid), stdout = TRUE, stderr = FALSE))
-  out <- trimws(out)
-  length(out) == 1 && nzchar(out) && !startsWith(out, "Z")
-}
-
-launcher_pgid <- function(pid) {
-  out <- suppressWarnings(system2("/bin/ps", c("-o", "pgid=", "-p", pid), stdout = TRUE, stderr = FALSE))
-  suppressWarnings(as.integer(trimws(out[1])))
-}
-
-# Waits until `condition()` is TRUE; FALSE when `timeout` seconds pass first
-wait_until <- function(condition, timeout = 30, interval = 0.2) {
-  deadline <- Sys.time() + timeout
-  repeat {
-    if (isTRUE(condition())) {
-      return(TRUE)
-    }
-    if (Sys.time() > deadline) {
-      return(FALSE)
-    }
-    Sys.sleep(interval)
-  }
-}
-
-# An R script that answers every request with HTTP 200. Its arguments are a
-# marker (put on its command line, unused otherwise) and the port.
-launcher_http_script <- function(dir) {
-  path <- file.path(dir, "serve-http.R")
-  writeLines(c(
-    "args <- commandArgs(TRUE)",
-    "srv <- serverSocket(as.integer(args[[2]]))",
-    "repeat {",
-    "  con <- socketAccept(srv, blocking = TRUE, open = 'r+')",
-    "  try(readLines(con, n = 1), silent = TRUE)",
-    "  try({ writeLines(c('HTTP/1.0 200 OK', 'Content-Type: text/plain', '', 'stand-in'), con, sep = '\\r\\n'); flush(con) }, silent = TRUE)",
-    "  close(con)",
-    "}"
-  ), path)
-  path
-}
-
-# Starts an HTTP server on `port` in a process group of its own, with `marker`
-# on its command line; it is killed when the calling test ends
-spawn_http_server <- function(dir, port, marker = "no-marker", env = parent.frame()) {
-  process <- processx::process$new(
-    file.path(R.home("bin"), "Rscript"),
-    c("--vanilla", launcher_http_script(dir), marker, port),
-    stdout = NULL, stderr = NULL, cleanup = FALSE
-  )
-  pid <- process$get_pid()
-  withr::defer(launcher_kill_group(pid), envir = env)
-  expect_true(wait_until(function() ravemanager:::port_answers(port, timeout = 1), 30))
-  pid
-}
-
-# A GET of `path` on the local port, as text: the status line, the headers
-# and the body. Sockets, never a URL function a proxy could intercept.
-launcher_http_get <- function(port, path = "/", timeout = 60) {
-  con <- socketConnection("127.0.0.1", port, open = "r+", blocking = TRUE, timeout = timeout)
-  on.exit(close(con), add = TRUE)
-  writeLines(c(sprintf("GET %s HTTP/1.0", path), "Host: 127.0.0.1", ""), con, sep = "\r\n")
-  flush(con)
-  paste(readLines(con, warn = FALSE), collapse = "\n")
-}
-
-# A build, a pkg profile and a scratch HOME for in-process tests, with a
-# stand-in for <build>/bin/rave. The stand-in takes --log and --profile as the
-# real one does (--log writes a header with its pid, then the output) and
-# records each call (without --log) in fx$calls:
-# - `session new` makes a session folder under the profile's session root and
-#   prints its id, session-<now>-TST-NEW1, which it also writes to the file
-#   RAVE_SESSION_ID_FILE names, when that is set;
-# - `start --session <id> --host <host> --port <n> --no-browser` becomes an R
-#   that serves
-#   HTTP on the port with rave-pkg-start:<BuildId> on its command line;
-# - `session stop <id>` stops the process server.dcf names, by its group, and
-#   records Status: stopped;
-# - `--version` sleeps 30 s; `slow <name>` adds "start <name>" and, a second
-#   later, "end <name>" to fx$order.
-new_launcher_fixture <- function(env = parent.frame()) {
-  # launcher_paths() writes paths with single slashes; tempdir() can end in one
-  tmp <- gsub("/+", "/", tempfile("launcher-app-"))
-  withr::defer(unlink(tmp, recursive = TRUE), envir = env)
-  build <- file.path(tmp, "apps rave", "r4.x")
-  fx <- list(
-    tmp = tmp,
-    build = build,
-    home = file.path(tmp, "scratch home"),
-    rave = file.path(build, "bin", "rave"),
-    calls = file.path(tmp, "calls.txt"),
-    order = file.path(tmp, "order.txt"),
-    build_id = sprintf("2026.12.%d%02d", Sys.getpid(), sample(10:99, 1)),
-    user = Sys.info()[["user"]]
-  )
-  for (folder in c(file.path(build, c("bin", "library")), fx$home,
-                   file.path(tmp, "share"), file.path(tmp, "data"))) {
-    dir.create(folder, recursive = TRUE, showWarnings = FALSE)
-  }
-  # The build's library holds what a profile's library must, ravemanager and
-  # rave, so the fixture's profile is one `rave --profile` takes
-  for (pkg in c("ravemanager", "rave")) {
-    dir.create(file.path(build, "library", pkg))
-    writeLines(c(paste("Package:", pkg), "Version: 1.0"), file.path(build, "library", pkg, "DESCRIPTION"))
-  }
-  minor <- sprintf("%s.%s", R.version$major, strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]])
-  fx$r_version <- paste(R.version$major, R.version$minor, sep = ".")
-  write.dcf(data.frame(
-    BuildId = fx$build_id, Date = "2026-12-01", RVersion = fx$r_version, RMinor = minor,
-    stringsAsFactors = FALSE
-  ), file.path(build, "BUILD"))
-  write.dcf(data.frame(
-    BuildId = fx$build_id, RVersion = fx$r_version, Updated = "2026-12-14T15:31:02-05:00",
-    UpdatedBy = "alice", Change = "rave install r-foo", stringsAsFactors = FALSE
-  ), file.path(build, "UPDATED"))
-
-  fx$profile <- file.path(tmp, "lab.dcf")
-  fields <- c(
-    "build/root" = build,
-    "paths/library" = file.path(build, "library"),
-    "paths/share_root" = file.path(tmp, "share"),
-    "paths/runtime_root" = file.path(tmp, "runtime", "{user_md5}"),
-    "paths/data" = file.path(tmp, "data", "data_dir"),
-    "paths/raw" = file.path(tmp, "data", "raw_dir"),
-    "paths/bids" = file.path(tmp, "data", "bids_dir")
-  )
-  write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))),
-            fx$profile, width = 10000, keep.white = names(fields))
-  # The session folder exists, as after a first `rave start`: its path is the
-  # same before and after (a temporary folder can be behind a link)
-  dir.create(as.character(ravemanager:::session_root_for_profile(fx$profile, user = fx$user)),
-             recursive = TRUE, showWarnings = FALSE)
-  fx$session_root <- as.character(ravemanager:::session_root_for_profile(fx$profile, user = fx$user))
-  fx$logs <- file.path(fx$home, "Library", "Logs", "RAVE")
-
-  serve <- launcher_http_script(tmp)
-  writeLines(c(
-    "#!/bin/bash",
-    "log=''",
-    "profile=''",
-    "while [ $# -gt 0 ]; do",
-    "  case \"$1\" in",
-    "    --log) log=\"$2\"; shift 2 ;;",
-    "    --profile) profile=\"$2\"; shift 2 ;;",
-    "    *) break ;;",
-    "  esac",
-    "done",
-    sprintf("printf '%%s|%%s\\n' \"$profile\" \"$*\" >> %s", shQuote(fx$calls)),
-    "if [ -n \"$log\" ]; then",
-    "  mkdir -p \"$(dirname \"$log\")\"",
-    "  printf '# command: rave %s\\n# pid: %s\\n' \"$*\" \"$$\" >> \"$log\"",
-    "  exec >> \"$log\" 2>&1",
-    "fi",
-    "case \"$1\" in",
-    "  session)",
-    "    if [ \"$2\" = new ]; then",
-    "      id=\"session-$(date +%y%m%d-%H%M%S)-TST-NEW1\"",
-    sprintf("      mkdir -p %s/\"$id\"", shQuote(fx$session_root)),
-    "      echo \"Loaded profile from: $profile\" >&2",
-    "      [ -z \"${RAVE_SESSION_ID_FILE:-}\" ] || echo \"$id\" > \"$RAVE_SESSION_ID_FILE\"",
-    "      echo \"$id\"",
-    "    elif [ \"$2\" = stop ]; then",
-    sprintf("      dcf=%s/\"Session-${3#session-}\"/server.dcf", shQuote(fx$logs)),
-    "      pid=$(sed -n 's/^Pid: *//p' \"$dcf\")",
-    "      kill -TERM -- \"-$pid\" 2>/dev/null || kill -TERM \"$pid\"",
-    "      sed -i '' 's/^Status: .*/Status: stopped/' \"$dcf\"",
-    "      echo \"Stopped $3\"",
-    "    fi",
-    "    ;;",
-    "  start)",
-    "    port=''",
-    "    while [ $# -gt 0 ]; do",
-    "      case \"$1\" in",
-    "        --port) port=\"$2\"; shift 2 ;;",
-    "        *) shift ;;",
-    "      esac",
-    "    done",
-    sprintf("    exec %s --vanilla %s %s \"$port\"",
-            shQuote(file.path(R.home("bin"), "Rscript")), shQuote(serve),
-            paste0("rave-pkg-start:", fx$build_id)),
-    "    ;;",
-    "  --version) sleep 30; echo 'RAVE installer build (stand-in)' ;;",
-    sprintf("  slow) echo \"start $2\" >> %s; sleep 1; echo \"end $2\" >> %s ;;",
-            shQuote(fx$order), shQuote(fx$order)),
-    "esac"
-  ), fx$rave)
-  Sys.chmod(fx$rave, "0755", use_umask = FALSE)
-
-  # Every session process the stand-in started (its command line has this
-  # fixture's marker, with or without a server.dcf) is stopped when the test
-  # ends
-  withr::defer({
-    marker <- paste0("rave-pkg-start:", fx$build_id)
-    pids <- suppressWarnings(system2("/usr/bin/pgrep", c("-f", marker), stdout = TRUE, stderr = FALSE))
-    for (pid in suppressWarnings(as.integer(pids))) {
-      if (!is.na(pid) && ravemanager:::process_has_marker(pid, marker)) {
-        launcher_kill_group(pid)
-      }
-    }
-  }, envir = env, priority = "first")
-  fx
-}
-
-# The calls the stand-in recorded, as "<profile>|<arguments>"
-stand_in_calls <- function(fx) {
-  if (file.exists(fx$calls)) readLines(fx$calls) else character()
-}
-
-# A launcher context for the fixture, with the browser, Finder and the
-# clipboard replaced by recorders: ctx$test_record has `opened` (URLs),
-# `revealed` (Show in Finder), `open_paths` (folders opened) and `copied`.
-# `build` NULL is a launcher without a build.
-fixture_context <- function(app, fx, env = parent.frame(), build = fx$build) {
-  record <- new.env(parent = emptyenv())
-  record$opened <- character()
-  record$revealed <- character()
-  record$open_paths <- character()
-  record$copied <- character()
-  ctx <- app$new_launcher_context(
-    build = build, home = fx$home, installer_profile = fx$profile,
-    reveal = function(path) record$revealed <- c(record$revealed, path),
-    open = function(path) record$open_paths <- c(record$open_paths, path),
-    copy = function(text) record$copied <- c(record$copied, text)
-  )
-  withr::local_options(
-    rave.launcher.context = ctx,
-    browser = function(url) record$opened <- c(record$opened, url),
-    .local_envir = env
-  )
-  ctx$test_record <- record
-  ctx
-}
-
-server_dcf <- function(fx, id) {
-  path <- file.path(fx$logs, paste0("Session-", sub("^session-", "", id)), "server.dcf")
-  if (!file.exists(path)) {
-    return(character())
-  }
-  record <- read.dcf(path)
-  stats::setNames(as.vector(record), colnames(record))
-}
-
-iso_pattern <- "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$"
-
-# `rave launcher ...` of a fake root, in the background and in a process group
-# of its own, with the scratch environment run_rave() gives the script; output
-# to a file. The process is killed (with its group) when the test ends.
-start_rave_background <- function(fx, args, env = parent.frame()) {
-  user <- Sys.info()[["user"]]
-  vars <- c(
-    HOME = fx$home,
-    PATH = paste(c(fx$stub_bin, "/usr/bin", "/bin", "/usr/sbin", "/sbin"), collapse = ":"),
-    TMPDIR = fx$tmpdir, USER = user, LOGNAME = user,
-    R_LIBS_USER = file.path(fx$tmp, "no user library"),
-    R_LIBS_SITE = file.path(fx$tmp, "no site library"),
-    RAVE_RLIB = fx$rlib
-  )
-  proxies <- c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
-  vars[proxies] <- fake_root_dead_proxy
-  output <- file.path(fx$tmp, sprintf("launcher-%s.out", format(Sys.time(), "%H%M%OS3")))
-  process <- processx::process$new(
-    "/usr/bin/env", c("-i", paste0(names(vars), "=", vars), fx$script, args),
-    stdout = output, stderr = "2>&1", cleanup = FALSE
-  )
-  pid <- process$get_pid()
-  withr::defer(launcher_kill_group(pid), envir = env)
-  list(process = process, pid = pid, output = output)
-}
-
-launcher_dcf_path <- function(home) {
-  file.path(home, "Library", "Logs", "RAVE", "Launcher", "launcher.dcf")
-}
-
-# `Rscript --vanilla -e <code>` of this R with the fake root's scratch HOME
-# and `libs` as its only libraries (R_LIBS; no user or site library), in the
-# background and in a process group of its own; output to a file. `root` is
-# the installer's folder start_launcher() looks in (RAVE_PKG_ROOT, which
-# stands in for /Applications/rave); by default an empty folder, so the real
-# /Applications/rave is never read. The process is killed (with its group)
-# when the test ends.
-start_vanilla_r <- function(fx, code, libs, root = NULL, env = parent.frame()) {
-  if (is.null(root)) {
-    root <- file.path(fx$tmp, "no installer root")
-    dir.create(root, showWarnings = FALSE)
-  }
-  user <- Sys.info()[["user"]]
-  vars <- c(
-    HOME = fx$home,
-    PATH = "/usr/bin:/bin:/usr/sbin:/sbin",
-    TMPDIR = fx$tmpdir, USER = user, LOGNAME = user,
-    R_LIBS = paste(libs, collapse = ":"),
-    R_LIBS_USER = file.path(fx$tmp, "no user library"),
-    R_LIBS_SITE = file.path(fx$tmp, "no site library"),
-    RAVE_PKG_ROOT = root
-  )
-  proxies <- c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
-  vars[proxies] <- fake_root_dead_proxy
-  output <- tempfile("vanilla-r-", tmpdir = fx$tmp, fileext = ".out")
-  process <- processx::process$new(
-    "/usr/bin/env",
-    c("-i", paste0(names(vars), "=", vars), file.path(R.home("bin"), "Rscript"), "--vanilla", "-e", code),
-    stdout = output, stderr = "2>&1", cleanup = FALSE
-  )
-  pid <- process$get_pid()
-  withr::defer(launcher_kill_group(pid), envir = env)
-  list(process = process, pid = pid, output = output)
-}
-
-vanilla_output <- function(run) {
-  readLines(run$output, warn = FALSE)
-}
-
-# A mock shiny session that keeps the custom messages the server sends:
-# `sent()` gives them, list(type, message) each, oldest first. It keeps the
-# dialogs too (`modals()`, list(type = "show" or "remove", html) each) and
-# the updates of inputs (`input_messages()`, list(id, message) each).
-recording_session <- function() {
-  record <- new.env(parent = emptyenv())
-  record$sent <- list()
-  record$modals <- list()
-  record$inputs <- list()
-  session <- shiny::MockShinySession$new()
-  unlockBinding("sendCustomMessage", session)
-  session$sendCustomMessage <- function(type, message) {
-    record$sent[[length(record$sent) + 1L]] <- list(type = type, message = message)
-    invisible()
-  }
-  unlockBinding("sendModal", session)
-  session$sendModal <- function(type, message) {
-    record$modals[[length(record$modals) + 1L]] <- list(type = type, html = as.character(message$html))
-    invisible()
-  }
-  unlockBinding("sendInputMessage", session)
-  session$sendInputMessage <- function(inputId, message) {
-    record$inputs[[length(record$inputs) + 1L]] <- list(id = inputId, message = message)
-    invisible()
-  }
-  list(
-    session = session, sent = function() record$sent,
-    modals = function() record$modals, input_messages = function() record$inputs
-  )
-}
-
-# One round of the launcher's poll (ctx$poll, R/poll.R), which later's loop
-# runs once a second in the app, then shiny's flush, so what the round
-# changed is drawn. A page's polls run once when it opens, too.
-poll_round <- function(ctx, session) {
-  ctx$poll$run_once()
-  session$flushReact()
-}
-
-# The HTML of the dialog shown last ("" when the last one was removed or
-# none was shown)
-last_modal <- function(mock) {
-  modals <- mock$modals()
-  if (!length(modals) || !identical(modals[[length(modals)]]$type, "show")) {
-    return("")
-  }
-  paste(modals[[length(modals)]]$html, collapse = "")
-}
-
-# The toasts a server showed (shidashi::show_notification()), oldest first:
-# list(title, body, class, autohide, delay, ...) each, `body` its HTML
-toasts <- function(mock) {
-  sent <- Filter(function(x) identical(x$type, "shidashi.show_notification"), mock$sent())
-  lapply(sent, `[[`, "message")
-}
-
-# The toast shown last, or NULL when none was shown
-last_toast <- function(mock) {
-  shown <- toasts(mock)
-  if (length(shown)) shown[[length(shown)]]
-}
-
-# Whether the button with id `id` in `html` is disabled; an error when there
-# is no such button, or more than one. A server's ids carry its session's
-# namespace: inside testServer(), give session$ns(<id>).
-button_disabled <- function(html, id) {
-  html <- paste(html, collapse = "\n")
-  tags <- regmatches(html, gregexpr("<button[^>]*>", html))[[1]]
-  tag <- tags[grepl(sprintf(" id=\"%s\"", id), tags, fixed = TRUE)]
-  if (length(tag) != 1) {
-    stop(sprintf("%d buttons with id %s", length(tag), id))
-  }
-  grepl("[[:space:]]disabled([[:space:]>=]|$)", tag)
-}
-
-# A one-record DCF file as a named character vector
-read_profile_fields <- function(path) {
-  record <- read.dcf(path)
-  stats::setNames(as.vector(record), colnames(record))
-}
-
-# The fixture's launcher settings (user-settings.dcf)
-fixture_settings <- function(fx) {
-  ravemanager:::read_launcher_settings(
-    file.path(fx$home, "Library", "Application Support", "RAVE", "LauncherApp", "user-settings.dcf")
-  )
-}
-
-# The account the launcher runs as (`id -un`)
-this_account <- function() {
-  Sys.info()[["effective_user"]]
-}
-
-# Ticks the supervisor until no command or change runs or waits
-run_queue <- function(app, ctx, timeout = 60) {
-  wait_until(function() {
-    app$supervisor_tick(ctx$supervisor)
-    status <- app$queue_status(ctx$supervisor)
-    status$running == 0L && status$queued == 0L
-  }, timeout)
-}
-
-# shiny::stopApp() as a recorder: `stops()` gives the values it got, so
-# launcher_restart() can be tested without an app
-mock_stop_app <- function(env = parent.frame()) {
-  record <- new.env(parent = emptyenv())
-  record$values <- list()
-  testthat::local_mocked_bindings(stopApp = function(returnValue = invisible()) {
-    record$values[[length(record$values) + 1L]] <- returnValue
-    invisible()
-  }, .package = "shiny", .env = env)
-  function() record$values
-}
-
-# The fixture's build library made read-only (a standard account) until the
-# calling test ends
-make_standard_account <- function(fx, env = parent.frame()) {
-  library <- file.path(fx$build, "library")
-  Sys.chmod(library, "0555", use_umask = FALSE)
-  withr::defer(Sys.chmod(library, "0755", use_umask = FALSE), envir = env)
-  invisible(library)
-}
-
-# A package in the fixture's build library
-add_library_package <- function(fx, name, version = "1.0") {
-  folder <- file.path(fx$build, "library", name)
-  dir.create(folder, recursive = TRUE, showWarnings = FALSE)
-  writeLines(c(paste("Package:", name), paste("Version:", version)), file.path(folder, "DESCRIPTION"))
-  invisible(folder)
-}
-
-# Python for RAVE in the fixture: an environment in the build's root with
-# conda's records (python, nibabel) and a package pip put there (antspyx);
-# returns its folder, with its links resolved
-fixture_python <- function(fx) {
-  environment <- file.path(dirname(fx$build), "ExternBin", "conda", "envs", "rave-rpymat-conda-env")
-  dir.create(file.path(environment, "conda-meta"), recursive = TRUE, showWarnings = FALSE)
-  file.create(file.path(environment, "conda-meta", c(
-    "python-3.11.9-hb806964_0_cpython.json", "nibabel-5.2.1-pyha770c72_0.json"
-  )))
-  site <- file.path(environment, "lib", "python3.11", "site-packages")
-  for (package in c("antspyx-0.5.4", "nibabel-5.2.1")) {
-    dir.create(file.path(site, paste0(package, ".dist-info")), recursive = TRUE, showWarnings = FALSE)
-  }
-  writeLines("pip", file.path(site, "antspyx-0.5.4.dist-info", "INSTALLER"))
-  writeLines("conda", file.path(site, "nibabel-5.2.1.dist-info", "INSTALLER"))
-  normalizePath(environment)
-}
-
-# What the Configuration page reads, in the fixture: the profile's Python
-# (`python`: Python for RAVE, fixture_python(), for every profile, since the
-# fixture's profiles name no conda; launcher_profile_targets() gives it), the
-# template folders in the profile's shared data folder, and the lists of
-# template names; the account's R cache folder (the snippets) is a scratch
-# one
-configure_fixture <- function(app, fx, python = TRUE, env = parent.frame()) {
-  root <- dirname(fx$build)
-  environment <- if (python) fixture_python(fx) else ""
-  data <- file.path(fx$tmp, "share", "UserPreferences", "shared", "data")
-  dir.create(file.path(data, "R", "rpyANTs", "templates", "fsaverage"), recursive = TRUE, showWarnings = FALSE)
-  dir.create(file.path(data, "R", "threeBrain", "N27"), recursive = TRUE, showWarnings = FALSE)
-  withr::local_envvar(R_USER_CACHE_DIR = file.path(fx$tmp, "r user cache"), .local_envir = env)
-  app$threebrain_template_names <- function(ctx) c("N27", "fsaverage", "bert")
-  app$ants_template_names <- function(ctx) c("fsaverage", "mni_icbm152_nlin_asym_09a")
-  targets <- app$launcher_profile_targets
-  app$launcher_profile_targets <- function(path) {
-    found <- targets(path)
-    found[["python"]] <- environment
-    found
-  }
-  invisible(root)
-}
-
-# What happens when an install or update ends, as the page says it: the first
-# line shows in RAVE.app's window only, the second in a web browser only
-restart_native_line <- paste0(
-  "<span class=\"rave-native-only\">When the command ends, the launcher restarts and ",
-  "this window reloads.</span>"
-)
-restart_browser_line <- paste0(
-  "<span class=\"rave-browser-only\">When the command ends, the launcher stops so that ",
-  "it loads the new packages: start it again (<code>rave launcher</code>).</span>"
-)
-
-# What start_launcher() prints when the launcher stopped to be restarted
-restart_console_line <- "The RAVE launcher stopped to load the new packages."
-
-# The WARN lines of the fixture's launcher.log
-warn_lines <- function(fx) {
-  path <- file.path(fx$logs, "Launcher", "launcher.log")
-  lines <- if (file.exists(path)) readLines(path) else character()
-  grep(" WARN  ", lines, value = TRUE, fixed = TRUE)
-}
-
-# Waits until launcher.dcf names the process `run` and its port answers;
-# FALSE as soon as the process has ended
-wait_for_launcher <- function(fx, run, port, timeout = 120) {
-  dcf <- launcher_dcf_path(fx$home)
-  deadline <- Sys.time() + timeout
-  repeat {
-    record <- ravemanager:::read_state_dcf(dcf)
-    if ("Pid" %in% names(record) && identical(unname(record[["Pid"]]), as.character(run$pid)) &&
-        ravemanager:::port_answers(port, timeout = 1)) {
-      return(TRUE)
-    }
-    if (!run$process$is_alive() || Sys.time() > deadline) {
-      return(FALSE)
-    }
-    Sys.sleep(0.2)
-  }
-}
 
 # ---- copy and start ----
 
@@ -613,13 +74,14 @@ test_that("the pages' cards are shidashi's, from the launcher's own views/card.h
     as.character(environment(launcher_module_server(app, id))[[paste0(id, "_ui")]](shiny::NS(id), ...))
   }
   pages <- list(apps = page_ui("apps"), profile = page_ui("profile"),
-                configure = page_ui("configure", ctx), about = page_ui("about", ctx))
-  # Every card is one of RAVE's input cards (ravedash::input_card() is
-  # shidashi::card() with this class): shidashi.css lets their body and
-  # footer grow with what they hold instead of scrolling, so a menu's list
-  # or a tooltip is not cut off at the card's edge
+                configure = page_ui("configure", ctx), remote = page_ui("remote"), about = page_ui("about", ctx))
+  # Every card, tabbed ones too, is one of RAVE's input cards
+  # (ravedash::input_card() is shidashi::card() with this class):
+  # shidashi.css lets their body and footer grow with what they hold instead
+  # of scrolling, so a menu's list or a tooltip is not cut off at the card's
+  # edge
   for (id in names(pages)) {
-    cards <- regmatches(pages[[id]], gregexpr("<div class=\"card card-single[^\"]*\"", pages[[id]]))[[1]]
+    cards <- regmatches(pages[[id]], gregexpr("<div class=\"card card-(single|tabs)[^\"]*\"", pages[[id]]))[[1]]
     expect_gt(length(cards), 0L, label = id)
     expect_true(all(grepl("ravedash-input-card", cards, fixed = TRUE)), info = id)
   }
@@ -795,6 +257,15 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   }
   expect_false(grepl("RAVE modules", page, fixed = TRUE))
   expect_identical(network_loads(page), character())
+  page <- launcher_http_get(port, "/?module=remote")
+  expect_match(page, "^HTTP/1.[01] 200")
+  for (text in c("<h5 class=\"card-title\">RAVE Server</h5>", "<h4 class=\"card-title\">Remote users</h4>",
+                 "<h5 class=\"card-title\">Users on other RAVE servers</h5>", "id=\"remote-switch\"",
+                 "id=\"remote-server\"", "id=\"remote-users\"", "id=\"remote-groups\"", "id=\"remote-jobs\"",
+                 "id=\"remote-connections\"", "Known limitations")) {
+    expect_match(page, text, fixed = TRUE)
+  }
+  expect_identical(network_loads(page), character())
   page <- launcher_http_get(port, "/?module=about")
   expect_match(page, "^HTTP/1.[01] 200")
   expect_match(page, "id=\"about-about\"", fixed = TRUE)
@@ -954,7 +425,7 @@ test_that("start_launcher() opens without a RAVE build", {
   page <- launcher_http_get(port, "/?module=configure")
   expect_match(page, "^HTTP/1.[01] 200")
   expect_match(page, "RAVE&#39;s rave command was not found.|RAVE's rave command was not found.")
-  for (module in c("profile", "about")) {
+  for (module in c("profile", "remote", "about")) {
     expect_match(launcher_http_get(port, paste0("/?module=", module)), "^HTTP/1.[01] 200", info = module)
   }
 })
@@ -2007,13 +1478,16 @@ test_that("each page adds its polls to the launcher's poll while it is open, and
   frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
   pages <- list(
     frame = frame, apps = launcher_module_server(app, "apps"), profile = launcher_module_server(app, "profile"),
-    configure = launcher_module_server(app, "configure"), about = launcher_module_server(app, "about")
+    configure = launcher_module_server(app, "configure"), remote = launcher_module_server(app, "remote"),
+    about = launcher_module_server(app, "about")
   )
-  # The frame: the status bar and the terminal panel; Apps: its sessions and
-  # what a start found out; Profile: the profiles its menu lists;
-  # Configuration: the profile's lists, the profiles its menu lists and the
-  # snippet folders; About: nothing
-  added <- c(frame = 2L, apps = 2L, profile = 1L, configure = 3L, about = 0L)
+  # The frame: the status bar and the terminal panel; Apps: its sessions,
+  # what a start found out, and the users on other RAVE servers (with what
+  # its commands gave); Profile: the profiles its menu lists; Configuration:
+  # the profile's lists, the profiles its menu lists and the snippet folders;
+  # Remote Connection: the server, its tables and remote jobs, and what its
+  # commands gave; About: nothing
+  added <- c(frame = 2L, apps = 3L, profile = 1L, configure = 3L, remote = 2L, about = 0L)
   # Something else in the poll, which stays
   other <- ctx$poll$add(function() NULL, key = "other")
   for (name in names(pages)) {
@@ -2061,12 +1535,21 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     expect_identical(sessions()$id, c(mid, old))
     html <- output$sessions$html
     expect_true(regexpr(mid, html, fixed = TRUE) < regexpr(old, html, fixed = TRUE))
-    # The columns: Session, Profile, Address, Status and Operation (the id
-    # has the time). Sessions made in Terminal have no profile on record,
-    # and no address until they run.
+    # The columns: Job ID, Type, Meta Data (the session's id, which has the
+    # time), Profile, Address, Status and Operation. Every session has a job,
+    # also one made in Terminal. Sessions made in Terminal have no profile on
+    # record, and no address until they run.
     expect_identical(regmatches(html, gregexpr("(?<=<th)(?:\\s[^>]*)?>[^<]*", html, perl = TRUE))[[1]],
-                     c(">Session", ">Profile", " class=\"launcher-fit\">Address", " class=\"launcher-fit\">Status",
-                       " class=\"launcher-fit\">Operation"))
+                     c(">Job ID", ">Type", ">Meta Data", ">Profile", " class=\"launcher-fit\">Address",
+                       " class=\"launcher-fit\">Status", " class=\"launcher-fit\">Operation"))
+    jobs <- ravemanager:::jobs_read(ctx$paths)
+    expect_identical(sessions()$job, c(ravemanager:::jobs_for_session(jobs, mid), ravemanager:::jobs_for_session(jobs, old)))
+    expect_match(sessions()$job, "^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$")
+    expect_identical(sessions()$job_user, c("", ""))
+    expect_match(apps_row(html, mid), sprintf(
+      "<td class=\"launcher-job-id\">%s</td>\\s*<td class=\"launcher-job-type\">RAVE Session</td>\\s*<td class=\"launcher-session-id\">%s</td>",
+      sessions()$job[[1]], mid
+    ))
     expect_match(apps_row(html, mid), ">unknown</span>", fixed = TRUE)
     expect_identical(sessions()$profile, c(NA_character_, NA_character_))
     expect_match(apps_row(html, mid), paste0(
@@ -2132,6 +1615,11 @@ test_that("Apps lists sessions newest first with their profile, and New session 
       sprintf("%s|start --session %s --host 127.0.0.1 --port %d --no-browser", fx$profile, id, port)
     ))
     expect_identical(ctx$test_record$opened, url)
+    # Its job was made before the session, and has it now: one job
+    jobs <- ravemanager:::jobs_read(ctx$paths)
+    expect_identical(sum(jobs$Meta == id), 1L)
+    job <- ravemanager:::jobs_for_session(jobs, id)
+    expect_identical(jobs$Error[jobs$Job == job], "")
 
     # The list shows it first, running, with its address: a link to it that
     # does what Open in browser does (the same action, which the page sends
@@ -2177,17 +1665,18 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     expect_true(dir.exists(file.path(fx$session_root, id)))
     expect_match(notice()$text, "running", fixed = TRUE)
 
-    # Stop: `rave session stop <id>` through the supervisor. It writes into
+    # Stop: `rave host job stop <job>` through the supervisor. It writes into
     # launcher.log, as `session new` did: no command logs of their own.
+    expect_identical(sessions()$job[[1]], job)
     session$setInputs(action = list(action = "stop", id = id, nonce = 5))
     expect_true(wait_until(function() {
       app$supervisor_tick(ctx$supervisor)
       !launcher_alive(pid) && app$queue_status(ctx$supervisor)$running == 0L
     }, 60))
-    expect_identical(stand_in_calls(fx)[[3]], paste0(fx$profile, "|session stop ", id))
+    expect_identical(stand_in_calls(fx)[[3]], paste0(fx$profile, "|host job stop ", job))
     launcher_lines <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
-    expect_true(all(c("# command: rave session new", paste("# command: rave session stop", id),
-                      paste("Stopped", id)) %in% launcher_lines),
+    expect_true(all(c("# command: rave session new", paste("# command: rave host job stop", job),
+                      sprintf("Stopped %s (%s)", job, id)) %in% launcher_lines),
                 info = paste(launcher_lines, collapse = "\n"))
     expect_false(dir.exists(file.path(fx$logs, "Launcher", "commands")))
 
@@ -2204,16 +1693,286 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     expect_identical(notice()$type, "warning")
     expect_identical(ctx$test_record$opened, c(url, url))
 
-    # Then Delete removes its session folder and its log folder
+    # Then Delete removes its session folder, its log folder and its job
     session$setInputs(action = list(action = "delete", id = id, nonce = 7))
     expect_false(dir.exists(file.path(fx$session_root, id)))
     expect_false(dir.exists(dirname(console)))
+    expect_false(job %in% ravemanager:::jobs_read(ctx$paths)$Job)
     poll_round(ctx, session)
     expect_identical(sessions()$id, c(mid, old))
     # Open folder of a session whose folder has gone says so
     session$setInputs(action = list(action = "folder", id = id, nonce = 8))
     expect_identical(notice()$type, "warning")
     expect_identical(ctx$test_record$open_paths, file.path(fx$session_root, id))
+  })
+})
+
+# Two sessions of the fixture's profile that run (an HTTP server with the
+# fixture's marker each), recorded as the launcher records them, started
+# `ages` (named, in seconds) ago. Returns list(ids, pids, ports), each named.
+running_sessions_of_age <- function(app, ctx, fx, ages, env = parent.frame()) {
+  marker <- paste0("rave-pkg-start:", fx$build_id)
+  ids <- pids <- ports <- character()
+  for (name in names(ages)) {
+    id <- sprintf("session-261213-0900%02d-EST-%s", match(name, names(ages)), toupper(substr(paste0(name, "XXXX"), 1, 4)))
+    dir.create(file.path(fx$session_root, id), recursive = TRUE, showWarnings = FALSE)
+    port <- launcher_free_port()
+    pid <- spawn_http_server(fx$tmp, port, marker, env = env)
+    dir <- ravemanager:::session_log_dir(id, ctx$paths)
+    dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+    ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(
+      SessionId = id, Status = "running", Pid = pid, Host = "127.0.0.1", Port = port,
+      URL = sprintf("http://127.0.0.1:%d/", port), Started = ravemanager:::iso_time(Sys.time() - ages[[name]]),
+      Profile = fx$profile, SessionPath = file.path(fx$session_root, id)
+    ))
+    ids[[name]] <- id
+    pids[[name]] <- pid
+    ports[[name]] <- port
+  }
+  list(
+    ids = ids, pids = setNames(as.integer(pids), names(pids)),
+    ports = setNames(as.integer(ports), names(ports))
+  )
+}
+
+test_that("the age check stops a session older than SessionMaxDays and leaves a younger one, and 0 stops none", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  sessions <- running_sessions_of_age(app, ctx, fx, c(old = 3 * 86400, young = 3600))
+  ids <- sessions$ids
+  pids <- sessions$pids
+
+  # 0: never
+  app$update_launcher_settings(ctx, SessionMaxDays = "0")
+  expect_identical(app$jobs_age_check(ctx), character())
+  expect_identical(stand_in_calls(fx), character())
+
+  # 2 days: the older one stops, through `rave host job stop <job>`
+  app$update_launcher_settings(ctx, SessionMaxDays = "2")
+  stopped <- app$jobs_age_check(ctx)
+  jobs <- ravemanager:::jobs_read(ctx$paths)
+  old_job <- ravemanager:::jobs_for_session(jobs, ids[["old"]])
+  expect_identical(stopped, old_job)
+  expect_true(wait_until(function() {
+    app$supervisor_tick(ctx$supervisor)
+    !launcher_alive(pids[["old"]]) && app$queue_status(ctx$supervisor)$running == 0L
+  }, 60))
+  expect_true(launcher_alive(pids[["young"]]))
+  expect_identical(stand_in_calls(fx), paste0(fx$profile, "|host job stop ", old_job))
+  # Its job says why, and so do the page and launcher.log
+  expect_match(jobs$Error[jobs$Job == old_job], "more than 2 days", fixed = TRUE)
+  expect_identical(ctx$message$type, "warning")
+  expect_match(ctx$message$text, ids[["old"]], fixed = TRUE)
+  expect_match(ctx$message$text, "SessionMaxDays", fixed = TRUE)
+  log <- readLines(file.path(fx$logs, "Launcher", "launcher.log"))
+  expect_true(any(grepl(sprintf("stopping %s (%s): it has run for more than 2 days", old_job, ids[["old"]]), log, fixed = TRUE)))
+
+  # Stopped now: the next check stops nothing
+  expect_identical(app$jobs_age_check(ctx), character())
+  expect_length(stand_in_calls(fx), 1L)
+})
+
+test_that("with an older build's rave, which has no rave host, Stop and the age limit run rave session stop <id>", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  stand_in_without_host(fx)
+  ctx <- fixture_context(app, fx)
+  sessions <- running_sessions_of_age(app, ctx, fx, c(old = 3 * 86400, young = 3600))
+  ids <- sessions$ids
+  pids <- sessions$pids
+  stopped_all <- function(pid) {
+    wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      !launcher_alive(pid) && app$queue_status(ctx$supervisor)$running == 0L
+    }, 60)
+  }
+  # Each session has its job, as Apps lists them
+  expect_setequal(app$apps_sessions(ctx)$id, unname(ids))
+  # Stop on Apps
+  app$apps_stop_session(ctx, ids[["young"]])
+  expect_true(stopped_all(pids[["young"]]))
+  expect_identical(stand_in_calls(fx), paste0(fx$profile, "|session stop ", ids[["young"]]))
+  # The age limit
+  app$update_launcher_settings(ctx, SessionMaxDays = "2")
+  expect_identical(
+    app$jobs_age_check(ctx), ravemanager:::jobs_for_session(ravemanager:::jobs_read(ctx$paths), ids[["old"]])
+  )
+  expect_true(stopped_all(pids[["old"]]))
+  expect_identical(stand_in_calls(fx)[[2]], paste0(fx$profile, "|session stop ", ids[["old"]]))
+})
+
+test_that("the launcher knows that this repository's bin/rave takes rave host, and the older stand-in does not", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  script <- file.path(launcher_repo(), "installer", "macos", "payload", "bin", "rave")
+  expect_true(file.exists(script))
+  ctx <- new.env()
+  ctx$rave <- script
+  expect_true(app$rave_has_host(ctx))
+  fx <- new_launcher_fixture()
+  ctx <- new.env()
+  ctx$rave <- fx$rave
+  expect_true(app$rave_has_host(ctx))
+  # Read again once the script changes
+  stand_in_without_host(fx)
+  expect_false(app$rave_has_host(ctx))
+  ctx$rave <- NA_character_
+  expect_false(app$rave_has_host(ctx))
+})
+
+test_that("a session started in Terminal has no record: its age is its process's, and the limit applies", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  sessions <- running_sessions_of_age(app, ctx, fx, c(term = 60))
+  id <- sessions$ids[["term"]]
+  # Its record goes; shidashi's server-info.log stands in for it
+  unlink(ravemanager:::session_log_dir(id, ctx$paths), recursive = TRUE)
+  dir.create(file.path(fx$session_root, id, "logs"), recursive = TRUE)
+  writeLines(c(
+    sprintf("pid: %d", sessions$pids[["term"]]), "host: 127.0.0.1",
+    sprintf("port: %d", sessions$ports[["term"]])
+  ), file.path(fx$session_root, id, "logs", "server-info.log"))
+  # It has run a minute: within a day it stays; two days on, it is too old
+  app$update_launcher_settings(ctx, SessionMaxDays = "1")
+  expect_identical(app$jobs_age_check(ctx), character())
+  stopped <- app$jobs_age_check(ctx, now = Sys.time() + 2 * 86400)
+  expect_identical(stopped, ravemanager:::jobs_for_session(ravemanager:::jobs_read(ctx$paths), id))
+})
+
+test_that("the age check runs at the first round of the launcher's poll, then every 10 minutes", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  now <- Sys.time()
+  expect_true(app$jobs_age_poll(ctx, now))
+  expect_false(app$jobs_age_poll(ctx, now + 599))
+  expect_true(app$jobs_age_poll(ctx, now + 600))
+  # A launcher that has ended checks nothing
+  ctx$stopping <- TRUE
+  expect_false(app$jobs_age_poll(ctx, now + 6000))
+})
+
+test_that("a session's link is its host and port: 127.0.0.1 for every interface, brackets for IPv6", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  expect_identical(app$session_url_for("0.0.0.0", 8788L), "http://127.0.0.1:8788/")
+  expect_identical(app$session_url_for("127.0.0.1", 8788L), "http://127.0.0.1:8788/")
+  expect_identical(app$session_url_for("10.0.0.5", 8788L), "http://10.0.0.5:8788/")
+  expect_identical(app$session_url_for("fe80::1", 8788L), "http://[fe80::1]:8788/")
+})
+
+test_that("the addresses of this Mac are 127.0.0.1 first, then the others, never 0.0.0.0", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  expect_identical(
+    app$launcher_addresses(function() c("0.0.0.0", "192.168.0.100", "127.0.0.1", "192.168.0.100")),
+    c("127.0.0.1", "192.168.0.100")
+  )
+  # When they cannot be read: this Mac only
+  expect_identical(app$launcher_addresses(function() stop("no ifconfig")), "127.0.0.1")
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  expect_true(is.function(ctx$addresses))
+})
+
+test_that("a remote user's start listens on its address, opens no browser here, and gives the user's job its session", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  port <- launcher_free_port()
+  job <- ravemanager:::jobs_add(
+    "rave_session", user = "lab-a:alice", address = "127.0.0.1", client = "10.0.0.9", paths = ctx$paths
+  )
+  remote <- list(job = job, user = "lab-a:alice", address = "127.0.0.1", client = "10.0.0.9")
+  app$start_session_task(ctx, NULL, port, fx$profile, host = "127.0.0.1", remote = remote)
+  expect_true(wait_until(function() {
+    app$supervisor_tick(ctx$supervisor)
+    ids <- list.files(fx$session_root, pattern = "NEW1$")
+    length(ids) == 1 && identical(unname(server_dcf(fx, ids)["Status"]), "running")
+  }, timeout = 120), info = paste(stand_in_calls(fx), collapse = "\n"))
+  id <- list.files(fx$session_root, pattern = "NEW1$")
+  expect_identical(server_dcf(fx, id)[["Host"]], "127.0.0.1")
+  expect_identical(server_dcf(fx, id)[["URL"]], sprintf("http://127.0.0.1:%d/", port))
+  # Its user opens it on their computer, not this Mac
+  expect_identical(ctx$test_record$opened, character())
+  # One job, the user's, with the session
+  jobs <- ravemanager:::jobs_read(ctx$paths)
+  expect_identical(jobs$Job, job)
+  expect_identical(jobs$Meta, id)
+  expect_identical(jobs$User, "lab-a:alice")
+  expect_identical(ctx$message$type, "success")
+  expect_identical(ctx$message$text, sprintf("lab-a:alice started %s (%s) at 127.0.0.1:%d.", job, id, port))
+})
+
+test_that("a remote user's session started again here keeps its address and user, and cannot start once the address is gone", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  id <- "session-251213-101500-EST-BB22"
+  dir.create(file.path(fx$session_root, id), recursive = TRUE)
+  # As a remote user's start leaves it once stopped: its record and its job
+  dir <- ravemanager:::session_log_dir(id, ctx$paths)
+  dir.create(dir, recursive = TRUE)
+  ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(
+    SessionId = id, Status = "stopped", Pid = "1", Host = "127.0.0.1", Port = launcher_free_port(),
+    Profile = fx$profile, SessionPath = file.path(fx$session_root, id)
+  ))
+  job <- ravemanager:::jobs_add(
+    "rave_session", meta = id, user = "lab-a:alice", address = "127.0.0.1", client = "10.0.0.9", paths = ctx$paths
+  )
+  ctx$addresses <- function() c("127.0.0.1", "10.0.0.5")
+  server <- launcher_module_server(app, "apps")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    # Its row says whose it is
+    expect_identical(sessions()$job_user, "lab-a:alice")
+    expect_match(apps_row(output$sessions$html, id),
+                 "<span class=\"badge text-bg-light launcher-remote\" title=\"lab-a:alice\">remote</span>", fixed = TRUE)
+    session$setInputs(action = list(action = "start", id = id, nonce = 1))
+    dialog <- last_modal(mock)
+    # The host is fixed, as text: the address its user's start had
+    expect_false(grepl(session$ns("start_host"), dialog, fixed = TRUE))
+    expect_match(dialog, "<div class=\"launcher-start-host\">127.0.0.1</div>", fixed = TRUE)
+    expect_match(dialog, "lab-a:alice", fixed = TRUE)
+    # What the page sends as the host does not count
+    session$setInputs(start_host = "0.0.0.0", start_port = NA, start_confirm = 1)
+    expect_true(wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      identical(unname(server_dcf(fx, id)["Status"]), "running")
+    }, 120), info = paste(stand_in_calls(fx), collapse = "\n"))
+    expect_match(stand_in_calls(fx)[[1]], sprintf("|start --session %s --host 127.0.0.1 --port", id), fixed = TRUE)
+    jobs <- ravemanager:::jobs_read(ctx$paths)
+    expect_identical(jobs$Job, job)
+    expect_identical(jobs$User, "lab-a:alice")
+    expect_identical(ctx$test_record$opened, character())
+    # This Mac's user started it, for its user
+    expect_identical(ctx$message$text, sprintf(
+      "%s runs at 127.0.0.1:%s for lab-a:alice.", id, server_dcf(fx, id)[["Port"]]
+    ))
+
+    # Stopped, and the address is not this Mac's any more: no start
+    session$setInputs(action = list(action = "stop", id = id, nonce = 2))
+    expect_true(wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      app$queue_status(ctx$supervisor)$running == 0L && identical(unname(server_dcf(fx, id)["Status"]), "stopped")
+    }, 60))
+    ctx$addresses <- function() "10.0.0.5"
+    poll_round(ctx, session)
+    session$setInputs(action = list(action = "start", id = id, nonce = 3))
+    session$setInputs(start_port = NA, start_confirm = 2)
+    expect_identical(notice()$field, "host")
+    expect_match(notice()$text, "127.0.0.1 is not an address of this Mac any more", fixed = TRUE)
+    expect_length(grep("|start --session", stand_in_calls(fx), fixed = TRUE), 1L)
   })
 })
 
@@ -2518,6 +2277,7 @@ test_that("the session keeps the profile it was started with: Start uses it agai
       identical(unname(server_dcf(fx, id)["Status"]), "running")
     }, timeout = 120)
   }
+  found <- new.env()
 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
@@ -2538,6 +2298,7 @@ test_that("the session keeps the profile it was started with: Start uses it agai
     expect_identical(sessions()$profile, mine)
     expect_match(apps_row(output$sessions$html, id), sprintf("<span title=\"%s\">mine (User)</span>", mine),
                  fixed = TRUE)
+    found$job <- sessions()$job
 
     # Stop: with its profile too
     session$setInputs(action = list(action = "stop", id = id, nonce = 1))
@@ -2567,7 +2328,7 @@ test_that("the session keeps the profile it was started with: Start uses it agai
   expect_identical(calls[1:3], c(
     paste0(mine, "|session new"),
     sprintf("%s|start --session %s --host 127.0.0.1 --port %d --no-browser", mine, list.files(fx$session_root), port),
-    sprintf("%s|session stop %s", mine, list.files(fx$session_root))
+    sprintf("%s|host job stop %s", mine, found$job)
   ))
   expect_match(calls[[4]], sprintf("%s|start --session %s --host 127.0.0.1 --port", mine, list.files(fx$session_root)),
                fixed = TRUE)

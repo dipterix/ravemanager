@@ -64,6 +64,50 @@ Usage:
                                 Stop one session, or with --all the sessions
                                 recorded in your account (any RAVE build) and
                                 this installation's unrecorded ones
+  rave host user add [--group=<group>] [--address=<ip>] <name>
+                                Add a user of your RAVE server, bound to
+                                --address or the server's address, and print
+                                the key and the command to give them
+  rave host user list           List the users of your RAVE server: user,
+                                address, where they connected from and when
+                                they were added, separated by tabs
+  rave host user delete [--group=<group>] <name>
+                                Stop the user's running jobs and delete the
+                                user; their sessions stay, as yours
+  rave host group add --profile=<file> <group>
+                                Add a group of users, whose sessions start
+                                with the profile (one the launcher lists)
+  rave host group set --profile=<file> <group>
+                                Change the profile of a group
+  rave host group list          List the groups: group, profile and number
+                                of users, separated by tabs
+  rave host group delete <group>
+                                Delete a group that has no users
+  rave host job list            List the jobs of your account (each RAVE
+                                session is one): job, type, metadata, user,
+                                address and status, separated by tabs
+  rave host job stop <job>... | --type=rave_session --session_id=<id> | --all
+                                Stop jobs by id, or the job of a session, or
+                                with --all every running job of a remote user
+  rave remote --addr=<ip>[:<port>] user add [--group=<group>] --key=<key> <name>
+                                Connect to a RAVE server as a user its server
+                                user added, with the key they gave
+  rave remote [--addr=<ip>[:<port>]] user list
+                                List the users saved here for RAVE servers,
+                                each checked with its server
+  rave remote --addr=<ip>[:<port>] user delete [--group=<group>] [--local] <name>
+                                Delete the user on the RAVE server, which
+                                stops their sessions there, then here; with
+                                --local, forget it here even when the server
+                                cannot be reached
+  rave remote --addr=<ip>[:<port>] job list [--group=<group>] --user=<name>
+                                List the jobs the user sees on the server
+  rave remote --addr=<ip>[:<port>] job run [--group=<group>] --user=<name> [--port=<n>] [--no-wait] [<job>]
+                                Start a RAVE session on the server, or the
+                                session of <job> again; print its job, then
+                                wait for it and print its address
+  rave remote --addr=<ip>[:<port>] job stop [--group=<group>] --user=<name> <job> | --type=rave_session --session_id=<id>
+                                Stop a job of the user on the server
   rave --log <file> <command> [args...]
                                 Run the command and append what it prints to
                                 <file>, with a header and a footer
@@ -189,6 +233,18 @@ ravemanager:::write_env_records(ravemanager:::pkg_profile_env(ravemanager:::pkg_
 # without a record, each with the processes it started.
 CODE_SESSION_LIST="quit(save = 'no', status = ravemanager:::session_list_command())"
 CODE_SESSION_STOP="quit(save = 'no', status = ravemanager:::session_stop_command(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
+
+# `rave host <topic> <action> [--option=value ...] [arguments]` runs
+# ravemanager:::host_command() (R/remote-commands.R) with the arguments after
+# the word "host" and the installation's root (ROOT_DIR), like `session
+# stop`: no ~/.Rprofile, and no profile applied.
+CODE_HOST="quit(save = 'no', status = ravemanager:::host_command(commandArgs(TRUE)[-(1:2)], commandArgs(TRUE)[[2]]))"
+
+# `rave remote --addr=<ip>[:<port>] <topic> <action> [--option=value ...]
+# [arguments]` runs ravemanager:::remote_command() (R/remote-commands.R) with
+# the arguments after the word "remote", like `rave host`: no ~/.Rprofile,
+# and no profile applied.
+CODE_REMOTE="quit(save = 'no', status = ravemanager:::remote_command(commandArgs(TRUE)[-1]))"
 
 # Before every command but --help: the build is complete, R is there, and R's
 # minor is the build's. The probe runs with --vanilla, so nothing from
@@ -498,6 +554,54 @@ $CODE_SESSION_STOP" session-stop "$1" "$ROOT_DIR" </dev/null
       exit 1
       ;;
   esac
+}
+
+# `rave host <topic> <action> [--option=value ...] [arguments]`: the users
+# and groups of this account's RAVE server, and the jobs of this account. A
+# profile given with --profile reaches R as --profile=<absolute path> after
+# the command's own arguments.
+host_topic_command() {
+  local args
+  case "${1:-}" in
+    user | group | job) ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+  refuse_sudo
+  check_build
+  args=("$@")
+  [ -z "$PROFILE_GIVEN" ] || args+=("--profile=$RAVE_PROFILE_PATH")
+  exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_HOST" host "$ROOT_DIR" "${args[@]}" </dev/null
+}
+
+# `rave remote --addr=<ip>[:<port>] <topic> <action> [--option=value ...]
+# [arguments]`: the users this account added on RAVE servers, and their jobs
+# there. The topic is the first argument that is not an option.
+remote_topic_command() {
+  local arg topic=""
+  for arg in "$@"; do
+    case "$arg" in
+      --*) ;;
+      *)
+        topic="$arg"
+        break
+        ;;
+    esac
+  done
+  case "$topic" in
+    user | job) ;;
+    *)
+      usage >&2
+      exit 1
+      ;;
+  esac
+  refuse_sudo
+  check_build
+  exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_REMOTE" remote "$@" </dev/null
 }
 
 show_version() {
@@ -962,13 +1066,15 @@ iso_now() {
 # `rave --log <file> <command> [args...]`: appends a header (command,
 # profile, account, build, this process's id, start time) to the file, then
 # the command's output (standard output and error). The command is this
-# script run again as a child, without --log, so a footer with its exit status
-# and duration can follow even after commands that exec; the exit status is
-# the command's. `start` is the exception: it gets this process's id (exec),
-# which the launcher records, so it stays the one running R, and nothing can
-# follow its output.
+# script run again as a child, without --log (a profile given with --profile
+# goes with it, as --profile=<absolute path>, so that the child knows it was
+# given), so a footer with its exit status and duration can follow even after
+# commands that exec; the exit status is the command's. `start` is the
+# exception: it gets this process's id (exec), which the launcher records, so
+# it stays the one running R, and nothing can follow its output.
 run_logged() {
-  local status
+  local status profile=()
+  [ -z "$PROFILE_GIVEN" ] || profile=("--profile=$RAVE_PROFILE_PATH")
   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
   {
     printf '# command: rave %s\n' "$COMMAND_LINE"
@@ -982,11 +1088,12 @@ run_logged() {
     printf '# pid: %s\n' "$$"
     printf '# started: %s\n' "$(iso_now)"
   } >>"$LOG_FILE" 2>/dev/null || fail "rave: cannot write to $LOG_FILE."
+  # An empty array is "unbound" to bash 3.2 under set -u
   if [ "${1:-}" = start ]; then
-    exec "$SCRIPT" "$@" >>"$LOG_FILE" 2>&1
+    exec "$SCRIPT" ${profile[@]+"${profile[@]}"} "$@" >>"$LOG_FILE" 2>&1
   fi
   SECONDS=0
-  "$SCRIPT" "$@" >>"$LOG_FILE" 2>&1
+  "$SCRIPT" ${profile[@]+"${profile[@]}"} "$@" >>"$LOG_FILE" 2>&1
   status=$?
   # Some commands end their output without a newline; the footer is a line
   [ -z "$(tail -c 1 "$LOG_FILE" 2>/dev/null)" ] || printf '\n' >>"$LOG_FILE"
@@ -1033,6 +1140,12 @@ case "$command" in
     ;;
   session)
     session_command "$@"
+    ;;
+  host)
+    host_topic_command "$@"
+    ;;
+  remote)
+    remote_topic_command "$@"
     ;;
   configure)
     case "${1:-}" in

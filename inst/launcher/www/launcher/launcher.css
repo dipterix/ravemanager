@@ -110,6 +110,7 @@ body.launcher-terminal-open .launcher-terminal {
 
 /* Apps: RAVE Sessions. Address, Status and Operation take the width they
    need; the session id and its profile take the rest. */
+.launcher-sessions .launcher-job-id,
 .launcher-sessions .launcher-session-id,
 .launcher-sessions .launcher-session-address {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -211,14 +212,33 @@ body.rave-native .rave-browser-only {
 
 /* New session and Start: a session's own profile, as text in a field's
    place */
-.launcher-start-profile {
+.launcher-start-profile,
+.launcher-start-host {
   padding: 0.375rem 0;
+}
+
+/* A remote user's session: "remote" after its status */
+.launcher-sessions .launcher-remote {
+  margin-left: 0.25rem;
 }
 
 /* A card's footer (shidashi::card()): one row of fields and buttons, without
    the space under each field */
 .card-footer .shiny-input-container {
   margin-bottom: 0;
+}
+
+/* Remote Connection: rows of labelled fields without the space under each
+   field; the RAVE server's switch, which acts on a click (launcher.js keeps
+   the box as it is until the server draws it again) */
+.launcher-inline-form .shiny-input-container {
+  margin-bottom: 0;
+}
+
+.launcher-server-switch,
+.launcher-server-switch .form-check-input,
+.launcher-server-switch .form-check-label {
+  cursor: pointer;
 }
 
 .launcher-details > summary {

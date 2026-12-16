@@ -225,6 +225,19 @@ read_server_info <- function(session_path) {
   values
 }
 
+# Where a session that listens on `host` is probed (session_status(), the
+# launcher's start): 127.0.0.1 for a session on this Mac only, on every
+# interface ("0.0.0.0", "::"), or with no host recorded; otherwise the
+# address itself, since a session bound to one address of the network (a
+# remote user's, on the RAVE server's address) answers only there
+session_probe_host <- function(host) {
+  host <- as.character(host)
+  if (length(host) != 1 || is.na(host) || host %in% c("", "0.0.0.0", "::", "127.0.0.1", "localhost")) {
+    return("127.0.0.1")
+  }
+  host
+}
+
 # The state of a session, one of "running", "starting", "stopped" and "failed",
 # with attributes `pid`, `host`, `port` and `url` (NA when unknown): those of
 # its last start, also once it has stopped.
@@ -237,6 +250,7 @@ read_server_info <- function(session_path) {
 #   a running app and removes it when the app stops): the port takes a TCP
 #   connection, or `port_owner()` names the pid. A busy R does not reply to
 #   HTTP in time, and stays running.
+# The port is tried at the host it listens on (session_probe_host()).
 # - otherwise: the port answers HTTP. Only that makes a starting session
 #   running.
 # A recorded "running" whose process lives but whose port takes no
@@ -267,11 +281,12 @@ session_status <- function(id, session_path, paths = launcher_paths(), marker) {
   url <- if (nzchar(url)) url else NA_character_
 
   ours <- process_has_marker(pid, marker)
+  probe <- session_probe_host(host)
   serves <- ours && (
     if (is.na(recorded) || recorded == "running") {
-      port_accepts(port) || process_owns_port(pid, port)
+      port_accepts(port, host = probe) || process_owns_port(pid, port)
     } else {
-      port_answers(port)
+      port_answers(port, host = probe)
     }
   )
   status <- if (serves) {

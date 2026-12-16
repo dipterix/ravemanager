@@ -61,6 +61,12 @@ rotate_log <- function(path, max_bytes = 10 * 1024^2) {
   TRUE
 }
 
+# How many days the launcher keeps the log folder of a session that is not
+# running: LogKeepDays of user-settings.dcf (settings_days()), 0 for ever
+launcher_log_keep_days <- function(paths = launcher_paths()) {
+  settings_days(read_launcher_settings(paths$settings), "LogKeepDays")
+}
+
 # Deletes old launcher logs and returns the deleted paths, invisibly: a
 # `Session-*` folder goes when its server.dcf (or, without one, the folder)
 # is older than `days` and `session_running(<session id>)` is FALSE. The

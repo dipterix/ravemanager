@@ -8,7 +8,11 @@
 # The folders the launcher uses, as a named list. `home` is the account's home
 # folder; a test passes its own. `launcher_log` is the launcher's one log,
 # Launcher/launcher.log: its events, RAVE.app's capture of its console and
-# notes, and the output of every command it runs (`rave --log`).
+# notes, and the output of every command it runs (`rave --log`). `jobs` is the
+# table of jobs (one per RAVE session) and `remote` the folder of the RAVE
+# server's users and groups and of the users kept for other servers; both sit
+# in Application Support, out of reach of log pruning and of the launcher's
+# app copy.
 launcher_paths <- function(home = Sys.getenv("HOME")) {
   logs <- file_path(home, "Library", "Logs", "RAVE")
   launcher <- file_path(logs, "Launcher")
@@ -21,7 +25,9 @@ launcher_paths <- function(home = Sys.getenv("HOME")) {
     support = support,
     app = app,
     settings = file_path(app, "user-settings.dcf"),
-    profiles = file_path(support, "profiles")
+    profiles = file_path(support, "profiles"),
+    jobs = file_path(support, "jobs.dcf"),
+    remote = file_path(support, "remote")
   )
 }
 
@@ -115,8 +121,29 @@ read_state_dcf <- function(path) {
   fields
 }
 
+# The launcher's settings, user-settings.dcf in LauncherApp (the one file
+# there that copy_launcher_app() keeps), with their defaults:
+# - SessionMaxDays: a RAVE session still running this many days after its
+#   start is stopped (0: never), because one can hold more than 10 GB of RAM;
+# - LogKeepDays: the log folder of a session that is not running goes this
+#   many days after its last change (0: never);
+# - ServerEnabled, ServerAddress and ServerPort: the RAVE server of the
+#   Remote Connection page, its address and its port.
 launcher_settings_defaults <- function() {
-  c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720")
+  c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720",
+    SessionMaxDays = "2", LogKeepDays = "30", ServerEnabled = "no", ServerAddress = "",
+    ServerPort = "17282")
+}
+
+# A number of days from the setting `name` of `settings` (a named character
+# vector, read_launcher_settings()): a finite number from 0 up, 0 meaning
+# never; the default for anything else
+settings_days <- function(settings, name) {
+  value <- if (name %in% names(settings)) suppressWarnings(as.numeric(settings[[name]])) else NA
+  if (length(value) != 1 || !is.finite(value) || value < 0) {
+    value <- as.numeric(launcher_settings_defaults()[[name]])
+  }
+  value
 }
 
 # The launcher's settings: the defaults overlaid by the file. Fields this

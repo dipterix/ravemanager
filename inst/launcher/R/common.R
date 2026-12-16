@@ -25,16 +25,21 @@ launcher_context <- function() {
 # What reaches outside the page, so tests give recorders: `reveal(path)` shows
 # a file in Finder, `open(path)` opens a folder, `copy(text)` puts text on the
 # clipboard, and `processes(marker)` lists the processes, of any account,
-# whose command line has `marker` (marker_processes()). `name_packages` are
+# whose command line has `marker` (marker_processes()). `remote` is the
+# state of the RAVE server (R/remote-server.R), off until it is turned on.
+# `name_packages` are
 # the packages the lists of template brains, ANTs templates and demo subjects
 # come from (R/content.R) and the one that reads a RAVE module's description
 # (`modules`, ravepipeline, for About). `modules_dir` is the folder where
 # ravepipeline installs RAVE's modules (modules.yaml and modules/<id>/).
+# `addresses()` gives the IP addresses of this Mac (launcher_addresses()): a
+# remote user's session listens on one of them.
 new_launcher_context <- function(build, home = Sys.getenv("HOME"),
                                  rave = if (launcher_build_known(build)) file.path(build, "bin", "rave") else NA_character_,
                                  installer_profile = ravemanager:::launcher_installer_profile(),
                                  reveal = reveal_in_finder, open = open_in_finder,
-                                 copy = copy_to_clipboard, processes = marker_processes) {
+                                 copy = copy_to_clipboard, processes = marker_processes,
+                                 addresses = launcher_addresses) {
   if (!launcher_build_known(build)) {
     build <- NA_character_
   }
@@ -60,6 +65,7 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   ctx$open <- open
   ctx$copy <- copy
   ctx$processes <- processes
+  ctx$addresses <- addresses
   ctx$name_packages <- c(threebrain = "threeBrain", ants = "rpyANTs", demo = "ravecore", modules = "ravepipeline")
   ctx$modules_dir <- file.path(tools::R_user_dir("raveio", "data"), "shidashi_modules")
   ctx$user <- ravemanager:::profile_user()
@@ -79,7 +85,18 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   # (launcher_start_ticking()) and what each page watches (launcher_poll()).
   # A function that fails is logged once for each distinct error.
   ctx$poll <- new_poll_registry(1, on_error = function(key, error) launcher_poll_failed(ctx, key, error))
+  ctx$remote <- new_remote_state()
   ctx
+}
+
+# The IP addresses of this Mac a session or the RAVE server can listen on:
+# 127.0.0.1 first, then the others `read()` finds (dipsaus' get_ip(), which
+# reads ifconfig), without 0.0.0.0, which is every address rather than one.
+# Only 127.0.0.1 when they cannot be read.
+launcher_addresses <- function(read = function() asNamespace("dipsaus")$get_ip(FALSE)$available) {
+  found <- tryCatch(as.character(read()), error = function(e) character())
+  found <- found[!is.na(found) & nzchar(found) & found != "0.0.0.0"]
+  unique(c("127.0.0.1", found))
 }
 
 # Whether `build` names a build (a launcher can run without one)

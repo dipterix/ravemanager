@@ -236,7 +236,8 @@ test_that("the launcher's loop runs the supervisor's round once a second, and en
   later::with_temp_loop({
     started <- as.numeric(Sys.time())
     app$launcher_start_ticking(ctx)
-    expect_identical(ctx$poll$size(), 1L)
+    # The supervisor's round and the age check of the sessions
+    expect_identical(ctx$poll$size(), 2L)
     run_later_for(2.5)
     # Once a second, no longer every half second
     expect_gte(length(ticks), 1L)

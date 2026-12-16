@@ -215,6 +215,47 @@ test_that("session_status() is running when pid, marker and port all answer", {
   expect_identical(attr(status, "url"), "http://127.0.0.1:8123/")
 })
 
+test_that("session_probe_host() maps the wildcard and localhost to 127.0.0.1 and keeps an address", {
+  probe <- ravemanager:::session_probe_host
+  for (host in list(NA_character_, "", "0.0.0.0", "::", "127.0.0.1", "localhost", NULL, character())) {
+    expect_identical(probe(host), "127.0.0.1", info = paste(format(host), collapse = ""))
+  }
+  expect_identical(probe("10.0.0.5"), "10.0.0.5")
+  expect_identical(probe("fe80::1"), "fe80::1")
+})
+
+test_that("session_status() probes the host the session listens on", {
+  skip_on_cran()
+  skip_if_not_macos()
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  id <- "session-261214-153000-EST-AB12"
+  port <- free_port()
+  marker <- "rave-pkg-start:T1"
+  # The session's process has the marker but no port; a program that is no
+  # session answers on the port (every interface)
+  pid <- spawn_marked_r("Sys.sleep(60)", marker = marker)
+  on.exit(kill_process_group(pid), add = TRUE)
+  server <- spawn_marked_r(http_server_code(port))
+  on.exit(kill_process_group(server), add = TRUE)
+  for (i in 1:100) {
+    if (ravemanager:::port_answers(port, timeout = 1)) break
+    Sys.sleep(0.1)
+  }
+  dir <- ravemanager:::session_log_dir(id, paths)
+  dir.create(dir, recursive = TRUE)
+  record <- function(host) {
+    ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(
+      SessionId = id, Status = "running", Pid = as.character(pid), Host = host, Port = as.character(port)
+    ))
+    as.character(ravemanager:::session_status(id, tempfile(), paths, marker))
+  }
+  # Probed at 127.0.0.1: on this Mac only, or on every interface
+  expect_identical(record("127.0.0.1"), "running")
+  expect_identical(record("0.0.0.0"), "running")
+  # Probed where it listens: nothing answers there, so it is still starting
+  expect_identical(record("127.0.0.2"), "starting")
+})
+
 test_that("session_status() reads server-info.log for a session started from Terminal", {
   skip_on_cran()
   skip_if_not_macos()

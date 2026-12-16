@@ -102,7 +102,9 @@ test_that("read_launcher_settings() fills defaults and keeps unknown fields", {
   defaults <- ravemanager:::launcher_settings_defaults()
   expect_identical(
     defaults,
-    c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720")
+    c(Profile = "", TerminalOpen = "no", WindowWidth = "1100", WindowHeight = "720",
+      SessionMaxDays = "2", LogKeepDays = "30", ServerEnabled = "no", ServerAddress = "",
+      ServerPort = "17282")
   )
   expect_identical(ravemanager:::read_launcher_settings(path), defaults)
 
@@ -118,6 +120,18 @@ test_that("read_launcher_settings() fills defaults and keeps unknown fields", {
   on.exit(unlink(out), add = TRUE)
   ravemanager:::write_launcher_settings(settings, out)
   expect_identical(ravemanager:::read_launcher_settings(out), settings)
+})
+
+test_that("settings_days() reads a number of days, 0 for never, and the default for anything else", {
+  settings <- c(SessionMaxDays = "5", LogKeepDays = "0")
+  expect_identical(ravemanager:::settings_days(settings, "SessionMaxDays"), 5)
+  expect_identical(ravemanager:::settings_days(settings, "LogKeepDays"), 0)
+  expect_identical(ravemanager:::settings_days(c(SessionMaxDays = "1.5"), "SessionMaxDays"), 1.5)
+  for (bad in c("", "two", "-1", "NA", "Inf")) {
+    expect_identical(ravemanager:::settings_days(c(SessionMaxDays = bad), "SessionMaxDays"), 2, info = bad)
+    expect_identical(ravemanager:::settings_days(c(LogKeepDays = bad), "LogKeepDays"), 30, info = bad)
+  }
+  expect_identical(ravemanager:::settings_days(character(), "LogKeepDays"), 30)
 })
 
 write_fake_build <- function(root) {

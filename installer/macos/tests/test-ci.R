@@ -1164,7 +1164,22 @@ test_that("the README describes every command of the rave script and the start_l
     "| `rave subject install ", "| `rave subject openneuro <accession>",
     "`py-<name>` (conda) and `pip-<name>` (pip)", "numpy and scipy never change",
     "### `ravemanager::start_launcher()`", "returns 0", "75", "asNamespace()",
-    "never an install or an\nupdate", "RAVE_WARNING_FILE", "library paths: ..."
+    "never an install or an\nupdate", "RAVE_WARNING_FILE", "library paths: ...",
+    # The commands of the RAVE server and of its users
+    "| `rave host user add [--group=<group>] [--address=<ip>] <name>` |", "| `rave host user list` |",
+    "| `rave host user delete [--group=<group>] <name>` |",
+    "| `rave host group add --profile=<file> <group>` or `group set` |", "| `rave host group list` |",
+    # --profile takes a file only (not a profile's name), as host_group_profile() checks
+    "a file the launcher lists (in `/Applications/rave/profiles/` or `~/Library/Application Support/RAVE/profiles/`) that has no problems",
+    "| `rave host group delete <group>` |", "| `rave host job list` |",
+    "| `rave host job stop <job>...`, `--type=rave_session --session_id=<id>` or `--all` |",
+    "| `rave remote --addr=<ip>[:<port>] user add [--group=<group>] --key=<key> <name>` |",
+    "| `rave remote [--addr=<ip>[:<port>]] user list` |",
+    "| `rave remote --addr=<ip>[:<port>] user delete [--group=<group>] [--local] <name>` |",
+    "| `rave remote --addr=<ip>[:<port>] job list [--group=<group>] --user=<name>` |",
+    "| `rave remote --addr=<ip>[:<port>] job run [--group=<group>] --user=<name> [--port=<n>] [--no-wait] [<job>]` |",
+    "| `rave remote --addr=<ip>[:<port>] job stop [--group=<group>] --user=<name> <job>` or `--type=rave_session --session_id=<id>` |",
+    "`sudo` check (`host` and `remote` too)"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
   }
@@ -1225,6 +1240,14 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     "even when R is too busy to answer HTTP",
     # ~/.Rprofile
     "`session list` and `session stop`, which run with `--no-init-file`",
+    "`session list` and `session stop`, which run with `--no-init-file` (so do `host` and `remote`)",
+    # Jobs, the age limit, the RAVE server and its users
+    "Remote Connection:", "### Jobs, the RAVE server and remote use",
+    "`~/Library/Application Support/RAVE/jobs.dcf`", "`SessionMaxDays`", "`LogKeepDays`",
+    "`ServerEnabled`, `ServerAddress` and `ServerPort`", "`inst/launcher/REMOTE-API.md`",
+    "`RAVE Sessions on <ip>:<port> (<group>:<name>)`", "Not reachable:",
+    "Groups are not a security boundary", "A RAVE session has no login",
+    "Requests and replies are signed, not encrypted", "counts from a session's start, not its last use",
     "R's error is in `launcher.log`, which the launcher's terminal"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
