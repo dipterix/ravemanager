@@ -300,12 +300,8 @@ session_id_time <- function(id) {
 # problems gives no rows; its problems are the attribute `problems`.
 list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marker,
                                    user = profile_user()) {
-  empty <- data.frame(
-    id = character(), created = as.POSIXct(character()), path = character(),
-    status = character(), pid = integer(), port = integer(), url = character(),
-    stringsAsFactors = FALSE
-  )
   fail <- function(problems) {
+    empty <- list_sessions_in_root(character(), paths, marker)
     attr(empty, "problems") <- as.character(problems)
     empty
   }
@@ -322,10 +318,29 @@ list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marke
   }
 
   root <- as.character(session_root_for_config(config, user, ensure = FALSE))
+  out <- list_sessions_in_root(root, paths, marker)
+  attr(out, "problems") <- character()
+  out
+}
+
+# The sessions in the folder `root` (session folders, named by
+# session_id_pattern; other names and files are skipped), newest first, as a
+# data.frame of id, created, path, status, pid, port and url. A folder that is
+# not there has none.
+list_sessions_in_root <- function(root, paths = launcher_paths(), marker) {
+  out <- data.frame(
+    id = character(), created = as.POSIXct(character()), path = character(),
+    status = character(), pid = integer(), port = integer(), url = character(),
+    stringsAsFactors = FALSE
+  )
+  root <- as.character(root)
+  if (length(root) != 1L || is.na(root) || !nzchar(root)) {
+    return(out)
+  }
   ids <- list.files(root, pattern = session_id_pattern)
   ids <- ids[dir.exists(file.path(root, ids))]
   if (!length(ids)) {
-    return(fail(character()))
+    return(out)
   }
   created <- do.call(c, lapply(ids, session_id_time))
   ids <- ids[order(created, ids, decreasing = TRUE)]
@@ -341,7 +356,6 @@ list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marke
   })
   out <- do.call(rbind, rows)
   rownames(out) <- NULL
-  attr(out, "problems") <- character()
   out
 }
 
@@ -529,7 +543,7 @@ stop_session_processes <- function(pids, marker = session_marker_prefix, wait = 
   running <- function(among = signalled) {
     sessions[among][vapply(among, still_runs, NA)]
   }
-  send_signal("TERM", c(members, paste0("-", groups)))
+  send_signal("TERM", c(members, if (length(groups)) paste0("-", groups)))
   deadline <- Sys.time() + wait
   while (length(running()) && Sys.time() < deadline) {
     Sys.sleep(0.1)

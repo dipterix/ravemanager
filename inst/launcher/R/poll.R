@@ -1,8 +1,8 @@
 # The launcher's one poll: a registry of functions that a single loop in
 # later's event loop (which shiny runs) calls in turn, once a second. The
 # supervisor's round and what each page watches (the status bar and the
-# terminal panel of the frame, Apps' sessions, the profile in use,
-# Configuration's templates and snippet folders) are such functions, so the
+# terminal panel of the frame, Apps' sessions, the profiles the menus list,
+# Configuration's lists and snippet folders) are such functions, so the
 # launcher keeps one timer, not one for each page. Each is a function of no
 # arguments that keeps its state in its own enclosure, reads reactive values
 # only through shiny::isolate(), and sets a reactive value or sends a message

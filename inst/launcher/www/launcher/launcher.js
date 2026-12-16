@@ -19,9 +19,9 @@
  *   be made once at load). A tooltip whose element has gone is removed.
  *   Without Bootstrap's script, the title stays the browser's own tooltip.
  * - On the frame: the terminal panel, the Terminal button's badge (the
- *   sessions and the commands running; its title says what runs and waits),
- *   the status bar and the profile menu, driven by the frame's server. Inside RAVE.app,
- *   the frame also reports the window's size ({width, height} to the input
+ *   sessions and the commands running; its title says what runs and waits)
+ *   and the status bar, driven by the frame's server. Inside RAVE.app, the
+ *   frame also reports the window's size ({width, height} to the input
  *   launcher_window_size) once a resize has ended, and the frame's server
  *   keeps it in user-settings.dcf for the app's next start.
  */
@@ -255,25 +255,6 @@
       if (sessions) {
         var n = msg.sessions || 0;
         sessions.textContent = n + (n === 1 ? ' session running' : ' sessions running');
-      }
-    });
-    onMessage('profiles', function (msg) {
-      var menu = document.getElementById('launcher_profile');
-      if (!menu || !msg.profiles || !msg.profiles.length) {
-        return;
-      }
-      menu.innerHTML = '';
-      msg.profiles.forEach(function (profile) {
-        var option = document.createElement('option');
-        option.value = profile.path;
-        option.textContent = profile.label;
-        menu.appendChild(option);
-      });
-      menu.value = msg.active;
-      // After a change that failed, shiny learns the menu's value too, so
-      // choosing that profile again is sent (shiny sends only a new value)
-      if (msg.reset && window.Shiny && typeof window.Shiny.setInputValue === 'function') {
-        window.Shiny.setInputValue('launcher_profile', msg.active);
       }
     });
 

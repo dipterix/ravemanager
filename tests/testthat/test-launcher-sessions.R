@@ -364,6 +364,33 @@ test_that("list_launcher_sessions() lists session folders newest first and skips
   expect_identical(attr(empty, "problems"), character())
 })
 
+test_that("list_sessions_in_root() lists the session folders of one folder", {
+  paths <- ravemanager:::launcher_paths(home = launcher_test_home())
+  root <- tempfile("sessions-")
+  on.exit(unlink(root, recursive = TRUE))
+  ids <- c("session-261201-090000-EST-AAAA", "session-261214-153000-EST-BBBB")
+  for (id in ids) {
+    dir.create(file.path(root, id), recursive = TRUE)
+  }
+  dir.create(file.path(root, "not-a-session"))
+  file.create(file.path(root, "session-261215-000000-EST-DDDD"))
+
+  sessions <- ravemanager:::list_sessions_in_root(root, paths, "rave-pkg-start:T1")
+  expect_identical(sessions$id, rev(ids))
+  expect_identical(sessions$path, file.path(root, rev(ids)))
+  expect_identical(sessions$status, rep("stopped", 2))
+  expect_null(attr(sessions, "problems"))
+
+  # a folder that is not there, or no folder, has none
+  for (none in list(file.path(root, "nope"), character(), NA_character_, "")) {
+    empty <- ravemanager:::list_sessions_in_root(none, paths, "rave-pkg-start:T1")
+    expect_identical(nrow(empty), 0L)
+    expect_identical(
+      names(empty), c("id", "created", "path", "status", "pid", "port", "url")
+    )
+  }
+})
+
 process_alive <- function(pid) {
   !is.na(ravemanager:::process_command(pid))
 }
@@ -839,17 +866,45 @@ test_that("stop_session_processes() sends KILL to what ignores TERM, after one w
     expect_true(wait_for_marker(pid, marker))
   }
   started <- Sys.time()
-  expect_identical(ravemanager:::stop_session_processes(sessions, marker, wait = 1), c(TRUE, TRUE))
+  expect_identical(ravemanager:::stop_session_processes(sessions, marker, wait = 3), c(TRUE, TRUE))
   elapsed <- as.numeric(difftime(Sys.time(), started, units = "secs"))
-  # One wait of 1 s for both, then KILL
-  expect_gte(elapsed, 1)
-  expect_lt(elapsed, 2)
+  # One wait of 3 s for both sessions, then KILL: one wait per session would
+  # take 6 s or more. The spawns around the wait (ps, kill) leave room below
+  # 5 s on a slow runner
+  expect_gte(elapsed, 3)
+  expect_lt(elapsed, 5)
   for (pid in c(sessions, children)) {
     for (i in 1:20) {
       if (!ravemanager:::process_alive(pid)) break
       Sys.sleep(0.1)
     }
     expect_false(ravemanager:::process_alive(pid))
+  }
+})
+
+test_that("stop_session_processes() sends no bare '-' target when the session leads no group", {
+  marker <- "rave-pkg-start:T22"
+  # One session (pid 4001), in the group of its parent: it leads no group
+  table <- data.frame(
+    pid = c(1L, 3000L, 4001L), ppid = c(0L, 1L, 3000L), pgid = c(1L, 3000L, 3000L),
+    uid = 501L, start = "Mon Dec 14 10:00:00 2026", stringsAsFactors = FALSE
+  )
+  sent <- list()
+  testthat::local_mocked_bindings(
+    process_has_marker = function(pid, marker) TRUE,
+    process_table = function() table,
+    process_still_runs = function(pid, start) FALSE,
+    send_signal = function(signal, targets) {
+      sent[[length(sent) + 1L]] <<- list(signal = signal, targets = targets)
+      invisible()
+    },
+    .package = "ravemanager"
+  )
+  expect_identical(ravemanager:::stop_session_processes(4001L, marker, wait = 1), TRUE)
+  expect_identical(sent[[1]]$signal, "TERM")
+  expect_identical(sent[[1]]$targets, 4001L)
+  for (call in sent) {
+    expect_false("-" %in% call$targets)
   }
 })
 

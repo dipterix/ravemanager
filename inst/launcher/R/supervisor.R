@@ -387,12 +387,14 @@ supervisor_tick <- function(sup = launcher_supervisor()) {
 
 # ---- installs and updates ----
 
-# Queues a change that replaces packages (`rave install r-/py-/pip-<name>`,
-# `rave update`) with `profile`, by default the profile in use, and returns
-# its job. When it ends, whatever its exit status, the launcher restarts
-# (exit status 75: packages it has loaded may have been replaced), once no
-# other command or change runs or waits (restart_when_idle()).
-queue_package_change <- function(ctx, args, profile = launcher_profile_path(ctx)) {
+# Queues a change that replaces packages every account shares (`rave install
+# r-/py-/pip-<name>`, `rave update`, into the build's library or Python for
+# RAVE) with `profile`, by default the default profile, and returns its job.
+# When it ends, whatever its exit status, the launcher restarts (exit status
+# 75: packages it has loaded may have been replaced), once no other command
+# or change runs or waits (restart_when_idle()). A profile's own library and
+# Python are not the launcher's: their changes are queued with queue_change().
+queue_package_change <- function(ctx, args, profile = launcher_default_profile(ctx)) {
   queue_change(args, profile = profile, sup = ctx$supervisor, on_exit = function(job) {
     restart_when_idle(ctx, job$label)
   })

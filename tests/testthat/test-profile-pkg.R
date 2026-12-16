@@ -895,3 +895,78 @@ test_that("install_py_packages() adds no pins when nothing is installed, and sto
   local_mocked_bindings(pkg_python_environment = function() "")
   expect_error(install_py_packages("fftw", method = "pip"), "Python for RAVE isn't installed", fixed = TRUE)
 })
+
+test_that("pkg_install_targets() prints the profile's library and Python, and puts the variables back", {
+  skip_on_os("windows")
+  skip_if_not_installed("rpymat")
+  fx <- new_pkg_root(conda = TRUE)
+  withr::local_envvar(
+    RAVE_PKG_PROFILE = fx$profile, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA,
+    R_RPYMAT_CONDA_EXE = "/before/condabin/conda", RAVE_LIB_PATH = NA
+  )
+  out <- capture.output(status <- pkg_install_targets())
+  expect_identical(status, 0L)
+  expect_identical(out, c(
+    paste0("RAVE_TARGET_LIBRARY=", normalizePath(file.path(fx$root, "current", "library"))),
+    paste0("RAVE_TARGET_PYTHON=", normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env"))),
+    "RAVE_TARGET_END"
+  ))
+  expect_identical(Sys.getenv("R_RPYMAT_CONDA_EXE"), "/before/condabin/conda")
+  expect_identical(Sys.getenv("RAVE_LIB_PATH", unset = NA), NA_character_)
+
+  # A profile named by RAVE_PROFILE_PATH, with a library of its own (a
+  # profile's library must have ravemanager and rave)
+  own <- file.path(fx$base, "my library")
+  for (pkg in c("ravemanager", "rave")) {
+    dir.create(file.path(own, pkg), recursive = TRUE)
+    write_pkg_fields(file.path(own, pkg, "DESCRIPTION"), c(Package = pkg, Version = "0.0.1"))
+  }
+  fields <- fx$fields
+  fields[["paths/library"]] <- own
+  personal <- write_pkg_fields(file.path(fx$base, "personal.dcf"), fields)
+  withr::local_envvar(RAVE_PROFILE_PATH = personal, RAVE_PROFILE_STRICT = "true")
+  out <- capture.output(status <- pkg_install_targets(python = TRUE))
+  expect_identical(status, 0L)
+  expect_identical(out[[1]], paste0("RAVE_TARGET_LIBRARY=", normalizePath(own)))
+
+  # A profile given with --profile that has problems is an error
+  unlink(own, recursive = TRUE)
+  expect_error(capture.output(pkg_install_targets()), "has problems", fixed = TRUE)
+})
+
+test_that("profile_targets() gives a profile's library, Python environment and R data folder, and puts the variables back", {
+  skip_on_os("windows")
+  skip_if_not_installed("rpymat")
+  fx <- new_pkg_root(conda = TRUE)
+  withr::local_envvar(R_RPYMAT_CONDA_EXE = "/before/condabin/conda", R_USER_DATA_DIR = NA, RAVE_LIB_PATH = NA)
+  targets <- profile_targets(fx$profile)
+  expect_identical(names(targets), c("library", "python", "data"))
+  expect_identical(targets[["library"]], normalizePath(file.path(fx$root, "current", "library")))
+  expect_identical(targets[["python"]], normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env")))
+  expect_identical(targets[["data"]], normalizePath(fx$shared_data))
+  expect_identical(Sys.getenv("R_RPYMAT_CONDA_EXE"), "/before/condabin/conda")
+  expect_identical(Sys.getenv("R_USER_DATA_DIR", unset = NA), NA_character_)
+  expect_identical(Sys.getenv("RAVE_LIB_PATH", unset = NA), NA_character_)
+
+  # No Python environment is ""; a profile that cannot be used is an error
+  unlink(file.path(fx$conda, "envs"), recursive = TRUE)
+  expect_identical(profile_targets(fx$profile)[["python"]], "")
+  unlink(file.path(fx$root, "current", "library"))
+  expect_error(profile_targets(fx$profile))
+})
+
+test_that("pkg_install_targets() prints no Python without one, and stops for Python packages", {
+  skip_on_os("windows")
+  fx <- new_pkg_root()
+  withr::local_envvar(RAVE_PKG_PROFILE = fx$profile, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA)
+  out <- capture.output(status <- pkg_install_targets())
+  expect_identical(status, 0L)
+  expect_identical(out[-1], c("RAVE_TARGET_PYTHON=", "RAVE_TARGET_END"))
+
+  expect_message(
+    out <- capture.output(status <- pkg_install_targets(python = TRUE)),
+    "Python for RAVE isn't installed", fixed = TRUE
+  )
+  expect_identical(status, 3L)
+  expect_identical(out, character())
+})

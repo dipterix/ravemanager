@@ -1,4 +1,4 @@
-# Profile: one card, RAVE Profile, with "Profile in use" in its header: the
+# Profile: one card, RAVE Profile, with the menu "Profile" in its header: the
 # application's profiles (the installer's, "default", and those an
 # administrator put in its folder), the account's own, the imported ones not
 # saved yet, and [Import profile], which asks for a .dcf file and a name
@@ -8,9 +8,10 @@
 # Validate & Save saves only a profile without problems, and only into the
 # account's profiles folder (profile_save_target() in R/profile-edit.R, which
 # has the shared parts). What an action did, or why it did not, shows as a
-# toast (launcher_toast()). Choosing a profile here or in the top bar makes
-# it the profile in use (Profile in user-settings.dcf), and this page follows
-# the top bar; an imported profile is in use once it is saved.
+# toast (launcher_toast()). The page opens on the default profile
+# (launcher_default_profile()); choosing another only shows it. What
+# Validate & Save saves becomes the default profile (Profile in
+# user-settings.dcf), which New session and Configuration choose first.
 
 # The value of [Import profile] in the menu, which no file's path can be
 profile_import_choice <- "[import]"
@@ -42,11 +43,11 @@ profile_folder_input <- function(ns, id, value) {
   )
 }
 
-# The menu "Profile in use": the profiles to choose from, then the imported
-# ones not saved yet (`unsaved`, list(name, path) each) as "<name>
-# (Unsaved)", then [Import profile]; `path`, the profile shown, is chosen.
-# When no profile is shown, the menu starts on an empty choice: the page
-# would otherwise send its first entry back and make that the profile in use.
+# The menu "Profile": the profiles to choose from, then the imported ones not
+# saved yet (`unsaved`, list(name, path) each) as "<name> (Unsaved)", then
+# [Import profile]; `path`, the profile shown, is chosen. When no profile is
+# shown, the menu starts on an empty choice: the page would otherwise send
+# its first entry back and show that one.
 profile_picker_ui <- function(ns, ctx, path, unsaved = list()) {
   choices <- launcher_profile_choices(ctx)
   values <- c(choices$path, vapply(unsaved, `[[`, "", "path"), profile_import_choice)
@@ -58,7 +59,7 @@ profile_picker_ui <- function(ns, ctx, path, unsaved = list()) {
     labels <- c("(choose a profile)", labels)
   }
   shiny::tagList(
-    shiny::tags$label(`for` = ns("profile"), class = "small text-nowrap mb-0", "Profile in use"),
+    shiny::tags$label(`for` = ns("profile"), class = "small text-nowrap mb-0", "Profile"),
     shiny::tags$select(
       id = ns("profile"), class = "form-select form-select-sm launcher-profile-select",
       lapply(seq_along(values), function(i) {
@@ -117,7 +118,7 @@ profile_kind <- function(entry, unsaved) {
 # Revert
 profile_editor_ui <- function(ns, ctx, path, fields, unsaved = NULL) {
   if (length(path) != 1 || is.na(path) || !nzchar(path)) {
-    return(shiny::p(class = "text-muted mb-0", "No profile is in use. Choose one, or import one."))
+    return(shiny::p(class = "text-muted mb-0", "Choose a profile, or import one."))
   }
   entry <- if (is.null(unsaved)) profile_entry(ctx, path)
   ids <- profile_editable_ids(profile_kind(entry, unsaved))
@@ -208,9 +209,11 @@ server <- function(input, output, session, ...) {
   ctx <- launcher_context()
   ns <- session$ns
   # The profile on the page: its file and saved fields; `serial` goes up at
-  # each load, so the page is drawn again. `active` is the profile in use
-  # when the page last looked: the page follows it when it changes.
-  state <- shiny::reactiveValues(path = NULL, fields = character(), serial = 0L, active = NULL)
+  # each load, so the page is drawn again
+  state <- shiny::reactiveValues(path = NULL, fields = character(), serial = 0L)
+  # What the menu lists (launcher_profiles_key()) when the poll last looked:
+  # the menu is drawn again when it changes, the editor is not
+  listed <- shiny::reactiveVal(NULL)
   # The last notice, which shows as a toast, and what Validate found last
   notice <- shiny::reactiveVal(NULL)
   problems <- shiny::reactiveVal(NULL)
@@ -259,13 +262,6 @@ server <- function(input, output, session, ...) {
     invisible(path)
   }
 
-  # Makes `path` the profile in use and loads it
-  use_profile <- function(path) {
-    set_launcher_profile(ctx, path)
-    state$active <- launcher_profile_path(ctx)
-    load_profile(state$active)
-  }
-
   # The fields the page changed in the profile shown, among those it shows
   page_edits <- function() {
     path <- shiny::isolate(state$path)
@@ -275,8 +271,8 @@ server <- function(input, output, session, ...) {
     profile_edits(shiny::isolate(state$fields), values, profile_editable_ids(kind))
   }
 
-  # A choice of the menu: an imported profile is shown (it is not in use
-  # until it is saved); a profile to choose from becomes the profile in use
+  # A choice of the menu is shown: an imported profile, or one of the
+  # profiles to choose from. Nothing else changes until it is saved.
   choose_profile <- function(path) {
     if (!is.null(unsaved_at(path))) {
       load_profile(path)
@@ -287,7 +283,7 @@ server <- function(input, output, session, ...) {
       load_profile(shiny::isolate(state$path))
       return(apps_notice("danger", "This profile is not listed any more."))
     }
-    use_profile(entry$path)
+    load_profile(entry$path)
     NULL
   }
 
@@ -338,7 +334,8 @@ server <- function(input, output, session, ...) {
       unsaved(Filter(function(x) !identical(x$path, path), unsaved()))
       unlink(path)
     }
-    state$active <- launcher_profile_path(ctx)
+    # What was saved last is the default profile
+    set_default_profile(ctx, target$path)
     load_profile(target$path)
     problems(found)
     saved <- profile_entry(ctx, target$path)
@@ -361,17 +358,19 @@ server <- function(input, output, session, ...) {
     result
   }
 
-  # The page follows the profile in use (the top bar changes it too); this
-  # also loads it the first time. An imported profile shown stays until the
-  # profile in use changes.
+  # The page opens on the default profile
+  tryCatch(
+    load_profile(launcher_default_profile(ctx)),
+    error = function(e) launcher_warn(ctx, "could not read the default profile", e, key = "profile-page")
+  )
+
+  # The menu follows the profiles there are (another page can make the
+  # account's own copy of a profile); the profile shown and its fields stay
   launcher_poll(ctx, session, function() {
-    tryCatch({
-      active <- launcher_profile_path(ctx)
-      if (!identical(active, shiny::isolate(state$active))) {
-        state$active <- active
-        load_profile(active)
-      }
-    }, error = function(e) launcher_warn(ctx, "could not read the profile in use", e, key = "profile-page"))
+    key <- launcher_profiles_key(ctx)
+    if (!identical(key, shiny::isolate(listed()))) {
+      listed(key)
+    }
   }, key = "profile")
 
   # The copies of imported profiles not saved go with the page
@@ -381,6 +380,7 @@ server <- function(input, output, session, ...) {
 
   output$picker <- shiny::renderUI({
     state$serial
+    listed()
     shiny::isolate(profile_picker_ui(ns, ctx, state$path %||% "", unsaved()))
   })
   output$editor <- shiny::renderUI({

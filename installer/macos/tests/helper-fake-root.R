@@ -508,10 +508,14 @@ fake_root_foreign_library <- function(fx) {
 # A stand-in for Rscript, for RAVE_RSCRIPT: it records the arguments of each
 # call (one folder per call, one file per argument) and the profile variables
 # it got, prints the fake root's R minor for the R-minor probe (a call with
-# --vanilla), and otherwise succeeds without doing anything. `output` is
-# printed to standard output by every call but the probe. A call whose
+# --vanilla), and otherwise succeeds without doing anything. A call whose
 # arguments contain the text in the environment variable FAKE_RSCRIPT_FAIL
-# (when set) exits 1 after it is recorded.
+# (when set) exits 1 after it is recorded. The targets probe of install and
+# update (a call of pkg_install_targets()) prints the fake root's library and
+# the installer's Python environment, which every account shares, or the
+# library in FAKE_RSCRIPT_LIBRARY and the environment in FAKE_RSCRIPT_PYTHON
+# when they are set (an empty FAKE_RSCRIPT_PYTHON: no Python). `output` is
+# printed to standard output by every other call.
 # fake_rscript_calls() and fake_rscript_envs() read them back.
 fake_rscript <- function(fx, output = NULL) {
   calls <- file.path(fx$tmp, "rscript calls")
@@ -537,6 +541,19 @@ fake_rscript <- function(fx, output = NULL) {
     'if [ -n "${FAKE_RSCRIPT_FAIL:-}" ]; then',
     '  case "$*" in *"$FAKE_RSCRIPT_FAIL"*) exit 1 ;; esac',
     "fi",
+    sprintf("default_library=%s", shQuote(normalizePath(fx$lib))),
+    sprintf("default_python=%s", shQuote(file.path(
+      normalizePath(fx$root), "ExternBin", "conda", "envs", "rave-rpymat-conda-env"
+    ))),
+    'case "$*" in',
+    "  *pkg_install_targets*)",
+    paste0(
+      "    printf 'RAVE_TARGET_LIBRARY=%s\\nRAVE_TARGET_PYTHON=%s\\nRAVE_TARGET_END\\n' ",
+      '"${FAKE_RSCRIPT_LIBRARY-$default_library}" "${FAKE_RSCRIPT_PYTHON-$default_python}"'
+    ),
+    "    exit 0",
+    "    ;;",
+    "esac",
     if (!is.null(output)) sprintf("printf '%%s\\n' %s", shQuote(output)),
     "exit 0"
   ), path)

@@ -4,7 +4,9 @@
 # --profile <p> start --session <ID> --host <host> --port <n> --no-browser`;
 # its record, `<logs>/Session-<ID>/server.dcf`, is written once its process
 # carries the session marker (Status: starting) and again when its port
-# answers (Status: running) or it fails.
+# answers (Status: running) or it fails. The record names the profile the
+# session was started with (Profile): the session keeps it, and starts with
+# it again. Apps lists the sessions of every profile to choose from.
 #
 # The functions that act return a notice for the page, list(type, text),
 # with type one of "info", "success", "warning" and "danger"; or NULL when
@@ -24,6 +26,51 @@ apps_try <- function(expr) {
 # The folder that holds the profile's sessions
 apps_session_root <- function(ctx, profile) {
   as.character(ravemanager:::session_root_for_profile(profile, ctx$user))
+}
+
+# A folder as Apps compares them, with its links resolved, also when it does
+# not exist yet
+apps_folder <- function(path) {
+  vapply(path, function(p) {
+    if (is.na(p) || !nzchar(p)) NA_character_ else ravemanager:::resolve_missing_path(p)
+  }, "", USE.NAMES = FALSE)
+}
+
+# The session folder of each of the profiles to choose from (`choices`,
+# launcher_profile_choices()), NA for one whose folder cannot be worked out
+# (the error is logged once)
+apps_profile_roots <- function(ctx, choices) {
+  vapply(choices$path, function(path) {
+    tryCatch(apps_folder(apps_session_root(ctx, path)), error = function(e) {
+      launcher_warn(ctx, sprintf("could not tell where %s keeps its sessions", path), e, key = "session-roots")
+      NA_character_
+    })
+  }, "", USE.NAMES = FALSE)
+}
+
+# What the launcher recorded of the sessions it started (Session-*/server.dcf):
+# a data.frame of id, profile (the profile it was started with) and root (the
+# folder of its session folder, SessionPath), NA where the record has none
+apps_session_records <- function(ctx) {
+  files <- Sys.glob(file.path(ctx$paths$logs, "Session-*", "server.dcf"))
+  ids <- paste0("session-", sub("^Session-", "", basename(dirname(files))))
+  rows <- lapply(seq_along(files), function(i) {
+    record <- ravemanager:::read_state_dcf(files[[i]])
+    field <- function(name) {
+      value <- if (name %in% names(record)) unname(record[[name]]) else NA_character_
+      if (length(value) == 1 && !is.na(value) && nzchar(value)) value else NA_character_
+    }
+    path <- field("SessionPath")
+    data.frame(
+      id = ids[[i]], profile = field("Profile"), root = if (is.na(path)) NA_character_ else dirname(path),
+      stringsAsFactors = FALSE
+    )
+  })
+  out <- do.call(rbind, c(
+    list(data.frame(id = character(), profile = character(), root = character(), stringsAsFactors = FALSE)),
+    rows
+  ))
+  out[grepl(ravemanager:::session_id_pattern, out$id), , drop = FALSE]
 }
 
 # The ids of the sessions a start task is working on
@@ -48,15 +95,42 @@ session_console_log <- function(ctx, id) {
   file.path(ravemanager:::session_log_dir(id, ctx$paths), "console.log")
 }
 
-# The active profile's sessions, newest first (list_launcher_sessions()), with
-# those a task is starting shown as "starting". A session of any build runs.
+# The sessions in the session folders of every profile to choose from, and
+# in the folders of the sessions the launcher recorded (a profile deleted
+# since leaves its sessions listed, so they can still be stopped), newest
+# first (list_sessions_in_root()), with those a task is starting shown as
+# "starting". A session of any build runs. Each row has `root`, the folder
+# its session folder is in, and `profile`, the profile it was started with
+# (its record's, or its start task's; NA when neither names one: a session
+# made in Terminal, or by an older launcher), and `profile_label`, how the
+# page names it.
 apps_sessions <- function(ctx) {
-  profile <- launcher_profile_path(ctx)
-  listed <- ravemanager:::list_launcher_sessions(
-    profile, ctx$paths, marker = ctx$markers[["session"]], user = ctx$user
-  )
+  marker <- ctx$markers[["session"]]
+  choices <- launcher_profile_choices(ctx)
+  records <- apps_session_records(ctx)
+  roots <- unique(c(apps_profile_roots(ctx, choices), apps_folder(records$root)))
+  roots <- roots[!is.na(roots)]
+  listed <- do.call(rbind, c(
+    list(ravemanager:::list_sessions_in_root(character(), ctx$paths, marker)),
+    lapply(roots, function(root) ravemanager:::list_sessions_in_root(root, ctx$paths, marker))
+  ))
+  listed <- listed[!duplicated(listed$id), , drop = FALSE]
+  listed <- listed[order(listed$created, listed$id, decreasing = TRUE), , drop = FALSE]
+  rownames(listed) <- NULL
   starting <- listed$id %in% session_task_ids(ctx$supervisor) & listed$status != "running"
   listed$status[starting] <- "starting"
+  listed$root <- dirname(listed$path)
+  listed$profile <- vapply(listed$id, function(id) {
+    recorded <- records$profile[records$id == id]
+    if (length(recorded) && !is.na(recorded[[1]])) {
+      return(recorded[[1]])
+    }
+    task <- session_task_for(ctx$supervisor, id)
+    if (!is.null(task) && length(task$profile) == 1) task$profile else NA_character_
+  }, "", USE.NAMES = FALSE)
+  listed$profile_label <- vapply(listed$profile, function(path) {
+    if (is.na(path)) "" else launcher_profile_label(path, choices)
+  }, "", USE.NAMES = FALSE)
   ctx$sessions_listed <- listed
   listed
 }
@@ -65,16 +139,125 @@ apps_sessions <- function(ctx) {
 # every 5 s for sessions started or ended elsewhere
 apps_poll_key <- function(ctx) {
   list(
-    ctx$serial, ctx$supervisor$serial, launcher_profile_path(ctx),
+    ctx$serial, ctx$supervisor$serial, launcher_profiles_key(ctx),
     floor(as.numeric(Sys.time()) / 5)
   )
 }
 
-# The state of one session of `profile` now, as session_status() gives it (a
-# session of any build runs)
-session_state <- function(ctx, id, profile) {
-  path <- file.path(apps_session_root(ctx, profile), id)
-  ravemanager:::session_status(id, path, ctx$paths, ctx$markers[["session"]])
+# Session `id` as Apps lists it (apps_sessions()), a list of its row's
+# values; the sessions are listed again when the last listing does not have
+# it. NULL when it is not there.
+apps_session_row <- function(ctx, id) {
+  find <- function(listed) {
+    hit <- if (is.data.frame(listed)) which(listed$id == id) else integer()
+    if (length(hit)) as.list(listed[hit[[1]], , drop = FALSE])
+  }
+  find(ctx$sessions_listed) %||% find(apps_sessions(ctx))
+}
+
+# The state of a session now (`row`, apps_session_row()), as session_status()
+# gives it (a session of any build runs)
+apps_session_status <- function(ctx, row) {
+  ravemanager:::session_status(row$id, row$path, ctx$paths, ctx$markers[["session"]])
+}
+
+# The profiles the start dialog offers for session `id` (NULL: a new one),
+# as list(choices, selected, fixed, note): `choices` are rows of
+# launcher_profile_choices(), `selected` the one chosen first; `fixed` TRUE
+# when the session starts with its own profile, the only choice; `note` says
+# why a session that has a profile cannot start with it. Or list(notice =)
+# when the session cannot start. A new session can start with any profile,
+# the default one first. `rave start --session <ID>` looks for the session in
+# the profile's session folder, so a session made in Terminal (or by an older
+# launcher), or whose profile is gone, starts with a profile that keeps its
+# sessions where it is.
+apps_start_choices <- function(ctx, id = NULL) {
+  choices <- launcher_profile_choices(ctx)
+  first <- function(paths) {
+    default <- which(vapply(paths, same_file, NA, b = launcher_default_profile(ctx), USE.NAMES = FALSE))
+    if (length(default)) paths[[default[[1]]]] else if (length(paths)) paths[[1]] else NULL
+  }
+  if (is.null(id)) {
+    return(list(choices = choices, selected = first(choices$path), fixed = FALSE))
+  }
+  row <- apps_session_row(ctx, id)
+  if (is.null(row)) {
+    return(list(notice = apps_notice("warning", sprintf("%s is not there any more.", id))))
+  }
+  roots <- apps_profile_roots(ctx, choices)
+  here <- !is.na(roots) & roots == apps_folder(row$root)
+  own <- row$profile
+  if (!is.na(own)) {
+    hit <- which(here & vapply(choices$path, same_file, NA, b = own, USE.NAMES = FALSE))
+    if (length(hit)) {
+      return(list(choices = choices[hit[[1]], , drop = FALSE], selected = choices$path[[hit[[1]]]], fixed = TRUE))
+    }
+  }
+  choices <- choices[here, , drop = FALSE]
+  if (!nrow(choices)) {
+    return(list(notice = apps_notice("danger", sprintf(
+      "No profile keeps its sessions in %s, so %s cannot start.", row$root, id
+    ))))
+  }
+  note <- if (is.na(own)) {
+    "Its profile was not recorded: choose one."
+  } else {
+    sprintf("Its profile, %s, is gone or keeps its sessions elsewhere now: choose another.", row$profile_label)
+  }
+  list(choices = choices, selected = first(choices$path), fixed = FALSE, note = note)
+}
+
+# Why `profile` cannot start session `row` (apps_session_row(); NULL for a
+# new session), as a notice about the start dialog's field "profile", or
+# NULL when it can: it is one of the profiles to choose from, has none of the
+# problems `rave --profile` refuses a profile for, and, for a session there
+# is, keeps its sessions where that session is
+apps_profile_problem <- function(ctx, profile, row = NULL) {
+  if (!is.character(profile) || length(profile) != 1 || is.na(profile) || !nzchar(profile)) {
+    return(apps_field_notice("profile", "Choose a profile to start RAVE with."))
+  }
+  choices <- launcher_profile_choices(ctx)
+  if (!any(vapply(choices$path, same_file, NA, b = profile, USE.NAMES = FALSE))) {
+    return(apps_field_notice("profile", "That profile is not listed any more: choose another."))
+  }
+  label <- launcher_profile_label(profile, choices)
+  problems <- ravemanager:::check_profile(profile, require_library = TRUE)
+  if (length(problems)) {
+    notice <- apps_field_notice("profile", sprintf(
+      "%s has problems, so RAVE cannot start with it. Fix them on the Profile page:", label
+    ))
+    notice$items <- problems
+    return(notice)
+  }
+  if (!is.null(row)) {
+    root <- tryCatch(apps_folder(apps_session_root(ctx, profile)), error = function(e) NA_character_)
+    if (!identical(root, apps_folder(row$root))) {
+      return(apps_field_notice("profile", sprintf(
+        "%s keeps its sessions in another folder, so it cannot start %s.", label, row$id
+      )))
+    }
+  }
+  NULL
+}
+
+# The profile `rave session stop` runs with for session `row`
+# (apps_session_row()): its own, or else one that keeps its sessions where it
+# is, the first that `rave --profile` takes; NULL, the command's own profile,
+# when none does. `rave session stop` finds a session the launcher started by
+# its record; the profile matters for the others.
+apps_stop_profile <- function(ctx, row) {
+  if (is.null(row)) {
+    return(NULL)
+  }
+  choices <- launcher_profile_choices(ctx)
+  roots <- apps_profile_roots(ctx, choices)
+  here <- choices$path[!is.na(roots) & roots == apps_folder(row$root)]
+  for (path in unique(c(if (!is.na(row$profile)) row$profile, here))) {
+    if (file.exists(path) && !length(ravemanager:::check_profile(path, require_library = TRUE))) {
+      return(path)
+    }
+  }
+  NULL
 }
 
 # The hosts a session can listen on, named by what the start dialog shows:
@@ -92,8 +275,8 @@ apps_valid_id <- function(id) {
   is.character(id) && length(id) == 1 && !is.na(id) && grepl(ravemanager:::session_id_pattern, id)
 }
 
-# A notice about the start dialog's `field` ("host" or "port"): the dialog
-# stays open and shows it
+# A notice about the start dialog's `field` ("profile", "host" or "port"):
+# the dialog stays open and shows it
 apps_field_notice <- function(field, text) {
   c(apps_notice("danger", text), list(field = field))
 }
@@ -131,31 +314,29 @@ choose_session_port <- function(port, host = "127.0.0.1") {
   list(port = port)
 }
 
-# The address of a running session, from its session_state()
+# The address of a running session, from its apps_session_status()
 session_url <- function(status) {
   url <- attr(status, "url")
   if (is.na(url)) sprintf("http://127.0.0.1:%d/", attr(status, "port")) else url
 }
 
-# Start, from the start dialog: session `id` (NULL: a new one, made first) on
-# `host` (one of session_hosts) and `port` (choose_session_port()). A session
-# that runs just opens. A notice about the host or the port has the field
+# Start, from the start dialog: session `id` (NULL: a new one, made first)
+# with `profile` (apps_profile_problem()), on `host` (one of session_hosts)
+# and `port` (choose_session_port()). A session that runs just opens. A
+# notice about the profile, the host or the port has the field "profile",
 # "host" or "port" (apps_field_notice()), and nothing was started.
-apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1") {
-  profile <- launcher_profile_path(ctx)
-  if (!length(profile) || !nzchar(profile) || !file.exists(profile)) {
-    # Without a build there is usually no profile either: say what is missing
-    return(apps_notice("danger", if (rave_found(ctx$rave)) {
-      "There is no profile to start RAVE with: choose one first."
-    } else {
-      rave_not_found_text
-    }))
-  }
+apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1",
+                               profile = launcher_default_profile(ctx)) {
+  row <- NULL
   if (!is.null(id)) {
     if (id %in% session_task_ids(ctx$supervisor)) {
       return(apps_notice("info", sprintf("%s is starting.", id)))
     }
-    status <- session_state(ctx, id, profile)
+    row <- apps_session_row(ctx, id)
+    if (is.null(row)) {
+      return(apps_notice("warning", sprintf("%s is not there any more.", id)))
+    }
+    status <- apps_session_status(ctx, row)
     if (identical(as.character(status), "running")) {
       utils::browseURL(session_url(status))
       return(apps_notice("success", sprintf("Opened %s.", id)))
@@ -166,6 +347,10 @@ apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1") {
   }
   if (!rave_found(ctx$rave)) {
     return(apps_notice("danger", rave_not_found_text))
+  }
+  problem <- apps_profile_problem(ctx, profile, row)
+  if (!is.null(problem)) {
+    return(problem)
   }
   if (!is.character(host) || length(host) != 1 || !(host %in% session_hosts)) {
     return(apps_field_notice("host", "Choose where RAVE listens: this Mac only, or all network interfaces."))
@@ -185,7 +370,8 @@ apps_start_session <- function(ctx, id = NULL, port = NA, host = "127.0.0.1") {
 
 # Open in browser: the address of a session that runs
 apps_browse_session <- function(ctx, id) {
-  status <- session_state(ctx, id, launcher_profile_path(ctx))
+  row <- apps_session_row(ctx, id)
+  status <- if (!is.null(row)) apps_session_status(ctx, row)
   if (!identical(as.character(status), "running")) {
     return(apps_notice("warning", sprintf("%s is not running: start it first.", id)))
   }
@@ -195,19 +381,21 @@ apps_browse_session <- function(ctx, id) {
 
 # Open folder: the session's folder in Finder (the context's `open`)
 apps_open_folder <- function(ctx, id) {
-  path <- file.path(apps_session_root(ctx, launcher_profile_path(ctx)), id)
-  if (!dir.exists(path)) {
-    return(apps_notice("warning", sprintf("The folder of %s is not there: %s", id, path)))
+  row <- apps_session_row(ctx, id)
+  if (is.null(row)) {
+    return(apps_notice("warning", sprintf("%s is not there any more.", id)))
   }
-  ctx$open(path)
+  if (!dir.exists(row$path)) {
+    return(apps_notice("warning", sprintf("The folder of %s is not there: %s", id, row$path)))
+  }
+  ctx$open(row$path)
   NULL
 }
 
-# Stop: `rave session stop <ID>`, which writes into launcher.log as every
-# command does (the terminal panel shows it). A session still starting has
-# its start cancelled.
+# Stop: `rave session stop <ID>` (with apps_stop_profile()), which writes
+# into launcher.log as every command does (the terminal panel shows it). A
+# session still starting has its start cancelled.
 apps_stop_session <- function(ctx, id) {
-  profile <- launcher_profile_path(ctx)
   task <- session_task_for(ctx$supervisor, id)
   if (!is.null(task) && !identical(task$state, "port")) {
     session_task_cancel(ctx, task)
@@ -219,24 +407,25 @@ apps_stop_session <- function(ctx, id) {
   if (!is.null(task)) {
     task$cancelled <- TRUE
   }
+  profile <- apps_stop_profile(ctx, apps_session_row(ctx, id))
   run_rave(c("session", "stop", id), NULL, profile, ctx$supervisor)
   apps_notice("info", sprintf("Stopping %s.", id))
 }
 
 # Delete: a stopped (or failed) session's folder and its log folder
 apps_delete_session <- function(ctx, id) {
-  profile <- launcher_profile_path(ctx)
   if (id %in% session_task_ids(ctx$supervisor)) {
     return(apps_notice("warning", sprintf("%s is starting: stop it before you delete it.", id)))
   }
-  status <- as.character(session_state(ctx, id, profile))
+  row <- apps_session_row(ctx, id)
+  if (is.null(row)) {
+    return(apps_notice("warning", sprintf("%s is not there any more.", id)))
+  }
+  status <- as.character(apps_session_status(ctx, row))
   if (status %in% c("running", "starting")) {
     return(apps_notice("warning", sprintf("%s is %s: stop it before you delete it.", id, status)))
   }
-  folders <- c(
-    file.path(apps_session_root(ctx, profile), id),
-    ravemanager:::session_log_dir(id, ctx$paths)
-  )
+  folders <- c(row$path, ravemanager:::session_log_dir(id, ctx$paths))
   unlink(folders, recursive = TRUE)
   ctx$serial <- ctx$serial + 1L
   left <- folders[dir.exists(folders)]
@@ -248,7 +437,7 @@ apps_delete_session <- function(ctx, id) {
 }
 
 # The buttons of a session row, list(action = , id = ), all but Start, which
-# asks for the host and the port first (the page's start dialog)
+# asks for the profile, the host and the port first (the page's start dialog)
 apps_action <- function(ctx, action, id) {
   if (!apps_valid_id(id)) {
     return(apps_notice("danger", "That is not a RAVE session."))
@@ -375,11 +564,18 @@ session_task_fail <- function(ctx, task, why) {
   TRUE
 }
 
-# Ends a start that has not written its record yet: its process group goes
+# Ends a start that has not written its record yet: its process group goes.
+# A session whose process had started is recorded as stopped, so it keeps
+# the profile it was started with.
 session_task_cancel <- function(ctx, task) {
   task$cancelled <- TRUE
   if (!is.null(task$job) && identical(task$job$status, "running")) {
     cancel_job(task$job, ctx$supervisor)
+  }
+  if (length(task$id) == 1 && !is.null(task$job) && identical(task$job$kind, "session")) {
+    tryCatch(write_server_record(ctx, task, "stopped"), error = function(e) {
+      launcher_warn(ctx, sprintf("could not record that %s stopped", task$id), e)
+    })
   }
   session_task_forget_id_file(task)
   ctx$supervisor$tasks[[task$key]] <- NULL

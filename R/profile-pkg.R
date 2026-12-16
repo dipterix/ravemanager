@@ -383,6 +383,57 @@ pkg_python_environment <- function() {
   environment
 }
 
+# Where the profile at `path` keeps what `rave install` and `rave update`
+# change, and what RAVE downloads for it, as c(library = <its R library>,
+# python = <its Python environment, "" when it has none or its folder is
+# missing>, data = <its R data folder, R_USER_DATA_DIR, where rpyANTs keeps
+# the ANTs templates>), with every link in the library and the environment
+# resolved. The profile's variables are applied only while it looks, and put
+# back after. A profile that cannot be used is an error (pkg_profile_env()).
+# The launcher's Configuration page lists these for the profile chosen there.
+profile_targets <- function(path) {
+  env <- pkg_profile_env(path)
+  old <- Sys.getenv(names(env), unset = NA, names = TRUE)
+  on.exit(apply_env(old), add = TRUE)
+  apply_env(env)
+  environment <- pkg_python_environment()
+  if (nzchar(environment)) {
+    environment <- normalizePath(environment, winslash = "/", mustWork = FALSE)
+  }
+  c(
+    library = unname(env[["RAVE_LIB_PATH"]]), python = environment,
+    data = unname(env[["R_USER_DATA_DIR"]])
+  )
+}
+
+# For the installer's `rave install` and `rave update`, in an R process of its
+# own: where the profile pkg_profile_path() picks has them install
+# (profile_targets()). It prints three lines to standard output:
+# RAVE_TARGET_LIBRARY=<the profile's library>, RAVE_TARGET_PYTHON=<its Python
+# environment, or nothing when it has none> and RAVE_TARGET_END; `rave` tells
+# from them whether the targets are the ones every account shares. Warnings
+# are left out, since the command's own R process gives them; a profile that
+# cannot be used is an error. With `python = TRUE` (Python packages are to be
+# installed), a profile without a Python environment says so and prints
+# nothing. Returns the exit status for R: 0, or 3 for no Python, as `rave
+# install` uses it. payload/bin/rave calls it by name, as
+# ravemanager:::pkg_install_targets(python = <TRUE or FALSE>): keep its name,
+# its argument and what it prints stable (see R/launcher-commands.R).
+pkg_install_targets <- function(python = FALSE) {
+  targets <- profile_targets(suppressWarnings(pkg_profile_path()))
+  if (!nzchar(targets[["python"]]) && isTRUE(python)) {
+    message(no_pkg_python_message)
+    return(3L)
+  }
+  cat(
+    sprintf("RAVE_TARGET_LIBRARY=%s\n", targets[["library"]]),
+    sprintf("RAVE_TARGET_PYTHON=%s\n", targets[["python"]]),
+    "RAVE_TARGET_END\n",
+    sep = ""
+  )
+  0L
+}
+
 # An error `rave install` reports as it is, without a line that blames the
 # package names or the internet (the Python environment is the problem)
 python_problem <- function(message) {

@@ -1,6 +1,7 @@
-# What the Configuration page lists: the build library's packages, Python
-# for RAVE's packages (its LOCK file), and the template brains and demo
-# subjects RAVE offers. The lists of names come from the packages that
+# What the Configuration page lists for the profile chosen there: the
+# packages of its library and of its Python environment, the template brains
+# and ANTs templates it has, and the template brains, ANTs templates and
+# sample subjects RAVE offers. The lists of names come from the packages that
 # download them (decision 1 of the launcher's design); each is a function of
 # its own, so tests can give their own lists.
 #
@@ -36,17 +37,18 @@ ants_template_names <- function(ctx) {
   package_names(ctx, "ants", "ANTs templates", "BUILTIN_TEMPLATES")
 }
 
-# The ANTs templates this account has: the folders rpyANTs makes in
-# R_user_dir("rpyANTs", "data")/templates
-ants_installed_templates <- function() {
-  folder <- file.path(tools::R_user_dir("rpyANTs", "data"), "templates")
+# The ANTs templates a profile has: the folders rpyANTs makes in
+# R_user_dir("rpyANTs", "data")/templates, where R's data folder is the
+# profile's, `data` (profile_targets())
+ants_installed_templates <- function(data) {
+  folder <- file.path(data, "R", "rpyANTs", "templates")
   names <- list.files(folder)
   names[dir.exists(file.path(folder, names))]
 }
 
-# The demo subjects `rave subject install <name>` knows
+# The sample subjects `rave subject install <name>` knows
 demo_subject_names <- function(ctx) {
-  package_names(ctx, "demo", "demo subjects", "template_subjects", names)
+  package_names(ctx, "demo", "sample subjects", "template_subjects", names)
 }
 
 # The template brains installed with RAVE for the profile `path`
@@ -93,26 +95,35 @@ library_packages <- function(ctx, library) {
   packages
 }
 
-# Python for RAVE's LOCK file, which the installer writes with it; whether it
-# is there is how the launcher tells that Python for RAVE is installed
-python_lock_path <- function(root) {
-  file.path(root, "ExternBin", "conda", "LOCK")
-}
-
-python_installed <- function(root) {
-  length(root) == 1 && !is.na(root) && file.exists(python_lock_path(root))
-}
-
-# Python for RAVE's packages as its LOCK file (DCF: Environment, Package,
-# Version, Repository, License) lists them, a data.frame; NULL when Python
-# for RAVE is not installed
-python_lock <- function(root) {
-  if (!python_installed(root)) {
+# The packages in the Python environment `environment`, as a data.frame of
+# Package, Version and Installer, sorted by name: conda's records
+# (conda-meta/<name>-<version>-<build>.json, Installer "conda"), then the
+# packages another installer put in site-packages (a <name>-<version>.dist-info
+# folder whose INSTALLER file names one other than conda, such as pip). These
+# are the records missing_additions() reads too. NULL when there is no
+# environment.
+python_packages <- function(environment) {
+  if (length(environment) != 1 || is.na(environment) || !nzchar(environment) || !dir.exists(environment)) {
     return(NULL)
   }
-  records <- read.dcf(python_lock_path(root))
-  records[is.na(records)] <- ""
-  as.data.frame(records, stringsAsFactors = FALSE)
+  conda <- list.files(file.path(environment, "conda-meta"), pattern = "^.+-[^-]+-[^-]+[.]json$")
+  dist <- Sys.glob(file.path(environment, "lib", "python*", "site-packages", "*-*.dist-info"))
+  installer <- vapply(dist, function(folder) {
+    file <- file.path(folder, "INSTALLER")
+    line <- if (file.exists(file)) suppressWarnings(readLines(file, n = 1L, warn = FALSE)) else character()
+    if (length(line)) tolower(trimws(line[[1]])) else ""
+  }, "", USE.NAMES = FALSE)
+  other <- nzchar(installer) & installer != "conda"
+  dist <- sub("[.]dist-info$", "", basename(dist[other]))
+  packages <- data.frame(
+    Package = c(sub("-[^-]+-[^-]+[.]json$", "", conda), sub("-.*$", "", dist)),
+    Version = c(sub("^.*-([^-]+)-[^-]+[.]json$", "\\1", conda), sub("^[^-]*-", "", dist)),
+    Installer = c(rep("conda", length(conda)), installer[other]),
+    stringsAsFactors = FALSE
+  )
+  packages <- packages[order(tolower(packages$Package), packages$Installer), , drop = FALSE]
+  rownames(packages) <- NULL
+  packages
 }
 
 # The names typed in a field, split at spaces

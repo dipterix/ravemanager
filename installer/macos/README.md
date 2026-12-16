@@ -522,21 +522,25 @@ same folder, unless the second can't write to it and so falls back to a folder o
 - A standard account that wants other folders copies the file, edits the copy, and sets
   `RAVE_PROFILE_PATH` to the copy, in the shell or in `~/.Renviron`, or names the copy for
   one command with `rave <command> --profile <copy>`.
-- In a personal copy, change only `paths/data`, `paths/raw`, `paths/bids` and, if needed,
+- In a personal copy, change `paths/data`, `paths/raw`, `paths/bids` and, if needed,
   `paths/runtime_root` (it must be a folder only that account can open; see the
-  runtime-folder check). Keep the other fields as shipped:
+  runtime-folder check). `paths/library`, `paths/pandoc` and `paths/conda` may name the
+  account's own library, pandoc and conda (the launcher's Profile page edits these three).
+  The library must exist and hold `ravemanager` and `rave`; without `paths/library` the
+  copy is refused (see below). RAVE started with the copy loads its packages from that
+  library, and `rave install` and `rave update` with the copy change that library and that
+  conda's environment, without an administrator (see "The `rave` command"). Keep the other
+  fields as shipped:
   - `paths/share_root`: the pipelines and templates live in
     `<share_root>/UserPreferences/shared/data`. Another `share_root` has none, and a pkg
     profile never downloads them, so RAVE would start without its modules and templates.
-  - `paths/library` and `build/root`: they tie the profile to the build. Without
-    `paths/library` the copy is refused (see below). Without `build/root` it is no longer
-    a pkg profile, so the R-minor check, the runtime-folder check, `bids_data_dir` and the
+  - `build/root`: it ties the profile to the build. Without it the copy is no longer a pkg
+    profile, so the R-minor check, the runtime-folder check, `bids_data_dir` and the
     snippets are skipped.
-  - `paths/pandoc`: the shipped pandoc.
-  - `paths/conda`, `paths/bin` and `conda/env_prefix`: the shipped Python and the folder of
-    RAVE's programs. A copy made before the installer shipped Python lacks them: RAVE then
-    uses the account's own Python and leaves `PATH` alone. Copy the three lines from
-    `rave.dcf`.
+  - `paths/bin` and `conda/env_prefix`: the folder of RAVE's programs, and the name of
+    RAVE's Python environment. A copy made before the installer shipped Python lacks them
+    and `paths/conda`: RAVE then uses the account's own Python and leaves `PATH` alone.
+    Copy the three lines from `rave.dcf`.
   Later installs merge new fields only into `/Applications/rave/profiles/rave.dcf`, never
   into a copy: a field that a later build adds must be copied by hand.
 
@@ -796,8 +800,8 @@ Commands:
 | `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
 | `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
-| `rave install r-<name> ...` | Admins only. Applies the profile, then runs `ravemanager::add_r_package()` into `<build>/library` for each name, in place (decision 6b). `py-<name>` (conda) and `pip-<name>` (pip) add Python packages to the profile's Python environment (`<root>/ExternBin/conda/envs/rave-rpymat-conda-env`) through `ravemanager:::install_py_packages()`, in the same R process, after the R packages; without that environment the command exits 1 with the `configure python` message and installs nothing. numpy and scipy never change: conda gets `numpy=<v>` and `scipy=<v>` from the file names in the environment's `conda-meta`, pip a constraints file (`-c`) from `python -m pip list --format=freeze`, so a package that needs other versions fails to install (revised in phase 3). Other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the one shared library, so it can replace packages a running RAVE has loaded. |
-| `rave update` | Admins only; needs the network. First, in an R process of its own, installs a newer ravemanager from r-universe into `<build>/library` when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<build>/library", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then refreshes the ravemanager in R's library if that copy still has its marker. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
+| `rave install r-<name> ...` | Admins only for what every account shares; any account for a profile's own library or Python environment that it can write to (see "Shared and own targets" below). Applies the profile, then runs `ravemanager::add_r_package()` into the profile's library (`paths/library`; the installer's profile names `<build>/library`) for each name, in place (decision 6b). `py-<name>` (conda) and `pip-<name>` (pip) add Python packages to the profile's Python environment (the installer's is `<root>/ExternBin/conda/envs/rave-rpymat-conda-env`) through `ravemanager:::install_py_packages()`, in the same R process, after the R packages; without that environment the command exits 1 with the `configure python` message and installs nothing. numpy and scipy never change: conda gets `numpy=<v>` and `scipy=<v>` from the file names in the environment's `conda-meta`, pip a constraints file (`-c`) from `python -m pip list --format=freeze`, so a package that needs other versions fails to install (revised in phase 3). Other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the library, so it can replace packages a running RAVE has loaded. |
+| `rave update` | Needs the network; admins only for `<build>/library`, any account for a profile's own library that it can write to (see "Shared and own targets" below). First, in an R process of its own, installs a newer ravemanager from r-universe into the profile's library when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<the profile's library>", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then, for `<build>/library` only, refreshes the ravemanager in R's library if that copy still has its marker. For a profile's own library the build's ravemanager runs the update, since R loads it first; the first step keeps that library's own copy current. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
 | `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
 | `rave template add <name>...` | Any account; refuses `sudo`; needs the internet. Applies the profile, then downloads each brain template into the shared folder: `threeBrain::download_template_subject(<name>)` for a threeBrain template such as `N27`, and `rpyANTs::ensure_template(<name>)` for `ants-<name>`. A failure gives `rave template add <names> failed. Check the names and your internet connection.` and exit status 1. |
 | `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the account's snippet folder, normally a link to the shared one (so the update reaches every account whose folder links there). |
@@ -811,13 +815,31 @@ Commands:
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
-`install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. Before the
-running-RAVE check they print, and go on,
+Shared and own targets: `install` and `update` first ask, in an R process of their own,
+where the profile installs: `ravemanager:::pkg_install_targets()` prints
+`RAVE_TARGET_LIBRARY=<path>`, `RAVE_TARGET_PYTHON=<path, or nothing>` and
+`RAVE_TARGET_END`, with links resolved. A profile with problems stops the command there
+(R's error, then `rave <command>: RAVE's profile could not be read.`), and so does, for
+`install` with `py-` or `pip-` names, a profile without a Python environment (the
+`configure python` message). The library is shared when it is `<build>/library`, the Python
+environment when it is under `<root>/ExternBin/conda`: every account uses them. A command
+that changes a shared target needs write access to `<build>/library` (admins), warns about
+RAVE.app in other accounts, refuses while a RAVE of this build runs in any account, and
+records the change afterwards (below). A profile's own library or Python environment needs
+only an account that can write to it, and the command refuses only while a RAVE of this
+build runs in this account (`pgrep -U <uid>`); it records nothing, and R's-library copy of
+ravemanager is not refreshed. `install` with names for both kinds gets the checks of both.
+Installing into the profile's own targets is the maintainer's decision; the checks for
+them are implementation choices (open to change).
+
+`install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. For a
+shared target, before the running-RAVE check they print, and go on,
 `RAVE.app is open in other accounts (<users>). Ask them to quit RAVE.app first: packages replaced under it can make it fail until it restarts.`
 when `pgrep -f rave-pkg-launcher:<BuildId>` finds processes of other accounts. After a
 success, a separate R call writes `<build>/UPDATED` (`write_updated_record()`, change
-`rave install r-foo ...` or `rave update`) and, for `install`, adds the names as given to
-`<root>/profiles/additions.dcf` (`record_additions()`). A failure there is a warning
+`rave install r-foo ...` with the names that went to shared targets, or `rave update`) and,
+for `install`, adds those names as given to `<root>/profiles/additions.dcf`
+(`record_additions()`). A failure there is a warning
 (`RAVE is updated, but the change could not be recorded ...`), not a failure.
 
 `rave start` accepts `--session=<id>` (a session id; `rave start --session <id>` too): the
@@ -842,15 +864,23 @@ Messages:
   `RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave <command>`
   `<command>` is the command as given, as in the other messages (for example
   `rave start --no-browser`).
-- `install` or `update` when the library isn't writable:
+- `install` or `update` of a shared target when `<build>/library` isn't writable:
   `Changing RAVE's packages changes RAVE for every account on this Mac, so it needs an administrator. Ask an administrator to run: rave <command>`
-- `install` or `update` while a RAVE of this build runs (a process with
+- `install` or `update` of a shared target while a RAVE of this build runs (a process with
   `rave-pkg-start:<BuildId>` among its arguments):
   `RAVE is running (process <pids>). Quit RAVE in every account, then run rave <command> again.`
   `<command>` is `update`, or `install` followed by the names as given, joined by single
   spaces (for example `rave install r-praise r-foo`), as in the administrator message.
-- `install py-<name>` or `pip-<name>` without the installer's Python: the message of
-  `configure python` below, and nothing is installed or recorded.
+- `install` or `update` of a profile's own library or Python environment that the account
+  can't write to (`Python environment` in place of `R library` for the environment):
+  `This account cannot write to the profile's R library, <path>. Use a profile whose R library is your own, or ask whoever owns it to run: rave <command>`
+- `install` or `update` of a profile's own library or Python environment while a RAVE of
+  this build runs in this account:
+  `RAVE is running (process <pids>). Quit RAVE, then run rave <command> again.`
+- `install` or `update` when the profile can't be used (after R's error):
+  `rave install: RAVE's profile could not be read.` (`rave update:` for update)
+- `install py-<name>` or `pip-<name>` when the profile has no Python environment: the
+  message of `configure python` below, and nothing is installed or recorded.
 - `configure python` without the installer's Python (`ExternBin/conda` holds no
   `condabin/conda`, or the environment folder is missing):
   `Python for RAVE isn't installed. Run the RAVE installer again and keep "Python for RAVE" ticked.`
@@ -863,12 +893,14 @@ Messages:
 - `run` when no program of that name is on `PATH` (with `paths/bin` first); exit status
   127, as in shells:
   `rave run: <program>: command not found`
-- After `install` or `update`:
+- After `install` or `update` of a shared target:
   `Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted.`
+- After `install` or `update` of a profile's own targets only:
+  `Done. RAVE started with this profile now uses the updated packages; RAVE sessions already open keep the old ones until restarted.`
 
 The refusals change nothing. Refusing while RAVE runs and requiring write access to the
-library (which means admins) are implementation choices (open to change); see decisions 6
-and 14. Refusing `sudo` is the maintainer's decision (decision 6).
+library (which means admins for `<build>/library`) are implementation choices (open to
+change); see decisions 6 and 14. Refusing `sudo` is the maintainer's decision (decision 6).
 
 Other messages:
 
@@ -888,7 +920,8 @@ Other messages:
   `rave session stop: no session <id>` (no record of it; exit status 1),
   `<id> is not running` (the session has ended; exit status 0) and
   `Could not stop <id> (process <pid>)` (exit status 1); `--all` prints
-  `No running sessions.` when there is none;
+  `No running sessions.` when there is none, and for a session that no record names
+  `Stopped RAVE (process <pid>)` or `Could not stop RAVE (process <pid>)` (exit status 1);
 - `rave: --log needs a file after it.` and `rave: cannot write to <file>.`;
 - `RAVE did not finish updating. Check your internet connection and run rave update again.`;
 - `` `r-` needs a package name after it. `` and `Package names start with r-, py- or pip-, as in r-<name>, py-<name> or pip-<name>.` (`py-` and `pip-` are refused alike when empty);
@@ -909,8 +942,10 @@ for `start`, `run`, `install`, `update`, `configure python`, `launcher`, `sessio
 `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the
 `sudo` check; then
 the R checks (for `launcher`, then that `<build>/share/launcher/launcher.dcf` exists);
-then, for `install` and `update`, the writable-library check, the warning about RAVE.app
-in other accounts (it only warns) and the running check. `rave run` then reads the
+then, for `install` and `update`, the targets probe, then for a shared target the
+writable-library check, the warning about RAVE.app in other accounts (it only warns) and
+the running check, and for a profile's own target the writable check and this account's
+running check. `rave run` then reads the
 profile's variables, and only then looks for the program. Unknown commands skip the
 checks.
 
@@ -961,18 +996,26 @@ Known limits:
 The launcher is the page RAVE.app shows (`rave launcher` serves it on `127.0.0.1`, for a
 browser too). Its pages:
 
-- Apps: a card for each kind of app. RAVE Sessions lists the sessions of the profile in
-  use, newest first, with New session in its header; each row has the session's id (it
-  holds the time it was made), its status, and its operations as icons with tooltips:
-  Start (Stop while it runs or starts), Open in browser, Log, Open folder (in Finder) and
-  Delete (a second click within 4 s deletes); those that do not apply are faded. The
-  page shows no ports. New session and Start first ask where RAVE listens, localhost
-  (this Mac only, the default) or all network interfaces (`0.0.0.0`, so that other
-  computers can open it too), and on which port: empty or 0 for a random free one,
-  otherwise one from 1024 to 65535 that no program uses. The launcher reaches a session
-  at `127.0.0.1` either way; there is no choice of one network address, where it could
-  not. A session on all interfaces has its port in the toast that says it runs.
-- Profile: one card, RAVE Profile, with "Profile in use" in its header. Profiles are
+- Apps: a card for each kind of app. RAVE Sessions lists the sessions of every profile
+  to choose from, and those of profiles deleted since (so that they can still be
+  stopped), newest first, with New session in its header; each row has the session's id
+  (it holds the time it was made), the profile it was started with (its file's path on
+  hover; `unknown` for a session made in Terminal or by an older launcher), its status,
+  and its operations as icons with tooltips: Start (Stop while it runs or starts), Open
+  in browser, Log, Open folder (in Finder) and Delete (a second click within 4 s
+  deletes); those that do not apply are faded. The page shows no ports. New session and
+  Start first ask for the profile, then where RAVE listens, localhost (this Mac only, the
+  default) or all network interfaces (`0.0.0.0`, so that other computers can open it
+  too), and on which port: empty or 0 for a random free one, otherwise one from 1024 to
+  65535 that no program uses. A new session can start with any profile, the default one
+  first. The session keeps it (`Profile` in its `server.dcf`): Start starts it with that
+  profile again and does not ask, and Stop stops it with it. A session whose profile was
+  not recorded, or is gone, starts with a profile that keeps its sessions in its folder,
+  since `rave start --session` looks for it there. A profile `rave --profile` would refuse
+  (one with problems) is refused, with its problems. The launcher reaches a session at
+  `127.0.0.1` either way; there is no choice of one network address, where it could not.
+  A session on all interfaces has its port in the toast that says it runs.
+- Profile: one card, RAVE Profile, with the menu "Profile" in its header. Profiles are
   chosen from two folders only: the application's, the folder of the installer's profile
   (`/Applications/rave/profiles/`, where an administrator adds profiles by hand), and the
   account's own, `~/Library/Application Support/RAVE/profiles/`. They show as `default
@@ -982,7 +1025,7 @@ browser too). Its pages:
   drop zone for a `.dcf` file (`dipsaus::fancyFileInput()`, or shiny's file field without
   dipsaus) and the profile's name, filled from the file's name. The name cannot be one a
   profile has already, case aside: an existing profile is changed by choosing it. The
-  imported profile shows as `<name> (Unsaved)`, is not in use, and is written nowhere
+  imported profile shows as `<name> (Unsaved)`, is not the default, and is written nowhere
   until Validate & Save finds no problems in it (the page's copy goes when the page
   closes). The card shows the editable fields, each labelled with what it is (for
   example "Path to processing folder (`paths/data`)"): `paths/data`, `paths/raw`,
@@ -994,18 +1037,35 @@ browser too). Its pages:
   profile of the account's own in place, an imported one under its name, and changes to
   an application profile as the account's own copy under the same name (`default
   (User)` for the installer's), refused when that copy is there already. What it saves
-  becomes the profile in use. The launcher never writes into the application's folder.
+  becomes the default profile: the page opens on it, and New session and Configuration
+  choose it first. Choosing a profile in the menu only shows it. The launcher never
+  writes into the application's folder.
   On every page, what an action did, or why it did not, shows as one of shidashi's
   toasts at the top right (an error stays until it is closed).
-- Configuration: R and Python packages, Update RAVE and the reinstall of packages a new
-  build lacks (administrators; a standard account sees them disabled, with the `rave`
-  command for an administrator), template brains and ANTs templates, snippets (Update
-  snippets, and "Use the shared snippets" for an account whose snippet folder is its own),
-  and subjects (a demo subject, a zip, folder or URL, or OpenNeuro).
+- Configuration: the menu "Profile" at the top chooses the profile the page is about, the
+  default one first, and every card is about it, in this order: Add new subjects (by
+  method: a sample subject or a URL, a data set of OpenNeuro, or a RAVE subject archive,
+  a `.zip` file on this Mac that RAVE.app's file chooser picks or whose full path is
+  typed; there is no upload, since an archive can be tens of GB), Code snippets (Update
+  snippets, and "Use the shared snippets" for an account whose snippet folder is its own;
+  the snippets are the account's, whatever the profile), Templates (template brains and
+  ANTs templates, in the profile's data folder), then R packages and Python packages side
+  by side, each with its Add row in its footer and, for R, Update RAVE in its header. The
+  packages listed are those of the profile's own library and Python environment
+  (`ravemanager:::profile_targets()`), which `rave install` and `rave update` change. The
+  build's, which every account shares, need an administrator (a standard account sees
+  the buttons disabled, with the `rave` command for an administrator and Copy); an
+  install or update there first asks to close RAVE.app in every account, and the launcher
+  restarts when it ends; the reinstall of packages a new build lacks is offered for these
+  only. A profile's own library and Python need an account that can write them and none
+  of the account's RAVE sessions of this build running; there is no dialog and no
+  restart. A profile with problems has them listed under the menu, and nothing runs
+  with it. (A RAVE modules card is hidden until RAVE modules can be added from here.)
 - About: the build, when it last changed, by whom and how (`<build>/UPDATED`), the logs
   folder, and how to uninstall.
 
-What changes RAVE or its sessions runs as a `rave` command with the profile in use.
+What changes RAVE or its sessions runs as a `rave` command with the profile it is about:
+the session's, or the one chosen in Configuration.
 Installs, updates and downloads wait in a queue and run one at a time. Every command the
 launcher runs writes into the launcher's one log, `~/Library/Logs/RAVE/Launcher/launcher.log`
 (through `rave --log`), between its `# command:` header and its `# finished` footer; when
@@ -1029,15 +1089,16 @@ when neither date can be read. Nothing shows on hover; About has the change.
 The pages follow what changes through the launcher's one poll (`inst/launcher/R/poll.R`),
 a round once a second: the terminal panel gets what its log gained (its menu of logs is
 read again at most every 2 s), the badge and the status bar their counts, Apps its
-sessions (read again every 5 s, and sooner after the launcher's own changes), Profile the
-profile in use, and Configuration its templates and snippet folders. A round in which
-nothing changed sends a page nothing, so the page's busy bar stays still.
+sessions (read again every 5 s, and sooner after the launcher's own changes), Profile and
+Configuration the profiles their menus list, and Configuration the snippet folders and
+the lists of the profile chosen, once a command started or ended or its file changed.
+A round in which nothing changed sends a page nothing, so the page's busy bar stays still.
 
 Each account runs its own copy of the app, in
 `~/Library/Application Support/RAVE/LauncherApp/`: every start of the launcher replaces
-it, except `user-settings.dcf`, the account's settings: the profile in use (`Profile`; a
-file outside the two profile folders, which an earlier launcher could open, is not used,
-and the installer's profile is used instead),
+it, except `user-settings.dcf`, the account's settings: the default profile (`Profile`,
+the one the Profile page saved last; a file outside the two profile folders, which an
+earlier launcher could open, is not used, and the installer's profile is used instead),
 whether the terminal panel is open (`TerminalOpen`) and the window's size (`WindowWidth`,
 `WindowHeight`), which RAVE.app reads. Fields it does not know are kept (an earlier
 launcher's port choice, `PortMode` and `Port`, among them; nothing reads them now).
@@ -1121,7 +1182,8 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   sessions run asks: "Shut down RAVE", "Keep RAVE running in the background" or Cancel.
   The sessions counted are those recorded in the account, of any build, and those this
   installation started without a record, such as one started in Terminal (found as `rave
-  session stop --all` finds them, not counting the workers they forked); the number in
+  session stop --all` finds them, not counting the workers they forked; when `rave` is
+  missing the app cannot tell the root and counts only the recorded ones); the number in
   the dialog counts both. "Keep ..." closes the window; the app stays in the Dock. With
   neither kind running, it shuts down at once.
 - In the background (the window closed), Quit in the Dock menu stops every session and the
@@ -1137,11 +1199,12 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   sessions of any build itself (those of the `Session-<id>/server.dcf` records whose
   process has `rave-pkg-start:`, and those this installation started without a record,
   which the app finds by the rule of `rave session stop --all`: the account's processes
-  whose command line has `rave-pkg-start:` and `"<root>/`, less the workers they forked),
+  whose command line has `rave-pkg-start:` and `"<root>/`, less the workers they forked;
+  when `rave` is missing the app cannot tell the root, so it finds only the recorded ones),
   each with the processes it started, taken as `rave session stop` takes them from one
   snapshot of the processes (never the app, its parents or its process group): TERM to
-  each of them and to the process groups they lead, then, after 10 s, KILL to those that
-  still run with the same pid and start time; `launcher.log` gets a line for each session
+  each of them and to the process groups they lead, then, once the sessions have ended or
+  after 10 s, KILL to those that still run with the same pid and start time; `launcher.log` gets a line for each session
   with how many processes and groups it took (a session without a record is named
   `session without a record (process <pid>)`). The "Shutting down RAVE" window says which
   step runs ("Waiting for an install or update of RAVE to finish.", "Stopping the RAVE
@@ -1162,7 +1225,8 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   launcher starts does, so a stop takes what it leaves in that group, such as a parallel
   worker whose parent has ended: `rave session stop`, and the helper's `stop` that Shut
   down runs (TERM to the R process, its descendants and the process groups they lead;
-  KILL after 10 s).
+  then, once they have ended or after 10 s, KILL to those that still run and to what is
+  left of those groups).
 - The window's size is kept in the launcher's `user-settings.dcf`; the app only reads it.
   The window offers folder and file pickers to the launcher's page (a bridge for the
   choose-folder and choose-file buttons).
@@ -2636,7 +2700,9 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   where `<id>` is what `md5 -q -s "$USER" | cut -c1-8` prints.
 - Updates: an administrator runs `rave update` (it needs the network) or installs a newer
   pkg; `rave install r-<name>` adds a package to RAVE's library. Both change RAVE for
-  every account, so standard accounts are refused.
+  every account, so standard accounts are refused. With a personal profile that names a
+  library of the account's own, `rave update --profile <file>` and `rave install
+  --profile <file> ...` change only that library, from any account.
 - Don't use this RAVE and a RAVE installed with `ravemanager::install()` in the same
   account: they share RAVE's settings file, so starting one switches the other's folders
   (decision 13). Don't install the pkg on a Mac that has the Homebrew RAVE (`rave-ieeg`).
@@ -2659,7 +2725,8 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   the libraries for compiling, and each account's R settings, caches and logs; Uninstall
   says how to remove each.
 - One pkg per R minor, for Apple silicon only. Every account on the Mac uses the same
-  RAVE, and only administrators can change its packages.
+  RAVE, and only administrators can change its packages (a personal profile may name a
+  library of its own; see "The profile").
 - Before deploying a pkg: `pkgutil --check-signature <pkg>` shows its Developer ID
   Installer signature, and `spctl --assess --type install -vv <pkg>` must say
   `source=Notarized Developer ID`. The release lists its SHA-256.
@@ -2856,8 +2923,9 @@ Decisions:
   - implementation choice (open to change): standard accounts that want other folders use
     a personal copy of the profile through `RAVE_PROFILE_PATH`;
   - implementation choice (open to change): `rave install` and `rave update` need write
-    access to the library, which means admins; from a standard account they say to ask an
-    administrator.
+    access to the library, which means admins for the build's library; from a standard
+    account they say to ask an administrator. A personal profile's own library or Python
+    environment is the account's to change (the maintainer's decision, 2026-12).
 - **15. R processes started by the pkg read `~/.Rprofile` as usual.**
   Why: R behaves as users expect.
   - Implementation choice (open to change): a warning when a package was loaded from

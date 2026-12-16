@@ -83,18 +83,27 @@ icon_button <- function(icon, tip, action, id, input, class = NULL, disabled = F
   )
 }
 
-# A section of a page: a card with `title`, and `tools` (buttons) at the
-# right of its header
-page_card <- function(title, ..., tools = NULL) {
+# A section of a page: a card with `title`, `tools` (buttons) at the right of
+# its header, and `footer` (NULL: none) under its body. `class` is added to
+# the card's own.
+page_card <- function(title, ..., tools = NULL, footer = NULL, class = NULL) {
   shiny::div(
-    class = "card mb-3 launcher-card",
+    class = paste(c("card mb-3 launcher-card", class), collapse = " "),
     shiny::div(
       class = "card-header py-2 d-flex align-items-center gap-2",
       shiny::tags$strong(class = "me-auto", title),
       tools
     ),
-    shiny::div(class = "card-body py-2", ...)
+    shiny::div(class = "card-body py-2", ...),
+    if (!is.null(footer)) shiny::div(class = "card-footer py-2 launcher-card-footer", footer)
   )
+}
+
+# A small text field without a label, for one row of a card's footer: its
+# placeholder says what to type, and `label` names it for screen readers
+footer_text_input <- function(id, label, placeholder) {
+  field <- shiny::textInput(id, NULL, placeholder = placeholder, width = "100%")
+  htmltools::tagQuery(field)$find("input")$addClass("form-control-sm")$addAttrs(`aria-label` = label)$allTags()
 }
 
 # A data.frame's `columns` as a small table that scrolls

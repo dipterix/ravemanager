@@ -26,6 +26,7 @@ RAVE_REPO="https://rave-ieeg.r-universe.dev"
 export LANG="${LANG:-en_US.UTF-8}"
 
 DONE_MESSAGE="Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
+OWN_DONE_MESSAGE="Done. RAVE started with this profile now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
 
 usage() {
   cat <<'EOF'
@@ -35,13 +36,13 @@ Usage:
   rave start [options]          Open RAVE
   rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
                                 R, Python, Node.js and pandoc come first
-  rave update                   Update RAVE's packages and pipelines
-                                (administrators only; needs the internet)
+  rave update                   Update RAVE's packages and pipelines in the
+                                profile's library (needs the internet)
   rave install r-<name> | py-<name> | pip-<name>...
-                                Add R packages, or Python packages (py- with
-                                conda, pip- with pip), to RAVE; numpy and
-                                scipy stay as they are
-                                (administrators only; needs the internet)
+                                Add R packages to the profile's library, or
+                                Python packages (py- with conda, pip- with
+                                pip) to its Python environment; numpy and
+                                scipy stay as they are (needs the internet)
   rave template add <name>...   Download brain templates: a threeBrain
                                 template such as N27, or ants-<name> for an
                                 ANTs template (needs the internet)
@@ -73,6 +74,10 @@ Every command takes --profile <file> (or --profile=<file>): a RAVE profile to
 use instead of the installer's, as RAVE_PROFILE_PATH does, except that a
 profile with problems stops the command. For `rave run`, it comes before the
 program. --log comes before the command, and may be combined with --profile.
+
+update and install change the library and the Python environment of the
+profile. The installer's, which every account on this Mac uses, need an
+administrator; a profile's own need an account that can write to them.
 
 Run `rave start --help` to see the options for `rave start`.
 EOF
@@ -225,8 +230,9 @@ refuse_sudo() {
     fail "RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave $COMMAND_LINE"
 }
 
-# install and update change RAVE for every account. Administrators can write
-# the library; standard accounts can't.
+# install and update of the build's library or the installer's Python change
+# RAVE for every account. Administrators can write the library; standard
+# accounts can't.
 require_admin() {
   [ -w "$LIBRARY" ] ||
     fail "Changing RAVE's packages changes RAVE for every account on this Mac, so it needs an administrator. Ask an administrator to run: rave $COMMAND_LINE"
@@ -257,11 +263,13 @@ warn_other_launchers() {
     warn "RAVE.app is open in other accounts ($users). Ask them to quit RAVE.app first: packages replaced under it can make it fail until it restarts."
 }
 
-# After a successful install or update, in an R process of its own: UPDATED
-# records the change ("rave <command and its arguments>", without --profile;
-# the first argument), and install adds its package names (as given, for
-# example r-foo) to profiles/additions.dcf. A failure is a warning: the
-# packages are changed either way.
+# After a successful install or update of what every account shares, in an R
+# process of its own: UPDATED records the change ("rave <command and its
+# arguments>", without --profile; the first argument), and install adds its
+# package names (as given, for example r-foo) to profiles/additions.dcf. A
+# failure is a warning: the packages are changed either way. A profile's own
+# library or Python environment is not recorded: the build's records are
+# about the build.
 record_change() {
   local change="$1" code name list=""
   shift
@@ -287,6 +295,106 @@ require_not_running() {
   pids=$(pgrep -d ', ' -f "rave-pkg-start:$BUILD_ID")
   [ -z "$pids" ] ||
     fail "RAVE is running (process $pids). Quit RAVE in every account, then run rave $COMMAND_LINE again."
+}
+
+# The same for a profile's own library or Python environment, which only this
+# account is expected to use: only this account's RAVE of this build counts
+require_not_running_here() {
+  local pids
+  pids=$(pgrep -d ', ' -U "$(id -u)" -f "rave-pkg-start:$BUILD_ID")
+  [ -z "$pids" ] ||
+    fail "RAVE is running (process $pids). Quit RAVE, then run rave $COMMAND_LINE again."
+}
+
+# A profile's own library or Python environment ($1, named $2): this account
+# writes to it
+require_writable() {
+  [ -w "$1" ] ||
+    fail "This account cannot write to the profile's $2, $1. Use a profile whose $2 is your own, or ask whoever owns it to run: rave $COMMAND_LINE"
+}
+
+# Where install and update put packages: the library and the Python
+# environment of the profile the command uses (the one --profile names,
+# RAVE_PROFILE_PATH's or the installer's), which
+# ravemanager:::pkg_install_targets() prints from an R process of its own.
+# Sets TARGET_LIBRARY (and TARGET_LIBRARY_R, as an R string), TARGET_PYTHON
+# (empty when the profile has no Python environment), SHARED_LIBRARY ("yes"
+# for the build's library, which every account uses) and SHARED_PYTHON ("yes"
+# for an environment of the installer's conda). A profile that cannot be used
+# stops the command, and so, with $1 = yes (Python packages are to be
+# installed), does one without Python; R has said why.
+find_targets() {
+  local python=FALSE output status line ended="" physical library
+  [ "${1:-}" != yes ] || python=TRUE
+  output=$("$RSCRIPT" -e "$CODE_LIBRARY
+quit(save = 'no', status = ravemanager:::pkg_install_targets(python = $python))" </dev/null)
+  status=$?
+  [ "$status" -ne 3 ] || exit 1
+  [ "$status" -eq 0 ] || fail "rave $COMMAND: RAVE's profile could not be read."
+  TARGET_LIBRARY=""
+  TARGET_PYTHON=""
+  while IFS= read -r line; do
+    case "$line" in
+      RAVE_TARGET_LIBRARY=*) TARGET_LIBRARY="${line#RAVE_TARGET_LIBRARY=}" ;;
+      RAVE_TARGET_PYTHON=*) TARGET_PYTHON="${line#RAVE_TARGET_PYTHON=}" ;;
+      RAVE_TARGET_END) ended=yes ;;
+    esac
+  done <<TARGETS
+$output
+TARGETS
+  if [ -z "$ended" ] || [ -z "$TARGET_LIBRARY" ]; then
+    fail "rave $COMMAND: RAVE's profile could not be read."
+  fi
+  TARGET_LIBRARY_R=$(r_string "$TARGET_LIBRARY")
+  SHARED_LIBRARY=""
+  physical=$(cd -P "$TARGET_LIBRARY" 2>/dev/null && pwd -P) || physical="$TARGET_LIBRARY"
+  library=$(cd -P "$LIBRARY" 2>/dev/null && pwd -P) || library="$LIBRARY"
+  [ "$physical" != "$library" ] || SHARED_LIBRARY=yes
+  SHARED_PYTHON=""
+  case "$TARGET_PYTHON" in
+    "$ROOT_DIR/ExternBin/conda/"*) SHARED_PYTHON=yes ;;
+  esac
+}
+
+# Before install or update changes packages ($1 and $2 are "yes" when R
+# packages and when Python packages change). The build's library and the
+# installer's Python are every account's: they need an administrator, and no
+# RAVE of this build may run in any account. A profile's own library or Python
+# environment needs only an account that can write to it, and no RAVE of this
+# build running in this account.
+check_targets() {
+  local shared=""
+  if [ -n "$1" ] && [ -n "$SHARED_LIBRARY" ]; then shared=yes; fi
+  if [ -n "$2" ] && [ -n "$SHARED_PYTHON" ]; then shared=yes; fi
+  if [ -n "$shared" ]; then
+    require_admin
+    warn_other_launchers
+  fi
+  if [ -n "$1" ] && [ -z "$SHARED_LIBRARY" ]; then
+    require_writable "$TARGET_LIBRARY" "R library"
+  fi
+  if [ -n "$2" ] && [ -n "$TARGET_PYTHON" ] && [ -z "$SHARED_PYTHON" ]; then
+    require_writable "$TARGET_PYTHON" "Python environment"
+  fi
+  if [ -n "$shared" ]; then
+    require_not_running
+  else
+    require_not_running_here
+  fi
+}
+
+# The names among the arguments that went to what every account shares: r-
+# names when the library is the build's, py- and pip- names when the Python
+# environment is the installer's. Sets SHARED_NAMES.
+take_shared_names() {
+  local name
+  SHARED_NAMES=()
+  for name in "$@"; do
+    case "$name" in
+      r-*) [ -z "$SHARED_LIBRARY" ] || SHARED_NAMES+=("$name") ;;
+      *) [ -z "$SHARED_PYTHON" ] || SHARED_NAMES+=("$name") ;;
+    esac
+  done
 }
 
 # exec: R takes over this process id, which RAVE.app keeps, and the marker in
@@ -469,11 +577,12 @@ $CODE_PROFILE
 if (!ravemanager:::check_pkg_python()) { quit(save = 'no', status = 1L) }" </dev/null
 }
 
-# The profile is applied before the work, so Python's environment, the data
-# folders and the templates folder are this profile's. Exit status 3 from R
-# means the profile has no Python environment (it has already said so).
+# The profile is applied before the work, so the library, Python's
+# environment, the data folders and the templates folder are this profile's.
+# Exit status 3 from R means the profile has no Python environment (it has
+# already said so).
 install_packages() {
-  local name has_python="" status installed done_names
+  local name has_r="" has_python="" status installed done_names
   if [ $# -eq 0 ]; then
     usage >&2
     exit 1
@@ -484,7 +593,7 @@ install_packages() {
         usage
         exit 0
         ;;
-      r-?*) ;;
+      r-?*) has_r=yes ;;
       py-?* | pip-?*) has_python=yes ;;
       r- | py- | pip-) fail "\`$name\` needs a package name after it." ;;
       *) fail "Package names start with r-, py- or pip-, as in r-$name, py-$name or pip-$name." ;;
@@ -493,9 +602,8 @@ install_packages() {
 
   refuse_sudo
   check_build
-  require_admin
-  warn_other_launchers
-  require_not_running
+  find_targets "$has_python"
+  check_targets "$has_r" "$has_python"
 
   # Names reach R as arguments, so they can't run as R code. The word before
   # them stops Rscript from reading a name as one of its own options. R
@@ -526,7 +634,7 @@ if (any(.rave_conda | .rave_pip) && !nzchar(ravemanager:::pkg_python_environment
   quit(save = 'no', status = 3L)
 }
 for (name in .rave_names[!(.rave_conda | .rave_pip)]) {
-  ravemanager::add_r_package(name, lib = $LIBRARY_R)
+  ravemanager::add_r_package(name, lib = $TARGET_LIBRARY_R)
   .rave_done(paste0('r-', name))
 }
 if (any(.rave_conda)) { .rave_python(.rave_names[.rave_conda], '^py-', 'conda') }
@@ -539,12 +647,18 @@ if (any(.rave_pip)) { .rave_python(.rave_names[.rave_pip], '^pip-', 'pip') }" \
   done <"$installed"
   rm -f "$installed"
   if [ "$status" -eq 0 ]; then
-    record_change "install $*" "$@"
-    printf '%s\n' "$DONE_MESSAGE"
+    take_shared_names "$@"
+    if [ ${#SHARED_NAMES[@]} -gt 0 ]; then
+      record_change "install ${SHARED_NAMES[*]}" "${SHARED_NAMES[@]}"
+      printf '%s\n' "$DONE_MESSAGE"
+    else
+      printf '%s\n' "$OWN_DONE_MESSAGE"
+    fi
     return 0
   fi
   # A command that stops part way records the packages it installed
-  [ ${#done_names[@]} -eq 0 ] || record_change "install ${done_names[*]}" "${done_names[@]}"
+  take_shared_names ${done_names[@]+"${done_names[@]}"}
+  [ ${#SHARED_NAMES[@]} -eq 0 ] || record_change "install ${SHARED_NAMES[*]}" "${SHARED_NAMES[@]}"
   if [ "$status" -eq 3 ]; then
     exit 1
   elif [ -n "$has_python" ]; then
@@ -714,31 +828,37 @@ update_rave() {
 
   refuse_sudo
   check_build
-  require_admin
-  warn_other_launchers
-  require_not_running
+  find_targets
+  check_targets yes ""
 
   # As Homebrew's `rave update` does: first a newer ravemanager from
-  # r-universe, in an R process of its own, so the new one runs the update.
-  # update_rave() leaves ravemanager as it is. This also stops when r-universe
-  # can't be reached: install.packages() would only warn, so update_rave()
-  # would report success without updating anything.
+  # r-universe into the profile's library, in an R process of its own, so the
+  # new one runs the update of the build's library. update_rave() leaves
+  # ravemanager as it is. (For a profile's own library, R loads the build's
+  # ravemanager first, so that one runs the update.) This also stops when
+  # r-universe can't be reached: install.packages() would only warn, so
+  # update_rave() would report success without updating anything. Every
+  # profile's library has ravemanager: pkg_install_targets() checks it.
   /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
 # rave-pkg-change:$BUILD_ID
 repo <- '$RAVE_REPO'
 available <- suppressWarnings(utils::available.packages(repos = repo, type = 'source'))
 if (!'ravemanager' %in% rownames(available)) { quit(save = 'no', status = 1L) }
 latest <- available['ravemanager', 'Version']
-if (utils::packageVersion('ravemanager', lib.loc = $LIBRARY_R) < latest) { utils::install.packages('ravemanager', repos = repo, lib = $LIBRARY_R) }
-quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = $LIBRARY_R) >= latest) 0L else 1L)" ||
+if (utils::packageVersion('ravemanager', lib.loc = $TARGET_LIBRARY_R) < latest) { utils::install.packages('ravemanager', repos = repo, lib = $TARGET_LIBRARY_R) }
+quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = $TARGET_LIBRARY_R) >= latest) 0L else 1L)" ||
     fail "$failed"
 
   RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
 # rave-pkg-change:$BUILD_ID
 $CODE_PROFILE
-if (!isTRUE(ravemanager::update_rave(lib_path = $LIBRARY_R, python = FALSE))) { quit(save = 'no', status = 1L) }" ||
+if (!isTRUE(ravemanager::update_rave(lib_path = $TARGET_LIBRARY_R, python = FALSE))) { quit(save = 'no', status = 1L) }" ||
     fail "$failed"
 
+  if [ -z "$SHARED_LIBRARY" ]; then
+    printf '%s\n' "$OWN_DONE_MESSAGE"
+    return 0
+  fi
   refresh_r_library_copy
   record_change update
   printf '%s\n' "$DONE_MESSAGE"

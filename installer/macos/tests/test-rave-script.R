@@ -19,6 +19,10 @@ message_done <- paste(
   "Done. Every account on this Mac now uses the updated packages; RAVE sessions",
   "already open keep the old ones until restarted."
 )
+message_own_done <- paste(
+  "Done. RAVE started with this profile now uses the updated packages; RAVE",
+  "sessions already open keep the old ones until restarted."
+)
 message_sudo <- function(command) {
   paste(
     "RAVE doesn't run under sudo: files it saves in your home folder would belong",
@@ -261,11 +265,11 @@ test_that("a mixed install runs one R process with the names as arguments", {
   res <- run_rave(fx, c("install", "r-a", "py-b", "pip-c", "r-d"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 0L, info = res$output)
   calls <- fake_rscript_calls(rscript)
-  # The probe, the install, and the recording
-  expect_length(calls, 3L)
-  expect_identical(calls[[2]][-(1:2)], c("names", "a", "py-b", "pip-c", "d"))
-  expect_false(grepl("py-b", calls[[2]][[2]], fixed = TRUE))
-  expect_match(calls[[3]][[2]], 'c("r-a", "py-b", "pip-c", "r-d")', fixed = TRUE)
+  # The R-minor probe, the targets probe, the install, and the recording
+  expect_length(calls, 4L)
+  expect_identical(calls[[3]][-(1:2)], c("names", "a", "py-b", "pip-c", "d"))
+  expect_false(grepl("py-b", calls[[3]][[2]], fixed = TRUE))
+  expect_match(calls[[4]][[2]], 'c("r-a", "py-b", "pip-c", "r-d")', fixed = TRUE)
 })
 
 test_that("install py- without Python for RAVE fails with the Python message only", {
@@ -314,13 +318,14 @@ test_that("install with Python names that fail says which command failed", {
   expect_false(file.exists(file.path(fx$build, "UPDATED")))
 })
 
-test_that("install py- needs an administrator", {
+test_that("install py- into the installer's Python needs an administrator", {
   fx <- new_fake_root(writable = FALSE)
   rscript <- fake_rscript(fx)
   res <- run_rave(fx, c("install", "py-fftw"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 1L, info = res$output)
   expect_match(res$output, message_admin("rave install py-fftw"), fixed = TRUE)
-  expect_length(fake_rscript_calls(rscript), 1L)
+  # The two probes, and no install
+  expect_length(fake_rscript_calls(rscript), 2L)
 })
 
 # The R code of the call and its names
@@ -456,13 +461,18 @@ test_that("snippets use-shared takes no arguments, and passes the build to R", {
 # A ~/.Rprofile that replaces the functions the content commands call with
 # recorders, so real R runs the script's code and nothing is installed or
 # downloaded. Each call is appended to the file in RAVE_TEST_CALLS as one line
-# (the function and the arguments as R writes them). With RAVE_TEST_PY_FAILS
-# set, install_py_packages() stops after recording; with
+# (the function and the arguments as R writes them), and the library each
+# add_r_package() call names to the file in RAVE_TEST_LIBS. With
+# RAVE_TEST_PY_FAILS set, install_py_packages() stops after recording; with
 # RAVE_TEST_PY_UNREADABLE set it stops with a `rave_python_problem`.
-# pkg_python_environment() returns a folder that exists, so the Python check
-# passes. Returns the environment variables the script needs.
+# pkg_python_environment() returns the installer's environment, a folder made
+# here, so the Python check passes and the Python packages go to what every
+# account shares. Returns the environment variables the script needs.
 stand_in_content_functions <- function(fx) {
   calls <- file.path(fx$tmp, "recorded calls.txt")
+  environment <- file.path(fx$root, "ExternBin", "conda", "envs", "rave-rpymat-conda-env")
+  dir.create(environment, recursive = TRUE, showWarnings = FALSE)
+  environment <- normalizePath(environment)
   writeLines(c(
     ".rec <- function(line) cat(line, '\\n', sep = '', file = Sys.getenv('RAVE_TEST_CALLS'), append = TRUE)",
     ".call_line <- function(name, args) paste0(name, sub('^list', '', paste(deparse(args), collapse = '')))",
@@ -473,24 +483,32 @@ stand_in_content_functions <- function(fx) {
     "    assign(name, fun, envir = ns)",
     "  })",
     "}",
-    ".swap('ravemanager', 'pkg_python_environment', function() tempdir())",
+    sprintf(".swap('ravemanager', 'pkg_python_environment', function() %s)", deparse(environment)),
     ".swap('ravemanager', 'install_py_packages', function(packages, method) {",
     "  .rec(.call_line('install_py_packages', list(packages, method)))",
     "  if (nzchar(Sys.getenv('RAVE_TEST_PY_UNREADABLE'))) stop(ravemanager:::python_problem('STAND-IN environment cannot be read'))",
     "  if (nzchar(Sys.getenv('RAVE_TEST_PY_FAILS'))) stop('STAND-IN failure', call. = FALSE)",
     "})",
-    ".swap('ravemanager', 'add_r_package', function(pkg, ...) .rec(.call_line('add_r_package', list(pkg))))",
+    ".swap('ravemanager', 'add_r_package', function(pkg, lib, ...) {",
+    "  .rec(.call_line('add_r_package', list(pkg)))",
+    "  cat(lib, '\\n', sep = '', file = Sys.getenv('RAVE_TEST_LIBS'), append = TRUE)",
+    "})",
     ".swap('threeBrain', 'download_template_subject', function(...) .rec(.call_line('download_template_subject', list(...))))",
     ".swap('rpyANTs', 'ensure_template', function(...) .rec(.call_line('ensure_template', list(...))))",
     ".swap('ravepipeline', 'update_local_snippet', function(...) .rec(.call_line('update_local_snippet', list(...))))",
     ".swap('ravecore', 'install_subject', function(...) .rec(.call_line('install_subject', list(...))))",
     ".swap('ravecore', 'install_openneuro', function(...) .rec(.call_line('install_openneuro', list(...))))"
   ), file.path(fx$home, ".Rprofile"))
-  c(RAVE_TEST_CALLS = calls)
+  c(RAVE_TEST_CALLS = calls, RAVE_TEST_LIBS = file.path(fx$tmp, "recorded libraries.txt"))
 }
 
 recorded_calls <- function(env) {
   path <- env[["RAVE_TEST_CALLS"]]
+  if (file.exists(path)) readLines(path) else character()
+}
+
+recorded_libs <- function(env) {
+  path <- env[["RAVE_TEST_LIBS"]]
   if (file.exists(path)) readLines(path) else character()
 }
 
@@ -1094,18 +1112,23 @@ test_that("each command's R code starts with RAVE's library, and arguments reach
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$output, message_done, fixed = TRUE)
   calls <- new_calls(0)
-  expect_length(calls, 3)
-  # The probe, then the install with the names as arguments, then the record
+  expect_length(calls, 4)
+  # The R-minor probe, the targets probe, then the install with the names as
+  # arguments, then the record
   expect_identical(calls[[1]][1:2], c("--vanilla", "-e"))
-  lines <- code_lines(calls[[2]])
+  expect_identical(code_lines(calls[[2]]), c(
+    libpaths_line(fx),
+    "quit(save = 'no', status = ravemanager:::pkg_install_targets(python = FALSE))"
+  ))
+  lines <- code_lines(calls[[3]])
   expect_identical(lines[[1]], libpaths_line(fx))
   expect_true(any(grepl("ravemanager:::pkg_profile_path()", lines, fixed = TRUE)))
-  expect_true(any(grepl("add_r_package(name, lib = ", lines, fixed = TRUE)))
-  expect_identical(calls[[2]][-(1:2)], c("names", "praise", "foo"))
+  expect_true(any(grepl(sprintf('add_r_package(name, lib = "%s")', normalizePath(fx$lib)), lines, fixed = TRUE)))
+  expect_identical(calls[[3]][-(1:2)], c("names", "praise", "foo"))
 
   res <- run_rave(fx, c("start", "--port=8799", "--no-browser"), env = env)
   expect_identical(res$status, 0L, info = res$output)
-  calls <- new_calls(3)
+  calls <- new_calls(4)
   expect_length(calls, 2)
   lines <- code_lines(calls[[2]])
   expect_identical(lines[[1]], libpaths_line(fx))
@@ -1115,7 +1138,7 @@ test_that("each command's R code starts with RAVE's library, and arguments reach
 
   res <- run_rave(fx, "--version", env = env)
   expect_identical(res$status, 0L, info = res$output)
-  calls <- new_calls(5)
+  calls <- new_calls(6)
   expect_length(calls, 2)
   expect_identical(code_lines(calls[[2]]), c(libpaths_line(fx), launcher))
   expect_identical(calls[[2]][-(1:2)], "--version")
@@ -1133,9 +1156,13 @@ test_that("RAVE's library is written into the R code as an R string", {
   rscript <- fake_rscript(fx)
   res <- run_rave(fx, c("install", "r-praise"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 0L, info = res$output)
-  call <- fake_rscript_calls(rscript)[[2]]
-  first <- parse(text = strsplit(call[[2]], "\n", fixed = TRUE)[[1]][[1]])[[1]]
+  call <- content_call(rscript)
+  lines <- strsplit(call[[2]], "\n", fixed = TRUE)[[1]]
+  first <- parse(text = lines[[1]])[[1]]
   expect_identical(first[[2]][[2]], normalizePath(fx$lib))
+  # and so is the library the packages go to
+  install <- parse(text = grep("add_r_package", lines, value = TRUE, fixed = TRUE))[[1]]
+  expect_identical(install[["lib"]], normalizePath(fx$lib))
 })
 
 test_that("after update, a marked ravemanager in R's library is refreshed; an unmarked one isn't touched", {
@@ -1159,14 +1186,16 @@ test_that("after update, a marked ravemanager in R's library is refreshed; an un
   expect_false(file.exists(file.path(copy, "old-file")))
   expect_identical(list.files(fx$rlib, all.files = TRUE, no.. = TRUE), "ravemanager")
 
-  # update's R code: ravemanager first, then update_rave() with the profile
+  # update's R code, after the two probes: ravemanager first, then
+  # update_rave() with the profile
   calls <- fake_rscript_calls(rscript)
   # and a last one that records the change
-  expect_length(calls, 4)
-  manager <- strsplit(calls[[2]][[2]], "\n", fixed = TRUE)[[1]]
+  expect_length(calls, 5)
+  manager <- strsplit(calls[[3]][[2]], "\n", fixed = TRUE)[[1]]
   expect_identical(manager[[1]], libpaths_line(fx))
   expect_true(any(grepl("available.packages", manager, fixed = TRUE)))
-  update <- strsplit(calls[[3]][[2]], "\n", fixed = TRUE)[[1]]
+  expect_true(any(grepl(sprintf("lib = \"%s\")", normalizePath(fx$lib)), manager, fixed = TRUE)))
+  update <- strsplit(calls[[4]][[2]], "\n", fixed = TRUE)[[1]]
   expect_identical(update[[1]], libpaths_line(fx))
   expect_true(any(grepl("ravemanager:::pkg_profile_path()", update, fixed = TRUE)))
   expect_true(any(grepl(
@@ -1642,8 +1671,10 @@ test_that("install and update code carry the change marker", {
 
   res <- run_rave(fx, c("install", "r-foo"), env = env)
   expect_identical(res$status, 0L, info = res$output)
+  expect_true(marker %in% strsplit(content_call(rscript)[[2]], "\n", fixed = TRUE)[[1]])
+  # The targets probe is no change
   calls <- fake_rscript_calls(rscript)
-  expect_true(marker %in% strsplit(calls[[2]][[2]], "\n", fixed = TRUE)[[1]])
+  expect_false(marker %in% strsplit(calls[[2]][[2]], "\n", fixed = TRUE)[[1]])
 
   res <- run_rave(fx, "update", env = env)
   expect_identical(res$status, 0L, info = res$output)
@@ -1667,8 +1698,8 @@ test_that("install records UPDATED and additions after success", {
   expect_match(res$output, message_done, fixed = TRUE)
 
   calls <- fake_rscript_calls(rscript)
-  expect_length(calls, 3)
-  code <- calls[[3]][[2]]
+  expect_length(calls, 4)
+  code <- calls[[4]][[2]]
   lines <- strsplit(code, "\n", fixed = TRUE)[[1]]
   expect_identical(lines[[1]], libpaths_line(fx))
   expect_true(any(grepl(sprintf(
@@ -1719,6 +1750,170 @@ test_that("a record that cannot be written is a warning, not a failure", {
   ))
   expect_identical(res$status, 1L)
   expect_false(grepl("could not be recorded", res$output, fixed = TRUE))
+})
+
+# ---- a profile's own library and Python environment ----------------------------
+
+# A library of the account's own for a profile: links to the build library's
+# packages, so it has ravemanager and rave, as a profile's library must
+own_library <- function(fx, name = "my library") {
+  own <- file.path(fx$tmp, name)
+  dir.create(own)
+  for (pkg in c("ravemanager", "rave", "docopt")) {
+    file.symlink(normalizePath(file.path(fx$lib, pkg)), file.path(own, pkg))
+  }
+  normalizePath(own)
+}
+
+test_that("install puts R packages into the profile's own library, for any account, and records nothing", {
+  fx <- new_fake_root(writable = FALSE)
+  env <- stand_in_content_functions(fx)
+  own <- own_library(fx)
+  personal <- personal_profile(fx, c("paths/library" = own))
+  res <- run_rave(fx, c("install", "r-a", "r-b", "--profile", personal), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(recorded_calls(env), c('add_r_package("a")', 'add_r_package("b")'))
+  expect_identical(recorded_libs(env), c(own, own))
+  expect_match(res$output, message_own_done, fixed = TRUE)
+  expect_false(grepl(message_done, res$output, fixed = TRUE))
+  expect_false(grepl("needs an administrator", res$output, fixed = TRUE))
+  expect_false(file.exists(file.path(fx$build, "UPDATED")))
+  expect_identical(additions_of(fx), character())
+
+  # The installer's profile still needs an administrator
+  res <- run_rave(fx, c("install", "r-a"), env = env)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_admin("rave install r-a"), fixed = TRUE)
+})
+
+test_that("install and update of a profile's own library write there, and restart, refresh and record nothing", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  own <- file.path(fx$tmp, "my library")
+  dir.create(own)
+  own <- normalizePath(own)
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_LIBRARY = own)
+  # Launchers of other accounts never use it
+  fake_other_launchers(fx, "other")
+  copy <- file.path(fx$rlib, "ravemanager")
+  dir.create(copy)
+  writeLines("2026.01.0", file.path(copy, "RAVE-INSTALLER"))
+
+  res <- run_rave(fx, c("install", "r-foo"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, message_own_done)
+  code <- content_call(rscript)[[2]]
+  expect_match(code, sprintf('add_r_package(name, lib = "%s")', own), fixed = TRUE)
+
+  res <- run_rave(fx, "update", env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, message_own_done)
+  calls <- fake_rscript_calls(rscript)
+  update <- calls[vapply(calls, function(call) any(grepl("available.packages|update_rave", call)), TRUE)]
+  expect_length(update, 2L)
+  expect_match(update[[1]][[2]], sprintf("lib = \"%s\")", own), fixed = TRUE)
+  expect_match(update[[2]][[2]], sprintf('update_rave(lib_path = "%s", python = FALSE)', own), fixed = TRUE)
+
+  # Nothing recorded, and R's copy of ravemanager stays as it was
+  expect_false(any(vapply(calls, function(call) any(grepl("write_updated_record", call, fixed = TRUE)), TRUE)))
+  expect_identical(list.files(copy), "RAVE-INSTALLER")
+  expect_identical(readLines(file.path(copy, "RAVE-INSTALLER")), "2026.01.0")
+})
+
+test_that("a profile's own library or Python environment needs an account that can write to it", {
+  fx <- new_fake_root(writable = FALSE)
+  rscript <- fake_rscript(fx)
+  own <- file.path(fx$tmp, "my library")
+  python <- file.path(fx$tmp, "my python")
+  dir.create(own)
+  dir.create(python)
+  own <- normalizePath(own)
+  python <- normalizePath(python)
+  withr::defer(Sys.chmod(c(own, python), "0755", use_umask = FALSE))
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_LIBRARY = own, FAKE_RSCRIPT_PYTHON = python)
+
+  # Writable: no administrator needed, even for Python
+  res <- run_rave(fx, c("install", "r-a", "py-b", "pip-c"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, message_own_done)
+
+  Sys.chmod(c(own, python), "0555", use_umask = FALSE)
+  seen <- length(fake_rscript_calls(rscript))
+  for (args in list(c("install", "r-foo"), "update")) {
+    res <- run_rave(fx, args, env = env)
+    label <- paste(args, collapse = " ")
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, sprintf(
+      "This account cannot write to the profile's R library, %s. Use a profile whose R library is your own, or ask whoever owns it to run: rave %s",
+      own, label
+    ), fixed = TRUE, label = label)
+    expect_false(grepl("needs an administrator", res$output, fixed = TRUE), label = label)
+  }
+  res <- run_rave(fx, c("install", "py-fftw"), env = env)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, sprintf("This account cannot write to the profile's Python environment, %s.", python), fixed = TRUE)
+  # Only the two probes of each command ran
+  expect_length(fake_rscript_calls(rscript), seen + 6L)
+
+  # R packages for the build's library need an administrator, whatever the
+  # Python environment is
+  res <- run_rave(fx, c("install", "r-a", "py-b"), env = c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_PYTHON = python))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_admin("rave install r-a py-b"), fixed = TRUE)
+})
+
+test_that("a profile's own library: only this account's RAVE stops install and update", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  own <- file.path(fx$tmp, "my library")
+  dir.create(own)
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_LIBRARY = normalizePath(own))
+  # A RAVE of this build in another account: pgrep finds it unless it is asked
+  # about this account's processes (-U)
+  writeLines(c(
+    "#!/bin/sh",
+    'case "$*" in',
+    "  *-U*rave-pkg-start:*) exec /usr/bin/pgrep \"$@\" ;;",
+    "  *rave-pkg-start:*) echo 99998; exit 0 ;;",
+    "esac",
+    'exec /usr/bin/pgrep "$@"'
+  ), file.path(fx$stub_bin, "pgrep"))
+  Sys.chmod(file.path(fx$stub_bin, "pgrep"), "0755", use_umask = FALSE)
+
+  res <- run_rave(fx, c("install", "r-foo"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  res <- run_rave(fx, "update", env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  # The build's library: every account's RAVE counts
+  res <- run_rave(fx, c("install", "r-foo"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "RAVE is running (process 99998). Quit RAVE in every account", fixed = TRUE)
+
+  unlink(file.path(fx$stub_bin, "pgrep"))
+  pid <- start_fake_rave(fx)
+  for (args in list(c("install", "r-foo"), "update")) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, sprintf(
+      "RAVE is running (process %d). Quit RAVE, then run rave %s again.", pid, paste(args, collapse = " ")
+    ), fixed = TRUE)
+  }
+})
+
+test_that("a profile given with --profile that has problems stops install and update before anything changes", {
+  fx <- new_fake_root()
+  broken <- personal_profile(fx, drop = "paths/library", name = "broken.dcf")
+  before <- library_listing(fx)
+  for (args in list(c("install", "r-praise"), "update")) {
+    res <- run_rave(fx, c(args, "--profile", broken))
+    label <- paste(args, collapse = " ")
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, paste("The profile given with --profile has problems:", broken), fixed = TRUE)
+    expect_match(res$output, sprintf("rave %s: RAVE's profile could not be read.", args[[1]]), fixed = TRUE)
+    expect_false(grepl("needs an administrator|Loaded profile from|internet", res$output), label = label)
+  }
+  expect_identical(library_listing(fx), before)
+  expect_false(file.exists(file.path(fx$build, "UPDATED")))
 })
 
 test_that("rave session stop stops a live session known only from server-info.log, even when its port is closed", {

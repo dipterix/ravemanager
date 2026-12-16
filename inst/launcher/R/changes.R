@@ -1,7 +1,9 @@
 # Installs and updates as the Configuration page starts them: what stops one
 # (RAVE.app open in other accounts, RAVE sessions of this build running) and
-# the dialog shown before it is queued. The `rave` command checks the same
-# things again when it runs (warn_other_launchers, require_not_running).
+# the dialog shown before one into the build's library or Python is queued;
+# one into a profile's own waits only for this account's sessions. The `rave`
+# command checks the same things again when it runs (warn_other_launchers,
+# require_not_running, require_not_running_here).
 
 # The processes, of any account, whose command line has `marker` (a fixed
 # string such as "rave-pkg-start:<BuildId>"), as a data.frame of pid and user
@@ -74,6 +76,27 @@ change_blockers <- function(ctx) {
     launcher_warn(ctx, "could not look for RAVE.app and RAVE sessions of this build", e, key = "blockers")
     none$problem <- conditionMessage(e)
     none
+  })
+}
+
+# The pids of this build's RAVE sessions running in this account, which an
+# install or update of a profile's own library or Python waits for: `rave`
+# refuses while any runs (require_not_running_here), since a session may use
+# the packages it would replace. Empty without a build id, as in
+# change_blockers(); when the processes cannot be looked up, empty with the
+# attribute `problem` (the error is logged once).
+own_sessions_running <- function(ctx) {
+  build_id <- ctx$record[["BuildId"]]
+  if (!launcher_build_known(ctx$build) || length(build_id) != 1 || is.na(build_id) ||
+      !nzchar(build_id)) {
+    return(integer())
+  }
+  tryCatch({
+    sessions <- ctx$processes(ctx$markers[["start"]])
+    as.integer(sessions$pid[same_account(sessions$user)])
+  }, error = function(e) {
+    launcher_warn(ctx, "could not look for this account's RAVE sessions of this build", e, key = "own-sessions")
+    structure(integer(), problem = conditionMessage(e))
   })
 }
 

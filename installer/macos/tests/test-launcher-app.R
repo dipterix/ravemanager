@@ -12,58 +12,11 @@
 # Finder opens (options(browser =) records the URLs, and Show in Finder is a
 # recorder), and every process a test starts is killed, with its process
 # group, when the test ends.
+#
+# skip_without_launcher_packages(), launcher_app_env() and the other loaders
+# are in helper-launcher.R, which test-launcher-poll.R uses too.
 
 library(testthat)
-
-skip_without_launcher_packages <- function() {
-  skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "the launcher runs on macOS only")
-  for (pkg in c("shiny", "shidashi", "processx", "httpuv", "later")) {
-    # Loading shidashi can warn about its own imports (ellmer, S7); that is
-    # this R's library, not the launcher
-    suppressWarnings(requireNamespace(pkg, quietly = TRUE))
-    skip_if_not_installed(pkg)
-  }
-  # The tests call ravemanager::: before any app environment exists, so this
-  # checkout's ravemanager is loaded here, not left to the library's
-  use_checkout_ravemanager()
-}
-
-launcher_repo <- function() {
-  normalizePath(file.path(fake_root_state$installer, "..", ".."))
-}
-
-launcher_source <- function() {
-  file.path(launcher_repo(), "inst", "launcher")
-}
-
-# This checkout's ravemanager in this R, from the library helper-fake-root.R
-# builds, so the app's ravemanager::: calls reach the code under test
-use_checkout_ravemanager <- function() {
-  lib <- dirname(fake_root_sources()$ravemanager)
-  loaded <- "ravemanager" %in% loadedNamespaces()
-  if (loaded && !identical(
-    normalizePath(getNamespaceInfo("ravemanager", "path")),
-    normalizePath(file.path(lib, "ravemanager"))
-  )) {
-    unloadNamespace("ravemanager")
-    loaded <- FALSE
-  }
-  if (!loaded) {
-    loadNamespace("ravemanager", lib.loc = lib)
-  }
-  invisible(lib)
-}
-
-# The app's R/ files, sourced into an environment of their own as shidashi
-# sources them into each page's environment
-launcher_app_env <- function() {
-  use_checkout_ravemanager()
-  env <- new.env(parent = globalenv())
-  for (file in sort(list.files(file.path(launcher_source(), "R"), pattern = "\\.R$", full.names = TRUE))) {
-    sys.source(file, envir = env)
-  }
-  env
-}
 
 # A module's server function: the app's R/ files, then modules/<id>/server.R,
 # in one environment
@@ -181,6 +134,12 @@ new_launcher_fixture <- function(env = parent.frame()) {
                    file.path(tmp, "share"), file.path(tmp, "data"))) {
     dir.create(folder, recursive = TRUE, showWarnings = FALSE)
   }
+  # The build's library holds what a profile's library must, ravemanager and
+  # rave, so the fixture's profile is one `rave --profile` takes
+  for (pkg in c("ravemanager", "rave")) {
+    dir.create(file.path(build, "library", pkg))
+    writeLines(c(paste("Package:", pkg), "Version: 1.0"), file.path(build, "library", pkg, "DESCRIPTION"))
+  }
   minor <- sprintf("%s.%s", R.version$major, strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]])
   fx$r_version <- paste(R.version$major, R.version$minor, sep = ".")
   write.dcf(data.frame(
@@ -195,6 +154,7 @@ new_launcher_fixture <- function(env = parent.frame()) {
   fx$profile <- file.path(tmp, "lab.dcf")
   fields <- c(
     "build/root" = build,
+    "paths/library" = file.path(build, "library"),
     "paths/share_root" = file.path(tmp, "share"),
     "paths/runtime_root" = file.path(tmp, "runtime", "{user_md5}"),
     "paths/data" = file.path(tmp, "data", "data_dir"),
@@ -518,30 +478,45 @@ add_library_package <- function(fx, name, version = "1.0") {
   invisible(folder)
 }
 
-# What the Configuration page reads, in the fixture: Python for RAVE's LOCK
-# (`python`), the template folders, and the lists of template names; the
-# account's R data folder (rpyANTs' templates) and R cache folder (the
-# snippets) are scratch ones
+# Python for RAVE in the fixture: an environment in the build's root with
+# conda's records (python, nibabel) and a package pip put there (antspyx);
+# returns its folder, with its links resolved
+fixture_python <- function(fx) {
+  environment <- file.path(dirname(fx$build), "ExternBin", "conda", "envs", "rave-rpymat-conda-env")
+  dir.create(file.path(environment, "conda-meta"), recursive = TRUE, showWarnings = FALSE)
+  file.create(file.path(environment, "conda-meta", c(
+    "python-3.11.9-hb806964_0_cpython.json", "nibabel-5.2.1-pyha770c72_0.json"
+  )))
+  site <- file.path(environment, "lib", "python3.11", "site-packages")
+  for (package in c("antspyx-0.5.4", "nibabel-5.2.1")) {
+    dir.create(file.path(site, paste0(package, ".dist-info")), recursive = TRUE, showWarnings = FALSE)
+  }
+  writeLines("pip", file.path(site, "antspyx-0.5.4.dist-info", "INSTALLER"))
+  writeLines("conda", file.path(site, "nibabel-5.2.1.dist-info", "INSTALLER"))
+  normalizePath(environment)
+}
+
+# What the Configuration page reads, in the fixture: the profile's Python
+# (`python`: Python for RAVE, fixture_python(), for every profile, since the
+# fixture's profiles name no conda; launcher_profile_targets() gives it), the
+# template folders in the profile's shared data folder, and the lists of
+# template names; the account's R cache folder (the snippets) is a scratch
+# one
 configure_fixture <- function(app, fx, python = TRUE, env = parent.frame()) {
   root <- dirname(fx$build)
-  if (python) {
-    lock <- file.path(root, "ExternBin", "conda", "LOCK")
-    dir.create(dirname(lock), recursive = TRUE, showWarnings = FALSE)
-    write.dcf(data.frame(
-      Environment = c("base", "rave-rpymat-conda-env"), Package = c("conda", "nibabel"),
-      Version = c("24.1.0", "5.2.1"), Repository = c("conda-forge", "PyPI"), License = c("BSD", "MIT"),
-      stringsAsFactors = FALSE
-    ), lock)
-  }
-  data <- file.path(fx$tmp, "r user data")
+  environment <- if (python) fixture_python(fx) else ""
+  data <- file.path(fx$tmp, "share", "UserPreferences", "shared", "data")
   dir.create(file.path(data, "R", "rpyANTs", "templates", "fsaverage"), recursive = TRUE, showWarnings = FALSE)
-  withr::local_envvar(R_USER_DATA_DIR = data, R_USER_CACHE_DIR = file.path(fx$tmp, "r user cache"),
-                      .local_envir = env)
-  dir.create(file.path(fx$tmp, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "N27"),
-             recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(data, "R", "threeBrain", "N27"), recursive = TRUE, showWarnings = FALSE)
+  withr::local_envvar(R_USER_CACHE_DIR = file.path(fx$tmp, "r user cache"), .local_envir = env)
   app$threebrain_template_names <- function(ctx) c("N27", "fsaverage", "bert")
   app$ants_template_names <- function(ctx) c("fsaverage", "mni_icbm152_nlin_asym_09a")
-  app$launcher_python_environment <- function() ""
+  targets <- app$launcher_profile_targets
+  app$launcher_profile_targets <- function(path) {
+    found <- targets(path)
+    found[["python"]] <- environment
+    found
+  }
   invisible(root)
 }
 
@@ -739,10 +714,12 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   expect_match(page, "^HTTP/1.[01] 200")
   expect_match(page, fx$build_id, fixed = TRUE)
   for (id in c("launcher_terminal_toggle", "launcher_terminal_output", "launcher_statusbar",
-               "launcher_profile", "?module=apps", "?module=profile", "?module=configure",
+               "?module=apps", "?module=profile", "?module=configure",
                "?module=about", "launcher/launcher.js")) {
     expect_match(page, id, fixed = TRUE)
   }
+  # No profile menu in the top bar: each page that uses a profile has its own
+  expect_false(grepl("launcher_profile", page, fixed = TRUE))
   # The status bar's items: the account and its kind, the build with its age
   # mark (its color depends on the day the test runs; no "Last updated",
   # which About shows) and the launcher's R (the fake root has no Python)
@@ -774,10 +751,12 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   expect_identical(network_loads(page), character())
   page <- launcher_http_get(port, "/?module=configure")
   expect_match(page, "^HTTP/1.[01] 200")
-  for (text in c("R packages", "Python packages", "Templates", "Snippets", "RAVE modules", "Subjects",
-                 "id=\"configure-r_add\"", "id=\"configure-snippets\"", "data-launcher-choose=\"folder\"")) {
+  for (text in c("Add new subjects", "Code snippets", "Templates", "R packages", "Python packages",
+                 "id=\"configure-profile\"", "id=\"configure-r_add_button\"", "id=\"configure-snippets\"",
+                 "data-launcher-choose=\"file\"")) {
     expect_match(page, text, fixed = TRUE)
   }
+  expect_false(grepl("RAVE modules", page, fixed = TRUE))
   expect_identical(network_loads(page), character())
   page <- launcher_http_get(port, "/?module=about")
   expect_match(page, "^HTTP/1.[01] 200")
@@ -1879,7 +1858,7 @@ test_that("the panel appends what its log gains at each round of the launcher's 
 
 # ---- errors the handlers catch ----
 
-test_that("a profile change that fails says so, is logged and leaves the menu on the profile in use", {
+test_that("settings that cannot be saved: the terminal panel still opens, the default profile stays, and both are logged or said", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -1888,44 +1867,26 @@ test_that("a profile change that fails says so, is logged and leaves the menu on
   file.copy(fx$profile, other)
   # The account's settings cannot be written: a folder is where the file goes
   dir.create(ctx$paths$settings, recursive = TRUE)
-  notices <- list()
-  local_mocked_bindings(showNotification = function(ui, ..., type = "default", session = NULL) {
-    notices[[length(notices) + 1L]] <<- list(text = paste(as.character(ui), collapse = ""), type = type)
-    invisible("notice")
-  }, .package = "shiny")
   mock <- recording_session()
   frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
 
   shiny::testServer(frame, session = mock$session, {
     poll_round(ctx, session)
-    expect_identical(app$launcher_profile_path(ctx), fx$profile)
-    before <- length(mock$sent())
-    suppressWarnings(session$setInputs(launcher_profile = other))
-    # The profile in use has not changed, and a notice says why
-    expect_identical(app$launcher_profile_path(ctx), fx$profile)
-    expect_length(notices, 1)
-    expect_identical(notices[[1]]$type, "error")
-    expect_match(notices[[1]]$text, "The profile was not changed: cannot write", fixed = TRUE)
-    # The menu is sent again, on the profile in use, for the page to reset
-    menus <- Filter(function(x) identical(x$type, "ravelauncher.profiles"), mock$sent()[-seq_len(before)])
-    expect_length(menus, 1)
-    expect_identical(menus[[1]]$message$active, fx$profile)
-    expect_true(isTRUE(menus[[1]]$message$reset))
-    expect_true(fx$profile %in% vapply(menus[[1]]$message$profiles, `[[`, "", "path"))
-
-    # Saving the terminal panel's state fails the same way: logged, the panel
-    # still opens
     suppressWarnings(session$setInputs(launcher_terminal_state = list(open = TRUE, nonce = 1)))
     expect_true(ctx$terminal$open)
+    # The frame sends no menu of profiles
+    expect_false(any(vapply(mock$sent(), function(x) identical(x$type, "ravelauncher.profiles"), NA)))
   })
   warnings <- warn_lines(fx)
-  expect_identical(sum(grepl(sprintf("could not change the profile to %s: cannot write", other),
-                             warnings, fixed = TRUE)), 1L, info = warnings)
   expect_identical(sum(grepl("could not save the terminal panel's state: cannot write",
                              warnings, fixed = TRUE)), 1L, info = warnings)
+  # The default profile cannot change: an error (the Profile page shows it
+  # as a toast), and it stays as it was
+  expect_error(suppressWarnings(app$set_default_profile(ctx, other)), "cannot write", fixed = TRUE)
+  expect_identical(app$launcher_default_profile(ctx), fx$profile)
 })
 
-test_that("a profile change is made, and not called failed, when launcher.log cannot be written", {
+test_that("the default profile is changed, and not called failed, when launcher.log cannot be written", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -1935,8 +1896,8 @@ test_that("a profile change is made, and not called failed, when launcher.log ca
   # A file is where the launcher's log folder goes
   dir.create(dirname(ctx$paths$launcher), recursive = TRUE)
   file.create(ctx$paths$launcher)
-  expect_no_error(suppressWarnings(app$set_launcher_profile(ctx, other)))
-  expect_identical(app$launcher_profile_path(ctx), other)
+  expect_no_error(suppressWarnings(app$set_default_profile(ctx, other)))
+  expect_identical(app$launcher_default_profile(ctx), other)
 })
 
 test_that("a poll that keeps failing is logged once for each distinct error", {
@@ -2012,9 +1973,10 @@ test_that("each page adds its polls to the launcher's poll while it is open, and
     configure = launcher_module_server(app, "configure"), about = launcher_module_server(app, "about")
   )
   # The frame: the status bar and the terminal panel; Apps: its sessions and
-  # what a start found out; Profile: the profile in use; Configuration: the
-  # templates and the snippet folders; About: nothing
-  added <- c(frame = 2L, apps = 2L, profile = 1L, configure = 2L, about = 0L)
+  # what a start found out; Profile: the profiles its menu lists;
+  # Configuration: the profile's lists, the profiles its menu lists and the
+  # snippet folders; About: nothing
+  added <- c(frame = 2L, apps = 2L, profile = 1L, configure = 3L, about = 0L)
   # Something else in the poll, which stays
   other <- ctx$poll$add(function() NULL, key = "other")
   for (name in names(pages)) {
@@ -2043,7 +2005,7 @@ row_actions <- function(html) {
   stats::setNames(!grepl("aria-disabled=\"true\"", buttons, fixed = TRUE), action)
 }
 
-test_that("Apps lists sessions newest first, and New session asks for the host and port, then starts one", {
+test_that("Apps lists sessions newest first with their profile, and New session asks for the profile, host and port, then starts one", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2062,14 +2024,22 @@ test_that("Apps lists sessions newest first, and New session asks for the host a
     expect_identical(sessions()$id, c(mid, old))
     html <- output$sessions$html
     expect_true(regexpr(mid, html, fixed = TRUE) < regexpr(old, html, fixed = TRUE))
-    # The columns: Session, Status and Operation (the id has the time)
+    # The columns: Session, Profile, Status and Operation (the id has the
+    # time). Sessions made in Terminal have no profile on record.
     expect_identical(regmatches(html, gregexpr("(?<=<th)(?:\\s[^>]*)?>[^<]*", html, perl = TRUE))[[1]],
-                     c(">Session", " class=\"launcher-fit\">Status", " class=\"launcher-fit\">Operation"))
+                     c(">Session", ">Profile", " class=\"launcher-fit\">Status", " class=\"launcher-fit\">Operation"))
+    expect_match(apps_row(html, mid), ">unknown</span>", fixed = TRUE)
+    expect_identical(sessions()$profile, c(NA_character_, NA_character_))
 
-    # New session asks first: the host, localhost unless chosen, and the port
+    # New session asks first: the profile, the default one unless chosen,
+    # the host, localhost unless chosen, and the port
     session$setInputs(new_session = 1)
     dialog <- last_modal(mock)
     expect_match(dialog, "New RAVE session", fixed = TRUE)
+    expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_profile")), fixed = TRUE)
+    expect_match(dialog, sprintf("<option value=\"%s\" selected>default (Application)</option>", fx$profile),
+                 fixed = TRUE)
+    expect_match(dialog, "The session keeps this profile.", fixed = TRUE)
     expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_host")), fixed = TRUE)
     expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_port")), fixed = TRUE)
     expect_match(dialog, "<option value=\"127.0.0.1\" selected>", fixed = TRUE)
@@ -2120,7 +2090,10 @@ test_that("Apps lists sessions newest first, and New session asks for the host a
     listed <- sessions()
     expect_identical(listed$id, c(id, mid, old))
     expect_identical(listed$status[[1]], "running")
+    expect_identical(listed$profile, c(fx$profile, NA, NA))
     html <- output$sessions$html
+    expect_match(apps_row(html, id), sprintf("<span title=\"%s\">default (Application)</span>", fx$profile),
+                 fixed = TRUE)
     expect_false(grepl(as.character(port), gsub("session-[0-9]{6}-[0-9]{6}-[A-Z]+-[A-Z0-9]{4}", "", html),
                        fixed = TRUE))
     expect_identical(row_actions(apps_row(html, id)),
@@ -2263,6 +2236,9 @@ test_that("Start asks for the host and port too, and its dialog stays open, with
     session$flushReact()
     session$setInputs(action = list(action = "start", id = id, nonce = 1))
     expect_match(last_modal(mock), paste("Start", id), fixed = TRUE)
+    # Made in Terminal: its profile was not recorded, so the dialog asks for
+    # one that keeps its sessions where it is
+    expect_match(last_modal(mock), "Its profile was not recorded: choose one.", fixed = TRUE)
     shown <- length(mock$modals())
     # A port another program uses: the dialog stays as it is (it is not
     # closed or shown again, so the host and port given stay), and an error
@@ -2369,6 +2345,166 @@ test_that("the start dialog's port is a random free one when empty, NA or 0, and
   expect_identical(stand_in_calls(fx), character())
 })
 
+test_that("the session keeps the profile it was started with: Start uses it again, whatever the page sends", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  # The account's own copy of the installer's profile, the default one: the
+  # same session folder (the stand-in makes new sessions there)
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  mine <- file.path(ctx$paths$profiles, "mine.dcf")
+  file.copy(fx$profile, mine)
+  app$set_default_profile(ctx, mine)
+  server <- launcher_module_server(app, "apps")
+  port <- launcher_free_port()
+  mock <- recording_session()
+  running <- function(id) {
+    wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      identical(unname(server_dcf(fx, id)["Status"]), "running")
+    }, timeout = 120)
+  }
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    session$setInputs(new_session = 1)
+    dialog <- last_modal(mock)
+    expect_match(dialog, sprintf("<option value=\"%s\" selected>mine (User)</option>", mine), fixed = TRUE)
+    expect_match(dialog, sprintf("<option value=\"%s\">default (Application)</option>", fx$profile), fixed = TRUE)
+    # The menu's value, as the page sends it
+    session$setInputs(start_profile = mine, start_host = "127.0.0.1", start_port = port, start_confirm = 1)
+    expect_true(wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      length(list.files(fx$session_root, pattern = "NEW1$")) == 1
+    }, timeout = 60))
+    id <- list.files(fx$session_root, pattern = "NEW1$")
+    expect_true(running(id), info = paste(stand_in_calls(fx), collapse = "\n"))
+    expect_identical(server_dcf(fx, id)[["Profile"]], mine)
+    poll_round(ctx, session)
+    expect_identical(sessions()$profile, mine)
+    expect_match(apps_row(output$sessions$html, id), sprintf("<span title=\"%s\">mine (User)</span>", mine),
+                 fixed = TRUE)
+
+    # Stop: with its profile too
+    session$setInputs(action = list(action = "stop", id = id, nonce = 1))
+    expect_true(wait_until(function() {
+      app$supervisor_tick(ctx$supervisor)
+      app$queue_status(ctx$supervisor)$running == 0L &&
+        identical(unname(server_dcf(fx, id)["Status"]), "stopped")
+    }, 60))
+    poll_round(ctx, session)
+
+    # Start: its own profile, as text, and no menu
+    session$setInputs(action = list(action = "start", id = id, nonce = 2))
+    dialog <- last_modal(mock)
+    expect_false(grepl(session$ns("start_profile"), dialog, fixed = TRUE))
+    expect_match(dialog, sprintf("title=\"%s\">mine (User)</div>", mine), fixed = TRUE)
+    expect_match(dialog, "The profile it was started with.", fixed = TRUE)
+    # The menu's value the page kept from before is not used
+    session$setInputs(start_profile = fx$profile, start_port = NA, start_confirm = 2)
+    expect_true(running(id), info = paste(stand_in_calls(fx), collapse = "\n"))
+  })
+  calls <- stand_in_calls(fx)
+  expect_identical(calls[1:3], c(
+    paste0(mine, "|session new"),
+    sprintf("%s|start --session %s --host 127.0.0.1 --port %d --no-browser", mine, list.files(fx$session_root), port),
+    sprintf("%s|session stop %s", mine, list.files(fx$session_root))
+  ))
+  expect_match(calls[[4]], sprintf("%s|start --session %s --host 127.0.0.1 --port", mine, list.files(fx$session_root)),
+               fixed = TRUE)
+  # Starting chose no default: it is still the one saved last
+  expect_identical(app$launcher_default_profile(ctx), mine)
+})
+
+test_that("Apps lists the sessions of every profile; Start asks for a profile when the session's is not known or gone, and refuses one that cannot start it", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  write_fields <- function(path, changes) {
+    fields <- read_profile_fields(fx$profile)
+    fields[names(changes)] <- changes
+    write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))), path,
+              width = 10000, keep.white = names(fields))
+    path
+  }
+  # A profile with its own session folder, and one with a problem `rave
+  # --profile` refuses (no library) whose session folder is the installer's
+  elsewhere <- write_fields(file.path(ctx$paths$profiles, "elsewhere.dcf"),
+                            c("paths/runtime_root" = file.path(fx$tmp, "runtime-elsewhere")))
+  broken <- write_fields(file.path(ctx$paths$profiles, "broken.dcf"),
+                         c("paths/library" = file.path(fx$tmp, "no library")))
+  elsewhere_root <- as.character(ravemanager:::session_root_for_profile(elsewhere, user = fx$user))
+  # Made in Terminal, in the installer's folder; started by the launcher with
+  # a profile deleted since; made in Terminal, in elsewhere's folder
+  plain <- "session-251213-101500-EST-BB22"
+  gone <- "session-251214-101500-EST-CC33"
+  away <- "session-251215-090000-EST-DD44"
+  dir.create(file.path(fx$session_root, plain))
+  dir.create(file.path(fx$session_root, gone))
+  dir.create(file.path(elsewhere_root, away), recursive = TRUE)
+  record_dir <- ravemanager:::session_log_dir(gone, ctx$paths)
+  dir.create(record_dir, recursive = TRUE)
+  ravemanager:::write_state_dcf(
+    file.path(record_dir, "server.dcf"),
+    c(SessionId = gone, Status = "stopped", Profile = file.path(ctx$paths$profiles, "gone.dcf"),
+      SessionPath = file.path(fx$session_root, gone))
+  )
+  server <- launcher_module_server(app, "apps")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    listed <- sessions()
+    expect_identical(listed$id, c(away, gone, plain))
+    expect_identical(listed$profile, c(NA, file.path(ctx$paths$profiles, "gone.dcf"), NA))
+    html <- output$sessions$html
+    expect_match(apps_row(html, gone), ">gone (missing)</span>", fixed = TRUE)
+    expect_match(apps_row(html, away), ">unknown</span>", fixed = TRUE)
+
+    # Not recorded: the profiles that keep their sessions where it is, the
+    # default one first
+    session$setInputs(action = list(action = "start", id = plain, nonce = 1))
+    dialog <- last_modal(mock)
+    expect_match(dialog, "Its profile was not recorded: choose one.", fixed = TRUE)
+    expect_match(dialog, sprintf("<option value=\"%s\" selected>default (Application)</option>", fx$profile),
+                 fixed = TRUE)
+    expect_match(dialog, sprintf("<option value=\"%s\">broken (User)</option>", broken), fixed = TRUE)
+    expect_false(grepl("elsewhere", dialog, fixed = TRUE))
+    shown <- length(mock$modals())
+    # One with problems is refused: a toast lists them, and the dialog stays
+    session$setInputs(start_profile = broken, start_port = NA, start_confirm = 1)
+    expect_identical(notice()$field, "profile")
+    expect_match(notice()$text, "broken (User) has problems, so RAVE cannot start with it.", fixed = TRUE)
+    expect_true(any(grepl("paths/library", notice()$items, fixed = TRUE)))
+    expect_match(last_toast(mock)$body, "<li>", fixed = TRUE)
+    expect_identical(length(mock$modals()), shown)
+    # One whose sessions are elsewhere cannot start it either
+    refused <- app$apps_start_session(ctx, plain, NA, "127.0.0.1", elsewhere)
+    expect_identical(refused$field, "profile")
+    expect_match(refused$text, sprintf("elsewhere (User) keeps its sessions in another folder, so it cannot start %s.", plain),
+                 fixed = TRUE)
+
+    # Its profile is gone: the dialog says so
+    session$setInputs(action = list(action = "start", id = gone, nonce = 2))
+    expect_match(last_modal(mock), "Its profile, gone (missing), is gone or keeps its sessions elsewhere now: choose another.",
+                 fixed = TRUE)
+    # In elsewhere's folder: only elsewhere
+    session$setInputs(action = list(action = "start", id = away, nonce = 3))
+    dialog <- last_modal(mock)
+    expect_match(dialog, sprintf("<option value=\"%s\" selected>elsewhere (User)</option>", elsewhere), fixed = TRUE)
+    expect_false(grepl("default (Application)", dialog, fixed = TRUE))
+  })
+  # Stop runs with the session's profile, or one that keeps its sessions
+  # where it is and that `rave` takes
+  expect_identical(app$apps_stop_profile(ctx, app$apps_session_row(ctx, gone)), fx$profile)
+  expect_identical(app$apps_stop_profile(ctx, app$apps_session_row(ctx, away)), elsewhere)
+  # Nothing was started
+  expect_identical(stand_in_calls(fx), character())
+})
+
 # ---- Profile ----
 
 # The labels of a menu's options, in order
@@ -2389,7 +2525,7 @@ text_field_ids <- function(html, ns) {
   sub(ns(""), "", sub("<input id=\"([^\"]+)\".*", "\\1", ids), fixed = TRUE)
 }
 
-test_that("Profile is a card: the profile in use in its header, the fields with what each is, the read-only ones folded", {
+test_that("Profile is a card: the menu of profiles in its header, the fields with what each is, the read-only ones folded", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2404,9 +2540,10 @@ test_that("Profile is a card: the profile in use in its header, the fields with 
 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
-    # The menu: the installer's profile, chosen, then [Import profile]
+    # The menu: the installer's profile, the default one, chosen, then
+    # [Import profile]
     picker <- output$picker$html
-    expect_match(picker, "Profile in use", fixed = TRUE)
+    expect_match(picker, ">Profile</label>", fixed = TRUE)
     expect_identical(option_labels(picker), c("default (Application)", "[Import profile]"))
     expect_match(picker, sprintf("<option value=\"%s\" selected>", fx$profile), fixed = TRUE)
     html <- output$editor$html
@@ -2422,12 +2559,13 @@ test_that("Profile is a card: the profile in use in its header, the fields with 
     for (field in c("paths/data", "paths/raw", "paths/bids")) {
       expect_match(html, before[[field]], fixed = TRUE)
     }
-    # The runtime folder is read only: no field, but folded with the other
-    # fields not edited here, with what each is
+    # The runtime folder and the library are read only: no field, but
+    # folded with the other fields not edited here, with what each is
     details <- regmatches(html, regexpr("(?s)<details.*</details>", html, perl = TRUE))
     expect_length(details, 1)
     expect_false(grepl("<details[^>]*\\sopen", details))
-    expect_match(details, "Read-only fields (3)", fixed = TRUE)
+    expect_match(details, "Read-only fields (4)", fixed = TRUE)
+    expect_match(details, "Path to R library (<code>paths/library</code>)", fixed = TRUE)
     expect_match(details, "Path to runtime folder (sessions and cache) (<code>paths/runtime_root</code>)", fixed = TRUE)
     expect_match(details, "Path to RAVE build (<code>build/root</code>)", fixed = TRUE)
     expect_match(details, "Path to shared root (<code>paths/share_root</code>)", fixed = TRUE)
@@ -2455,17 +2593,13 @@ test_that("a profile of the account's own lets the library, pandoc and conda be 
   server <- launcher_module_server(app, "profile")
   dir.create(ctx$paths$profiles, recursive = TRUE)
   mine <- file.path(ctx$paths$profiles, "mine.dcf")
-  fields <- c(read_profile_fields(fx$profile),
-              "paths/library" = file.path(fx$build, "library"),
-              "paths/pandoc" = file.path(fx$tmp, "pandoc"),
-              "paths/conda" = file.path(fx$tmp, "conda"),
-              "paths/bin" = file.path(fx$tmp, "bin"))
+  # The fixture's profile has the library already
+  fields <- read_profile_fields(fx$profile)
+  fields[c("paths/library", "paths/pandoc", "paths/conda", "paths/bin")] <- c(
+    file.path(fx$build, "library"), file.path(fx$tmp, "pandoc"), file.path(fx$tmp, "conda"), file.path(fx$tmp, "bin")
+  )
   write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))), mine,
             width = 10000, keep.white = names(fields))
-  # The library holds what a profile's library must
-  for (pkg in c("ravemanager", "rave")) {
-    add_library_package(fx, pkg)
-  }
   pandoc <- file.path(fx$tmp, "other pandoc")
   mock <- recording_session()
 
@@ -2494,7 +2628,7 @@ test_that("a profile of the account's own lets the library, pandoc and conda be 
     session$setInputs(profile = fx$profile)
     html <- output$editor$html
     expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids"))
-    expect_match(regmatches(html, regexpr("(?s)<details.*</details>", html, perl = TRUE)), "Read-only fields (3)",
+    expect_match(regmatches(html, regexpr("(?s)<details.*</details>", html, perl = TRUE)), "Read-only fields (4)",
                  fixed = TRUE)
     session$setInputs(library = "/elsewhere/library", save = 2)
     expect_identical(notice(), list(type = "info", text = "Nothing to save."))
@@ -2534,12 +2668,13 @@ test_that("Validate & Save on an application profile saves the account's own cop
                  fixed = TRUE)
     expect_false(file.exists(copy))
     expect_identical(state$path, fx$profile)
-    # A valid one is saved as the account's own copy, the profile in use now
+    # A valid one is saved as the account's own copy, the default profile
+    # now
     session$setInputs(data = data, save = 3)
     expect_identical(notice(), list(type = "success", text = "Saved as default (User)."))
     expect_true(last_toast(mock)$autohide)
     expect_identical(state$path, copy)
-    expect_identical(app$launcher_profile_path(ctx), copy)
+    expect_identical(app$launcher_default_profile(ctx), copy)
     expect_identical(fixture_settings(fx)[["Profile"]], copy)
     expect_identical(option_labels(output$picker$html),
                      c("default (Application)", "default (User)", "[Import profile]"))
@@ -2564,7 +2699,7 @@ test_that("Validate & Save on an application profile saves the account's own cop
   expect_identical(list.files(ctx$paths$profiles), "default.dcf")
 })
 
-test_that("Validate & Save saves a profile of the account's own in place, and not one this account cannot write", {
+test_that("Validate & Save saves a profile of the account's own in place and makes it the default, and not one this account cannot write", {
   skip_without_launcher_packages()
   skip_if(identical(Sys.info()[["effective_user"]], "root"), "root can write anywhere")
   app <- launcher_app_env()
@@ -2583,15 +2718,17 @@ test_that("Validate & Save saves a profile of the account's own in place, and no
 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
+    # Choosing it only shows it
     session$setInputs(profile = mine)
     expect_identical(state$path, mine)
-    expect_identical(app$launcher_profile_path(ctx), mine)
+    expect_identical(app$launcher_default_profile(ctx), fx$profile)
     html <- output$editor$html
     expect_match(html, sprintf("<span class=\"badge text-bg-primary me-1\">User</span>\n  %s", mine), fixed = TRUE)
     expect_false(button_disabled(html, session$ns("save")))
     session$setInputs(bids = bids, save = 1)
     expect_identical(notice(), list(type = "success", text = "Saved mine (User)."))
     expect_identical(state$path, mine)
+    expect_identical(app$launcher_default_profile(ctx), mine)
     # A profile this account cannot write: Validate & Save is disabled with
     # why, and refuses whatever the page sends
     session$setInputs(profile = locked)
@@ -2600,6 +2737,7 @@ test_that("Validate & Save saves a profile of the account's own in place, and no
     expect_match(html, "This account cannot write this profile.", fixed = TRUE)
     session$setInputs(bids = file.path(fx$tmp, "x"), save = 2)
     expect_identical(notice(), list(type = "danger", text = "This account cannot write this profile."))
+    expect_identical(app$launcher_default_profile(ctx), mine)
   })
   after <- read_profile_fields(mine)
   expect_identical(after[["paths/bids"]], bids)
@@ -2674,7 +2812,7 @@ test_that("Import profile asks for a .dcf file and a name; the profile is Unsave
     refused("../lab: use letters, digits, '.', '_' or '-', starting with a letter or a digit.")
     expect_false(dir.exists(ctx$paths$profiles))
 
-    # Imported: shown as Unsaved, not in use, and nothing is written
+    # Imported: shown as Unsaved, not the default, and nothing is written
     session$setInputs(import_name = "mine", import_confirm = 6)
     expect_identical(last_modal(mock), "")
     expect_identical(notice(), list(type = "info", text = "Imported mine, not saved yet."))
@@ -2688,17 +2826,17 @@ test_that("Import profile asks for a .dcf file and a name; the profile is Unsave
                  fixed = TRUE)
     expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids", "library", "pandoc", "conda"))
     expect_false(dir.exists(ctx$paths$profiles))
-    expect_identical(app$launcher_profile_path(ctx), fx$profile)
+    expect_identical(app$launcher_default_profile(ctx), fx$profile)
     expect_false("Profile" %in% names(fixture_settings(fx)) && nzchar(fixture_settings(fx)[["Profile"]]))
-    # The page stays on it while the profile in use does not change
-    session$elapse(1500)
+    # The launcher's poll leaves it on the page
+    poll_round(ctx, session)
     expect_identical(state$path, imported)
     # Another profile and back: it is still there, not saved
     session$setInputs(profile = fx$profile)
     expect_identical(state$path, fx$profile)
     session$setInputs(profile = imported)
     expect_identical(state$path, imported)
-    expect_identical(app$launcher_profile_path(ctx), fx$profile)
+    expect_identical(app$launcher_default_profile(ctx), fx$profile)
 
     # Validate & Save with a problem: nothing is saved
     session$setInputs(data = "/nonexistent-rave-launcher-test/data", save = 1)
@@ -2707,11 +2845,11 @@ test_that("Import profile asks for a .dcf file and a name; the profile is Unsave
     expect_false(file.exists(saved))
     expect_identical(state$path, imported)
     # Without problems, it is saved in the account's profiles and is the
-    # profile in use
+    # default profile
     session$setInputs(data = data, save = 2)
     expect_identical(notice(), list(type = "success", text = "Saved as mine (User)."))
     expect_identical(state$path, saved)
-    expect_identical(app$launcher_profile_path(ctx), saved)
+    expect_identical(app$launcher_default_profile(ctx), saved)
     expect_identical(option_labels(output$picker$html),
                      c("default (Application)", "mine (User)", "[Import profile]"))
     expect_false(file.exists(imported))
@@ -2786,7 +2924,7 @@ test_that("Validate shows the problems as a toast", {
   expect_identical(read_profile_fields(fx$profile), before)
 })
 
-test_that("the profiles to choose from are the application's and the account's, and the chosen one is remembered in user-settings.dcf", {
+test_that("the profiles to choose from are the application's and the account's; the one saved last is the default, remembered in user-settings.dcf", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2816,27 +2954,34 @@ test_that("the profiles to choose from are the application's and the account's, 
     session$flushReact()
     expect_identical(option_labels(output$picker$html),
                      c("default (Application)", "shared-lab (Application)", "mine (User)", "[Import profile]"))
+    # Choosing one shows it; the default profile stays
     session$setInputs(profile = mine)
-    expect_identical(fixture_settings(fx)[["Profile"]], mine)
-    expect_identical(app$launcher_profile_path(ctx), mine)
     expect_identical(state$path, mine)
+    expect_identical(app$launcher_default_profile(ctx), fx$profile)
+    expect_identical(fixture_settings(fx)[["Profile"]], "")
     # A path that is not one of them is not taken
     session$setInputs(profile = opened)
     expect_identical(notice(), list(type = "danger", text = "This profile is not listed any more."))
-    expect_identical(fixture_settings(fx)[["Profile"]], mine)
     expect_identical(state$path, mine)
-    # The page follows a profile chosen in the top bar
-    app$set_launcher_profile(ctx, shared)
-    session$elapse(1500)
-    expect_identical(state$path, shared)
+    # Validate & Save makes the profile it saved the default, remembered in
+    # user-settings.dcf
+    session$setInputs(bids = file.path(fx$tmp, "mine", "bids"), save = 1)
+    expect_identical(notice(), list(type = "success", text = "Saved mine (User)."))
+    expect_identical(fixture_settings(fx)[["Profile"]], mine)
+    expect_identical(app$launcher_default_profile(ctx), mine)
+    # Another window saves another profile: this page keeps the one it shows
+    app$set_default_profile(ctx, shared)
+    poll_round(ctx, session)
+    expect_identical(state$path, mine)
+    expect_identical(app$launcher_default_profile(ctx), shared)
   })
-  # A profile chosen in another folder is not used: the installer's is
+  # A default in another folder is not used: the installer's is
   app$update_launcher_settings(ctx, Profile = opened)
-  expect_identical(app$launcher_profile_path(ctx), fx$profile)
+  expect_identical(app$launcher_default_profile(ctx), fx$profile)
   expect_false(opened %in% app$launcher_profile_choices(ctx)$path)
 })
 
-test_that("the top bar's profile menu lists the application's and the account's profiles and follows the profile in use", {
+test_that("the top bar has no profile menu: the launcher's poll sends none, and launcher.js has no handler for one", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2844,45 +2989,25 @@ test_that("the top bar's profile menu lists the application's and the account's 
   dir.create(ctx$paths$profiles, recursive = TRUE)
   mine <- file.path(ctx$paths$profiles, "mine.dcf")
   file.copy(fx$profile, mine)
-  opened <- file.path(fx$tmp, "elsewhere", "opened.dcf")
-  dir.create(dirname(opened))
-  file.copy(fx$profile, opened)
   mock <- recording_session()
   frame <- function(input, output, session) app$launcher_frame_server(input, output, session, ctx = ctx)
-  menus <- function() Filter(function(x) identical(x$type, "ravelauncher.profiles"), mock$sent())
-  last_labels <- function() vapply(menus()[[length(menus())]]$message$profiles, `[[`, "", "label")
 
   shiny::testServer(frame, session = mock$session, {
-    session$elapse(1000)
-    expect_identical(menus()[[length(menus())]]$message$active, fx$profile)
-    expect_identical(last_labels(), c("default (Application)", "mine (User)"))
-    # The Profile page changes the profile in use: the menu follows
-    app$set_launcher_profile(ctx, mine)
-    session$elapse(1000)
-    expect_identical(menus()[[length(menus())]]$message$active, mine)
-    # A profile the account saves is listed
+    poll_round(ctx, session)
+    # A new default, and a new profile: still nothing about profiles is sent
+    app$set_default_profile(ctx, mine)
     file.copy(fx$profile, file.path(ctx$paths$profiles, "two.dcf"))
-    session$elapse(1000)
-    expect_identical(last_labels(), c("default (Application)", "mine (User)", "two (User)"))
-    # The menu takes only a profile it lists
-    session$setInputs(launcher_profile = opened)
-    expect_identical(app$launcher_profile_path(ctx), mine)
-    session$setInputs(launcher_profile = fx$profile)
-    expect_identical(app$launcher_profile_path(ctx), fx$profile)
-    # Nothing changed: nothing is sent again
-    session$elapse(1000)
-    count <- length(menus())
-    session$elapse(2000)
-    expect_identical(length(menus()), count)
+    poll_round(ctx, session)
   })
-  # The first page has it too
-  menu <- as.character(app$launcher_profile_menu(ctx))
-  expect_match(menu, "default (Application)", fixed = TRUE)
-  expect_match(menu, "mine (User)", fixed = TRUE)
-  expect_false(grepl("opened", menu, fixed = TRUE))
+  types <- vapply(mock$sent(), `[[`, "", "type")
+  expect_false(any(grepl("profile", types, fixed = TRUE)))
+  expect_false(grepl("launcher_profile", as.character(app$launcher_navbar(ctx)), fixed = TRUE))
+  expect_false(exists("launcher_profile_menu", envir = app, inherits = FALSE))
+  js <- readLines(file.path(launcher_source(), "www", "launcher", "launcher.js"))
+  expect_false(any(grepl("onMessage('profiles'", js, fixed = TRUE)))
 })
 
-test_that("the Profile page follows the profile in use at the next round of the launcher's poll, and loads nothing while it stays", {
+test_that("the Profile page opens on the default profile and keeps the one it shows; its menu lists a new profile at the next round of the launcher's poll", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2894,22 +3019,101 @@ test_that("the Profile page follows the profile in use at the next round of the 
 
   shiny::testServer(server, {
     session$flushReact()
-    # The page opens on the profile in use
+    # The page opens on the default profile
     expect_identical(state$path, fx$profile)
     loads <- state$serial
     # Nothing changed: the round loads nothing
     poll_round(ctx, session)
     expect_identical(state$serial, loads)
-    # The top bar chooses another profile: the next round loads it
-    app$set_launcher_profile(ctx, mine)
-    expect_identical(state$path, fx$profile)
+    # Another window makes another profile the default: this page stays
+    app$set_default_profile(ctx, mine)
     poll_round(ctx, session)
+    expect_identical(state$path, fx$profile)
+    expect_identical(state$serial, loads)
+    # A profile saved elsewhere is listed at the next round; the editor is
+    # not loaded again
+    file.copy(fx$profile, file.path(ctx$paths$profiles, "two.dcf"))
+    poll_round(ctx, session)
+    expect_identical(option_labels(output$picker$html),
+                     c("default (Application)", "mine (User)", "two (User)", "[Import profile]"))
+    expect_identical(state$serial, loads)
+  })
+  # A page opened now opens on the new default
+  shiny::testServer(server, {
+    session$flushReact()
     expect_identical(state$path, mine)
-    expect_identical(state$serial, loads + 1L)
   })
 })
 
 # ---- Configuration ----
+
+test_that("Configuration: the menu of profiles, then Add new subjects, Code snippets, Templates, and R and Python packages side by side, each with its Add row in its footer", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  configure_fixture(app, fx)
+  ctx <- fixture_context(app, fx)
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  file.copy(fx$profile, file.path(ctx$paths$profiles, "mine.dcf"))
+  server <- launcher_module_server(app, "configure")
+  ui <- as.character(environment(server)$configure_ui(shiny::NS("configure"), ctx))
+  at <- function(text) regexpr(text, ui, fixed = TRUE)[[1]]
+  # No heading: the sidebar names the page
+  page <- readLines(file.path(launcher_source(), "modules", "configure", "module-ui.html"))
+  expect_false(any(grepl("<h4", page, fixed = TRUE)))
+  # The menu first: the profiles to choose from, the default one chosen
+  menu <- regmatches(ui, regexpr("(?s)<select[^>]* id=\"configure-profile\".*?</select>", ui, perl = TRUE))
+  expect_identical(option_labels(menu), c("default (Application)", "mine (User)"))
+  expect_match(menu, sprintf("<option value=\"%s\" selected>", fx$profile), fixed = TRUE)
+  expect_match(ui, "<label for=\"configure-profile\" class=\"small text-nowrap mb-0\">Profile</label>", fixed = TRUE)
+  # The cards, in this order; RAVE modules is hidden for now
+  titles <- regmatches(ui, gregexpr("<strong class=\"me-auto\">[^<]*</strong>", ui))[[1]]
+  expect_identical(gsub("<[^>]*>", "", titles),
+                   c("Add new subjects", "Code snippets", "Templates", "R packages", "Python packages"))
+  expect_true(at("id=\"configure-profile\"") < at(">Add new subjects<"))
+  expect_false(grepl("RAVE modules", ui, fixed = TRUE))
+
+  # Add new subjects: the method first, then what it needs, shown for that
+  # method only; no upload (an archive can be tens of GB), but RAVE.app's
+  # file chooser
+  methods <- regmatches(ui, regexpr("(?s)<select[^>]* id=\"configure-subject_method\".*?</select>", ui, perl = TRUE))
+  expect_identical(option_labels(methods), c("Sample data or URL", "OpenNeuro", "RAVE subject archive (.zip)"))
+  shown <- regmatches(ui, gregexpr("data-display-if=\"[^\"]*\"", ui))[[1]]
+  expect_identical(shown, sprintf("data-display-if=\"input.subject_method === &#39;%s&#39;\"",
+                                  c("sample", "openneuro", "archive")))
+  expect_match(ui, "data-launcher-input=\"configure-archive_chosen\"", fixed = TRUE)
+  expect_false(grepl("type=\"file\"", ui, fixed = TRUE))
+  expect_identical(lengths(regmatches(ui, gregexpr("id=\"configure-subject_install\"", ui, fixed = TRUE))), 1L)
+
+  # R and Python packages: half the width each on a wide window
+  expect_identical(lengths(regmatches(ui, gregexpr("class=\"col-12 col-lg-6\"", ui, fixed = TRUE))), 2L)
+  footers <- gregexpr("class=\"card-footer", ui, fixed = TRUE)[[1]]
+  expect_length(footers, 2)
+  # R packages: Update RAVE in its header, then the list, then the Add row
+  # in its footer
+  expect_true(at(">R packages</strong>") < at("id=\"configure-update_button\""))
+  expect_true(at("id=\"configure-update_button\"") < at("id=\"configure-r_packages\""))
+  expect_true(at("id=\"configure-r_packages\"") < footers[[1]])
+  expect_true(footers[[1]] < at("id=\"configure-r_name\""))
+  expect_true(at("id=\"configure-r_name\"") < at("id=\"configure-r_add_button\""))
+  expect_true(at("id=\"configure-r_add_button\"") < at(">Python packages</strong>"))
+  expect_match(ui, "placeholder=\"Add R packages: ggplot2 user/repo@ref\"", fixed = TRUE)
+  # Python packages: the Add row, with conda or pip, in its footer
+  expect_true(at(">Python packages</strong>") < footers[[2]])
+  for (id in c("py_name", "py_method", "py_add_button")) {
+    expect_true(footers[[2]] < at(sprintf("id=\"configure-%s\"", id)), info = id)
+  }
+  py_method <- regmatches(ui, regexpr("(?s)<select[^>]* id=\"configure-py_method\".*?</select>", ui, perl = TRUE))
+  expect_identical(option_labels(py_method), c("conda", "pip"))
+
+  # The page's server fills them for the profile chosen
+  shiny::testServer(server, {
+    session$flushReact()
+    expect_match(output$update_button$html, "action-label\">Update RAVE<", fixed = TRUE)
+    expect_match(output$r_add_button$html, "action-label\">Add<", fixed = TRUE)
+    expect_match(output$py_add_button$html, "action-label\">Add<", fixed = TRUE)
+  })
+})
 
 test_that("a standard account sees admin actions disabled with the rave command", {
   skip_without_launcher_packages()
@@ -2921,26 +3125,30 @@ test_that("a standard account sees admin actions disabled with the rave command"
   expect_false(app$launcher_is_admin(ctx))
   server <- launcher_module_server(app, "configure")
   ui <- as.character(environment(server)$configure_ui(shiny::NS(NULL), ctx))
-  for (id in c("r_add", "update", "py_add")) {
-    expect_true(button_disabled(ui, id), info = id)
-  }
-  # Every account may add templates and subjects and update snippets
-  for (id in c("snippets", "demo_install", "subject_install", "openneuro_install")) {
+  # Every account may add subjects and templates and update snippets
+  for (id in c("snippets", "subject_install")) {
     expect_false(button_disabled(ui, id), info = id)
   }
-  expect_match(ui, "needs ravepipeline support", fixed = TRUE)
   mock <- recording_session()
 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
-    expect_match(output$r_command$html, "rave install r-&lt;name&gt;", fixed = TRUE)
-    expect_match(output$update_command$html, "rave update", fixed = TRUE)
-    expect_match(output$py_command$html, "rave install py-&lt;name&gt;", fixed = TRUE)
+    # The installer's profile has the build's library and Python for RAVE,
+    # which every account shares: Add and Update RAVE are disabled, with the
+    # commands an administrator runs
+    expect_true(button_disabled(output$r_add_button$html, session$ns("r_add")))
+    expect_true(button_disabled(output$update_button$html, session$ns("update")))
+    expect_true(button_disabled(output$py_add_button$html, session$ns("py_add")))
+    expect_match(output$r_packages$html, "(shared by all accounts)", fixed = TRUE)
+    expect_match(output$py_packages$html, "(shared by all accounts)", fixed = TRUE)
+    expect_match(output$r_lock$html, "rave install r-&lt;name&gt;", fixed = TRUE)
+    expect_match(output$r_lock$html, "rave update", fixed = TRUE)
+    expect_match(output$py_lock$html, "rave install py-&lt;name&gt;", fixed = TRUE)
     # The command has the name typed
     session$setInputs(r_name = "foo")
-    expect_match(output$r_command$html, "rave install r-foo", fixed = TRUE)
+    expect_match(output$r_lock$html, "rave install r-foo", fixed = TRUE)
     session$setInputs(py_name = "nibabel", py_method = "pip")
-    expect_match(output$py_command$html, "rave install pip-nibabel", fixed = TRUE)
+    expect_match(output$py_lock$html, "rave install pip-nibabel", fixed = TRUE)
     # Copy puts that exact command on the clipboard
     session$setInputs(action = list(action = "copy", id = "r", nonce = 1))
     expect_identical(ctx$test_record$copied, "rave install r-foo")
@@ -2950,10 +3158,13 @@ test_that("a standard account sees admin actions disabled with the rave command"
     expect_identical(notice()$type, "success")
     # The server refuses the actions themselves too
     session$setInputs(r_add = 1)
-    expect_identical(notice()$type, "danger")
-    expect_match(notice()$text, "rave install r-foo", fixed = TRUE)
+    expect_identical(notice(), list(type = "danger", text = paste(
+      "Adding R packages changes RAVE for every account, so it needs an administrator.",
+      "An administrator runs: rave install r-foo"
+    )))
     session$setInputs(update = 1)
     expect_identical(notice()$type, "danger")
+    expect_match(notice()$text, "An administrator runs: rave update", fixed = TRUE)
     expect_identical(last_modal(mock), "")
   })
   for (i in 1:3) {
@@ -2962,7 +3173,7 @@ test_that("a standard account sees admin actions disabled with the rave command"
   expect_identical(stand_in_calls(fx), character())
 })
 
-test_that("Add R package queues rave install r-<name>", {
+test_that("Add R packages queues rave install r-<name> into the build's library, after the dialog", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2976,12 +3187,17 @@ test_that("Add R package queues rave install r-<name>", {
 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
-    # The library's packages with their versions, and Python's from LOCK
+    # The library's packages with their versions, and those of Python for
+    # RAVE, from its environment: conda's records, and what pip put there
     expect_match(output$r_packages$html, "present", fixed = TRUE)
     expect_match(output$r_packages$html, "2.3.4", fixed = TRUE)
-    expect_match(output$py_packages$html, "nibabel", fixed = TRUE)
-    expect_match(output$py_packages$html, "5.2.1", fixed = TRUE)
-    expect_identical(as.character(output$r_command$html), "")
+    py <- output$py_packages$html
+    expect_match(py, "3 packages in ", fixed = TRUE)
+    for (cell in c("<td>nibabel</td>\\s*<td>5.2.1</td>\\s*<td>conda</td>",
+                   "<td>antspyx</td>\\s*<td>0.5.4</td>\\s*<td>pip</td>")) {
+      expect_match(py, cell, info = cell)
+    }
+    expect_identical(as.character(output$r_lock$html), "")
     # Names are separate arguments; nothing runs before Continue
     session$setInputs(r_name = "foo  dipterix/bar@main")
     session$setInputs(r_add = 1)
@@ -3153,11 +3369,112 @@ test_that("the launcher restarts after an install only when nothing else runs or
   expect_length(seen, 1)
 })
 
+test_that("a profile with a library and Python of its own installs into them at once: no dialog, no restart, and not while this account's RAVE sessions run", {
+  skip_without_launcher_packages()
+  skip_if(identical(Sys.info()[["effective_user"]], "root"), "root can write anywhere")
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  configure_fixture(app, fx, python = FALSE)
+  # A standard account: the build's library is an administrator's
+  make_standard_account(fx)
+  ctx <- fixture_context(app, fx)
+  stops <- mock_stop_app()
+  # The account's own profile, with a library and a Python environment of its
+  # own
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  mine <- file.path(ctx$paths$profiles, "mine.dcf")
+  library <- file.path(fx$tmp, "my library")
+  for (pkg in c("ravemanager", "rave")) {
+    dir.create(file.path(library, pkg), recursive = TRUE)
+    writeLines(c(paste("Package:", pkg), "Version: 1.0"), file.path(library, pkg, "DESCRIPTION"))
+  }
+  fields <- read_profile_fields(fx$profile)
+  fields[["paths/library"]] <- library
+  write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))), mine,
+            width = 10000, keep.white = names(fields))
+  environment <- file.path(fx$tmp, "my conda", "envs", "rave")
+  dir.create(file.path(environment, "conda-meta"), recursive = TRUE)
+  file.create(file.path(environment, "conda-meta", "python-3.11.9-hb806964_0_cpython.json"))
+  environment <- normalizePath(environment)
+  targets <- app$launcher_profile_targets
+  app$launcher_profile_targets <- function(path) {
+    found <- targets(path)
+    if (app$same_file(path, mine)) {
+      found[["python"]] <- environment
+    }
+    found
+  }
+  none <- function(marker) data.frame(pid = integer(), user = character(), stringsAsFactors = FALSE)
+  ctx$processes <- none
+  server <- launcher_module_server(app, "configure")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    # The installer's profile, the default one: the build's library
+    expect_true(button_disabled(output$r_add_button$html, session$ns("r_add")))
+    session$setInputs(profile = mine)
+    for (id in c("r_add", "update", "py_add")) {
+      expect_false(button_disabled(output[[paste0(id, "_button")]]$html, session$ns(id)), info = id)
+    }
+    expect_identical(as.character(output$r_lock$html), "")
+    expect_identical(as.character(output$py_lock$html), "")
+    expect_match(output$r_packages$html, sprintf("2 packages in %s<", normalizePath(library)), fixed = TRUE)
+    expect_match(output$py_packages$html, sprintf("1 package in %s<", environment), fixed = TRUE)
+    expect_false(grepl("shared by all accounts", paste(output$r_packages$html, output$py_packages$html), fixed = TRUE))
+    # No reinstall offer: the packages added to the build are the build's
+    expect_identical(as.character(output$reinstall$html), "")
+    # Add and Update RAVE: queued at once, with the profile; no dialog
+    session$setInputs(r_name = "foo", r_add = 1)
+    expect_identical(last_modal(mock), "")
+    expect_identical(notice(), list(type = "info", text = "Queued rave install r-foo. The terminal panel shows it when it runs."))
+    session$setInputs(py_name = "nibabel", py_method = "pip", py_add = 1)
+    session$setInputs(update = 1)
+    expect_identical(last_modal(mock), "")
+    expect_true(run_queue(app, ctx))
+    app$supervisor_tick(ctx$supervisor)
+    # Not while a RAVE session of this account (of this build) runs; another
+    # account's does not matter
+    ctx$processes <- function(marker) {
+      if (identical(marker, paste0("rave-pkg-start:", fx$build_id))) {
+        data.frame(pid = c(4242L, 777L), user = c("carol", this_account()), stringsAsFactors = FALSE)
+      } else {
+        none(marker)
+      }
+    }
+    session$setInputs(r_add = 2)
+    expect_identical(notice(), list(type = "danger", text = paste(
+      "RAVE is running (process 777): stop your RAVE sessions in Apps first, since they may use the",
+      "packages rave install r-foo replaces."
+    )))
+    expect_identical(app$queue_status(ctx$supervisor)$queued, 0L)
+  })
+  expect_identical(stand_in_calls(fx), paste0(mine, "|", c("install r-foo", "install pip-nibabel", "update")))
+  # The launcher has not loaded these packages: no restart
+  expect_identical(stops(), list())
+
+  # A library this account cannot write: Add is disabled, with why
+  Sys.chmod(library, "0555", use_umask = FALSE)
+  withr::defer(Sys.chmod(library, "0755", use_umask = FALSE))
+  ctx$processes <- none
+  mock <- recording_session()
+  shiny::testServer(server, session = mock$session, {
+    session$setInputs(profile = mine)
+    why <- sprintf("This account cannot write %s.", normalizePath(library))
+    expect_true(button_disabled(output$r_add_button$html, session$ns("r_add")))
+    expect_match(output$r_lock$html, why, fixed = TRUE)
+    session$setInputs(r_name = "foo", r_add = 1)
+    expect_identical(notice(), list(type = "danger", text = why))
+  })
+  expect_identical(length(stand_in_calls(fx)), 3L)
+})
+
 test_that("Reinstall lists additions missing from the library", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
-  configure_fixture(app, fx)
+  # No Python for RAVE first
+  configure_fixture(app, fx, python = FALSE)
   ctx <- fixture_context(app, fx)
   add_library_package(fx, "present")
   additions <- file.path(dirname(fx$build), "profiles", "additions.dcf")
@@ -3186,9 +3503,13 @@ test_that("Reinstall lists additions missing from the library", {
 
   # With Python for RAVE, its missing packages are offered too; nothing
   # missing, no offer
-  environment <- file.path(fx$tmp, "conda", "envs", "rave-rpymat-conda-env")
-  dir.create(file.path(environment, "conda-meta"), recursive = TRUE)
-  app$launcher_python_environment <- function() environment
+  environment <- fixture_python(fx)
+  targets <- app$launcher_profile_targets
+  app$launcher_profile_targets <- function(path) {
+    found <- targets(path)
+    found[["python"]] <- environment
+    found
+  }
   mock <- recording_session()
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
@@ -3218,13 +3539,21 @@ test_that("Reinstall lists additions missing from the library", {
   })
 })
 
-test_that("templates, snippets and subjects go through the queue with the profile in use", {
+test_that("templates, snippets and subjects go through the queue with the profile chosen", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
   configure_fixture(app, fx)
   ctx <- fixture_context(app, fx)
   stops <- mock_stop_app()
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  mine <- file.path(ctx$paths$profiles, "mine.dcf")
+  file.copy(fx$profile, mine)
+  # A subject's archive, and a file that is not one
+  archive <- file.path(fx$tmp, "my subject.zip")
+  file.create(archive)
+  not_zip <- file.path(fx$tmp, "subject.tar")
+  file.create(not_zip)
   server <- launcher_module_server(app, "configure")
   mock <- recording_session()
 
@@ -3245,27 +3574,48 @@ test_that("templates, snippets and subjects go through the queue with the profil
     session$setInputs(action = list(action = "tb-add", id = "--help", nonce = 3))
     expect_identical(notice()$type, "danger")
     session$setInputs(snippets = 1)
-    session$setInputs(demo = "DemoSubject", demo_install = 1)
-    session$setInputs(subject_path = "/data/my subject.zip", subject_install = 1)
-    # RAVE.app's chooser fills the field
-    session$setInputs(subject_chosen = "/data/subject folder")
-    updates <- Filter(function(x) identical(x$id, "subject_path"), mock$input_messages())
-    expect_identical(updates[[length(updates)]]$message$value, "/data/subject folder")
-    session$setInputs(openneuro = "ds000001", openneuro_subjects = "a, b", openneuro_tag = "1.0.0",
-                      openneuro_install = 1)
-    session$setInputs(openneuro = "-x", openneuro_install = 2)
-    expect_identical(notice()$type, "danger")
-    session$setInputs(subject_path = "", subject_install = 2)
-    expect_identical(notice()$type, "danger")
+    # Add new subjects, by the method chosen: a sample subject or a URL
+    # (sample data first), an archive on this Mac, a data set of OpenNeuro
+    session$setInputs(subject_sample = "DemoSubject", subject_install = 1)
+    session$setInputs(subject_method = "sample", subject_sample = "https://example.org/subject.zip", subject_install = 2)
+    session$setInputs(subject_method = "archive", subject_archive = archive, subject_install = 3)
+    # RAVE.app's file chooser fills the archive's field
+    session$setInputs(archive_chosen = "/data/other subject.zip")
+    updates <- Filter(function(x) identical(x$id, "subject_archive"), mock$input_messages())
+    expect_identical(updates[[length(updates)]]$message$value, "/data/other subject.zip")
+    session$setInputs(subject_method = "openneuro", openneuro = "ds000001", openneuro_subjects = "a, b",
+                      openneuro_tag = "1.0.0", subject_install = 4)
+    # What each method refuses, with why
+    refused <- function(step, text) {
+      do.call(session$setInputs, step)
+      expect_identical(notice(), list(type = "danger", text = text), info = text)
+    }
+    refused(list(openneuro = "-x", subject_install = 5),
+            "Type the OpenNeuro data set's accession number first, for example ds000001.")
+    refused(list(subject_method = "sample", subject_sample = "", subject_install = 6),
+            "Choose a sample subject, or paste a URL, first.")
+    refused(list(subject_sample = "--help", subject_install = 7),
+            "--help is neither a sample subject nor a URL that starts with http:// or https://.")
+    refused(list(subject_method = "archive", subject_archive = "", subject_install = 8),
+            "Choose the subject's archive (.zip) first, or type its full path.")
+    refused(list(subject_archive = "data/subject.zip", subject_install = 9),
+            "Type the full path of the archive, starting with /: data/subject.zip")
+    refused(list(subject_archive = not_zip, subject_install = 10), sprintf("%s is not a .zip file.", not_zip))
+    refused(list(subject_archive = file.path(fx$tmp, "gone.zip"), subject_install = 11),
+            sprintf("%s is not there.", file.path(fx$tmp, "gone.zip")))
+    # Another profile chosen: what runs next runs with it
+    session$setInputs(profile = mine)
+    session$setInputs(action = list(action = "tb-add", id = "bert", nonce = 4))
     # None of these asks first
     expect_identical(last_modal(mock), "")
     expect_true(run_queue(app, ctx))
   })
-  expect_identical(stand_in_calls(fx), paste0(fx$profile, "|", c(
+  expect_identical(stand_in_calls(fx), c(paste0(fx$profile, "|", c(
     "template add fsaverage", "template add ants-mni_icbm152_nlin_asym_09a", "snippets update",
-    "subject install DemoSubject", "subject install /data/my subject.zip",
+    "subject install DemoSubject", "subject install https://example.org/subject.zip",
+    paste("subject install", archive),
     "subject openneuro ds000001 --subjects a,b --tag 1.0.0"
-  )))
+  )), paste0(mine, "|template add bert")))
   # They change no package: no restart
   app$supervisor_tick(ctx$supervisor)
   expect_identical(stops(), list())
@@ -3361,7 +3711,7 @@ test_that("Configuration lists the templates again at the next round of the laun
   })
 })
 
-test_that("Make default sets the template in the account's own profile, or in its own copy of an application profile", {
+test_that("Make default sets the template in the account's own profile, or in its own copy of an application profile, which the menu chooses then", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -3375,12 +3725,15 @@ test_that("Make default sets the template in the account's own profile, or in it
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
     # The installer's profile: the template goes into the account's own copy,
-    # which is the profile in use now; no dialog
+    # which the menu chooses now; no dialog. The default profile stays.
     session$setInputs(action = list(action = "tb-default", id = "N27", nonce = 1))
     expect_identical(length(mock$modals()), 0L)
     expect_identical(notice(), list(type = "success", text = "N27 is the default template brain of default (User) now."))
     expect_identical(last_toast(mock)$body, "N27 is the default template brain of default (User) now.")
-    expect_identical(app$launcher_profile_path(ctx), copy)
+    menu <- Filter(function(x) identical(x$id, "profile"), mock$input_messages())
+    expect_identical(menu[[length(menu)]]$message$value, copy)
+    expect_identical(chosen(), copy)
+    expect_identical(app$launcher_default_profile(ctx), fx$profile)
     session$flushReact()
     expect_match(output$templates$html, "<span class=\"badge text-bg-success\">default</span>", fixed = TRUE)
     # A template that is not installed cannot be the default
@@ -3396,15 +3749,19 @@ test_that("Make default sets the template in the account's own profile, or in it
   ravemanager:::save_profile_fields(copy, c("threeBrain/template_subject" = ""))
   mock <- recording_session()
   shiny::testServer(server, session = mock$session, {
+    session$setInputs(profile = copy)
     session$setInputs(action = list(action = "tb-default", id = "N27", nonce = 1))
     expect_identical(length(mock$modals()), 0L)
     expect_identical(notice(), list(type = "success", text = "N27 is the default template brain of default (User) now."))
+    # The list shows it at once
+    session$flushReact()
+    expect_match(output$templates$html, "<span class=\"badge text-bg-success\">default</span>", fixed = TRUE)
   })
   expect_identical(read_profile_fields(copy)[["threeBrain/template_subject"]], "N27")
-  expect_identical(app$launcher_profile_path(ctx), copy)
+  expect_identical(app$launcher_default_profile(ctx), fx$profile)
 
-  # Back on the installer's profile, no second copy is made
-  app$set_launcher_profile(ctx, fx$profile)
+  # On the installer's profile, which the page opens on (the default one), no
+  # second copy is made
   mock <- recording_session()
   shiny::testServer(server, session = mock$session, {
     session$setInputs(action = list(action = "tb-default", id = "N27", nonce = 1))
@@ -3474,13 +3831,15 @@ test_that("without a build, the modules work and their actions say rave was not 
   shiny::testServer(server, session = mock$session, {
     session$flushReact()
     expect_identical(as.character(output$reinstall$html), "")
-    expect_identical(as.character(output$r_command$html), "")
+    expect_identical(as.character(output$r_lock$html), "")
+    expect_identical(as.character(output$py_lock$html), "")
     expect_identical(as.character(output$snippets_shared$html), "")
     for (step in list(
       list(r_name = "foo", r_add = 1), list(update = 1), list(py_name = "x", py_add = 1),
-      list(snippets = 1), list(snippets_shared = 1), list(demo = "DemoSubject", demo_install = 1),
-      list(subject_path = "/x.zip", subject_install = 1),
-      list(openneuro = "ds000001", openneuro_install = 1),
+      list(snippets = 1), list(snippets_shared = 1),
+      list(subject_method = "sample", subject_sample = "DemoSubject", subject_install = 1),
+      list(subject_method = "archive", subject_archive = "/x.zip", subject_install = 2),
+      list(subject_method = "openneuro", openneuro = "ds000001", subject_install = 3),
       list(action = list(action = "tb-add", id = "fsaverage", nonce = 1))
     )) {
       do.call(session$setInputs, step)
@@ -3512,11 +3871,6 @@ test_that("a list of names that cannot be read is logged once and noted in its c
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
   ctx <- fixture_context(app, fx)
-  # As in configure_fixture(), without its lists of names: the account's R
-  # data folder (rpyANTs' templates) is a scratch one, and Python for RAVE's
-  # environment is not looked up
-  withr::local_envvar(R_USER_DATA_DIR = file.path(fx$tmp, "r user data"))
-  app$launcher_python_environment <- function() ""
   # The packages the lists come from cannot be loaded: asNamespace() fails
   missing <- "ravelaunchertest.nopackage"
   ctx$name_packages[c("threebrain", "ants", "demo")] <- missing
@@ -3527,10 +3881,10 @@ test_that("a list of names that cannot be read is logged once and noted in its c
              file.path(fx$build, "library", "broken", "DESCRIPTION"))
   server <- launcher_module_server(app, "configure")
 
-  # The demo subjects' menu, drawn twice (each page draws it)
+  # The sample subjects' menu, drawn twice (each page draws it)
   for (i in 1:2) {
     ui <- as.character(environment(server)$configure_ui(shiny::NS(NULL), ctx))
-    expect_match(ui, sprintf("Could not read the list of demo subjects from %s", missing), fixed = TRUE)
+    expect_match(ui, sprintf("Could not read the list of sample subjects from %s", missing), fixed = TRUE)
   }
   shiny::testServer(server, {
     session$flushReact()
@@ -3544,7 +3898,7 @@ test_that("a list of names that cannot be read is logged once and noted in its c
   # One WARN line each in launcher.log, however often they are read
   warnings <- warn_lines(fx)
   for (text in c(
-    sprintf("could not read the list of demo subjects from %s: there is no package called", missing),
+    sprintf("could not read the list of sample subjects from %s: there is no package called", missing),
     sprintf("could not read the list of template brains from %s: there is no package called", missing),
     sprintf("could not read the list of ANTs templates from %s: there is no package called", missing),
     "could not read the version of the R package broken: Line starting"
@@ -3553,37 +3907,95 @@ test_that("a list of names that cannot be read is logged once and noted in its c
   }
 })
 
-test_that("a profile in use that cannot be read is logged and noted where its template brains are listed", {
+test_that("a profile with problems chosen in Configuration is noted, and nothing runs with it", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
   configure_fixture(app, fx)
   ctx <- fixture_context(app, fx)
-  # A profile read_profile() refuses: a field that is not <section>/<key>
+  # A profile of the account's own whose library is not there, which `rave
+  # --profile` refuses
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  broken <- file.path(ctx$paths$profiles, "broken.dcf")
+  fields <- read_profile_fields(fx$profile)
+  fields[["paths/library"]] <- file.path(fx$tmp, "no library")
+  write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))), broken,
+            width = 10000, keep.white = names(fields))
+  server <- launcher_module_server(app, "configure")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    expect_identical(as.character(output$profile_note$html), "")
+    session$setInputs(profile = broken)
+    note <- output$profile_note$html
+    expect_match(note, "broken (User) has problems, so nothing runs with it. Fix them on the Profile page:", fixed = TRUE)
+    expect_match(note, "<li>paths/library", fixed = TRUE)
+    for (card in c("templates", "r_packages", "py_packages")) {
+      expect_match(output[[card]]$html, "Not available while the profile has problems.", fixed = TRUE, info = card)
+    }
+    for (id in c("r_add", "update", "py_add")) {
+      expect_true(button_disabled(output[[paste0(id, "_button")]]$html, session$ns(id)), info = id)
+    }
+    # What is sent anyway runs nothing, and says why
+    session$setInputs(snippets = 1)
+    expect_identical(notice()$type, "danger")
+    expect_match(notice()$text, "broken (User) has problems, so nothing runs with it.", fixed = TRUE)
+    expect_match(last_toast(mock)$body, "<li>paths/library", fixed = TRUE)
+    session$setInputs(r_name = "foo", r_add = 1)
+    expect_match(notice()$text, "broken (User) has problems", fixed = TRUE)
+    session$setInputs(subject_sample = "DemoSubject", subject_install = 1)
+    expect_match(notice()$text, "broken (User) has problems", fixed = TRUE)
+    expect_identical(last_modal(mock), "")
+    # Back on the installer's profile, the cards are back
+    session$setInputs(profile = fx$profile)
+    expect_identical(as.character(output$profile_note$html), "")
+    expect_false(grepl("Not available", output$templates$html, fixed = TRUE))
+  })
+  expect_identical(app$queue_status(ctx$supervisor)$queued, 0L)
+})
+
+test_that("a default profile that cannot be read is not listed to choose from; where its template brains are listed, that is noted and logged once", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  configure_fixture(app, fx)
+  ctx <- fixture_context(app, fx)
+  # A file read_profile() refuses (a field that is not <section>/<key>),
+  # saved as the default before it broke
   bad <- file.path(fx$tmp, "bad.dcf")
   writeLines(c(readLines(fx$profile), "nosection: x"), bad)
-  app$set_launcher_profile(ctx, bad)
-  configure <- launcher_module_server(app, "configure")
+  app$set_default_profile(ctx, bad)
+  expect_false(bad %in% app$launcher_profile_choices(ctx)$path)
   profile <- launcher_module_server(app, "profile")
+  configure <- launcher_module_server(app, "configure")
 
-  shiny::testServer(configure, {
-    session$flushReact()
-    expect_match(output$templates$html, "Could not read which template brains are installed", fixed = TRUE)
-  })
-  # The Profile page's template menu says it too
+  # The Profile page opens on it, and its template menu says what is wrong
   shiny::testServer(profile, {
     session$flushReact()
     expect_identical(state$path, bad)
     expect_match(output$editor$html, "Could not read which template brains are installed", fixed = TRUE)
   })
+  # Configuration chooses a profile it lists: the installer's
+  shiny::testServer(configure, {
+    session$flushReact()
+    expect_identical(chosen(), fx$profile)
+    expect_false(grepl("Could not read", output$templates$html, fixed = TRUE))
+  })
+  # Configuration's list of template brains, for a profile file that changed
+  # between the listing and the drawing
+  module <- environment(configure)
+  state <- list(path = bad, problems = character(), data = file.path(fx$tmp, "share"))
+  for (i in 1:2) {
+    html <- as.character(module$configure_templates_ui(ctx, state, "action"))
+    expect_match(html, "Could not read which template brains are installed", fixed = TRUE)
+  }
   # A file of two records: its default template brain is not known either
   two <- file.path(fx$tmp, "two.dcf")
   writeLines(c(readLines(fx$profile), "", readLines(fx$profile)), two)
-  app$set_launcher_profile(ctx, two)
-  shiny::testServer(configure, {
-    session$flushReact()
-    expect_match(output$templates$html, "Could not read the profile in use", fixed = TRUE)
-  })
+  state$path <- two
+  html <- as.character(module$configure_templates_ui(ctx, state, "action"))
+  expect_match(html, "Could not read the profile, so its default template brain is not known", fixed = TRUE)
   warnings <- warn_lines(fx)
   for (text in c(
     sprintf("could not list the template brains installed for %s: Field `nosection`", bad),
@@ -3660,7 +4072,7 @@ test_that("launcher.js asks RAVE.app for a file or a folder through the bridge",
     "const fs = require('fs');",
     "const posted = [];",
     "const handlers = {};",
-    "const button = { disabled: false, getAttribute: (name) => ({ 'data-launcher-choose': 'file', 'data-launcher-input': 'configure-subject_chosen' })[name] || null };",
+    "const button = { disabled: false, getAttribute: (name) => ({ 'data-launcher-choose': 'file', 'data-launcher-input': 'configure-archive_chosen' })[name] || null };",
     "const window = { webkit: { messageHandlers: { rave: { postMessage: (m) => posted.push(m) } } } };",
     "const document = { readyState: 'complete', addEventListener: (type, f) => { handlers[type] = f; },",
     "  body: { classList: { add: () => {}, contains: () => false, toggle: () => {} } }, getElementById: () => null };",
@@ -3679,7 +4091,7 @@ test_that("launcher.js asks RAVE.app for a file or a folder through the bridge",
   expect_identical(out, paste0(
     "[{\"type\":\"chooseFile\",\"inputId\":\"profile-open_chosen\"},true,",
     "{\"type\":\"chooseFolder\",\"inputId\":\"profile-data_chosen\"},true,",
-    "{\"type\":\"chooseFile\",\"inputId\":\"configure-subject_chosen\"},false]"
+    "{\"type\":\"chooseFile\",\"inputId\":\"configure-archive_chosen\"},false]"
   ))
 })
 
@@ -3949,16 +4361,12 @@ test_that("the Terminal badge counts the sessions and the commands running", {
     expect_identical(status$commands, 1L)
     expect_identical(status$queued, 1L)
     expect_identical(status$badge, 2L)
-    # Rounds of the launcher's poll with the same counts send no counts (nor
-    # the profile menu, which has not changed either)
-    sent_status <- function() {
-      Filter(function(x) x$type %in% c("ravelauncher.status", "ravelauncher.profiles"), mock$sent())
-    }
-    count <- length(sent_status())
+    # Rounds of the launcher's poll with the same counts send no counts
+    count <- length(statuses())
     for (i in 1:3) {
       poll_round(ctx, session)
     }
-    expect_identical(length(sent_status()), count)
+    expect_identical(length(statuses()), count)
     # A change that waits more: the next round sends the counts
     app$queue_change(c("slow", "y"), sup = ctx$supervisor, show = FALSE)
     poll_round(ctx, session)

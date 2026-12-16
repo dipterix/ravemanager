@@ -5,6 +5,16 @@
 # look like a RAVE session to pkg_session_pids(). Both read the profile
 # (pkg_profile_path() honors --profile) but never apply it, because
 # use_profile() rewrites the account's RAVE settings. Base R only; internal.
+#
+# Keep this contract stable: an installed payload/bin/rave calls
+# ravemanager:::session_list_command() and
+# ravemanager:::session_stop_command(target, root) (positional arguments),
+# and `rave session new` hands the session id over through the file named by
+# RAVE_SESSION_ID_FILE, while `rave update` replaces ravemanager under that
+# bin/rave. A renamed function, a reordered argument, or a change in what
+# they print and return breaks `rave session list` and `rave session stop`
+# of every installed build after an update. Keep the names, the argument
+# order and the output stable, or give bin/rave a fallback first.
 
 # `rave session list`: one line per session of the profile, newest first, with
 # its id, status and port separated by tabs. A session of any build of the pkg

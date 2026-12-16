@@ -6,62 +6,14 @@
 # env -u TEST_INSTALLATION -u CI -u GITHUB_ACTIONS Rscript -e 'testthat::test_file("installer/macos/tests/test-launcher-poll.R", stop_on_failure = TRUE)'
 #
 # The registry's tests need later; the launcher's loop needs shiny, shidashi
-# and processx too, and is skipped without them. CI runs each test file on
-# its own, so the skip and loader helpers are those of test-launcher-app.R,
-# repeated here: they load this checkout's ravemanager (the one
-# helper-fake-root.R builds) and source the app's R/ files from inst/launcher.
+# and processx too, and is skipped without them. The skip and the loaders
+# (skip_without_launcher_packages(), launcher_app_env(), launcher_source())
+# are helper-launcher.R's, which testthat sources before this file, as it
+# does when CI runs this file on its own: they load this checkout's
+# ravemanager (the one helper-fake-root.R builds) and source the app's R/
+# files from inst/launcher.
 
 library(testthat)
-
-skip_without_launcher_packages <- function() {
-  skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "the launcher runs on macOS only")
-  for (pkg in c("shiny", "shidashi", "processx", "httpuv", "later")) {
-    # Loading shidashi can warn about its own imports (ellmer, S7); that is
-    # this R's library, not the launcher
-    suppressWarnings(requireNamespace(pkg, quietly = TRUE))
-    skip_if_not_installed(pkg)
-  }
-  # The tests call ravemanager::: before any app environment exists, so this
-  # checkout's ravemanager is loaded here, not left to the library's
-  use_checkout_ravemanager()
-}
-
-launcher_repo <- function() {
-  normalizePath(file.path(fake_root_state$installer, "..", ".."))
-}
-
-launcher_source <- function() {
-  file.path(launcher_repo(), "inst", "launcher")
-}
-
-# This checkout's ravemanager in this R, from the library helper-fake-root.R
-# builds, so the app's ravemanager::: calls reach the code under test
-use_checkout_ravemanager <- function() {
-  lib <- dirname(fake_root_sources()$ravemanager)
-  loaded <- "ravemanager" %in% loadedNamespaces()
-  if (loaded && !identical(
-    normalizePath(getNamespaceInfo("ravemanager", "path")),
-    normalizePath(file.path(lib, "ravemanager"))
-  )) {
-    unloadNamespace("ravemanager")
-    loaded <- FALSE
-  }
-  if (!loaded) {
-    loadNamespace("ravemanager", lib.loc = lib)
-  }
-  invisible(lib)
-}
-
-# The app's R/ files, sourced into an environment of their own as shidashi
-# sources them into each page's environment
-launcher_app_env <- function() {
-  use_checkout_ravemanager()
-  env <- new.env(parent = globalenv())
-  for (file in sort(list.files(file.path(launcher_source(), "R"), pattern = "\\.R$", full.names = TRUE))) {
-    sys.source(file, envir = env)
-  }
-  env
-}
 
 # R/poll.R alone, sourced the same way: the registry needs later only
 poll_env <- function() {

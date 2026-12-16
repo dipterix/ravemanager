@@ -205,15 +205,12 @@ profile_save_target <- function(ctx, path, unsaved = NULL) {
 }
 
 # Writes `edits` into a copy of `source` at `target` (the same file for a
-# profile saved in place), makes `target` the profile in use when it is
-# another, and logs it. Returns `target`.
+# profile saved in place) and logs it. Returns `target`. The default profile
+# does not change here: the Profile page's Validate & Save makes what it
+# saved the default (set_default_profile()).
 profile_write <- function(ctx, source, edits, target = source) {
   ravemanager:::save_profile_fields(source, edits, target)
-  if (!same_file(target, launcher_profile_path(ctx))) {
-    set_launcher_profile(ctx, target)
-  } else {
-    ctx$serial <- ctx$serial + 1L
-  }
+  ctx$serial <- ctx$serial + 1L
   tryCatch(
     ravemanager:::append_launcher_log(sprintf(
       "saved %s (%s)", target, if (length(edits)) paste(names(edits), collapse = ", ") else "no change"

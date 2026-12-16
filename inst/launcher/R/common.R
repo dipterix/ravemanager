@@ -20,7 +20,8 @@ launcher_context <- function() {
 # supervisor, the terminal panel's state and the launcher's one poll (`poll`,
 # R/poll.R). With no build (NULL or NA) the build, its root and `rave` are NA
 # and the record's fields are "".
-# `installer_profile` is the profile used until the account chooses another.
+# `installer_profile` is the default profile until the account saves another
+# on the Profile page (launcher_default_profile()).
 # What reaches outside the page, so tests give recorders: `reveal(path)` shows
 # a file in Finder, `open(path)` opens a folder, `copy(text)` puts text on the
 # clipboard, and `processes(marker)` lists the processes, of any account,
@@ -121,10 +122,12 @@ save_window_size <- function(ctx, size) {
   invisible(TRUE)
 }
 
-# The active profile: the one chosen last, while its file is there in the
-# account's profiles folder or the application's (launcher_profile_listed()),
-# otherwise the installer's
-launcher_profile_path <- function(ctx) {
+# The default profile: the one the Profile page saved last (Profile in
+# user-settings.dcf), while its file is there in the account's profiles
+# folder or the application's (launcher_profile_listed()), otherwise the
+# installer's. The pages start on it: the Profile page shows it, New session
+# and Configuration choose it until another is chosen there.
+launcher_default_profile <- function(ctx) {
   chosen <- launcher_settings(ctx)[["Profile"]]
   if (launcher_profile_listed(ctx, chosen)) chosen else ctx$installer_profile
 }
@@ -143,17 +146,52 @@ launcher_profile_listed <- function(ctx, path) {
   normalizePath(dirname(path), mustWork = FALSE) %in% normalizePath(folders, mustWork = FALSE)
 }
 
-# Makes `path` the profile in use; an error means it is not. The change is
-# made once the settings are saved: a log line that cannot be written does
-# not make it fail.
-set_launcher_profile <- function(ctx, path) {
+# Makes `path` the default profile (the Profile page's Validate & Save); an
+# error means it is not. The change is made once the settings are saved: a
+# log line that cannot be written does not make it fail.
+set_default_profile <- function(ctx, path) {
   update_launcher_settings(ctx, Profile = path)
   ctx$serial <- ctx$serial + 1L
   tryCatch(
-    ravemanager:::append_launcher_log(sprintf("profile %s", path), paths = ctx$paths),
+    ravemanager:::append_launcher_log(sprintf("default profile %s", path), paths = ctx$paths),
     error = function(e) NULL
   )
   invisible(path)
+}
+
+# What the menus of profiles depend on: the .dcf files in the two folders
+# profiles are chosen from, with the times they changed, and the default
+# profile. A page's poll draws its menu again when this changes.
+launcher_profiles_key <- function(ctx) {
+  folders <- c(ctx$paths$profiles, ravemanager:::launcher_application_dir(ctx$installer_profile))
+  files <- unlist(lapply(folders[nzchar(folders)], function(folder) {
+    sort(list.files(folder, pattern = "[.]dcf$", ignore.case = TRUE, full.names = TRUE))
+  }), use.names = FALSE)
+  list(files, file.mtime(files), launcher_settings(ctx)[["Profile"]])
+}
+
+# A profile's name for the pages: its label among the profiles to choose
+# from (`choices`, launcher_profile_choices()), or, for a file not listed
+# (deleted since), its name with "(missing)"
+launcher_profile_label <- function(path, choices) {
+  hit <- which(vapply(choices$path, same_file, NA, b = path, USE.NAMES = FALSE))
+  if (length(hit)) {
+    return(choices$label[[hit[[1]]]])
+  }
+  sprintf("%s (missing)", sub("[.]dcf$", "", basename(path), ignore.case = TRUE))
+}
+
+# The profiles of a menu, `choices` (launcher_profile_choices()), as shiny's
+# choices: their paths, named by their labels
+launcher_profile_options <- function(choices) {
+  stats::setNames(choices$path, choices$label)
+}
+
+# Where the profile at `path` keeps RAVE's packages and downloads
+# (ravemanager:::profile_targets(): library, python and data); a seam for
+# tests
+launcher_profile_targets <- function(path) {
+  ravemanager:::profile_targets(path)
 }
 
 # Logs an error a handler caught, so the page's session goes on and the
@@ -203,12 +241,6 @@ copy_to_clipboard <- function(text) {
   on.exit(close(con), add = TRUE)
   cat(text, file = con)
   invisible(text)
-}
-
-# Python for RAVE's environment as the launcher's profile names it (`rave
-# launcher` applies that profile), "" when there is none; a seam for tests
-launcher_python_environment <- function() {
-  ravemanager:::pkg_python_environment()
 }
 
 # ---- what the frame shows ----
@@ -309,26 +341,9 @@ launcher_profile_choices <- function(ctx) {
   )
 }
 
-launcher_profile_menu <- function(ctx) {
-  profiles <- launcher_profile_choices(ctx)
-  active <- launcher_profile_path(ctx)
-  options <- lapply(seq_len(nrow(profiles)), function(i) {
-    shiny::tags$option(
-      value = profiles$path[[i]], selected = if (identical(profiles$path[[i]], active)) NA,
-      profiles$label[[i]]
-    )
-  })
-  if (!length(options)) {
-    options <- list(shiny::tags$option(value = "", "no profile"))
-  }
-  shiny::tags$select(
-    id = "launcher_profile", class = "form-select form-select-sm", `aria-label` = "Profile",
-    options
-  )
-}
-
 # The top bar's contents (index.html keeps the bar itself); the build is in
-# the status bar
+# the status bar. There is no profile here: each page that uses one has its
+# own menu.
 launcher_navbar <- function(ctx = launcher_context()) {
   shiny::tagList(
     launcher_dependency(),
@@ -341,11 +356,6 @@ launcher_navbar <- function(ctx = launcher_context()) {
     ),
     shiny::tags$ul(
       class = "navbar-nav ms-auto",
-      shiny::tags$li(
-        class = "nav-item d-flex align-items-center me-2",
-        shiny::tags$label(`for` = "launcher_profile", class = "me-1 small", "Profile"),
-        launcher_profile_menu(ctx)
-      ),
       # The badge counts the sessions and the commands running; launcher.js
       # sets it, and its title says what runs and waits
       shiny::tags$li(class = "nav-item me-1", shiny::tags$button(
@@ -458,8 +468,7 @@ frontpage <- function() {
 
 # Sessions running, for the status bar and the Terminal badge: those the
 # launcher started (their Session-*/server.dcf names a live process with the
-# session marker of any build) and the active profile's running ones as Apps
-# last listed them
+# session marker of any build) and the running ones Apps last listed
 launcher_sessions_running <- function(ctx) {
   pids <- integer()
   for (dcf in Sys.glob(file.path(ctx$paths$logs, "Session-*", "server.dcf"))) {
@@ -485,32 +494,11 @@ launcher_frame_server <- function(input, output, session, ctx = launcher_context
   last$counts <- NULL
   last$sessions_at <- 0
   last$sessions <- 0L
-  last$profiles <- NULL
-  # The profile menu: `profiles` (launcher_profile_choices()) with the
-  # profile in use chosen. `reset` asks the page to tell shiny the menu's
-  # value too (after a change that failed), so choosing that profile again
-  # is sent.
-  send_profiles <- function(profiles, reset = FALSE) {
-    session$sendCustomMessage("ravelauncher.profiles", list(
-      active = launcher_profile_path(ctx),
-      reset = isTRUE(reset),
-      profiles = unname(lapply(seq_len(nrow(profiles)), function(i) list(
-        path = profiles$path[[i]], label = profiles$label[[i]]
-      )))
-    ))
-  }
   status_poll <- function() {
     now <- as.numeric(Sys.time())
     if (now - last$sessions_at >= 5) {
       last$sessions_at <- now
       last$sessions <- launcher_sessions_running(ctx)
-    }
-    # The menu follows the profile in use, which the Profile page changes too
-    active <- launcher_profile_path(ctx)
-    profiles <- launcher_profile_choices(ctx)
-    if (!identical(list(profiles, active), last$profiles)) {
-      last$profiles <- list(profiles, active)
-      send_profiles(profiles)
     }
     # The Terminal badge (`badge`): the sessions running and the commands
     # running, installs and downloads included; its title says the three
@@ -527,27 +515,6 @@ launcher_frame_server <- function(input, output, session, ctx = launcher_context
 
   # At each round of the launcher's poll (R/poll.R); an error is logged once
   launcher_poll(ctx, session, status_poll, key = "status")
-
-  # A change that fails leaves the profile in use: the page says why and its
-  # menu goes back to that profile. Only a profile of the menu is taken.
-  shiny::observeEvent(input$launcher_profile, {
-    path <- input$launcher_profile
-    if (is.character(path) && length(path) == 1 && nzchar(path) &&
-        path %in% launcher_profile_choices(ctx)$path &&
-        !identical(path, launcher_profile_path(ctx))) {
-      tryCatch(set_launcher_profile(ctx, path), error = function(e) {
-        launcher_warn(ctx, sprintf("could not change the profile to %s", path), e)
-        shiny::showNotification(
-          sprintf("The profile was not changed: %s", conditionMessage(e)),
-          type = "error", session = session
-        )
-        tryCatch(
-          send_profiles(launcher_profile_choices(ctx), reset = TRUE),
-          error = function(e) launcher_warn(ctx, "could not reset the profile menu", e)
-        )
-      })
-    }
-  }, ignoreInit = TRUE)
 
   # Inside RAVE.app, the page reports the window's size after a resize; a
   # size that cannot be saved is logged once for each distinct error

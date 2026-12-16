@@ -15,10 +15,6 @@ body.launcher-frame .shidashi-sidebar {
   bottom: var(--launcher-statusbar-height);
 }
 
-body.launcher-frame #launcher_profile {
-  max-width: 16rem;
-}
-
 .launcher-statusbar {
   position: fixed;
   left: 0;
@@ -205,11 +201,23 @@ body.rave-native .rave-browser-only {
   display: none !important;
 }
 
-/* Profile: the menu in the card's header, and the read-only fields folded
-   in a <details> */
+/* Profile and Configuration: the menu of profiles; Profile's read-only
+   fields folded in a <details> */
 .launcher-profile-select {
   width: auto;
   max-width: 18rem;
+}
+
+/* New session and Start: a session's own profile, as text in a field's
+   place */
+.launcher-start-profile {
+  padding: 0.375rem 0;
+}
+
+/* A card's footer (page_card()): one row of fields and buttons, without the
+   space under each field */
+.launcher-card-footer .shiny-input-container {
+  margin-bottom: 0;
 }
 
 .launcher-details > summary {

@@ -1,10 +1,13 @@
-# Apps: one card per kind of app. RAVE Sessions lists the active profile's
-# sessions, newest first, with New session in its header. Each row has its
-# id, its status and its operations as icons with tooltips: Start (Stop while
-# it runs or starts), Open in browser, Log, Open folder and Delete. New
-# session and Start ask for the host and the port first (apps_start_dialog()).
-# What an action did, or why it did not, shows as a toast (launcher_toast()).
-# The work is done by R/sessions.R and R/supervisor.R; this file is the page.
+# Apps: one card per kind of app. RAVE Sessions lists the sessions of every
+# profile, newest first, with New session in its header. Each row has its id,
+# the profile it was started with, its status and its operations as icons
+# with tooltips: Start (Stop while it runs or starts), Open in browser, Log,
+# Open folder and Delete. New session asks for the profile (the default one
+# first), the host and the port (apps_start_dialog()); Start asks for the
+# host and the port, and starts with the session's own profile (or asks for
+# one when it has none). What an action did, or why it did not, shows as a
+# toast (launcher_toast()). The work is done by R/sessions.R and
+# R/supervisor.R; this file is the page.
 
 apps_ui <- function(ns) {
   page_card(
@@ -16,16 +19,41 @@ apps_ui <- function(ns) {
   )
 }
 
-# The dialog before a start: where RAVE listens (session_hosts; localhost by
-# default) and the port (empty or 0 for a random free one), then Cancel and
-# Start. `id` NULL is a new session. A host or port refused shows as a toast,
-# and the dialog stays as it is.
-apps_start_dialog <- function(ns, id = NULL) {
+# The dialog's profile: the session's own (`profiles$fixed`), or a menu of
+# `profiles$choices` with `profiles$selected` chosen (apps_start_choices())
+apps_start_profile_ui <- function(ns, profiles) {
+  if (isTRUE(profiles$fixed)) {
+    return(shiny::div(
+      class = "mb-3",
+      shiny::tags$label(class = "form-label", "Profile"),
+      shiny::div(class = "launcher-start-profile", title = profiles$selected, profiles$choices$label[[1]]),
+      shiny::p(class = "small text-muted launcher-field-help mb-0", "The profile it was started with.")
+    ))
+  }
+  shiny::tagList(
+    shiny::selectInput(
+      ns("start_profile"), "Profile", choices = launcher_profile_options(profiles$choices),
+      selected = profiles$selected, selectize = FALSE, width = "100%"
+    ),
+    shiny::p(
+      class = "small text-muted launcher-field-help",
+      if (length(profiles$note)) profiles$note else "The session keeps this profile."
+    )
+  )
+}
+
+# The dialog before a start: the profile (apps_start_profile_ui()), where
+# RAVE listens (session_hosts; localhost by default) and the port (empty or
+# 0 for a random free one), then Cancel and Start. `id` NULL is a new
+# session. A profile, host or port refused shows as a toast, and the dialog
+# stays as it is.
+apps_start_dialog <- function(ns, id = NULL, profiles = apps_start_choices(launcher_context(), id)) {
   port_input <- shiny::numericInput(ns("start_port"), "Port", value = NULL, min = 0, max = 65535, step = 1)
   port_input <- htmltools::tagQuery(port_input)$find("input")$addAttrs(placeholder = "random")$allTags()
   shiny::modalDialog(
     title = if (is.null(id)) "New RAVE session" else paste("Start", id),
     easyClose = TRUE,
+    apps_start_profile_ui(ns, profiles),
     shiny::selectInput(
       ns("start_host"), "Host", choices = session_hosts, selected = session_hosts[[1]], selectize = FALSE
     ),
@@ -77,15 +105,17 @@ apps_status_badge <- function(status) {
   shiny::span(class = paste("badge", paste0("text-bg-", badge)), status)
 }
 
-apps_sessions_ui <- function(sessions, input) {
-  problems <- attr(sessions, "problems")
-  if (length(problems)) {
-    return(shiny::div(
-      class = "text-danger small my-1",
-      shiny::p(class = "mb-1", "The profile in use has problems, so its sessions cannot be listed:"),
-      shiny::tags$ul(class = "mb-0", lapply(problems, shiny::tags$li))
-    ))
+# A session's profile in its row: its name, with its file as the tooltip;
+# "unknown" when it was not recorded (a session made in Terminal, or by an
+# older launcher)
+apps_profile_cell <- function(path, label) {
+  if (is.na(path)) {
+    return(shiny::span(class = "text-muted", title = "Not recorded: made in Terminal, or by an older launcher", "unknown"))
   }
+  shiny::span(title = path, label)
+}
+
+apps_sessions_ui <- function(sessions, input) {
   if (!nrow(sessions)) {
     return(shiny::p(class = "text-muted my-1", "No sessions yet. New session makes one and starts it."))
   }
@@ -94,6 +124,9 @@ apps_sessions_ui <- function(sessions, input) {
     status <- sessions$status[[i]]
     shiny::tags$tr(
       shiny::tags$td(class = "launcher-session-id", id),
+      shiny::tags$td(class = "launcher-session-profile", apps_profile_cell(
+        sessions$profile[[i]], sessions$profile_label[[i]]
+      )),
       shiny::tags$td(apps_status_badge(status)),
       shiny::tags$td(apps_session_buttons(id, status, input))
     )
@@ -102,6 +135,7 @@ apps_sessions_ui <- function(sessions, input) {
     class = "table table-sm table-hover align-middle mb-0 launcher-sessions",
     shiny::tags$thead(shiny::tags$tr(
       shiny::tags$th("Session"),
+      shiny::tags$th("Profile"),
       shiny::tags$th(class = "launcher-fit", "Status"),
       shiny::tags$th(class = "launcher-fit", "Operation")
     )),
@@ -120,8 +154,10 @@ server <- function(input, output, session, ...) {
       launcher_toast(result, session)
     }
   }
-  # What the start dialog is open for: list(id = <id>), or list(id = NULL)
-  # for a new session; NULL when it is closed
+  # What the start dialog is open for: list(id, fixed, selected), with `id`
+  # NULL for a new session, `selected` the profile chosen first and `fixed`
+  # TRUE when that is the session's own (apps_start_choices()); NULL when it
+  # is closed
   pending <- shiny::reactiveVal(NULL)
 
   # At each round of the launcher's poll, the sessions are listed again when
@@ -147,30 +183,45 @@ server <- function(input, output, session, ...) {
     shiny::req(!is.null(sessions()))
     apps_sessions_ui(sessions(), ns("action"))
   })
-  # What a start found out later (it runs, or it failed)
-  message <- shiny::reactivePoll(
-    1000, session,
-    checkFunc = function() ctx$message$serial,
-    valueFunc = function() ctx$message
-  )
-  shiny::observeEvent(message(), {
-    show(message()[c("type", "text")])
-  }, ignoreInit = TRUE)
+  # What a start found out later (it runs, or it failed), at the round of the
+  # launcher's poll after it; a message there already when the page opens is
+  # not shown
+  launcher_poll(ctx, session, local({
+    seen <- ctx$message$serial
+    function() {
+      message <- ctx$message
+      if (!is.null(message) && !identical(message$serial, seen)) {
+        seen <<- message$serial
+        show(message[c("type", "text")])
+      }
+    }
+  }), key = "apps-message")
 
   open_start_dialog <- function(id) {
-    pending(list(id = id))
-    shiny::showModal(apps_start_dialog(ns, id))
+    profiles <- apps_start_choices(ctx, id)
+    if (!is.null(profiles$notice)) {
+      show(profiles$notice)
+      return()
+    }
+    pending(list(id = id, fixed = isTRUE(profiles$fixed), selected = profiles$selected))
+    shiny::showModal(apps_start_dialog(ns, id, profiles))
   }
 
   shiny::observeEvent(input$new_session, {
-    open_start_dialog(NULL)
+    show(apps_try({
+      open_start_dialog(NULL)
+      NULL
+    }))
   })
 
   shiny::observeEvent(input$action, {
     action <- input$action
     if (identical(action$action, "start")) {
       if (apps_valid_id(action$id)) {
-        open_start_dialog(action$id)
+        show(apps_try({
+          open_start_dialog(action$id)
+          NULL
+        }))
       } else {
         show(apps_notice("danger", "That is not a RAVE session."))
       }
@@ -179,15 +230,21 @@ server <- function(input, output, session, ...) {
     show(apps_try(apps_action(ctx, action$action, action$id)))
   })
 
-  # Start in the dialog: a host or port refused keeps it open, as it is, and
-  # shows why; anything else closes it
+  # Start in the dialog: a profile, host or port refused keeps it open, as it
+  # is, and shows why; anything else closes it. The profile is the session's
+  # own, or the one chosen in the menu (the one chosen first, until the page
+  # has sent the menu's value).
   shiny::observeEvent(input$start_confirm, {
     target <- pending()
     if (is.null(target)) {
       shiny::removeModal()
       return()
     }
-    result <- apps_try(apps_start_session(ctx, target$id, input$start_port, input$start_host))
+    profile <- input_text(input$start_profile)
+    if (target$fixed || !nzchar(profile)) {
+      profile <- target$selected
+    }
+    result <- apps_try(apps_start_session(ctx, target$id, input$start_port, input$start_host, profile))
     if (length(result$field)) {
       show(result)
       return()
