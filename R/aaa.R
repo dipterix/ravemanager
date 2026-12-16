@@ -24,7 +24,7 @@ rave_suggests <- c(
   "lmtest", "distill", "shinychat", "ellmer", "btw", "BH", "RcppDate",
   "RcppTOML", "RcppArmadillo", "quarto", "httr", "plotly", "htmltools",
   "startup", "servr", "DT", "r3js", "svglite", "reshape2", "car", "emmeans", "lmerTest",
-  "docopt")
+  "docopt", "withr", "yaml")
 
 rave_devops <- c(
   "devtools", "signal", "shinyjs", "spelling", "usethis", "lobstr", "reprex",

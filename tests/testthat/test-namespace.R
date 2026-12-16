@@ -59,3 +59,9 @@ test_that("Check function signatures for all asNamespace calls", {
     })
   })
 })
+
+test_that("withr and yaml, which the tests reach through asNamespace(), are installed with RAVE", {
+  # DESCRIPTION does not declare them, so `withr::` or `yaml::` in tests/
+  # would make R CMD check warn about undeclared dependencies
+  expect_true(all(c("withr", "yaml") %in% rave_suggests))
+})

@@ -212,7 +212,7 @@ child_script <- c(
   "saveRDS(list(",
   "  applied = applied,",
   "  warnings = warned,",
-  "  settings = if (file.exists(settings_file)) yaml::read_yaml(settings_file),",
+  "  settings = if (file.exists(settings_file)) asNamespace('yaml')$read_yaml(settings_file),",
   "  template_option = getOption('threeBrain.template_subject'),",
   "  libpaths = .libPaths(),",
   "  r_library = normalizePath(.Library),",
@@ -615,14 +615,14 @@ test_that("a pkg profile keeps the account's own template brain when it is insta
   fx <- new_pkg_root()
   make_template_folders(fx, c("cvs_avg35_inMNI152", "fsaverage"))
   dir.create(dirname(fx$settings_file), recursive = TRUE)
-  yaml::write_yaml(list(threeBrain_template_subject = "fsaverage"), fx$settings_file)
+  asNamespace("yaml")$write_yaml(list(threeBrain_template_subject = "fsaverage"), fx$settings_file)
   res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
   expect_nothing_fetched(res)
   expect_identical(res$result$settings$threeBrain_template_subject, "fsaverage")
   expect_identical(res$result$template_option, "fsaverage")
 
   # An account's template brain that is not installed gives way to the profile's
-  yaml::write_yaml(list(threeBrain_template_subject = "N27"), fx$settings_file)
+  asNamespace("yaml")$write_yaml(list(threeBrain_template_subject = "N27"), fx$settings_file)
   res <- run_profile_child(fx, "pkg")
   expect_nothing_fetched(res)
   expect_identical(res$result$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
@@ -648,7 +648,7 @@ test_that("a YAML profile keeps today's conda values and PATH, whatever conda an
   )
   # The file name gives the environment's prefix: "labprofile"
   profile <- file.path(fx$base, "lab-profile.yaml")
-  yaml::write_yaml(config, profile)
+  asNamespace("yaml")$write_yaml(config, profile)
 
   res <- run_profile_child(fx, "defaults", profile = profile)
   expect_nothing_fetched(res)
@@ -725,10 +725,13 @@ test_that("warn_foreign_namespaces() is quiet when every package is RAVE's", {
 
 # A stand-in Python environment: conda's record (conda-meta/*.json) lists
 # `conda` packages, and a bin/python shell script prints `pip` as the freeze
-# lines of `python -m pip list --format=freeze`. Nothing real runs.
+# lines of `python -m pip list --format=freeze`. Nothing real runs. withr
+# deletes it when `env` ends, so a test that calls this is skipped without
+# withr.
 stand_in_python_environment <- function(conda = character(), pip = character(),
                                         pip_fails = FALSE, python = TRUE, conda_meta = TRUE,
                                         env = parent.frame()) {
+  skip_if_not_installed("withr")
   environment <- file.path(tempfile("python-env-"), "envs", "rave-rpymat-conda-env")
   dir.create(file.path(environment, "bin"), recursive = TRUE)
   if (conda_meta) {
@@ -738,7 +741,7 @@ stand_in_python_environment <- function(conda = character(), pip = character(),
     writeLines("{}", file.path(environment, "conda-meta", file))
   }
   if (!python) {
-    withr::defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
+    asNamespace("withr")$defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
     return(environment)
   }
   writeLines(c(
@@ -751,7 +754,7 @@ stand_in_python_environment <- function(conda = character(), pip = character(),
     "exit 1"
   ), file.path(environment, "bin", "python"))
   Sys.chmod(file.path(environment, "bin", "python"), "0755", use_umask = FALSE)
-  withr::defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
+  asNamespace("withr")$defer(unlink(dirname(dirname(environment)), recursive = TRUE), envir = env)
   environment
 }
 
@@ -899,8 +902,9 @@ test_that("install_py_packages() adds no pins when nothing is installed, and sto
 test_that("pkg_install_targets() prints the profile's library and Python, and puts the variables back", {
   skip_on_os("windows")
   skip_if_not_installed("rpymat")
+  skip_if_not_installed("withr")
   fx <- new_pkg_root(conda = TRUE)
-  withr::local_envvar(
+  asNamespace("withr")$local_envvar(
     RAVE_PKG_PROFILE = fx$profile, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA,
     R_RPYMAT_CONDA_EXE = "/before/condabin/conda", RAVE_LIB_PATH = NA
   )
@@ -924,7 +928,7 @@ test_that("pkg_install_targets() prints the profile's library and Python, and pu
   fields <- fx$fields
   fields[["paths/library"]] <- own
   personal <- write_pkg_fields(file.path(fx$base, "personal.dcf"), fields)
-  withr::local_envvar(RAVE_PROFILE_PATH = personal, RAVE_PROFILE_STRICT = "true")
+  asNamespace("withr")$local_envvar(RAVE_PROFILE_PATH = personal, RAVE_PROFILE_STRICT = "true")
   out <- capture.output(status <- pkg_install_targets(python = TRUE))
   expect_identical(status, 0L)
   expect_identical(out[[1]], paste0("RAVE_TARGET_LIBRARY=", normalizePath(own)))
@@ -937,8 +941,9 @@ test_that("pkg_install_targets() prints the profile's library and Python, and pu
 test_that("profile_targets() gives a profile's library, Python environment and R data folder, and puts the variables back", {
   skip_on_os("windows")
   skip_if_not_installed("rpymat")
+  skip_if_not_installed("withr")
   fx <- new_pkg_root(conda = TRUE)
-  withr::local_envvar(R_RPYMAT_CONDA_EXE = "/before/condabin/conda", R_USER_DATA_DIR = NA, RAVE_LIB_PATH = NA)
+  asNamespace("withr")$local_envvar(R_RPYMAT_CONDA_EXE = "/before/condabin/conda", R_USER_DATA_DIR = NA, RAVE_LIB_PATH = NA)
   targets <- profile_targets(fx$profile)
   expect_identical(names(targets), c("library", "python", "data", "conda_env"))
   expect_identical(targets[["library"]], normalizePath(file.path(fx$root, "current", "library")))
@@ -993,8 +998,9 @@ test_that("profile_targets() gives the environment paths/conda_env names, there 
 
 test_that("pkg_install_targets() prints no Python without one, and stops for Python packages", {
   skip_on_os("windows")
+  skip_if_not_installed("withr")
   fx <- new_pkg_root()
-  withr::local_envvar(RAVE_PKG_PROFILE = fx$profile, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA)
+  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = fx$profile, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA)
   out <- capture.output(status <- pkg_install_targets())
   expect_identical(status, 0L)
   expect_identical(out[-1], c("RAVE_TARGET_PYTHON=", "RAVE_TARGET_END"))

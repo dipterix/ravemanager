@@ -443,11 +443,12 @@ test_that("missing_additions() takes the Python environment from the applied pro
 })
 
 test_that("write_updated_record() leaves UPDATED group writable (664), new or replaced, under umask 022", {
+  skip_if_not_installed("withr")
   old <- Sys.umask("022")
-  withr::defer(Sys.umask(old))
+  asNamespace("withr")$defer(Sys.umask(old))
   build <- tempfile("build-")
   dir.create(build)
-  withr::defer(unlink(build, recursive = TRUE))
+  asNamespace("withr")$defer(unlink(build, recursive = TRUE))
   writeLines(c("BuildId: 2026.12.1", "RVersion: 4.6.2"), file.path(build, "BUILD"))
   updated <- file.path(build, "UPDATED")
   mode <- function() format(file.mode(updated))

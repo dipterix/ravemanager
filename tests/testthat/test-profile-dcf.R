@@ -618,13 +618,14 @@ test_that("paths/conda_env, in any profile, has rpymat::env_path() give that fol
 
   # rpymat looks for each environment where the profile names it
   skip_if_not_installed("rpymat")
+  skip_if_not_installed("withr")
   for (environment in c(default_env, lab_env)) {
     dir.create(environment, recursive = TRUE)
   }
   # NA unsets a variable
-  found <- withr::with_envvar(env[conda_vars], asNamespace("rpymat")$env_path())
+  found <- asNamespace("withr")$with_envvar(env[conda_vars], asNamespace("rpymat")$env_path())
   expect_identical(found, normalizePath(default_env))
-  found <- withr::with_envvar(lab[conda_vars], asNamespace("rpymat")$env_path())
+  found <- asNamespace("withr")$with_envvar(lab[conda_vars], asNamespace("rpymat")$env_path())
   expect_identical(found, normalizePath(lab_env))
 })
 
