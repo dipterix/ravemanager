@@ -27,7 +27,9 @@ launcher_context <- function() {
 # clipboard, and `processes(marker)` lists the processes, of any account,
 # whose command line has `marker` (marker_processes()). `name_packages` are
 # the packages the lists of template brains, ANTs templates and demo subjects
-# come from (R/content.R).
+# come from (R/content.R) and the one that reads a RAVE module's description
+# (`modules`, ravepipeline, for About). `modules_dir` is the folder where
+# ravepipeline installs RAVE's modules (modules.yaml and modules/<id>/).
 new_launcher_context <- function(build, home = Sys.getenv("HOME"),
                                  rave = if (launcher_build_known(build)) file.path(build, "bin", "rave") else NA_character_,
                                  installer_profile = ravemanager:::launcher_installer_profile(),
@@ -58,7 +60,8 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   ctx$open <- open
   ctx$copy <- copy
   ctx$processes <- processes
-  ctx$name_packages <- c(threebrain = "threeBrain", ants = "rpyANTs", demo = "ravecore")
+  ctx$name_packages <- c(threebrain = "threeBrain", ants = "rpyANTs", demo = "ravecore", modules = "ravepipeline")
+  ctx$modules_dir <- file.path(tools::R_user_dir("raveio", "data"), "shidashi_modules")
   ctx$user <- ravemanager:::profile_user()
   # Goes up when something pages list has changed (profile, deleted session)
   ctx$serial <- 0L

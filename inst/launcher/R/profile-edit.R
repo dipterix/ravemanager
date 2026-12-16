@@ -15,17 +15,18 @@
 profile_field_ids <- c(
   data = "paths/data", raw = "paths/raw", bids = "paths/bids",
   template_subject = "threeBrain/template_subject",
-  library = "paths/library", pandoc = "paths/pandoc", conda = "paths/conda"
+  library = "paths/library", pandoc = "paths/pandoc", conda_env = "paths/conda_env"
 )
 
 # The input ids of the fields a profile of kind `kind` ("application",
 # "user" or "unsaved") lets the page edit: the data folders and the template
 # brain; in the account's own and imported profiles, also the library,
-# pandoc and conda, which a profile from another Mac may have elsewhere
+# pandoc and the conda environment of RAVE's Python, which a profile from
+# another Mac, or an account's own Python, may have elsewhere
 profile_editable_ids <- function(kind) {
   ids <- c("data", "raw", "bids", "template_subject")
   if (isTRUE(kind %in% c("user", "unsaved"))) {
-    ids <- c(ids, "library", "pandoc", "conda")
+    ids <- c(ids, "library", "pandoc", "conda_env")
   }
   ids
 }
@@ -38,6 +39,7 @@ profile_field_descriptions <- c(
   "threeBrain/template_subject" = "Default template brain",
   "paths/library" = "Path to R library",
   "paths/pandoc" = "Path to pandoc",
+  "paths/conda_env" = "Path to RAVE's conda environment",
   "paths/conda" = "Path to conda",
   "paths/runtime_root" = "Path to runtime folder (sessions and cache)",
   "paths/share_root" = "Path to shared root",

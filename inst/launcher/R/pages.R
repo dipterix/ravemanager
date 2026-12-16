@@ -1,5 +1,6 @@
 # Pieces the pages share: the notice, the buttons launcher.js handles (with a
-# label or an icon), a command with Copy, a card and a table.
+# label or an icon), a command with Copy and a table. A page's sections are
+# shidashi's cards (shidashi::card(), from the launcher's views/card.html).
 
 # Shows a notice (list(type, text), apps_notice()) as one of shidashi's
 # toasts, at the top right of the page; NULL shows nothing. `items`, a
@@ -80,22 +81,6 @@ icon_button <- function(icon, tip, action, id, input, class = NULL, disabled = F
     `data-launcher-action` = action, `data-launcher-id` = id, `data-launcher-input` = input,
     `data-launcher-confirm` = confirm,
     shiny::icon(icon, `aria-hidden` = "true")
-  )
-}
-
-# A section of a page: a card with `title`, `tools` (buttons) at the right of
-# its header, and `footer` (NULL: none) under its body. `class` is added to
-# the card's own.
-page_card <- function(title, ..., tools = NULL, footer = NULL, class = NULL) {
-  shiny::div(
-    class = paste(c("card mb-3 launcher-card", class), collapse = " "),
-    shiny::div(
-      class = "card-header py-2 d-flex align-items-center gap-2",
-      shiny::tags$strong(class = "me-auto", title),
-      tools
-    ),
-    shiny::div(class = "card-body py-2", ...),
-    if (!is.null(footer)) shiny::div(class = "card-footer py-2 launcher-card-footer", footer)
   )
 }
 

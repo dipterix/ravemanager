@@ -214,6 +214,12 @@ EOF
 
 Everything else in this folder is the launcher's own: `global.R`, `server.R`,
 `modules.yaml`, `start-launcher.R`, `R/`, `modules/` and `www/launcher/`.
+
+`www/launcher/rave-neuroimage.webp`, the cover of NeuroImage with the RAVE
+paper on About, is a copy of
+https://rave.wiki/images/abstracts/rave-neuroimage.webp (SHA-256
+`d8ae6ac82d4c72ab1dc679668023bd74f8e4b82ed6bfa8f87ae996a21956c895`), kept
+here so that About loads nothing from the network.
 EOF
 } >"$TARGET/SOURCES.md" || fail "Cannot write $TARGET/SOURCES.md."
 

@@ -170,20 +170,113 @@ profile_user <- function() {
   user
 }
 
+# The folder of the conda environment rpymat uses for the value `prefix` of
+# R_RPYMAT_CONDA_PREFIX: rpymat (0.1.9) reads it as `<folder>/<name>` and
+# names the environment `<folder>/<name>-rpymat-conda-env`
+rpymat_env_folder <- function(prefix) {
+  file.path(dirname(prefix), paste0(basename(prefix), "-rpymat-conda-env"))
+}
+
+# The conda a profile gives RAVE's Python, as list(exe, prefix, environment):
+# the values of rpymat's R_RPYMAT_CONDA_EXE and R_RPYMAT_CONDA_PREFIX (NA
+# means unset), and the folder of the conda environment the profile names,
+# whether it is there or not ("" when it names none). `config` and
+# `profile_name` are as in profile_env(). It changes nothing.
+#
+# `paths/conda_env`, in any profile, names the environment itself,
+# `<conda>/envs/<name>`, and its conda is the one it is in:
+# `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there).
+# rpymat cannot take the environment's folder as it is: without
+# R_RPYMAT_CONDA_PREFIX, rpymat::env_path() is `rpymat-conda-env` in the
+# `envs` folder of R_RPYMAT_CONDA_EXE's conda, and with it,
+# rpymat_env_folder(<prefix>). So `rpymat-conda-env` gets no prefix, and
+# `<name>-rpymat-conda-env` the prefix `<conda>/envs/<name>`;
+# profile_problems() refuses other names. Without `paths/conda_env`, a
+# profile made by the RAVE installer (one with `build/root`) uses the conda
+# that `paths/conda` names, either conda's folder or its program, with the
+# environment `<conda>/envs/<env prefix>-rpymat-conda-env`; without that
+# program, rpymat's variables are unset, so rpymat uses the account's own
+# conda (the environment named is still the one the installer would have
+# made). Other profiles take conda from `paths/conda` (the program), PATH or
+# the usual places, with the environment under `share_root`. The
+# environment's prefix comes from the profile's file name, except in an
+# installer's profile that has `conda/env_prefix`.
+profile_conda <- function(config, profile_name) {
+  is_string <- function(x) {
+    is.character(x) && length(x) == 1 && !is.na(x) && nzchar(x)
+  }
+  paths <- config$paths
+
+  if (is_string(paths$conda_env)) {
+    environment <- paths$conda_env
+    conda <- dirname(dirname(environment))
+    exe <- file.path(conda, "condabin", "conda")
+    if (!file.exists(exe) && file.exists(file.path(conda, "bin", "conda"))) {
+      exe <- file.path(conda, "bin", "conda")
+    }
+    prefix <- NA_character_
+    if (!identical(basename(environment), "rpymat-conda-env")) {
+      prefix <- file.path(dirname(environment), sub("-rpymat-conda-env$", "", basename(environment)))
+    }
+    return(list(exe = exe, prefix = prefix, environment = environment))
+  }
+
+  is_build_profile <- is.list(config$build) && length(config$build$root) > 0
+  env_prefix <- if (is.list(config$conda)) config$conda$env_prefix
+  if (!is_build_profile || !is_string(env_prefix)) {
+    env_prefix <- gsub("-", "", gsub("\\.(yaml|dcf)$", "", tolower(basename(profile_name))))
+  }
+
+  if (is_build_profile) {
+    conda <- list(exe = NA_character_, prefix = NA_character_, environment = "")
+    # The paths stay as the profile writes them
+    if (is_string(paths$conda)) {
+      program <- paths$conda
+      # A path that is not there is taken for conda's folder, unless it is in
+      # a `bin` or `condabin` folder
+      if (dir.exists(program) ||
+          (!file.exists(program) && !(basename(dirname(program)) %in% c("bin", "condabin")))) {
+        program <- file.path(program, "condabin", "conda")
+      }
+      prefix <- file.path(dirname(dirname(program)), "envs", env_prefix)
+      conda$environment <- rpymat_env_folder(prefix)
+      if (file.exists(program) && !dir.exists(program)) {
+        conda$exe <- program
+        conda$prefix <- prefix
+      }
+    }
+    return(conda)
+  }
+
+  exe <- paths$conda
+  if (length(exe) != 1 || is.na(exe) || !nzchar(exe)) {
+    exe <- Sys.which("conda")
+
+    if (!nzchar(exe)) {
+      exe <- "/opt/homebrew/anaconda3/bin/conda"
+      if (!file.exists(exe)) {
+        exe <- file.path(
+          tools::R_user_dir("rpymat", which = "data"),
+          "miniconda", "condabin", "conda")
+      }
+    }
+  }
+  rave_root <- normalize_path(paths$share_root, mustWork = FALSE)
+  r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
+  prefix <- file.path(r_data_path, "r-rpymat", "miniconda", "envs", env_prefix)
+  prefix <- normalize_path(prefix, winslash = "/", mustWork = FALSE)
+  prefix <- gsub("[/]{0,}$", "", prefix)
+  list(exe = exe, prefix = prefix, environment = rpymat_env_folder(prefix))
+}
+
 # The environment variables `use_profile()` sets for a profile, as a named
 # character vector; NA means the variable is unset. `config` is the profile
 # with its paths expanded and checked; `profile_name` is the name or path
 # `use_profile()` was given. It changes nothing and makes no folder.
 #
-# A profile made by the RAVE installer (one with `build/root`) uses the conda
-# that `paths/conda` names, either conda's folder or its program, with the
-# environment `<conda>/envs/<conda/env_prefix>`; without that conda, rpymat's
-# variables are unset, so rpymat uses the account's own conda. Its `paths/bin`,
-# when the folder exists, goes first on PATH, once. Other profiles take conda
-# from `paths/conda` (the program), PATH or the usual places, with the
-# environment under `share_root`, and leave PATH alone. The environment's
-# prefix comes from the profile's file name, except in an installer's profile
-# that has `conda/env_prefix`.
+# rpymat's conda variables come from profile_conda(). A profile made by the
+# RAVE installer (one with `build/root`) has its `paths/bin`, when the
+# folder exists, first on PATH, once; other profiles leave PATH alone.
 profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, user) {
   is_string <- function(x) {
     is.character(x) && length(x) == 1 && !is.na(x) && nzchar(x)
@@ -195,43 +288,7 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
   # Data such as pipeline templates can be shared
   r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
 
-  env_prefix <- if (is.list(config$conda)) config$conda$env_prefix
-  if (!is_build_profile || !is_string(env_prefix)) {
-    env_prefix <- gsub("-", "", gsub("\\.(yaml|dcf)$", "", tolower(basename(profile_name))))
-  }
-
-  if (is_build_profile) {
-    conda_path <- NA_character_
-    conda_env_path <- NA_character_
-    # The paths stay as the profile writes them
-    if (is_string(paths$conda)) {
-      program <- paths$conda
-      if (dir.exists(program)) {
-        program <- file.path(program, "condabin", "conda")
-      }
-      if (file.exists(program) && !dir.exists(program)) {
-        conda_path <- program
-        conda_env_path <- file.path(dirname(dirname(program)), "envs", env_prefix)
-      }
-    }
-  } else {
-    conda_path <- paths$conda
-    if (length(conda_path) != 1 || is.na(conda_path) || !nzchar(conda_path)) {
-      conda_path <- Sys.which("conda")
-
-      if (!nzchar(conda_path)) {
-        conda_path <- "/opt/homebrew/anaconda3/bin/conda"
-        if (!file.exists(conda_path)) {
-          conda_path <- file.path(
-            tools::R_user_dir("rpymat", which = "data"),
-            "miniconda", "condabin", "conda")
-        }
-      }
-    }
-    conda_env_path <- file.path(r_data_path, "r-rpymat", "miniconda", "envs", env_prefix)
-    conda_env_path <- normalize_path(conda_env_path, winslash = "/", mustWork = FALSE)
-    conda_env_path <- gsub("[/]{0,}$", "", conda_env_path)
-  }
+  conda <- profile_conda(config, profile_name)
 
   quarto_path <- paths$quarto
   if (length(quarto_path) != 1 || !file.exists(quarto_path)) {
@@ -256,8 +313,8 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
   env <- c(
     RAVE_LIB_PATH = value(rave_lib_path),
     R_USER_DATA_DIR = value(r_data_path),
-    R_RPYMAT_CONDA_EXE = value(conda_path),
-    R_RPYMAT_CONDA_PREFIX = value(conda_env_path),
+    R_RPYMAT_CONDA_EXE = value(conda$exe),
+    R_RPYMAT_CONDA_PREFIX = value(conda$prefix),
     QUARTO_PATH = value(quarto_path)
   )
 

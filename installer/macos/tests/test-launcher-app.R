@@ -600,6 +600,43 @@ test_that("the launcher's pages load nothing from the network", {
   expect_length(network_loads('<link rel="stylesheet" href="shidashi/css/shidashi.css">'), 0)
 })
 
+test_that("the pages' cards are shidashi's, from the launcher's own views/card.html", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  # As when the launcher runs (R/launcher-app.R), shidashi reads its views
+  # from the launcher's folder
+  expect_identical(normalizePath(shidashi::template_root()), normalizePath(launcher_source()))
+  expect_false(exists("page_card", envir = app, inherits = FALSE))
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  page_ui <- function(id, ...) {
+    as.character(environment(launcher_module_server(app, id))[[paste0(id, "_ui")]](shiny::NS(id), ...))
+  }
+  pages <- list(apps = page_ui("apps"), profile = page_ui("profile"),
+                configure = page_ui("configure", ctx), about = page_ui("about", ctx))
+  # Every card is one of RAVE's input cards (ravedash::input_card() is
+  # shidashi::card() with this class): shidashi.css lets their body and
+  # footer grow with what they hold instead of scrolling, so a menu's list
+  # or a tooltip is not cut off at the card's edge
+  for (id in names(pages)) {
+    cards <- regmatches(pages[[id]], gregexpr("<div class=\"card card-single[^\"]*\"", pages[[id]]))[[1]]
+    expect_gt(length(cards), 0L, label = id)
+    expect_true(all(grepl("ravedash-input-card", cards, fixed = TRUE)), info = id)
+  }
+  css <- paste(readLines(file.path(launcher_source(), "www", "shidashi", "css", "shidashi.css"), warn = FALSE),
+               collapse = "\n")
+  expect_match(css, ".ravedash-input-card.card>.card-body,.ravedash-input-card.card>.card-footer{overflow-y:visible}",
+               fixed = TRUE)
+  expect_match(pages$apps, "<h5 class=\"card-title\">RAVE Sessions</h5>", fixed = TRUE)
+  # New session is one of the card's tools, at the right of its header
+  expect_match(pages$apps, "(?s)<div class=\"card-tools\">\\s*<button[^>]*id=\"apps-new_session\"", perl = TRUE)
+  # No page, style or script keeps a card of its own
+  files <- list.files(launcher_source(), pattern = "[.](R|css|js|html)$", recursive = TRUE, full.names = TRUE)
+  files <- files[!grepl("/www/shidashi/", files, fixed = TRUE)]
+  code <- unlist(lapply(files, readLines, warn = FALSE))
+  expect_identical(grep("page_card|launcher-card", code, value = TRUE), character())
+})
+
 test_that("start-launcher.R reuses a live launcher named in launcher.dcf", {
   skip_without_launcher_packages()
   fx <- new_fake_root()
@@ -744,7 +781,7 @@ test_that("start-launcher.R writes launcher.dcf with the build record", {
   # their servers fill are placeholders on the first page)
   page <- launcher_http_get(port, "/?module=profile")
   expect_match(page, "^HTTP/1.[01] 200")
-  expect_match(page, "<strong class=\"me-auto\">RAVE Profile</strong>", fixed = TRUE)
+  expect_match(page, "<h5 class=\"card-title\">RAVE Profile</h5>", fixed = TRUE)
   for (id in c("profile-picker", "profile-editor")) {
     expect_match(page, sprintf("id=\"%s\"", id), fixed = TRUE)
   }
@@ -2533,8 +2570,8 @@ test_that("Profile is a card: the menu of profiles in its header, the fields wit
   server <- launcher_module_server(app, "profile")
   before <- read_profile_fields(fx$profile)
   ui <- as.character(environment(server)$profile_ui(shiny::NS("profile")))
-  expect_match(ui, "class=\"card mb-3 launcher-card\"", fixed = TRUE)
-  expect_match(ui, "<strong class=\"me-auto\">RAVE Profile</strong>", fixed = TRUE)
+  expect_match(ui, "class=\"card card-single", fixed = TRUE)
+  expect_match(ui, "<h5 class=\"card-title\">RAVE Profile</h5>", fixed = TRUE)
   expect_false(grepl("<h4", ui, fixed = TRUE))
   mock <- recording_session()
 
@@ -2585,7 +2622,7 @@ test_that("Profile is a card: the menu of profiles in its header, the fields wit
   })
 })
 
-test_that("a profile of the account's own lets the library, pandoc and conda be edited too", {
+test_that("a profile of the account's own lets the library, pandoc and the conda environment be edited too, and not conda", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -2601,6 +2638,8 @@ test_that("a profile of the account's own lets the library, pandoc and conda be 
   write.dcf(matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields))), mine,
             width = 10000, keep.white = names(fields))
   pandoc <- file.path(fx$tmp, "other pandoc")
+  # The account's own Python, as rpymat makes it; it need not be there yet
+  environment <- file.path(fx$tmp, "my conda", "envs", "rpymat-conda-env")
   mock <- recording_session()
 
   shiny::testServer(server, session = mock$session, {
@@ -2609,19 +2648,30 @@ test_that("a profile of the account's own lets the library, pandoc and conda be 
     expect_null(notice())
     html <- output$editor$html
     expect_match(html, "<span class=\"badge text-bg-primary me-1\">User</span>", fixed = TRUE)
-    expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids", "library", "pandoc", "conda"))
+    expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids", "library", "pandoc", "conda_env"))
     expect_match(html, "Path to R library (<code>paths/library</code>)", fixed = TRUE)
     expect_match(html, "Path to pandoc (<code>paths/pandoc</code>)", fixed = TRUE)
-    expect_match(html, "Path to conda (<code>paths/conda</code>)", fixed = TRUE)
+    expect_match(html, "Path to RAVE's conda environment (<code>paths/conda_env</code>)", fixed = TRUE)
+    # conda is read only
     details <- regmatches(html, regexpr("(?s)<details.*</details>", html, perl = TRUE))
-    expect_match(details, "Read-only fields (4)", fixed = TRUE)
+    expect_match(details, "Read-only fields (5)", fixed = TRUE)
     expect_match(details, "Path to RAVE's programs (<code>paths/bin</code>)", fixed = TRUE)
+    expect_match(details, "Path to conda (<code>paths/conda</code>)", fixed = TRUE)
     expect_false(grepl("paths/library", details, fixed = TRUE))
     # RAVE.app's folder chooser fills them too
     session$setInputs(pandoc_chosen = pandoc)
     updates <- Filter(function(x) identical(x$id, "pandoc"), mock$input_messages())
     expect_identical(updates[[length(updates)]]$message$value, pandoc)
-    session$setInputs(pandoc = pandoc, save = 1)
+    session$setInputs(conda_env_chosen = environment)
+    updates <- Filter(function(x) identical(x$id, "conda_env"), mock$input_messages())
+    expect_identical(updates[[length(updates)]]$message$value, environment)
+    # An environment rpymat cannot use is a problem: rpymat names its own
+    # rpymat-conda-env or <name>-rpymat-conda-env
+    elsewhere <- file.path(fx$tmp, "my conda", "envs", "rave")
+    session$setInputs(conda_env = elsewhere, validate = 1)
+    expect_match(last_toast(mock)$body, sprintf("paths/conda_env %s is not an environment rpymat can use", elsewhere),
+                 fixed = TRUE)
+    session$setInputs(pandoc = pandoc, conda_env = environment, save = 1)
     expect_identical(notice(), list(type = "success", text = "Saved mine (User)."))
 
     # On an application profile they are read only, whatever the page sends
@@ -2633,7 +2683,10 @@ test_that("a profile of the account's own lets the library, pandoc and conda be 
     session$setInputs(library = "/elsewhere/library", save = 2)
     expect_identical(notice(), list(type = "info", text = "Nothing to save."))
   })
-  expect_identical(read_profile_fields(mine)[["paths/pandoc"]], pandoc)
+  saved <- read_profile_fields(mine)
+  expect_identical(saved[["paths/pandoc"]], pandoc)
+  expect_identical(saved[["paths/conda_env"]], environment)
+  expect_identical(saved[["paths/conda"]], file.path(fx$tmp, "conda"))
   expect_false(file.exists(file.path(ctx$paths$profiles, "default.dcf")))
 })
 
@@ -2824,7 +2877,7 @@ test_that("Import profile asks for a .dcf file and a name; the profile is Unsave
     html <- output$editor$html
     expect_match(html, "<span class=\"badge text-bg-warning me-1\">Unsaved</span>\n  Imported from Lab Copy.dcf",
                  fixed = TRUE)
-    expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids", "library", "pandoc", "conda"))
+    expect_identical(text_field_ids(html, session$ns), c("data", "raw", "bids", "library", "pandoc", "conda_env"))
     expect_false(dir.exists(ctx$paths$profiles))
     expect_identical(app$launcher_default_profile(ctx), fx$profile)
     expect_false("Profile" %in% names(fixture_settings(fx)) && nzchar(fixture_settings(fx)[["Profile"]]))
@@ -3065,9 +3118,9 @@ test_that("Configuration: the menu of profiles, then Add new subjects, Code snip
   menu <- regmatches(ui, regexpr("(?s)<select[^>]* id=\"configure-profile\".*?</select>", ui, perl = TRUE))
   expect_identical(option_labels(menu), c("default (Application)", "mine (User)"))
   expect_match(menu, sprintf("<option value=\"%s\" selected>", fx$profile), fixed = TRUE)
-  expect_match(ui, "<label for=\"configure-profile\" class=\"small text-nowrap mb-0\">Profile</label>", fixed = TRUE)
+  expect_match(ui, "<h([1-6])[^>]*>Choose a profile</h\\1>", perl = TRUE)
   # The cards, in this order; RAVE modules is hidden for now
-  titles <- regmatches(ui, gregexpr("<strong class=\"me-auto\">[^<]*</strong>", ui))[[1]]
+  titles <- regmatches(ui, gregexpr("<h5 class=\"card-title\">[^<]*</h5>", ui))[[1]]
   expect_identical(gsub("<[^>]*>", "", titles),
                    c("Add new subjects", "Code snippets", "Templates", "R packages", "Python packages"))
   expect_true(at("id=\"configure-profile\"") < at(">Add new subjects<"))
@@ -3091,15 +3144,15 @@ test_that("Configuration: the menu of profiles, then Add new subjects, Code snip
   expect_length(footers, 2)
   # R packages: Update RAVE in its header, then the list, then the Add row
   # in its footer
-  expect_true(at(">R packages</strong>") < at("id=\"configure-update_button\""))
+  expect_true(at(">R packages</h5>") < at("id=\"configure-update_button\""))
   expect_true(at("id=\"configure-update_button\"") < at("id=\"configure-r_packages\""))
   expect_true(at("id=\"configure-r_packages\"") < footers[[1]])
   expect_true(footers[[1]] < at("id=\"configure-r_name\""))
   expect_true(at("id=\"configure-r_name\"") < at("id=\"configure-r_add_button\""))
-  expect_true(at("id=\"configure-r_add_button\"") < at(">Python packages</strong>"))
+  expect_true(at("id=\"configure-r_add_button\"") < at(">Python packages</h5>"))
   expect_match(ui, "placeholder=\"Add R packages: ggplot2 user/repo@ref\"", fixed = TRUE)
   # Python packages: the Add row, with conda or pip, in its footer
-  expect_true(at(">Python packages</strong>") < footers[[2]])
+  expect_true(at(">Python packages</h5>") < footers[[2]])
   for (id in c("py_name", "py_method", "py_add_button")) {
     expect_true(footers[[2]] < at(sprintf("id=\"configure-%s\"", id)), info = id)
   }
@@ -3469,6 +3522,64 @@ test_that("a profile with a library and Python of its own installs into them at 
   expect_identical(length(stand_in_calls(fx)), 3L)
 })
 
+test_that("Python packages says where the profile expects its Python environment while it is not there", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  configure_fixture(app, fx, python = FALSE)
+  ctx <- fixture_context(app, fx)
+  dir.create(ctx$paths$profiles, recursive = TRUE)
+  fields <- read_profile_fields(fx$profile)
+  profile_with <- function(name, extra) {
+    path <- file.path(ctx$paths$profiles, paste0(name, ".dcf"))
+    all <- c(fields, extra)
+    write.dcf(matrix(unname(all), nrow = 1, dimnames = list(NULL, names(all))), path,
+              width = 10000, keep.white = names(all))
+    path
+  }
+  # The installer's conda, which is not there (Python for RAVE unticked)
+  conda <- file.path(dirname(fx$build), "ExternBin", "conda")
+  shipped <- profile_with("shipped", c("paths/conda" = conda, "conda/env_prefix" = "rave"))
+  # The account's own conda in paths/conda, as the Profile page let it be
+  # set before: the environment is still named by conda/env_prefix
+  own_conda <- file.path(fx$tmp, "my conda")
+  theirs <- profile_with("theirs", c(
+    "paths/conda" = file.path(own_conda, "condabin", "conda"), "conda/env_prefix" = "rave"
+  ))
+  # The account's own environment by paths/conda_env, which is not there
+  # either
+  own <- file.path(own_conda, "envs", "rpymat-conda-env")
+  mine <- profile_with("mine", c("paths/conda_env" = own))
+  server <- launcher_module_server(app, "configure")
+  mock <- recording_session()
+
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    # The fixture's profile names no conda: only why
+    html <- output$py_packages$html
+    expect_match(html, "Python for RAVE isn't installed", fixed = TRUE)
+    expect_false(grepl("Expected at", html, fixed = TRUE))
+    # Where the installer puts Python for RAVE
+    session$setInputs(profile = shipped)
+    html <- output$py_packages$html
+    expect_match(html, "Python for RAVE isn't installed", fixed = TRUE)
+    expect_match(html, sprintf("Expected at <code>%s</code>", file.path(conda, "envs", "rave-rpymat-conda-env")),
+                 fixed = TRUE)
+    # Environments in another conda: the installer would not make them
+    session$setInputs(profile = theirs)
+    html <- output$py_packages$html
+    expect_match(html, "This profile has no Python environment.", fixed = TRUE)
+    expect_false(grepl("Python for RAVE isn't installed", html, fixed = TRUE))
+    expect_match(html, sprintf("Expected at <code>%s</code>", file.path(own_conda, "envs", "rave-rpymat-conda-env")),
+                 fixed = TRUE)
+    session$setInputs(profile = mine)
+    html <- output$py_packages$html
+    expect_match(html, "This profile has no Python environment.", fixed = TRUE)
+    expect_false(grepl("Python for RAVE isn't installed", html, fixed = TRUE))
+    expect_match(html, sprintf("Expected at <code>%s</code>", own), fixed = TRUE)
+  })
+})
+
 test_that("Reinstall lists additions missing from the library", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
@@ -3773,7 +3884,71 @@ test_that("Make default sets the template in the account's own profile, or in it
 
 # ---- About ----
 
-test_that("About shows the build record", {
+# Writes <fx$tmp>/shidashi_modules: modules.yaml and the module folders of
+# the About tests; returns that folder
+about_modules_fixture <- function(fx) {
+  dir <- file.path(fx$tmp, "shidashi_modules")
+  for (id in c("broken_module", "custom_3d_viewer", "import_lfp_native", "notch_filter", "standalone_viewer")) {
+    dir.create(file.path(dir, "modules", id), recursive = TRUE, showWarnings = FALSE)
+  }
+  writeLines(c(
+    "groups:",
+    "  Images & Electrodes:",
+    "    order: 7",
+    "  Import Signals:",
+    "    order: 1",
+    "modules:",
+    "  standalone_viewer:",
+    "    label: Standalone Viewer",
+    "    hidden: yes",
+    "  custom_3d_viewer:",
+    "    label: 3D Viewer",
+    "    group: Images & Electrodes",
+    "    order: 7.1",
+    "  import_lfp_native:",
+    "    label: Native Standard",
+    "    group: Import Signals",
+    "    order: 1.2",
+    "  notch_filter:",
+    "    label: Notch Filter",
+    "    order: 2",
+    "  not_installed:",
+    "    label: Not Installed",
+    "    order: 3",
+    "  broken_module:",
+    "    label: Broken Module",
+    "    order: 4"
+  ), file.path(dir, "modules.yaml"))
+  description <- function(id, title, url = NULL) {
+    c(
+      paste("Package:", id), "Type: rave-pipeline", paste("Title:", title), "Version: 0.0.1",
+      "License: MIT",
+      "Authors@R: c(",
+      "    person(\"Zhengjia\", \"Wang\", role = c(\"aut\", \"cre\"))",
+      "    )",
+      "Description:", "    A module for the tests.",
+      if (length(url)) c(paste("URL:", url), "BugReports: https://github.com/orgs/rave-ieeg/discussions")
+    )
+  }
+  mod <- function(id) file.path(dir, "modules", id)
+  writeLines(description("custom_3d_viewer", "3D Brain Viewer", "https://rave.wiki/x"),
+             file.path(mod("custom_3d_viewer"), "DESCRIPTION"))
+  writeLines(c(
+    "bibentry(bibtype = \"Article\",",
+    "         title = \"{YAEL}: Your advanced electrode localizer\",",
+    "         author = c(as.person(\"Zhengjia Wang\"), as.person(\"John F. Magnotti\"),",
+    "                    as.person(\"Xiang Zhang\"), as.person(\"Michael S. Beauchamp\")),",
+    "         header = \"[YAEL] To cite this module in publications use:\",",
+    "         year = \"2023\", volume = \"10\", number = \"10\",",
+    "         doi = \"10.1523/ENEURO.0328-23.2023\", journal = \"eNeuro\")"
+  ), file.path(mod("custom_3d_viewer"), "CITATION"))
+  writeLines(description("notch_filter", "Notch Filter"), file.path(mod("notch_filter"), "DESCRIPTION"))
+  writeLines(c("Package: broken_module", "this line is not a field"),
+             file.path(mod("broken_module"), "DESCRIPTION"))
+  dir
+}
+
+test_that("About shows RAVE, its papers and the build in two cards", {
   skip_without_launcher_packages()
   app <- launcher_app_env()
   fx <- new_launcher_fixture()
@@ -3784,17 +3959,138 @@ test_that("About shows the build record", {
     session$flushReact()
     html <- output$about$html
     for (text in c(fx$build_id, fx$r_version, "Last updated 14 Dec 2026 by alice", "rave install r-foo",
-                   fx$logs, file.path(fx$build, "uninstall.sh"), "Uninstall")) {
+                   fx$logs, file.path(fx$build, "uninstall.sh"), "Uninstall",
+                   "About RAVE", "Build", "10.1016/j.neuroimage.2020.117341", "10.1523/ENEURO.0328-23.2023",
+                   "Magnotti", "Logs")) {
       expect_match(html, text, fixed = TRUE)
     }
+    expect_match(html, "<a[^>]*href=\"https://rave.wiki\"[^>]*target=\"_blank\"|<a[^>]*target=\"_blank\"[^>]*href=\"https://rave.wiki\"")
+    # The page works offline: the cover of the RAVE paper is the launcher's
+    # own copy, and nothing else on it loads from the network either
+    expect_identical(network_loads(html), character())
+    expect_match(html, "<img[^>]*src=\"launcher/rave-neuroimage.webp\"")
+    expect_true(file.exists(file.path(launcher_source(), "www", "launcher", "rave-neuroimage.webp")))
+    expect_false(grepl("onerror", html, fixed = TRUE))
+    # The default folder is not there in a scratch HOME
+    expect_match(html, "No RAVE modules are installed.", fixed = TRUE)
     session$setInputs(open_logs = 1)
     expect_identical(ctx$test_record$open_paths, fx$logs)
     expect_true(dir.exists(fx$logs))
   })
+  # The page is a fixed-width container
+  template <- paste(readLines(file.path(launcher_source(), "modules", "about", "module-ui.html")), collapse = "\n")
+  expect_match(template, "class=\"container", fixed = TRUE)
+  expect_false(grepl("container-fluid", template, fixed = TRUE))
   # The status bar's build has only its age mark: the change is About's
   bar <- as.character(app$launcher_statusbar(ctx))
   expect_match(bar, sprintf(">RAVE %s ", fx$build_id), fixed = TRUE)
   expect_false(grepl("Last updated|rave install r-foo|title=", bar))
+})
+
+test_that("About lists the visible modules in the sidebar's order", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  dir <- about_modules_fixture(fx)
+  ctx$modules_dir <- dir
+  server <- launcher_module_server(app, "about")
+  about_modules <- environment(server)$about_modules
+
+  shiny::testServer(server, {
+    session$flushReact()
+    html <- output$about$html
+    labels <- c("Native Standard", "Notch Filter", "Broken Module", "3D Viewer")
+    at <- vapply(labels, function(x) as.integer(regexpr(x, html, fixed = TRUE)), 1L)
+    expect_true(all(at > 0L))
+    expect_false(is.unsorted(at))
+    for (text in c("Standalone Viewer", "Not Installed", "No RAVE modules are installed.")) {
+      expect_false(grepl(text, html, fixed = TRUE))
+    }
+  })
+  modules <- about_modules(dir)
+  expect_identical(modules$id, c("import_lfp_native", "notch_filter", "broken_module", "custom_3d_viewer"))
+  expect_identical(modules$label, c("Native Standard", "Notch Filter", "Broken Module", "3D Viewer"))
+  expect_identical(modules$path, file.path(dir, "modules", modules$id))
+
+  # Without a readable modules.yaml: the folders, by id
+  ids <- c("broken_module", "custom_3d_viewer", "import_lfp_native", "notch_filter", "standalone_viewer")
+  for (yaml_lines in list(NULL, "modules: [")) {
+    if (is.null(yaml_lines)) {
+      unlink(file.path(dir, "modules.yaml"))
+    } else {
+      writeLines(yaml_lines, file.path(dir, "modules.yaml"))
+    }
+    modules <- about_modules(dir)
+    expect_identical(modules$id, ids)
+    expect_identical(modules$label, ids)
+  }
+
+  # A folder that does not exist
+  ctx$modules_dir <- file.path(fx$tmp, "nowhere")
+  expect_identical(nrow(about_modules(ctx$modules_dir)), 0L)
+  shiny::testServer(server, {
+    session$flushReact()
+    expect_match(output$about$html, "No RAVE modules are installed.", fixed = TRUE)
+  })
+})
+
+test_that("A module's dialog shows its details and citations", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  ctx$modules_dir <- about_modules_fixture(fx)
+  server <- launcher_module_server(app, "about")
+  open_module <- function(session, id, nonce) {
+    session$setInputs(action = list(action = "module", id = id, nonce = nonce))
+  }
+
+  if (requireNamespace("ravepipeline", quietly = TRUE)) {
+    mock <- recording_session()
+    shiny::testServer(server, session = mock$session, {
+      session$flushReact()
+      open_module(session, "custom_3d_viewer", 1)
+      dialog <- last_modal(mock)
+      for (text in c("Module Information", "3D Brain Viewer", "MIT", "Zhengjia Wang",
+                     "[YAEL] To cite this module in publications use:", "10.1523/ENEURO.0328-23.2023")) {
+        expect_match(dialog, text, fixed = TRUE)
+      }
+      links <- regmatches(dialog, gregexpr("<a [^>]*>", dialog))[[1]]
+      expect_gt(length(links), 0L)
+      expect_true(all(grepl("target=[\"']_blank[\"']", links)))
+
+      # No citation file: no citation list
+      open_module(session, "notch_filter", 2)
+      dialog <- last_modal(mock)
+      expect_match(dialog, "Module Information", fixed = TRUE)
+      expect_match(dialog, "Notch Filter", fixed = TRUE)
+      expect_false(grepl("Citation", dialog, fixed = TRUE))
+
+      # A description that cannot be read is said, and the page goes on
+      open_module(session, "broken_module", 3)
+      expect_match(last_modal(mock), "could not be read", fixed = TRUE)
+      open_module(session, "custom_3d_viewer", 4)
+      expect_match(last_modal(mock), "3D Brain Viewer", fixed = TRUE)
+
+      # An id that is not in the list: nothing opens
+      before <- length(mock$modals())
+      open_module(session, "nope", 5)
+      expect_length(mock$modals(), before)
+    })
+  }
+
+  # ravepipeline cannot be loaded
+  ctx$name_packages[["modules"]] <- "ravelaunchertest.nopackage"
+  mock <- recording_session()
+  shiny::testServer(server, session = mock$session, {
+    session$flushReact()
+    open_module(session, "custom_3d_viewer", 1)
+    expect_match(last_modal(mock), "ravepipeline", fixed = TRUE)
+    expect_match(last_modal(mock), "needs", fixed = TRUE)
+    # The list is still there
+    expect_match(output$about$html, "3D Viewer", fixed = TRUE)
+  })
 })
 
 # ---- without a build ----
@@ -3856,6 +4152,9 @@ test_that("without a build, the modules work and their actions say rave was not 
     session$flushReact()
     html <- output$about$html
     expect_match(html, fx$logs, fixed = TRUE)
+    expect_match(html, "About RAVE", fixed = TRUE)
+    expect_match(html, "10.1016/j.neuroimage.2020.117341", fixed = TRUE)
+    expect_match(html, "10.1523/ENEURO.0328-23.2023", fixed = TRUE)
     expect_false(grepl("Last updated", html, fixed = TRUE))
     expect_false(grepl(fx$build_id, html, fixed = TRUE))
     session$setInputs(open_logs = 1)

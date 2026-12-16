@@ -214,9 +214,9 @@ body.rave-native .rave-browser-only {
   padding: 0.375rem 0;
 }
 
-/* A card's footer (page_card()): one row of fields and buttons, without the
-   space under each field */
-.launcher-card-footer .shiny-input-container {
+/* A card's footer (shidashi::card()): one row of fields and buttons, without
+   the space under each field */
+.card-footer .shiny-input-container {
   margin-bottom: 0;
 }
 

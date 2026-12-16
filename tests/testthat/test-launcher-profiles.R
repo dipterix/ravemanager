@@ -85,6 +85,23 @@ test_that("save_profile_fields() changes only editable fields", {
   expect_identical(list.files(target_dir, all.files = TRUE, no.. = TRUE), "alice.dcf")
 })
 
+test_that("save_profile_fields() takes the conda environment of RAVE's Python, not conda", {
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE))
+  source <- make_launcher_profile(root)
+  before <- ravemanager:::read_state_dcf(source)
+  expect_error(
+    ravemanager:::save_profile_fields(source, c("paths/conda" = "/elsewhere/conda")),
+    "Cannot change paths/conda:", fixed = TRUE
+  )
+  expect_identical(ravemanager:::read_state_dcf(source), before)
+  environment <- "/Users/alice/Library/r-rpymat/miniconda/envs/rpymat-conda-env"
+  ravemanager:::save_profile_fields(source, c("paths/conda_env" = environment))
+  after <- ravemanager:::read_state_dcf(source)
+  expect_identical(after[["paths/conda_env"]], environment)
+  expect_identical(after[names(before)], before)
+})
+
 test_that("save_profile_fields() refuses build/root and the runtime folder", {
   root <- tempfile("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))

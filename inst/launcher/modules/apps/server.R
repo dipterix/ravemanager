@@ -10,8 +10,9 @@
 # R/supervisor.R; this file is the page.
 
 apps_ui <- function(ns) {
-  page_card(
+  shidashi::card(
     "RAVE Sessions",
+    class = "ravedash-input-card",
     tools = shiny::actionButton(
       ns("new_session"), "New session", icon = shiny::icon("plus"), class = "btn-sm btn-primary"
     ),

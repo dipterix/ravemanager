@@ -3,11 +3,12 @@
 
 # The profile fields a person may change from the launcher: the data
 # folders and the template brain, and, in the account's own profiles, the
-# library, pandoc and conda (the launcher decides which a profile shows).
-# The other fields, the runtime folder among them, are shown and not changed.
+# library, pandoc and the conda environment of RAVE's Python (the launcher
+# decides which a profile shows). The other fields, the runtime folder and
+# conda among them, are shown and not changed.
 launcher_editable_fields <- c(
   "paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
-  "paths/library", "paths/pandoc", "paths/conda"
+  "paths/library", "paths/pandoc", "paths/conda_env"
 )
 
 # The folder of the application's profiles: the folder of the installer's

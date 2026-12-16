@@ -940,19 +940,55 @@ test_that("profile_targets() gives a profile's library, Python environment and R
   fx <- new_pkg_root(conda = TRUE)
   withr::local_envvar(R_RPYMAT_CONDA_EXE = "/before/condabin/conda", R_USER_DATA_DIR = NA, RAVE_LIB_PATH = NA)
   targets <- profile_targets(fx$profile)
-  expect_identical(names(targets), c("library", "python", "data"))
+  expect_identical(names(targets), c("library", "python", "data", "conda_env"))
   expect_identical(targets[["library"]], normalizePath(file.path(fx$root, "current", "library")))
   expect_identical(targets[["python"]], normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env")))
   expect_identical(targets[["data"]], normalizePath(fx$shared_data))
+  # The environment the profile names is that one
+  expect_identical(targets[["conda_env"]], targets[["python"]])
   expect_identical(Sys.getenv("R_RPYMAT_CONDA_EXE"), "/before/condabin/conda")
   expect_identical(Sys.getenv("R_USER_DATA_DIR", unset = NA), NA_character_)
   expect_identical(Sys.getenv("RAVE_LIB_PATH", unset = NA), NA_character_)
 
-  # No Python environment is ""; a profile that cannot be used is an error
+  # No Python environment is "", while the profile still names where it
+  # would be; a profile that cannot be used is an error
   unlink(file.path(fx$conda, "envs"), recursive = TRUE)
-  expect_identical(profile_targets(fx$profile)[["python"]], "")
+  targets <- profile_targets(fx$profile)
+  expect_identical(targets[["python"]], "")
+  expect_identical(
+    targets[["conda_env"]],
+    normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env"), mustWork = FALSE)
+  )
+  # Without the installer's conda (Python for RAVE unticked), too
+  unlink(fx$conda, recursive = TRUE)
+  targets <- profile_targets(fx$profile)
+  expect_identical(targets[["python"]], "")
+  expect_identical(
+    targets[["conda_env"]],
+    normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env"), mustWork = FALSE)
+  )
   unlink(file.path(fx$root, "current", "library"))
   expect_error(profile_targets(fx$profile))
+})
+
+test_that("profile_targets() gives the environment paths/conda_env names, there or not", {
+  skip_on_os("windows")
+  skip_if_not_installed("rpymat")
+  fx <- new_pkg_root(conda = TRUE)
+  # The account's own conda and its environment, not there yet
+  environment <- file.path(fx$base, "own conda", "envs", "rpymat-conda-env")
+  fields <- fx$fields
+  fields[["paths/conda_env"]] <- environment
+  profile <- write_pkg_fields(file.path(fx$base, "own.dcf"), fields)
+  targets <- profile_targets(profile)
+  expect_identical(targets[["python"]], "")
+  expect_identical(targets[["conda_env"]], normalizePath(environment, mustWork = FALSE))
+
+  # There, it is the profile's Python environment, not the installer's
+  dir.create(environment, recursive = TRUE)
+  targets <- profile_targets(profile)
+  expect_identical(targets[["python"]], normalizePath(environment))
+  expect_identical(targets[["conda_env"]], normalizePath(environment))
 })
 
 test_that("pkg_install_targets() prints no Python without one, and stops for Python packages", {

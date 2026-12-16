@@ -571,6 +571,91 @@ test_that("profile_problems() checks the shape of a pkg profile's conda and bin 
   expect_identical(profile_problems(bad), character())
 })
 
+test_that("paths/conda_env, in any profile, has rpymat::env_path() give that folder", {
+  # Pkg profiles come only from the macOS installer; on Windows the paths
+  # differ in separators
+  skip_on_os("windows")
+  fx <- new_test_root()
+  fake_conda(fx$root)
+  conda_vars <- c("R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX")
+  # The account's own conda, as rpymat installs it
+  own <- file.path(tempfile("own-"), "miniconda")
+  program <- file.path(own, "condabin", "conda")
+  dir.create(dirname(program), recursive = TRUE)
+  writeLines(c("#!/bin/sh", "exit 1"), program)
+
+  # rpymat's own environment, rpymat-conda-env, needs no prefix: rpymat
+  # (0.1.9) would read <prefix> as <folder>/<name> and look in
+  # <folder>/<name>-rpymat-conda-env. The field wins over paths/conda and
+  # conda/env_prefix.
+  default_env <- file.path(own, "envs", "rpymat-conda-env")
+  fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root), "paths/conda_env" = default_env)
+  path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
+  env <- pkg_profile_env(path)
+  expect_identical(env[conda_vars], c(R_RPYMAT_CONDA_EXE = program, R_RPYMAT_CONDA_PREFIX = NA_character_))
+
+  # <name>-rpymat-conda-env gets the prefix <conda>/envs/<name>
+  lab_env <- file.path(own, "envs", "lab-rpymat-conda-env")
+  fields[["paths/conda_env"]] <- lab_env
+  lab <- pkg_profile_env(write_test_profile(path, fields))
+  expect_identical(lab[conda_vars], c(R_RPYMAT_CONDA_EXE = program, R_RPYMAT_CONDA_PREFIX = file.path(own, "envs", "lab")))
+
+  # A profile without build/root gets the same
+  plain <- write_test_profile(
+    file.path(fx$root, "profiles", "plain.dcf"), fields[names(fields) != "build/root"]
+  )
+  expect_identical(pkg_profile_env(plain)[conda_vars], lab[conda_vars])
+
+  # A conda with bin/conda only: that program
+  other <- file.path(tempfile("other-"), "conda")
+  dir.create(file.path(other, "bin"), recursive = TRUE)
+  writeLines(c("#!/bin/sh", "exit 1"), file.path(other, "bin", "conda"))
+  fields[["paths/conda_env"]] <- file.path(other, "envs", "rpymat-conda-env")
+  expect_identical(
+    pkg_profile_env(write_test_profile(path, fields))[["R_RPYMAT_CONDA_EXE"]],
+    file.path(other, "bin", "conda")
+  )
+
+  # rpymat looks for each environment where the profile names it
+  skip_if_not_installed("rpymat")
+  for (environment in c(default_env, lab_env)) {
+    dir.create(environment, recursive = TRUE)
+  }
+  # NA unsets a variable
+  found <- withr::with_envvar(env[conda_vars], asNamespace("rpymat")$env_path())
+  expect_identical(found, normalizePath(default_env))
+  found <- withr::with_envvar(lab[conda_vars], asNamespace("rpymat")$env_path())
+  expect_identical(found, normalizePath(lab_env))
+})
+
+test_that("profile_problems() takes paths/conda_env, in any profile, only as an environment rpymat can use", {
+  fx <- new_test_root()
+  fields <- design_fields(fx$root, fx$build)
+  config <- read_profile(write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields))
+  # The folder may be missing; empty is the same as no field
+  for (value in c("/opt/conda/envs/rpymat-conda-env", "/opt/conda/envs/lab-rpymat-conda-env", "")) {
+    config$paths$conda_env <- value
+    expect_identical(profile_problems(config), character(), info = value)
+  }
+  rule <- paste(
+    "is not an environment rpymat can use: it must be",
+    "<conda>/envs/rpymat-conda-env or <conda>/envs/<name>-rpymat-conda-env"
+  )
+  for (value in c("/opt/conda/envs/rave", "/opt/conda/rpymat-conda-env", "/opt/conda/envs/-rpymat-conda-env")) {
+    config$paths$conda_env <- value
+    expect_identical(profile_problems(config), paste("paths/conda_env", value, rule), info = value)
+  }
+  config$paths$conda_env <- "./envs/rpymat-conda-env"
+  expect_identical(
+    profile_problems(config),
+    "Configuration `config.paths.conda_env` is invalid: the path must be a non-empty absolute path"
+  )
+  # Also without build/root
+  config$build <- NULL
+  config$paths$conda_env <- "/opt/conda/envs/rave"
+  expect_identical(profile_problems(config), paste("paths/conda_env", "/opt/conda/envs/rave", rule))
+})
+
 test_that("ensure_runtime_dir() makes a missing folder with mode 0775, less the umask", {
   skip_on_os("windows")
   old_umask <- Sys.umask("002")

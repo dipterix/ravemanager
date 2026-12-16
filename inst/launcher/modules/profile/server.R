@@ -17,11 +17,12 @@
 profile_import_choice <- "[import]"
 
 # The folder fields; the template brain is a menu
-profile_folder_ids <- c("data", "raw", "bids", "library", "pandoc", "conda")
+profile_folder_ids <- c("data", "raw", "bids", "library", "pandoc", "conda_env")
 
 profile_ui <- function(ns) {
-  page_card(
+  shidashi::card(
     "RAVE Profile",
+    class = "ravedash-input-card",
     tools = shiny::uiOutput(ns("picker"), class = "d-flex align-items-center gap-2"),
     shiny::uiOutput(ns("editor"))
   )
@@ -141,7 +142,7 @@ profile_editor_ui <- function(ns, ctx, path, fields, unsaved = NULL) {
         ),
         problem_note(templates)
       ),
-      lapply(c("library", "pandoc", "conda"), folder)
+      lapply(c("library", "pandoc", "conda_env"), folder)
     ),
     profile_read_only_ui(fields[!(names(fields) %in% profile_field_ids[ids])]),
     shiny::div(

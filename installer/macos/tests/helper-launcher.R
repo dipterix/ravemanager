@@ -50,9 +50,13 @@ use_checkout_ravemanager <- function() {
 }
 
 # The app's R/ files, sourced into an environment of their own as shidashi
-# sources them into each page's environment
+# sources them into each page's environment. shidashi reads its views
+# (shidashi::card() reads views/card.html) from the launcher's folder, as it
+# does when the launcher runs (R/launcher-app.R); without that root it would
+# make and read a template of its own in R_user_dir("shidashi", "data").
 launcher_app_env <- function() {
   use_checkout_ravemanager()
+  shidashi::template_settings$set(root_path = launcher_source())
   env <- new.env(parent = globalenv())
   for (file in sort(list.files(file.path(launcher_source(), "R"), pattern = "\\.R$", full.names = TRUE))) {
     sys.source(file, envir = env)

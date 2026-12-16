@@ -215,6 +215,22 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
     }
   }
 
+  # The conda environment of RAVE's Python, in any profile: one rpymat can
+  # use (profile_conda()); it may be missing. Empty is the same as no field.
+  conda_env <- paths$conda_env
+  if (!is.null(conda_env) && !identical(conda_env, "")) {
+    problem <- path_problem(conda_env, "config.paths.conda_env")
+    if (length(problem)) {
+      problems <- c(problems, problem)
+    } else if (!identical(basename(dirname(conda_env)), "envs") ||
+               !grepl("^(.+-)?rpymat-conda-env$", basename(conda_env))) {
+      problems <- c(problems, sprintf(paste(
+        "paths/conda_env %s is not an environment rpymat can use: it must be",
+        "<conda>/envs/rpymat-conda-env or <conda>/envs/<name>-rpymat-conda-env"
+      ), conda_env))
+    }
+  }
+
   build_root <- section("build")$root
   if (!is.null(build_root)) {
     # The installer's optional Python and Node.js: only the shape is checked,
@@ -387,12 +403,20 @@ pkg_python_environment <- function() {
 # change, and what RAVE downloads for it, as c(library = <its R library>,
 # python = <its Python environment, "" when it has none or its folder is
 # missing>, data = <its R data folder, R_USER_DATA_DIR, where rpyANTs keeps
-# the ANTs templates>), with every link in the library and the environment
-# resolved. The profile's variables are applied only while it looks, and put
-# back after. A profile that cannot be used is an error (pkg_profile_env()).
-# The launcher's Configuration page lists these for the profile chosen there.
+# the ANTs templates>, conda_env = <the folder of the conda environment the
+# profile names (profile_conda()), there or not; "" when it names none>),
+# with every link in the library and the environments resolved. The
+# profile's variables are applied only while it looks, and put back after. A
+# profile that cannot be used is an error (pkg_profile_env()). The
+# launcher's Configuration page lists these for the profile chosen there.
 profile_targets <- function(path) {
+  path <- normalize_path(path, mustWork = TRUE)
   env <- pkg_profile_env(path)
+  config <- expand_profile_paths(read_profile(path), user = profile_user())
+  named <- profile_conda(config, path)$environment
+  if (nzchar(named)) {
+    named <- normalizePath(named, winslash = "/", mustWork = FALSE)
+  }
   old <- Sys.getenv(names(env), unset = NA, names = TRUE)
   on.exit(apply_env(old), add = TRUE)
   apply_env(env)
@@ -402,7 +426,7 @@ profile_targets <- function(path) {
   }
   c(
     library = unname(env[["RAVE_LIB_PATH"]]), python = environment,
-    data = unname(env[["R_USER_DATA_DIR"]])
+    data = unname(env[["R_USER_DATA_DIR"]]), conda_env = named
   )
 }
 

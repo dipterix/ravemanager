@@ -60,7 +60,8 @@ configure_lock <- function(ctx, target, shared) {
 # What the page shows and does for the profile at `path`, a list of `path`,
 # `label` and `problems`, the problems `rave --profile` refuses it for
 # (character() for none). A profile without problems has also `library`,
-# `python` ("" for none) and `data` (launcher_profile_targets()),
+# `python` ("" for none), `data` and `conda_env` (the Python environment the
+# profile names, there or not; "" for none) (launcher_profile_targets()),
 # `shared_library` and `shared_python` (whether they are the build's, which
 # every account shares, as `rave install` tells), and `r_lock` and `py_lock`
 # (configure_lock(); no Python is a lock too).
@@ -86,6 +87,7 @@ configure_state <- function(ctx, path) {
   state$library <- targets[["library"]]
   state$python <- targets[["python"]]
   state$data <- targets[["data"]]
+  state$conda_env <- if ("conda_env" %in% names(targets)) targets[["conda_env"]] else ""
   state$shared_library <- launcher_build_known(ctx$build) && same_file(state$library, file.path(ctx$build, "library"))
   conda <- if (!is.na(ctx$root)) normalizePath(file.path(ctx$root, "ExternBin", "conda"), mustWork = FALSE)
   state$shared_python <- nzchar(state$python) && length(conda) == 1 &&
@@ -94,8 +96,16 @@ configure_state <- function(ctx, path) {
   state$py_lock <- if (nzchar(state$python)) {
     configure_lock(ctx, state$python, state$shared_python)
   } else {
+    # The installer's message is for its own Python, or a profile that names
+    # none, not for an environment in another conda, such as the account's
+    # own: the installer would not make that one. The folder is missing, so
+    # it is compared as written, and with the links normalizePath() resolves.
+    expected <- state$conda_env
+    shipped <- if (!is.na(ctx$root)) file.path(ctx$root, "ExternBin", "conda")
+    under <- function(folder) length(folder) == 1 && startsWith(expected, paste0(folder, "/"))
+    installers <- !nzchar(expected) || under(shipped) || under(conda)
     fields <- tryCatch(ravemanager:::read_dcf_record(path), error = function(e) character())
-    list(admin = FALSE, reason = if ("build/root" %in% names(fields)) {
+    list(admin = FALSE, reason = if ("build/root" %in% names(fields) && installers) {
       ravemanager:::no_pkg_python_message
     } else {
       "This profile has no Python environment."
@@ -143,8 +153,8 @@ configure_unusable_ui <- function() {
 # chosen, and under it what is wrong with the one chosen
 configure_profile_menu <- function(ns, choices, selected) {
   shiny::div(
-    class = "d-flex flex-wrap align-items-center gap-2 mb-3",
-    shiny::tags$label(`for` = ns("profile"), class = "small text-nowrap mb-0", "Profile"),
+    class = "d-flex flex-wrap align-items-center gap-2 mb-3 mt-0 m-4",
+    shiny::tags$h5(class = "text-nowrap mb-0", "Choose a profile"),
     shiny::tags$select(
       id = ns("profile"), class = "form-select form-select-sm launcher-profile-select",
       lapply(seq_len(nrow(choices)), function(i) {
@@ -214,18 +224,20 @@ configure_ui <- function(ns, ctx = launcher_context()) {
     if (!rave_found(ctx$rave)) {
       shiny::p(class = "small text-muted", rave_not_found_text, " Nothing can be installed from here.")
     },
-    page_card("Add new subjects", configure_subjects_ui(ns, demo_subject_names(ctx))),
+    shidashi::card("Add new subjects", class = "ravedash-input-card", configure_subjects_ui(ns, demo_subject_names(ctx))),
     # RAVE modules: hidden until ravepipeline can add modules from here
-    # page_card(
+    # shidashi::card(
     #   "RAVE modules",
+    #   class = "ravedash-input-card",
     #   shiny::div(
     #     class = "d-flex flex-wrap align-items-center gap-2",
     #     shiny::actionButton(ns("modules_add"), "Add a module", class = "btn-sm btn-outline-secondary", disabled = TRUE),
     #     shiny::span(class = "small text-muted", "Adding RAVE modules here needs ravepipeline support, which is not there yet.")
     #   )
     # ),
-    page_card(
+    shidashi::card(
       "Code snippets",
+      class = "ravedash-input-card",
       shiny::div(
         class = "d-flex flex-wrap align-items-center gap-2",
         shiny::actionButton(ns("snippets"), "Update snippets", class = "btn-sm btn-outline-primary"),
@@ -233,15 +245,17 @@ configure_ui <- function(ns, ctx = launcher_context()) {
       ),
       shiny::uiOutput(ns("snippets_shared"))
     ),
-    page_card(
+    shidashi::card(
       "Templates",
+      class = "ravedash-input-card",
       shiny::p(class = "small text-muted", "Template brains for the 3D viewer and the ANTs templates for registration."),
       shiny::uiOutput(ns("templates"))
     ),
     shiny::div(
       class = "row",
-      shiny::div(class = "col-12 col-lg-6", page_card(
+      shiny::div(class = "col-12 col-lg-6", shidashi::card(
         "R packages",
+        class = "ravedash-input-card",
         tools = shiny::uiOutput(ns("update_button"), inline = TRUE),
         shiny::uiOutput(ns("r_packages")),
         shiny::uiOutput(ns("reinstall")),
@@ -256,8 +270,9 @@ configure_ui <- function(ns, ctx = launcher_context()) {
           shiny::uiOutput(ns("r_lock"))
         )
       )),
-      shiny::div(class = "col-12 col-lg-6", page_card(
+      shiny::div(class = "col-12 col-lg-6", shidashi::card(
         "Python packages",
+        class = "ravedash-input-card",
         shiny::uiOutput(ns("py_packages")),
         footer = shiny::tagList(
           shiny::div(
@@ -322,14 +337,24 @@ configure_r_packages_ui <- function(ctx, state) {
   )
 }
 
-# The packages in the profile's Python environment (python_packages())
+# The packages in the profile's Python environment (python_packages()); without
+# one, why, and the folder the profile names for it, when it names one
 configure_py_packages_ui <- function(state) {
   if (length(state$problems)) {
     return(configure_unusable_ui())
   }
   packages <- python_packages(state$python)
   if (is.null(packages)) {
-    return(shiny::p(class = "small text-muted mb-0", state$py_lock$reason))
+    expected <- state$conda_env
+    return(shiny::tagList(
+      shiny::p(class = "small text-muted mb-0", state$py_lock$reason),
+      # One piece of HTML: htmltools would put a line break before <code>
+      if (length(expected) == 1 && !is.na(expected) && nzchar(expected)) {
+        shiny::p(class = "small text-muted text-break mb-0 mt-1", shiny::HTML(sprintf(
+          "Expected at <code>%s</code>", htmltools::htmlEscape(expected)
+        )))
+      }
+    ))
   }
   shiny::tagList(
     shiny::p(class = "small text-muted mb-1", sprintf(

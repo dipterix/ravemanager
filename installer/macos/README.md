@@ -460,7 +460,8 @@ build/root: /Applications/rave/current
 | `paths/bids` | RAVE's `bids_data_dir` setting, for a pkg profile. (For other profiles `use_profile()` only checks the path, as before.) |
 | `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/cache`) and session folder (`<runtime_root>/sessions`): the folder is one account's own (decision 13b). Profiles without `build/root` keep `<runtime_root>/shared` and `<runtime_root>/sessions/<user>`, because accounts may share their runtime folder (`make_profile()` puts it under `share_root`). |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
-| `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. |
+| `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. Not used when the profile has `paths/conda_env`. |
+| `paths/conda_env` | Not written by the pkg. The folder of a conda environment for RAVE's Python, such as the account's own `~/Library/r-rpymat/miniconda/envs/rpymat-conda-env` (what `rpymat::env_path()` gives without a profile). Any profile may have it, and it wins over `paths/conda` and `conda/env_prefix`. It must be `<conda>/envs/rpymat-conda-env` or `<conda>/envs/<name>-rpymat-conda-env`, the names rpymat uses; the folder may be missing. `R_RPYMAT_CONDA_EXE` is `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there), and `R_RPYMAT_CONDA_PREFIX` is unset for `rpymat-conda-env` and `<conda>/envs/<name>` otherwise, so `rpymat::env_path()` is this folder. The folder itself can't go into `R_RPYMAT_CONDA_PREFIX`: rpymat (0.1.9) reads that variable as `<folder>/<name>` and uses `<folder>/<name>-rpymat-conda-env`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
 | `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
 | `threeBrain/ensure_templates` | Not written by the pkg: templates the build lacks (such as `fsaverage` and `N27`) are not looked for, since getting them needs the internet. A `rave.dcf` from an earlier install may still list them, since the merge adds fields but never changes or removes one; for a pkg profile the field changes nothing, because `use_profile()` never downloads for a pkg profile. |
@@ -524,12 +525,13 @@ same folder, unless the second can't write to it and so falls back to a folder o
   one command with `rave <command> --profile <copy>`.
 - In a personal copy, change `paths/data`, `paths/raw`, `paths/bids` and, if needed,
   `paths/runtime_root` (it must be a folder only that account can open; see the
-  runtime-folder check). `paths/library`, `paths/pandoc` and `paths/conda` may name the
-  account's own library, pandoc and conda (the launcher's Profile page edits these three).
+  runtime-folder check). `paths/library` and `paths/pandoc` may name the account's own
+  library and pandoc, and `paths/conda_env` the account's own conda environment for
+  RAVE's Python (the launcher's Profile page edits these three).
   The library must exist and hold `ravemanager` and `rave`; without `paths/library` the
   copy is refused (see below). RAVE started with the copy loads its packages from that
   library, and `rave install` and `rave update` with the copy change that library and that
-  conda's environment, without an administrator (see "The `rave` command"). Keep the other
+  Python environment, without an administrator (see "The `rave` command"). Keep the other
   fields as shipped:
   - `paths/share_root`: the pipelines and templates live in
     `<share_root>/UserPreferences/shared/data`. Another `share_root` has none, and a pkg
@@ -603,6 +605,10 @@ Problems that `check_profile()` and `profile_problems()` report:
   ``Configuration `config.conda.env_prefix` is invalid: use only letters, digits, `.`, `_` and `-` ``.
   Their folders may be missing, since Python and Node.js are optional. Other profiles keep
   their own conda values unchecked, as before;
+- in any profile, `paths/conda_env`, when it is not empty: the path checks, then
+  `paths/conda_env <p> is not an environment rpymat can use: it must be <conda>/envs/rpymat-conda-env or <conda>/envs/<name>-rpymat-conda-env`
+  for any other folder name, or a folder that isn't in an `envs` folder. The folder may
+  be missing;
 - from `pkg_profile_path()` only (both for `RAVE_PROFILE_PATH` and the pkg's profile):
   `paths/library is missing; a profile for the RAVE installer must name its library`.
   Without `paths/library`, `use_profile()` would switch to `<share_root>/Library/...` and
@@ -628,7 +634,7 @@ It sets:
 | `RAVE_LIB_PATH`, `R_LIBS`, `R_LIBS_USER` | `paths/library`, so child R processes and `rave install` use the same single library |
 | `R_USER_DATA_DIR` | `<share_root>/UserPreferences/shared/data` |
 | `RSTUDIO_PANDOC` | `paths/pandoc` |
-| `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
+| `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda_env` when the profile has it, otherwise from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
 | `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
 | `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
 | `TAR_ASK` | `false`, for now. targets 1.12.1 reads no target saved with `tar_format()` (RAVE saves most of its targets so) in a non-interactive R, such as RAVE.app's sessions, unless `TAR_ASK` is `false`; `ravepipeline::pipeline_read()` turns that error into "not found", so modules never see the data they loaded. To be removed once ravepipeline sets it while reading its own stores. Profiles without `build/root` leave it alone: `use_profile()` may run from a person's `.Rprofile`, where it would reach every targets project. |
@@ -648,7 +654,8 @@ passes, and `rave run` sets exactly those for its program, so `rave run` and `ra
 can't drift apart. Profiles without `build/root` keep their earlier values: conda from
 `paths/conda` (the program), `PATH` or the usual places, the environment under
 `<share_root>/UserPreferences/shared/data/r-rpymat`, the prefix from the file name, and
-`PATH` unchanged.
+`PATH` unchanged. A profile with `paths/conda_env`, of either kind, gets rpymat's
+variables from that field (see Fields).
 
 It leaves `R_USER_CONFIG_DIR` and `R_USER_CACHE_DIR` alone, so R's config and cache folders
 stay at R's defaults (decision 13), even when `set_config_dir` or `set_cache_dir` is `TRUE`
@@ -1030,9 +1037,10 @@ browser too). Its pages:
   closes). The card shows the editable fields, each labelled with what it is (for
   example "Path to processing folder (`paths/data`)"): `paths/data`, `paths/raw`,
   `paths/bids` and `threeBrain/template_subject`, and in a User or Unsaved profile also
-  `paths/library`, `paths/pandoc` and `paths/conda` (a profile from another Mac may have
-  them elsewhere). The other fields, `paths/runtime_root` among them, are read only and
-  described, folded in a `<details>`; then Validate & Save, Validate and Revert. Validate
+  `paths/library`, `paths/pandoc` and `paths/conda_env` (a profile from another Mac may
+  have them elsewhere, and an account may keep its own Python environment). The other
+  fields, `paths/runtime_root` and `paths/conda` among them, are read only and described,
+  folded in a `<details>`; then Validate & Save, Validate and Revert. Validate
   & Save saves only a profile without problems, and only into the account's folder: a
   profile of the account's own in place, an imported one under its name, and changes to
   an application profile as the account's own copy under the same name (`default
@@ -1052,7 +1060,10 @@ browser too). Its pages:
   ANTs templates, in the profile's data folder), then R packages and Python packages side
   by side, each with its Add row in its footer and, for R, Update RAVE in its header. The
   packages listed are those of the profile's own library and Python environment
-  (`ravemanager:::profile_targets()`), which `rave install` and `rave update` change. The
+  (`ravemanager:::profile_targets()`), which `rave install` and `rave update` change;
+  without that environment, Python packages says why (the `configure python` message
+  when it would be the installer's, otherwise "This profile has no Python environment.")
+  and where the profile expects it ("Expected at <folder>"), when the profile names one. The
   build's, which every account shares, need an administrator (a standard account sees
   the buttons disabled, with the `rave` command for an administrator and Copy); an
   install or update there first asks to close RAVE.app in every account, and the launcher
@@ -1061,8 +1072,12 @@ browser too). Its pages:
   of the account's RAVE sessions of this build running; there is no dialog and no
   restart. A profile with problems has them listed under the menu, and nothing runs
   with it. (A RAVE modules card is hidden until RAVE modules can be added from here.)
-- About: the build, when it last changed, by whom and how (`<build>/UPDATED`), the logs
-  folder, and how to uninstall.
+- About: two cards. About RAVE has the cover of the RAVE paper (the launcher ships that
+  picture, so the page loads nothing from the network), RAVE's website (rave.wiki), how to
+  cite RAVE (its two papers) and the RAVE modules installed, each of which opens a dialog
+  with its details and citations (ravepipeline reads them from the module's `DESCRIPTION`
+  and `CITATION`; the dialog needs ravepipeline). Build has the build, when it last
+  changed, by whom and how (`<build>/UPDATED`), the logs folder, and how to uninstall.
 
 What changes RAVE or its sessions runs as a `rave` command with the profile it is about:
 the session's, or the one chosen in Configuration.
