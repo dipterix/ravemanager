@@ -1246,68 +1246,44 @@ test_that("update fails offline before changing anything", {
   expect_identical(readLines(file.path(copy, "RAVE-INSTALLER")), "2026.01.0")
 })
 
-# ---- rave launcher, --log, rave session, the change marker and the records ----
+# ---- rave launcher (retired), --log, rave session, the change marker and the records ----
 
 iso_pattern <- "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}"
 
-test_that("rave launcher runs Rscript --vanilla on the build library only with the launcher profile", {
+test_that("rave launcher says the launcher is being rebuilt and exits 1, with any options", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
-  res <- run_rave(fx, c("launcher", "--port", "8123", "--no-browser"), env = c(RAVE_RSCRIPT = rscript))
-  expect_identical(res$status, 0L, info = res$output)
-
-  calls <- fake_rscript_calls(rscript)
-  expect_length(calls, 2)
-  call <- calls[[2]]
-  expect_identical(call[[1]], "--vanilla")
-  expect_identical(call[[2]], "-e")
-  code <- call[[3]]
-  lines <- strsplit(code, "\n", fixed = TRUE)[[1]]
-  expect_identical(lines[[1]], sprintf('.libPaths("%s", include.site = FALSE)', normalizePath(fx$lib)))
-  expect_true(paste0("# rave-pkg-launcher:", fx$build_id) %in% lines)
-  expect_true(any(grepl(
-    sprintf('ravemanager:::apply_env(ravemanager:::pkg_profile_env("%s"))',
-            file.path(normalizePath(fx$build), "share", "launcher", "launcher.dcf")),
-    lines, fixed = TRUE
-  )))
-  expect_identical(lines[[length(lines)]], sprintf(
-    'source("%s")', file.path(normalizePath(fx$lib), "ravemanager", "launcher", "start-launcher.R")
-  ))
-  # The options follow the code, so the launcher reads them with commandArgs(TRUE)
-  expect_identical(call[-(1:3)], c("launcher", "--port=8123", "--no-browser"))
-  # No profile of the account is applied
-  expect_false(grepl("use_profile", code, fixed = TRUE))
-})
-
-test_that("rave launcher fails without the launcher profile", {
-  fx <- new_fake_root(launcher_profile = FALSE)
-  rscript <- fake_rscript(fx)
-  res <- run_rave(fx, "launcher", env = c(RAVE_RSCRIPT = rscript))
+  notice <- paste(
+    "The RAVE launcher is being rebuilt and is not in this version.",
+    "Open RAVE with rave start, or run it in the background with rave job start --type=rave_session",
+    "(rave --help lists the commands)."
+  )
+  res <- run_rave(fx, c("launcher", "--port", "1234"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 1L)
-  expect_match(res$output, sprintf(
-    "RAVE build %s is incomplete. Run the RAVE installer again.", fx$build_id
-  ), fixed = TRUE)
-  # Only the R-minor probe ran
-  expect_length(fake_rscript_calls(rscript), 1)
+  expect_identical(res$output, notice)
+  # With no options, and with sudo: the same, before any check of the build
+  for (args in list("launcher", c("launcher", "--bogus"), c("launcher", "--no-browser"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_identical(res$output, notice, info = paste(args, collapse = " "))
+  }
+  # No R ran, not even the probe of R's minor
+  expect_length(fake_rscript_calls(rscript), 0)
 })
 
-test_that("rave launcher refuses sudo, and refuses unknown options", {
+test_that("rave --help names no launcher, host or remote command", {
   fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  res <- run_rave(fx, "launcher", env = c(env, SUDO_USER = "someone"))
-  expect_identical(res$status, 1L)
-  expect_match(res$output, message_sudo("rave launcher"), fixed = TRUE)
-  expect_length(fake_rscript_calls(rscript), 0)
+  res <- run_rave(fx, "--help")
+  expect_identical(res$status, 0L)
+  for (word in c("rave launcher", "rave host", "rave remote")) {
+    expect_false(grepl(word, res$output, fixed = TRUE), info = word)
+  }
+})
 
-  res <- run_rave(fx, c("launcher", "--bogus"), env = env)
-  expect_identical(res$status, 1L)
-  expect_match(res$output, "Usage:", fixed = TRUE)
-  res <- run_rave(fx, c("launcher", "--port"), env = env)
-  expect_identical(res$status, 1L)
-  res <- run_rave(fx, c("launcher", "--port=abc"), env = env)
-  expect_identical(res$status, 1L)
-  expect_length(fake_rscript_calls(rscript), 0)
+test_that("bin/rave no longer looks for RAVE.app in other accounts", {
+  fx <- new_fake_root()
+  script <- readLines(fx$script)
+  expect_false(any(grepl("rave-pkg-launcher", script, fixed = TRUE)))
 })
 
 test_that("--log writes header, output and footer to a file whose path has spaces", {
@@ -1444,8 +1420,6 @@ test_that("rave session stop rejects an invalid id", {
   res <- run_rave(fx, c("session", "stop"), env = env)
   expect_identical(res$status, 1L)
   expect_match(res$output, "Usage:", fixed = TRUE)
-  res <- run_rave(fx, c("session", "bogus"), env = env)
-  expect_identical(res$status, 1L)
   # Nothing ran R but the probes
   for (call in fake_rscript_calls(rscript)) {
     expect_true("--vanilla" %in% call)
@@ -1517,135 +1491,6 @@ test_that("rave session stop and --all stop this build's sessions and record it 
   res <- run_rave(fx, c("session", "stop", "session-261214-153999-EST-ZZ99"))
   expect_identical(res$status, 1L)
   expect_match(res$output, "no session", fixed = TRUE)
-})
-
-test_that("rave host passes the topic, the action and their arguments to R after the root, and --profile as --profile=<path>", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  res <- run_rave(fx, c("host", "job", "stop", "--type=rave_session", "--session_id=session-261214-153102-EST-AB12"),
-                  env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  calls <- fake_rscript_calls(rscript)
-  call <- calls[[length(calls)]]
-  # R reads no ~/.Rprofile, and runs the contract function
-  expect_true("--no-init-file" %in% call)
-  expect_match(call[[which(call == "-e")[[1]] + 1L]], "ravemanager:::host_command(", fixed = TRUE)
-  start <- which(call == "host")
-  expect_length(start, 1L)
-  expect_identical(call[start:length(call)], c(
-    "host", normalizePath(fx$root), "job", "stop", "--type=rave_session",
-    "--session_id=session-261214-153102-EST-AB12"
-  ))
-  # No profile given: none passed, and none set for R
-  expect_identical(fake_rscript_envs(rscript)[[length(calls)]][["RAVE_PROFILE_PATH"]], "<unset>")
-
-  # --profile, before the command or among its arguments
-  personal <- personal_profile(fx)
-  for (args in list(c("--profile", personal, "host", "job", "list"), c("host", "job", "list", "--profile", personal))) {
-    res <- run_rave(fx, args, env = env)
-    expect_identical(res$status, 0L, info = res$output)
-    calls <- fake_rscript_calls(rscript)
-    call <- calls[[length(calls)]]
-    start <- which(call == "host")
-    expect_identical(call[start:length(call)], c(
-      "host", normalizePath(fx$root), "job", "list", paste0("--profile=", personal)
-    ), info = paste(args, collapse = " "))
-  }
-})
-
-test_that("rave host user and group reach R, and a --profile given reaches R as --profile=<path>, also through --log", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  # What R got from the word "host" on, in its last run
-  host_args <- function() {
-    calls <- fake_rscript_calls(rscript)
-    call <- calls[[length(calls)]]
-    call[which(call == "host"):length(call)]
-  }
-  res <- run_rave(fx, c("host", "user", "add", "--group=lab-a", "alice"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(host_args(), c("host", normalizePath(fx$root), "user", "add", "--group=lab-a", "alice"))
-
-  personal <- personal_profile(fx)
-  res <- run_rave(fx, c("host", "group", "add", "--profile", personal, "lab-a"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "add", "lab-a", paste0("--profile=", personal)))
-
-  # The launcher runs its commands as rave --log <log> --profile <profile> ...
-  log <- file.path(fx$tmp, "host.log")
-  res <- run_rave(fx, c("--log", log, "--profile", personal, "host", "group", "set", "lab-a"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "set", "lab-a", paste0("--profile=", personal)))
-  lines <- readLines(log)
-  expect_identical(lines[[1]], paste("# command: rave --profile", personal, "host group set lab-a"))
-  expect_identical(lines[[2]], paste("# profile:", personal))
-
-  # No profile given: none passed, through --log too
-  res <- run_rave(fx, c("--log", log, "host", "group", "list"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(host_args(), c("host", normalizePath(fx$root), "group", "list"))
-  envs <- fake_rscript_envs(rscript)
-  expect_identical(envs[[length(envs)]][["RAVE_PROFILE_PATH"]], "<unset>")
-})
-
-test_that("rave host without a topic it knows prints the usage, and runs no R", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  for (args in list("host", c("host", "bogus", "list"), c("host", "--all"))) {
-    res <- run_rave(fx, args, env = env)
-    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
-    expect_match(res$output, "rave host job list", fixed = TRUE)
-    expect_match(res$output, "rave host user add [--group=<group>] [--address=<ip>] <name>", fixed = TRUE)
-    expect_match(res$output, "rave host group add --profile=<file> <group>", fixed = TRUE)
-  }
-  # Nothing ran R but the probes
-  for (call in fake_rscript_calls(rscript)) {
-    expect_true("--vanilla" %in% call)
-  }
-})
-
-test_that("rave remote passes its arguments to R after the word remote, with no ~/.Rprofile and no profile", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  args <- c("--addr=10.0.0.5:17283", "job", "run", "--group=lab-a", "--user=alice", "--no-wait")
-  res <- run_rave(fx, c("remote", args), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  calls <- fake_rscript_calls(rscript)
-  call <- calls[[length(calls)]]
-  expect_true("--no-init-file" %in% call)
-  expect_match(call[[which(call == "-e")[[1]] + 1L]], "ravemanager:::remote_command(commandArgs(TRUE)[-1])", fixed = TRUE)
-  start <- which(call == "remote")
-  expect_length(start, 1L)
-  expect_identical(call[start:length(call)], c("remote", args))
-  envs <- fake_rscript_envs(rscript)
-  expect_identical(envs[[length(envs)]][["RAVE_PROFILE_PATH"]], "<unset>")
-
-  # The topic may come first, before --addr
-  res <- run_rave(fx, c("remote", "user", "list"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  call <- fake_rscript_calls(rscript)[[length(fake_rscript_calls(rscript))]]
-  expect_identical(call[which(call == "remote"):length(call)], c("remote", "user", "list"))
-})
-
-test_that("rave remote without a topic it knows prints the usage, and runs no R", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  for (args in list("remote", c("remote", "--addr=10.0.0.5"), c("remote", "--addr=10.0.0.5", "group", "list"))) {
-    res <- run_rave(fx, args, env = env)
-    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
-    expect_match(res$output, "rave remote --addr=<ip>[:<port>] user add [--group=<group>] --key=<key> <name>",
-                 fixed = TRUE)
-    expect_match(res$output, "rave remote --addr=<ip>[:<port>] job run [--group=<group>] --user=<name>",
-                 fixed = TRUE)
-  }
-  for (call in fake_rscript_calls(rscript)) {
-    expect_true("--vanilla" %in% call)
-  }
 })
 
 test_that("rave session list prints id, status and port of the profile's sessions", {
@@ -1724,75 +1569,6 @@ test_that("rave session list and stop read no ~/.Rprofile, so one that prints or
     expect_identical(unname(read.dcf(dcf)[1, "Status"]), "stopped", info = kind)
     write_fake_server_dcf(fx, id, c(Status = "running", Pid = "1", Port = "8788"))
   }
-})
-
-# stand-ins for pgrep and ps that report one launcher process of `user`
-fake_other_launchers <- function(fx, user, pid = 99999L) {
-  writeLines(c(
-    "#!/bin/sh",
-    'case "$*" in',
-    sprintf("  *rave-pkg-launcher:*) echo %d; exit 0 ;;", pid),
-    "esac",
-    'exec /usr/bin/pgrep "$@"'
-  ), file.path(fx$stub_bin, "pgrep"))
-  writeLines(c(
-    "#!/bin/sh",
-    'case "$*" in',
-    sprintf('  *"-p %d"*) echo "%s"; exit 0 ;;', pid, user),
-    "esac",
-    'exec /bin/ps "$@"'
-  ), file.path(fx$stub_bin, "ps"))
-  Sys.chmod(file.path(fx$stub_bin, c("pgrep", "ps")), "0755", use_umask = FALSE)
-}
-
-test_that("install and update warn about launchers of other accounts and go on", {
-  fx <- new_fake_root()
-  rscript <- fake_rscript(fx)
-  env <- c(RAVE_RSCRIPT = rscript)
-  warning_text <- paste(
-    "RAVE.app is open in other accounts (other). Ask them to quit RAVE.app first:",
-    "packages replaced under it can make it fail until it restarts."
-  )
-  fake_other_launchers(fx, "other")
-
-  res <- run_rave(fx, c("install", "r-foo"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(count_matches(res$output, warning_text), 1L, info = res$output)
-  expect_match(res$output, message_done, fixed = TRUE)
-  # The install R code ran after the warning
-  calls <- fake_rscript_calls(rscript)
-  expect_true(any(vapply(calls, function(call) any(grepl("add_r_package", call, fixed = TRUE)), TRUE)))
-
-  res <- run_rave(fx, "update", env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_identical(count_matches(res$output, warning_text), 1L, info = res$output)
-
-  # The user's own launcher is no reason to warn
-  fake_other_launchers(fx, Sys.info()[["user"]])
-  res <- run_rave(fx, c("install", "r-foo"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_false(grepl("RAVE.app is open in other accounts", res$output, fixed = TRUE))
-
-  # Two accounts, one of them twice: each is named once
-  writeLines(c(
-    "#!/bin/sh",
-    'case "$*" in',
-    "  *rave-pkg-launcher:*) echo 99991; echo 99992; echo 99993; exit 0 ;;",
-    "esac",
-    'exec /usr/bin/pgrep "$@"'
-  ), file.path(fx$stub_bin, "pgrep"))
-  writeLines(c(
-    "#!/bin/sh",
-    'case "$*" in',
-    '  *"-p 99991"*) echo bob ;;',
-    '  *"-p 99992"*) echo alice ;;',
-    '  *"-p 99993"*) echo bob ;;',
-    '  *) exec /bin/ps "$@" ;;',
-    "esac"
-  ), file.path(fx$stub_bin, "ps"))
-  res <- run_rave(fx, c("install", "r-foo"), env = env)
-  expect_identical(res$status, 0L, info = res$output)
-  expect_match(res$output, "RAVE.app is open in other accounts (bob, alice).", fixed = TRUE)
 })
 
 test_that("install and update code carry the change marker", {
@@ -1925,8 +1701,6 @@ test_that("install and update of a profile's own library write there, and restar
   dir.create(own)
   own <- normalizePath(own)
   env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_LIBRARY = own)
-  # Launchers of other accounts never use it
-  fake_other_launchers(fx, "other")
   copy <- file.path(fx$rlib, "ravemanager")
   dir.create(copy)
   writeLines("2026.01.0", file.path(copy, "RAVE-INSTALLER"))
@@ -2166,4 +1940,131 @@ test_that("rave session list and stop give R no session marker, so their own R n
   last <- first + grep("^\\}$", script[first:length(script)])[[1]] - 1L
   expect_length(first, 1L)
   expect_false(any(grepl("rave-pkg-start", script[first:last], fixed = TRUE)))
+})
+
+# ---- The new commands: bin/rave hands them to ravemanager:::cli_command() ----
+
+# The R calls a command made besides the probe of R's minor: the arguments
+# from the first one on
+cli_calls <- function(rscript) {
+  calls <- fake_rscript_calls(rscript)
+  calls[!vapply(calls, function(call) "--vanilla" %in% call, TRUE)]
+}
+
+test_that("new commands run cli_command() with --no-init-file, the root and the script", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  res <- run_rave(fx, c("job", "list", "--json"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  calls <- cli_calls(rscript)
+  expect_length(calls, 1L)
+  call <- calls[[1]]
+  expect_identical(call[[1]], "--no-init-file")
+  expect_identical(call[[2]], "-e")
+  expect_match(call[[3]], "ravemanager:::cli_command(", fixed = TRUE)
+  # The session marker never reaches R's command line
+  expect_false(grepl("rave-pkg-start:", call[[3]], fixed = TRUE))
+  expect_identical(
+    call[-(1:3)],
+    c("cli", normalizePath(fx$root), normalizePath(fx$script), "job", "list", "--json")
+  )
+})
+
+test_that("--profile reaches cli_command() as --profile=<absolute path>, last", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  personal <- personal_profile(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list(
+    c("--profile", personal, "job", "list", "--json"),
+    c("job", "list", paste0("--profile=", personal), "--json")
+  )) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = res$output)
+    call <- cli_calls(rscript)
+    call <- call[[length(call)]]
+    expect_identical(
+      call[-(1:6)],
+      c("job", "list", "--json", paste0("--profile=", normalizePath(personal)))
+    )
+  }
+})
+
+test_that("a word bin/rave does not know goes to cli_command()", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  for (args in list(c("frobnicate"), c("template", "frob"), c("session", "frob", "x"),
+                    c("subject", "frob"), c("snippets", "frob"))) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = paste(args, collapse = " "))
+    call <- cli_calls(rscript)
+    call <- call[[length(call)]]
+    expect_identical(call[-(1:6)], args)
+  }
+  # No word keeps today's usage and status 1, without R
+  before <- length(fake_rscript_calls(rscript))
+  for (args in list("template", "snippets", "subject", "session")) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = args)
+    expect_match(res$output, "Usage:", fixed = TRUE)
+  }
+  expect_length(fake_rscript_calls(rscript), before)
+})
+
+test_that("rave host user list reaches cli_command()", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  res <- run_rave(fx, c("host", "user", "list"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  call <- cli_calls(rscript)[[1]]
+  expect_identical(call[-(1:3)], c("cli", normalizePath(fx$root), normalizePath(fx$script), "host", "user", "list"))
+})
+
+test_that("rave session list runs session_list_command(); with --all it goes to cli_command()", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  res <- run_rave(fx, c("session", "list"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  call <- cli_calls(rscript)[[1]]
+  expect_match(call[[3]], "session_list_command()", fixed = TRUE)
+  expect_identical(call[-(1:3)], "session-list")
+  res <- run_rave(fx, c("session", "list", "--all"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  call <- cli_calls(rscript)[[2]]
+  expect_match(call[[3]], "ravemanager:::cli_command(", fixed = TRUE)
+  expect_identical(call[-(1:6)], c("session", "list", "--all"))
+})
+
+test_that("rave job --help prints the usage and starts no R", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  for (args in list(c("job", "--help"), c("job", "start", "-h"), c("profile", "list", "--help"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 0L, info = paste(args, collapse = " "))
+    expect_match(res$output, "Usage:", fixed = TRUE)
+  }
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("rave --help lists the new commands and the --json line", {
+  fx <- new_fake_root()
+  res <- run_rave(fx, "--help")
+  expect_identical(res$status, 0L)
+  for (entry in c(
+    "rave job start|list|show|wait|log|stop|delete|sweep",
+    "rave session list [--all] [--json]",
+    "rave session delete",
+    "rave profile list|show|check|set|import",
+    "rave info",
+    "rave package list|missing",
+    "rave template list",
+    "rave subject samples",
+    "rave snippets status",
+    "rave module list|show",
+    "Commands that list or show things take --json, for output that programs read."
+  )) {
+    expect_true(grepl(entry, res$output, fixed = TRUE), info = entry)
+  }
 })

@@ -407,8 +407,7 @@ pkg_python_environment <- function() {
 # profile names (profile_conda()), there or not; "" when it names none>),
 # with every link in the library and the environments resolved. The
 # profile's variables are applied only while it looks, and put back after. A
-# profile that cannot be used is an error (pkg_profile_env()). The
-# launcher's Configuration page lists these for the profile chosen there.
+# profile that cannot be used is an error (pkg_profile_env()).
 profile_targets <- function(path) {
   path <- normalize_path(path, mustWork = TRUE)
   env <- pkg_profile_env(path)
@@ -442,7 +441,7 @@ profile_targets <- function(path) {
 # nothing. Returns the exit status for R: 0, or 3 for no Python, as `rave
 # install` uses it. payload/bin/rave calls it by name, as
 # ravemanager:::pkg_install_targets(python = <TRUE or FALSE>): keep its name,
-# its argument and what it prints stable (see R/launcher-commands.R).
+# its argument and what it prints stable (see R/cli-session-commands.R).
 pkg_install_targets <- function(python = FALSE) {
   targets <- profile_targets(suppressWarnings(pkg_profile_path()))
   if (!nzchar(targets[["python"]]) && isTRUE(python)) {
@@ -753,9 +752,9 @@ seed_build_profile <- function(build_root, snippet_dir,
 }
 
 # Makes this account's snippet folder a link to the shared one, the folder
-# seed_build_profile() links a first start to (`rave snippets use-shared`,
-# and the launcher's "Use the shared snippets"). What the account has there of
-# its own (a folder, a file, or a link to another folder) is kept, renamed
+# seed_build_profile() links a first start to (`rave snippets use-shared`).
+# What the account has there of its own (a folder, a file, or a link to another
+# folder) is kept, renamed
 # rave-gists-main.own-<YYYYMMDD-HHMMSS> in the same folder, and never
 # deleted. A missing folder, or a link to a folder that is gone, is replaced
 # by the link; a link to the shared folder is left as it is. Stops, changing

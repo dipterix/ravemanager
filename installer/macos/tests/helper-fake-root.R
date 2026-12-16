@@ -144,9 +144,6 @@ fake_root_sources <- function() {
 #   <tmp>/apps rave/bin/ (empty: the folder RAVE puts first on PATH)
 #   <tmp>/apps rave/profiles/rave.dcf, from write_installer_profile(), with the
 #     runtime folder <tmp>/runtime/tmp-rave-cache-{user_md5}
-#   <build>/share/launcher/launcher.dcf, the launcher's own profile, from
-#     write_installer_profile() as well (not the launcher's state file in
-#     ~/Library/Logs/RAVE/Launcher); `launcher_profile = FALSE` leaves it out
 # Python, Node.js and the pandoc program are not there; fake_root_python(),
 # fake_root_node() and fake_root_pandoc() add stand-ins.
 #   <tmp>/apps rave/data/{data_dir,raw_dir,bids_dir}
@@ -158,7 +155,6 @@ fake_root_sources <- function() {
 new_fake_root <- function(r_minor = fake_root_r_minor(),
                           packages = c("ravemanager", "rave", "docopt"),
                           writable = TRUE, name = "apps rave",
-                          launcher_profile = TRUE,
                           env = parent.frame()) {
   sources <- fake_root_sources()
   script_source <- file.path(fake_root_state$installer, "payload", "bin", "rave")
@@ -250,14 +246,6 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     fx$profile, root = root,
     runtime_root = file.path(tmp, "runtime", "tmp-rave-cache-{user_md5}")
   )
-
-  if (launcher_profile) {
-    dir.create(file.path(build, "share", "launcher"), showWarnings = FALSE)
-    write_installer_profile(
-      file.path(build, "share", "launcher", "launcher.dcf"), root = root,
-      runtime_root = file.path(tmp, "runtime", "tmp-rave-cache-{user_md5}")
-    )
-  }
 
   conda <- file.path(fx$stub_bin, "conda")
   writeLines(c("#!/bin/sh", "exit 1"), conda)
@@ -453,8 +441,7 @@ start_fake_pkg_session <- function(fx, build_id, root = normalizePath(fx$root), 
 
 # A port that nothing listens on: it can be bound, and a connection to it on
 # 127.0.0.1 is refused. Nothing holds it once this returns, so a session
-# recorded on it never counts as running. test-rave-script.R and
-# test-launcher-app.R use it.
+# recorded on it never counts as running. test-rave-script.R uses it.
 launcher_free_port <- function() {
   for (i in 1:50) {
     port <- sample(30000:60000, 1)

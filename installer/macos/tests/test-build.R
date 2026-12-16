@@ -573,7 +573,7 @@ test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state"
   }
 })
 
-test_that("stage info writes share/launcher/launcher.dcf, the launcher's own profile", {
+test_that("stage info writes no launcher profile", {
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
@@ -583,18 +583,9 @@ test_that("stage info writes share/launcher/launcher.dcf, the launcher's own pro
   res <- run_build(tmp, c("--stages", "info", "--build-dir", b, "--build-id", "2026.12.5"))
   expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
 
-  # The same paths as the build's installer profile
-  launcher <- file.path(b, "roots", "build", "share", "launcher", "launcher.dcf")
-  expect_true(file.exists(launcher))
-  expected <- tempfile(fileext = ".dcf", tmpdir = tmp)
-  write_installer_profile(expected)
-  expect_identical(unname(tools::md5sum(launcher)), unname(tools::md5sum(expected)))
-  expect_identical(
-    unname(tools::md5sum(launcher)),
-    unname(tools::md5sum(file.path(b, "roots", "build", "profile.dcf")))
-  )
+  expect_false(file.exists(file.path(b, "roots", "build", "share", "launcher")))
   log <- readLines(file.path(b, "logs", "info.log"))
-  expect_true(any(grepl("share/launcher/launcher.dcf", log, fixed = TRUE)))
+  expect_false(any(grepl("launcher", log, fixed = TRUE)))
 })
 
 test_that("stage assets puts unpacked snippets in the shared-data payload", {
