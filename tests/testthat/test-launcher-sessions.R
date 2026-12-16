@@ -166,12 +166,13 @@ test_that("session_status() is running when pid, marker and port all answer", {
   dir.create(dir, recursive = TRUE)
   dcf <- file.path(dir, "server.dcf")
   ravemanager:::write_state_dcf(dcf, c(
-    SessionId = id, Status = "running", Pid = as.character(pid), Port = as.character(port),
+    SessionId = id, Status = "running", Pid = as.character(pid), Host = "127.0.0.1", Port = as.character(port),
     URL = sprintf("http://127.0.0.1:%d/", port)
   ))
   status <- ravemanager:::session_status(id, tempfile(), paths, marker)
   expect_identical(as.character(status), "running")
   expect_identical(attr(status, "pid"), pid)
+  expect_identical(attr(status, "host"), "127.0.0.1")
   expect_identical(attr(status, "port"), port)
   expect_identical(attr(status, "url"), sprintf("http://127.0.0.1:%d/", port))
 
@@ -196,7 +197,22 @@ test_that("session_status() is running when pid, marker and port all answer", {
   ravemanager:::write_state_dcf(dcf, c(SessionId = id, Status = "failed"))
   expect_identical(as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "failed")
   ravemanager:::write_state_dcf(dcf, c(SessionId = id, Status = "stopped", ExitStatus = "0"))
-  expect_identical(as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "stopped")
+  status <- ravemanager:::session_status(id, tempfile(), paths, marker)
+  expect_identical(as.character(status), "stopped")
+  # nothing recorded of where it listened
+  expect_identical(attributes(status)[c("pid", "host", "port", "url")],
+                   list(pid = NA_integer_, host = NA_character_, port = NA_integer_, url = NA_character_))
+
+  # once stopped, the address of its last start
+  ravemanager:::write_state_dcf(dcf, c(
+    SessionId = id, Status = "stopped", Host = "0.0.0.0", Port = "8123",
+    URL = "http://127.0.0.1:8123/", ExitStatus = "0"
+  ))
+  status <- ravemanager:::session_status(id, tempfile(), paths, marker)
+  expect_identical(as.character(status), "stopped")
+  expect_identical(attr(status, "host"), "0.0.0.0")
+  expect_identical(attr(status, "port"), 8123L)
+  expect_identical(attr(status, "url"), "http://127.0.0.1:8123/")
 })
 
 test_that("session_status() reads server-info.log for a session started from Terminal", {
@@ -228,12 +244,15 @@ test_that("session_status() reads server-info.log for a session started from Ter
   status <- ravemanager:::session_status(id, session_path, paths, marker)
   expect_identical(as.character(status), "running")
   expect_identical(attr(status, "pid"), pid)
+  expect_identical(attr(status, "host"), "127.0.0.1")
   expect_identical(attr(status, "port"), port)
+  expect_identical(attr(status, "url"), sprintf("http://127.0.0.1:%d/", port))
 
-  # no record at all: stopped
-  expect_identical(
-    as.character(ravemanager:::session_status(id, tempfile(), paths, marker)), "stopped"
-  )
+  # no record at all: stopped, and where it listened is not known
+  status <- ravemanager:::session_status(id, tempfile(), paths, marker)
+  expect_identical(as.character(status), "stopped")
+  expect_identical(attr(status, "host"), NA_character_)
+  expect_identical(attr(status, "port"), NA_integer_)
 })
 
 # R code for a child that holds a listening socket and never reads it, as a
@@ -318,7 +337,7 @@ test_that("list_launcher_sessions() returns no rows and the problems for a broke
   )
   expect_identical(nrow(sessions), 0L)
   expect_identical(
-    names(sessions), c("id", "created", "path", "status", "pid", "port", "url")
+    names(sessions), c("id", "created", "path", "status", "pid", "host", "port", "url")
   )
   expect_gt(length(attr(sessions, "problems")), 0)
 
@@ -375,10 +394,20 @@ test_that("list_sessions_in_root() lists the session folders of one folder", {
   dir.create(file.path(root, "not-a-session"))
   file.create(file.path(root, "session-261215-000000-EST-DDDD"))
 
+  # the newer one ran from the launcher: its record has where it listened
+  dir <- ravemanager:::session_log_dir(ids[[2]], paths)
+  dir.create(dir, recursive = TRUE)
+  ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(
+    SessionId = ids[[2]], Status = "stopped", Host = "0.0.0.0", Port = "8123", URL = "http://127.0.0.1:8123/"
+  ))
+
   sessions <- ravemanager:::list_sessions_in_root(root, paths, "rave-pkg-start:T1")
   expect_identical(sessions$id, rev(ids))
   expect_identical(sessions$path, file.path(root, rev(ids)))
   expect_identical(sessions$status, rep("stopped", 2))
+  expect_identical(sessions$host, c("0.0.0.0", NA))
+  expect_identical(sessions$port, c(8123L, NA))
+  expect_identical(sessions$url, c("http://127.0.0.1:8123/", NA))
   expect_null(attr(sessions, "problems"))
 
   # a folder that is not there, or no folder, has none
@@ -386,7 +415,7 @@ test_that("list_sessions_in_root() lists the session folders of one folder", {
     empty <- ravemanager:::list_sessions_in_root(none, paths, "rave-pkg-start:T1")
     expect_identical(nrow(empty), 0L)
     expect_identical(
-      names(empty), c("id", "created", "path", "status", "pid", "port", "url")
+      names(empty), c("id", "created", "path", "status", "pid", "host", "port", "url")
     )
   }
 })

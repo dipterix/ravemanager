@@ -1007,21 +1007,27 @@ browser too). Its pages:
   to choose from, and those of profiles deleted since (so that they can still be
   stopped), newest first, with New session in its header; each row has the session's id
   (it holds the time it was made), the profile it was started with (its file's path on
-  hover; `unknown` for a session made in Terminal or by an older launcher), its status,
-  and its operations as icons with tooltips: Start (Stop while it runs or starts), Open
-  in browser, Log, Open folder (in Finder) and Delete (a second click within 4 s
-  deletes); those that do not apply are faded. The page shows no ports. New session and
-  Start first ask for the profile, then where RAVE listens, localhost (this Mac only, the
-  default) or all network interfaces (`0.0.0.0`, so that other computers can open it
-  too), and on which port: empty or 0 for a random free one, otherwise one from 1024 to
-  65535 that no program uses. A new session can start with any profile, the default one
-  first. The session keeps it (`Profile` in its `server.dcf`): Start starts it with that
-  profile again and does not ask, and Stop stops it with it. A session whose profile was
-  not recorded, or is gone, starts with a profile that keeps its sessions in its folder,
-  since `rave start --session` looks for it there. A profile `rave --profile` would refuse
-  (one with problems) is refused, with its problems. The launcher reaches a session at
-  `127.0.0.1` either way; there is no choice of one network address, where it could not.
-  A session on all interfaces has its port in the toast that says it runs.
+  hover; `unknown` for a session made in Terminal or by an older launcher), its address,
+  its status, and its operations as icons with tooltips: Start (Stop while it runs or
+  starts), Open in browser, Log, Open folder (in Finder) and Delete (a second click within
+  4 s deletes); those that do not apply are faded. The address is the host and port the
+  session listens on (`Host` and `Port` in its `server.dcf`; shidashi's `server-info.log`
+  for a session started in Terminal, while it runs): while the session runs, a link that
+  opens it as Open in browser does; in grey while it starts (where it will listen) and
+  once it has stopped (where it listened last); `-` when it is not known. New session and
+  Start first ask for the profile, then where RAVE listens, localhost (this Mac only) or
+  all network interfaces (`0.0.0.0`, so that other computers can open it too), and on
+  which port: empty or 0 for a random free one, otherwise one from 1024 to 65535 that no
+  program uses. New session starts from localhost and a random port, Start from the host
+  and the port of the session's last start; either can be changed. A new session can
+  start with any profile, the default one first. The session keeps it (`Profile` in its
+  `server.dcf`): Start starts it with that profile again and does not ask, and Stop stops
+  it with it. A session whose profile was not recorded, or is gone, starts with a profile
+  that keeps its sessions in its folder, since `rave start --session` looks for it there.
+  A profile `rave --profile` would refuse (one with problems) is refused, with its
+  problems. The launcher reaches a session at `127.0.0.1` either way; there is no choice
+  of one network address, where it could not. A session on all interfaces has its port in
+  the toast that says it runs, and in its row.
 - Profile: one card, RAVE Profile, with the menu "Profile" in its header. Profiles are
   chosen from two folders only: the application's, the folder of the installer's profile
   (`/Applications/rave/profiles/`, where an administrator adds profiles by hand), and the

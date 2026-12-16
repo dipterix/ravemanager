@@ -1,13 +1,14 @@
 # Apps: one card per kind of app. RAVE Sessions lists the sessions of every
 # profile, newest first, with New session in its header. Each row has its id,
-# the profile it was started with, its status and its operations as icons
-# with tooltips: Start (Stop while it runs or starts), Open in browser, Log,
-# Open folder and Delete. New session asks for the profile (the default one
-# first), the host and the port (apps_start_dialog()); Start asks for the
-# host and the port, and starts with the session's own profile (or asks for
-# one when it has none). What an action did, or why it did not, shows as a
-# toast (launcher_toast()). The work is done by R/sessions.R and
-# R/supervisor.R; this file is the page.
+# the profile it was started with, its address (host and port: where it runs,
+# a link that opens it, or where it ran last), its status and its operations
+# as icons with tooltips: Start (Stop while it runs or starts), Open in
+# browser, Log, Open folder and Delete. New session asks for the profile (the
+# default one first), the host and the port (apps_start_dialog()); Start asks
+# for the host and the port, those of the session's last start first, and
+# starts with the session's own profile (or asks for one when it has none).
+# What an action did, or why it did not, shows as a toast (launcher_toast()).
+# The work is done by R/sessions.R and R/supervisor.R; this file is the page.
 
 apps_ui <- function(ns) {
   shidashi::card(
@@ -44,29 +45,35 @@ apps_start_profile_ui <- function(ns, profiles) {
 }
 
 # The dialog before a start: the profile (apps_start_profile_ui()), where
-# RAVE listens (session_hosts; localhost by default) and the port (empty or
-# 0 for a random free one), then Cancel and Start. `id` NULL is a new
+# RAVE listens (session_hosts) and the port (empty or 0 for a random free
+# one), then Cancel and Start. The host and the port are first those of
+# `address` (apps_start_address(): the session's last start; localhost and a
+# random port for a new session), and can be changed. `id` NULL is a new
 # session. A profile, host or port refused shows as a toast, and the dialog
 # stays as it is.
-apps_start_dialog <- function(ns, id = NULL, profiles = apps_start_choices(launcher_context(), id)) {
-  port_input <- shiny::numericInput(ns("start_port"), "Port", value = NULL, min = 0, max = 65535, step = 1)
+apps_start_dialog <- function(ns, id = NULL, profiles = apps_start_choices(launcher_context(), id),
+                              address = apps_start_address(launcher_context(), id)) {
+  port_input <- shiny::numericInput(
+    ns("start_port"), "Port", value = address$port, min = 0, max = 65535, step = 1
+  )
   port_input <- htmltools::tagQuery(port_input)$find("input")$addAttrs(placeholder = "random")$allTags()
+  port_help <- "Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535."
+  if (length(address$port)) {
+    port_help <- paste("Its last start used this port.", port_help)
+  }
   shiny::modalDialog(
     title = if (is.null(id)) "New RAVE session" else paste("Start", id),
     easyClose = TRUE,
     apps_start_profile_ui(ns, profiles),
     shiny::selectInput(
-      ns("start_host"), "Host", choices = session_hosts, selected = session_hosts[[1]], selectize = FALSE
+      ns("start_host"), "Host", choices = session_hosts, selected = address$host, selectize = FALSE
     ),
     shiny::p(
       class = "small text-muted launcher-field-help",
       "With all network interfaces, other computers on the network can open the session too."
     ),
     port_input,
-    shiny::p(
-      class = "small text-muted launcher-field-help mb-0",
-      "Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535."
-    ),
+    shiny::p(class = "small text-muted launcher-field-help mb-0", port_help),
     footer = shiny::tagList(
       shiny::modalButton("Cancel"),
       shiny::actionButton(ns("start_confirm"), "Start", class = "btn-primary")
@@ -116,6 +123,32 @@ apps_profile_cell <- function(path, label) {
   shiny::span(title = path, label)
 }
 
+# A session's address in its row (session_address()): while it runs, a link
+# that opens it as Open in browser does (the same action, sent to `input`;
+# the page does not follow the link itself); otherwise the address its start
+# listens on, or its last start listened on, in grey; "-" when it is not
+# known (a session that has not started from the launcher, and is not
+# running)
+apps_address_cell <- function(id, status, host, port, url, input) {
+  address <- session_address(host, port)
+  if (!nzchar(address)) {
+    return(shiny::span(class = "text-muted", title = "Not known: not started from the launcher, and not running", "-"))
+  }
+  if (identical(status, "running")) {
+    return(shiny::tags$a(
+      href = session_link(url, port), title = "Open in browser", `data-launcher-tooltip` = NA,
+      `data-launcher-action` = "browse", `data-launcher-id` = id, `data-launcher-input` = input,
+      address
+    ))
+  }
+  tip <- if (identical(status, "starting")) {
+    "Starting here: a link once it runs"
+  } else {
+    "Where its last start listened: it is not running"
+  }
+  shiny::span(class = "text-muted", title = tip, address)
+}
+
 apps_sessions_ui <- function(sessions, input) {
   if (!nrow(sessions)) {
     return(shiny::p(class = "text-muted my-1", "No sessions yet. New session makes one and starts it."))
@@ -128,6 +161,9 @@ apps_sessions_ui <- function(sessions, input) {
       shiny::tags$td(class = "launcher-session-profile", apps_profile_cell(
         sessions$profile[[i]], sessions$profile_label[[i]]
       )),
+      shiny::tags$td(class = "launcher-fit launcher-session-address", apps_address_cell(
+        id, status, sessions$host[[i]], sessions$port[[i]], sessions$url[[i]], input
+      )),
       shiny::tags$td(apps_status_badge(status)),
       shiny::tags$td(apps_session_buttons(id, status, input))
     )
@@ -137,6 +173,7 @@ apps_sessions_ui <- function(sessions, input) {
     shiny::tags$thead(shiny::tags$tr(
       shiny::tags$th("Session"),
       shiny::tags$th("Profile"),
+      shiny::tags$th(class = "launcher-fit", "Address"),
       shiny::tags$th(class = "launcher-fit", "Status"),
       shiny::tags$th(class = "launcher-fit", "Operation")
     )),
@@ -205,7 +242,7 @@ server <- function(input, output, session, ...) {
       return()
     }
     pending(list(id = id, fixed = isTRUE(profiles$fixed), selected = profiles$selected))
-    shiny::showModal(apps_start_dialog(ns, id, profiles))
+    shiny::showModal(apps_start_dialog(ns, id, profiles, apps_start_address(ctx, id)))
   }
 
   shiny::observeEvent(input$new_session, {

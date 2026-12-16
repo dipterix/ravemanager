@@ -2061,12 +2061,20 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     expect_identical(sessions()$id, c(mid, old))
     html <- output$sessions$html
     expect_true(regexpr(mid, html, fixed = TRUE) < regexpr(old, html, fixed = TRUE))
-    # The columns: Session, Profile, Status and Operation (the id has the
-    # time). Sessions made in Terminal have no profile on record.
+    # The columns: Session, Profile, Address, Status and Operation (the id
+    # has the time). Sessions made in Terminal have no profile on record,
+    # and no address until they run.
     expect_identical(regmatches(html, gregexpr("(?<=<th)(?:\\s[^>]*)?>[^<]*", html, perl = TRUE))[[1]],
-                     c(">Session", ">Profile", " class=\"launcher-fit\">Status", " class=\"launcher-fit\">Operation"))
+                     c(">Session", ">Profile", " class=\"launcher-fit\">Address", " class=\"launcher-fit\">Status",
+                       " class=\"launcher-fit\">Operation"))
     expect_match(apps_row(html, mid), ">unknown</span>", fixed = TRUE)
     expect_identical(sessions()$profile, c(NA_character_, NA_character_))
+    expect_match(apps_row(html, mid), paste0(
+      "<td class=\"launcher-fit launcher-session-address\">\\s*",
+      "<span class=\"text-muted\" title=\"Not known: not started from the launcher, and not running\">-</span>"
+    ))
+    expect_identical(sessions()$host, c(NA_character_, NA_character_))
+    expect_identical(sessions()$port, c(NA_integer_, NA_integer_))
 
     # New session asks first: the profile, the default one unless chosen,
     # the host, localhost unless chosen, and the port
@@ -2081,6 +2089,10 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     expect_match(dialog, sprintf("id=\"%s\"", session$ns("start_port")), fixed = TRUE)
     expect_match(dialog, "<option value=\"127.0.0.1\" selected>", fixed = TRUE)
     expect_match(dialog, "<option value=\"0.0.0.0\">", fixed = TRUE)
+    # and a random port: the field is empty
+    expect_match(dialog, sprintf("<input id=\"%s\" type=\"number\"[^>]*placeholder=\"random\"", session$ns("start_port")))
+    expect_false(grepl(sprintf("<input id=\"%s\"[^>]*value=", session$ns("start_port")), dialog))
+    expect_false(grepl("Its last start used this port.", dialog, fixed = TRUE))
     expect_identical(stand_in_calls(fx), character())
 
     # Start: `rave session new`, then `rave start` on the host and port asked
@@ -2121,18 +2133,27 @@ test_that("Apps lists sessions newest first with their profile, and New session 
     ))
     expect_identical(ctx$test_record$opened, url)
 
-    # The list shows it first, running; the page shows no port. Its row has
-    # Stop in place of Start, Open in browser, and Delete faded.
+    # The list shows it first, running, with its address: a link to it that
+    # does what Open in browser does (the same action, which the page sends
+    # in place of following the link). Its row has Stop in place of Start,
+    # Open in browser, and Delete faded.
     poll_round(ctx, session)
     listed <- sessions()
     expect_identical(listed$id, c(id, mid, old))
     expect_identical(listed$status[[1]], "running")
     expect_identical(listed$profile, c(fx$profile, NA, NA))
+    expect_identical(listed$host, c("127.0.0.1", NA, NA))
+    expect_identical(listed$port, c(as.integer(port), NA, NA))
     html <- output$sessions$html
     expect_match(apps_row(html, id), sprintf("<span title=\"%s\">default (Application)</span>", fx$profile),
                  fixed = TRUE)
-    expect_false(grepl(as.character(port), gsub("session-[0-9]{6}-[0-9]{6}-[A-Z]+-[A-Z0-9]{4}", "", html),
-                       fixed = TRUE))
+    expect_match(apps_row(html, id), sprintf(paste0(
+      "<a href=\"%s\" title=\"Open in browser\" data-launcher-tooltip data-launcher-action=\"browse\" ",
+      "data-launcher-id=\"%s\" data-launcher-input=\"%s\">127.0.0.1:%d</a>"
+    ), url, id, session$ns("action"), port), fixed = TRUE)
+    # Only its row has a link, and only its row has the port
+    expect_identical(lengths(regmatches(html, gregexpr("<a ", html, fixed = TRUE))), 1L)
+    expect_false(grepl(as.character(port), paste(apps_row(html, mid), apps_row(html, old)), fixed = TRUE))
     expect_identical(row_actions(apps_row(html, id)),
                      c(stop = TRUE, browse = TRUE, log = TRUE, folder = TRUE, delete = FALSE))
     expect_identical(row_actions(apps_row(html, mid)),
@@ -2170,10 +2191,15 @@ test_that("Apps lists sessions newest first with their profile, and New session 
                 info = paste(launcher_lines, collapse = "\n"))
     expect_false(dir.exists(file.path(fx$logs, "Launcher", "commands")))
 
-    # Stopped: Start is back, Open in browser is faded and says so
+    # Stopped: Start is back, Open in browser is faded and says so, and the
+    # address is where it listened last, in grey, without a link
     poll_round(ctx, session)
     expect_identical(row_actions(apps_row(output$sessions$html, id)),
                      c(start = TRUE, browse = FALSE, log = TRUE, folder = TRUE, delete = TRUE))
+    expect_match(apps_row(output$sessions$html, id), sprintf(
+      "<span class=\"text-muted\" title=\"Where its last start listened: it is not running\">127.0.0.1:%d</span>", port
+    ), fixed = TRUE)
+    expect_false(grepl("<a ", apps_row(output$sessions$html, id), fixed = TRUE))
     session$setInputs(action = list(action = "browse", id = id, nonce = 6))
     expect_identical(notice()$type, "warning")
     expect_identical(ctx$test_record$opened, c(url, url))
@@ -2342,7 +2368,7 @@ test_that("a session can listen on every network interface, on a random free por
     expect_identical(ctx$test_record$opened, url)
     expect_identical(stand_in_calls(fx)[[2]],
                      sprintf("%s|start --session %s --host 0.0.0.0 --port %d --no-browser", fx$profile, id, port))
-    # The page shows no ports: the notice names the one other computers use
+    # The notice names the port other computers use
     expect_identical(ctx$message$type, "success")
     expect_match(ctx$message$text, sprintf("on port %d of this Mac", port), fixed = TRUE)
     poll_round(ctx, session)
@@ -2350,6 +2376,12 @@ test_that("a session can listen on every network interface, on a random free por
     # and the notice shows what the start found out
     expect_identical(notice()$type, "success")
     expect_match(notice()$text, sprintf("on port %d of this Mac", port), fixed = TRUE)
+    # The row shows where it listens, all interfaces; its link opens it at
+    # 127.0.0.1
+    expect_identical(sessions()$host, "0.0.0.0")
+    expect_match(apps_row(output$sessions$html, id), sprintf(
+      "<a href=\"%s\" title=\"Open in browser\"[^>]*>0\\.0\\.0\\.0:%d</a>", gsub(".", "\\.", url, fixed = TRUE), port
+    ))
   })
 })
 
@@ -2380,6 +2412,90 @@ test_that("the start dialog's port is a random free one when empty, NA or 0, and
   }
   expect_identical(length(ctx$supervisor$tasks), 0L)
   expect_identical(stand_in_calls(fx), character())
+})
+
+test_that("a row's address is where its session listens, or listened last, and Start's dialog starts from it", {
+  skip_without_launcher_packages()
+  app <- launcher_app_env()
+  module <- environment(launcher_module_server(app, "apps"))
+  fx <- new_launcher_fixture()
+  ctx <- fixture_context(app, fx)
+  # Stopped, last on all interfaces; one a start task holds, on another port
+  # than its last start's; one whose record has a host and a port the dialog
+  # does not offer (written by hand: a start in Terminal records none); one
+  # made in Terminal and never started from the launcher
+  last <- "session-251213-101500-EST-BB22"
+  busy <- "session-251203-090200-EST-DD44"
+  odd <- "session-251202-090200-EST-CC33"
+  never <- "session-251201-090200-EST-AA11"
+  for (id in c(last, busy, odd, never)) {
+    dir.create(file.path(fx$session_root, id), recursive = TRUE)
+  }
+  record <- function(id, fields) {
+    dir <- ravemanager:::session_log_dir(id, ctx$paths)
+    dir.create(dir, recursive = TRUE)
+    ravemanager:::write_state_dcf(file.path(dir, "server.dcf"), c(SessionId = id, Status = "stopped", fields))
+  }
+  record(last, c(Host = "0.0.0.0", Port = "8123", URL = "http://127.0.0.1:8123/"))
+  record(busy, c(Host = "127.0.0.1", Port = "8125"))
+  record(odd, c(Host = "::1", Port = "80"))
+  # Not run: nothing ticks the supervisor here
+  task <- app$start_session_task(ctx, busy, 8124L, fx$profile, "0.0.0.0")
+
+  listed <- app$apps_sessions(ctx)
+  expect_identical(listed$id, c(last, busy, odd, never))
+  expect_identical(listed$status, c("stopped", "starting", "stopped", "stopped"))
+  # A start under way listens where its task says, not where it did last
+  expect_identical(listed$host, c("0.0.0.0", "0.0.0.0", "::1", NA))
+  expect_identical(listed$port, c(8123L, 8124L, 80L, NA))
+  html <- as.character(module$apps_sessions_ui(listed, "apps-action"))
+  address <- function(id) {
+    sub("(?s).*<td class=\"launcher-fit launcher-session-address\">\\s*(.*?)\\s*</td>.*", "\\1",
+        apps_row(html, id), perl = TRUE)
+  }
+  expect_identical(address(last), paste0(
+    "<span class=\"text-muted\" title=\"Where its last start listened: it is not running\">0.0.0.0:8123</span>"
+  ))
+  expect_identical(address(busy), paste0(
+    "<span class=\"text-muted\" title=\"Starting here: a link once it runs\">0.0.0.0:8124</span>"
+  ))
+  # An IPv6 host is in brackets
+  expect_identical(address(odd), paste0(
+    "<span class=\"text-muted\" title=\"Where its last start listened: it is not running\">[::1]:80</span>"
+  ))
+  expect_identical(address(never), paste0(
+    "<span class=\"text-muted\" title=\"Not known: not started from the launcher, and not running\">-</span>"
+  ))
+  # A link only for a session that runs
+  expect_false(grepl("<a ", html, fixed = TRUE))
+  # A port recorded without its host (an older launcher's record)
+  expect_identical(app$session_address(NA_character_, 8123L), "port 8123")
+  expect_identical(app$session_address("127.0.0.1", NA_integer_), "")
+  expect_identical(app$session_link(NA_character_, 8123L), "http://127.0.0.1:8123/")
+  expect_identical(app$session_link("http://127.0.0.1:8126/", 8123L), "http://127.0.0.1:8126/")
+
+  # Start's dialog starts from the host and the port of the session's last
+  # start; a new session's, and one whose host or port it would refuse,
+  # from localhost and a random port
+  expect_identical(app$apps_start_address(ctx, last), list(host = "0.0.0.0", port = 8123L))
+  for (id in list(NULL, odd, never)) {
+    expect_identical(app$apps_start_address(ctx, id), list(host = "127.0.0.1", port = NULL), info = deparse(id))
+  }
+  ns <- shiny::NS("apps")
+  dialog <- function(id) {
+    as.character(module$apps_start_dialog(ns, id, app$apps_start_choices(ctx, id), app$apps_start_address(ctx, id)))
+  }
+  shown <- dialog(last)
+  expect_match(shown, "<option value=\"0.0.0.0\" selected>", fixed = TRUE)
+  expect_match(shown, "<input id=\"apps-start_port\" type=\"number\"[^>]*value=\"8123\"")
+  expect_match(shown, "Its last start used this port.", fixed = TRUE)
+  shown <- dialog(odd)
+  expect_match(shown, "<option value=\"127.0.0.1\" selected>", fixed = TRUE)
+  expect_false(grepl("<input id=\"apps-start_port\"[^>]*value=", shown))
+  expect_false(grepl("Its last start used this port.", shown, fixed = TRUE))
+
+  app$session_task_cancel(ctx, task)
+  expect_identical(app$apps_sessions(ctx)$port, c(8123L, 8125L, 80L, NA))
 })
 
 test_that("the session keeps the profile it was started with: Start uses it again, whatever the page sends", {
@@ -2432,13 +2548,18 @@ test_that("the session keeps the profile it was started with: Start uses it agai
     }, 60))
     poll_round(ctx, session)
 
-    # Start: its own profile, as text, and no menu
+    # Start: its own profile, as text, and no menu; the host and the port of
+    # its last start first
     session$setInputs(action = list(action = "start", id = id, nonce = 2))
     dialog <- last_modal(mock)
     expect_false(grepl(session$ns("start_profile"), dialog, fixed = TRUE))
     expect_match(dialog, sprintf("title=\"%s\">mine (User)</div>", mine), fixed = TRUE)
     expect_match(dialog, "The profile it was started with.", fixed = TRUE)
-    # The menu's value the page kept from before is not used
+    expect_match(dialog, "<option value=\"127.0.0.1\" selected>", fixed = TRUE)
+    expect_match(dialog, sprintf("<input id=\"%s\" type=\"number\"[^>]*value=\"%d\"", session$ns("start_port"), port))
+    expect_match(dialog, "Its last start used this port. Leave it empty, or 0, for a random free port", fixed = TRUE)
+    # The menu's value the page kept from before is not used; the port,
+    # emptied, is a random one
     session$setInputs(start_profile = fx$profile, start_port = NA, start_confirm = 2)
     expect_true(running(id), info = paste(stand_in_calls(fx), collapse = "\n"))
   })

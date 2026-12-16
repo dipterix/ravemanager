@@ -12,6 +12,8 @@
  *   one, for the input named by data-launcher-input.
  * - Buttons with data-launcher-action send {action, id, nonce} to the input
  *   named by data-launcher-input; one with aria-disabled="true" sends nothing.
+ *   A link with it (a session's address in Apps) does the same, and is not
+ *   followed.
  *   With data-launcher-confirm, the first click shows that text in place of
  *   the button's label or icon, and a second click within 4 s does it.
  * - Elements with data-launcher-tooltip show their title as a Bootstrap

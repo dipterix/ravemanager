@@ -108,9 +108,10 @@ body.launcher-terminal-open .launcher-terminal {
   max-width: 50%;
 }
 
-/* Apps: RAVE Sessions. Status and Operation take the width they need; the
-   session id takes the rest. */
-.launcher-sessions .launcher-session-id {
+/* Apps: RAVE Sessions. Address, Status and Operation take the width they
+   need; the session id and its profile take the rest. */
+.launcher-sessions .launcher-session-id,
+.launcher-sessions .launcher-session-address {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.85em;
 }

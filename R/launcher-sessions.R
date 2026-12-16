@@ -226,12 +226,13 @@ read_server_info <- function(session_path) {
 }
 
 # The state of a session, one of "running", "starting", "stopped" and "failed",
-# with attributes `pid`, `port` and `url` (NA when unknown).
-# The record is `Session-<id>/server.dcf` (fields Status, Pid, Port, URL); a
-# session started from Terminal has none, and shidashi's server-info.log in
-# `session_path` stands in for it. A session runs only when its pid is alive
-# and has `marker` on its command line (a pid another program has taken over
-# never runs), and its port shows it serves:
+# with attributes `pid`, `host`, `port` and `url` (NA when unknown): those of
+# its last start, also once it has stopped.
+# The record is `Session-<id>/server.dcf` (fields Status, Pid, Host, Port,
+# URL); a session started from Terminal has none, and shidashi's
+# server-info.log in `session_path` stands in for it while it runs. A session
+# runs only when its pid is alive and has `marker` on its command line (a pid
+# another program has taken over never runs), and its port shows it serves:
 # - recorded "running", or known from server-info.log (shidashi writes it for
 #   a running app and removes it when the app stops): the port takes a TCP
 #   connection, or `port_owner()` names the pid. A busy R does not reply to
@@ -249,17 +250,20 @@ session_status <- function(id, session_path, paths = launcher_paths(), marker) {
     recorded <- tolower(if ("Status" %in% names(record)) record[["Status"]] else "")
     pick <- function(name) if (name %in% names(record)) record[[name]] else ""
     pid <- pick("Pid")
+    host <- pick("Host")
     port <- pick("Port")
     url <- pick("URL")
   } else {
     info <- read_server_info(session_path)
     pick <- function(name) if (name %in% names(info)) info[[name]] else ""
     pid <- pick("pid")
+    host <- pick("host")
     port <- pick("port")
     url <- pick("url")
   }
   pid <- suppressWarnings(as.integer(pid))
   port <- suppressWarnings(as.integer(port))
+  host <- if (!is.na(host) && nzchar(host)) unname(host) else NA_character_
   url <- if (nzchar(url)) url else NA_character_
 
   ours <- process_has_marker(pid, marker)
@@ -285,7 +289,7 @@ session_status <- function(id, session_path, paths = launcher_paths(), marker) {
   } else {
     "stopped"
   }
-  structure(status, pid = pid, port = port, url = url)
+  structure(status, pid = pid, host = host, port = port, url = url)
 }
 
 # The id of a session folder as a time, or NA. The id is
@@ -296,8 +300,9 @@ session_id_time <- function(id) {
 }
 
 # The sessions of a profile, newest first, as a data.frame of id, created,
-# path, status, pid, port and url. A profile that cannot be read or has
-# problems gives no rows; its problems are the attribute `problems`.
+# path, status, pid, host, port and url (session_status()). A profile that
+# cannot be read or has problems gives no rows; its problems are the
+# attribute `problems`.
 list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marker,
                                    user = profile_user()) {
   fail <- function(problems) {
@@ -325,12 +330,12 @@ list_launcher_sessions <- function(profile_path, paths = launcher_paths(), marke
 
 # The sessions in the folder `root` (session folders, named by
 # session_id_pattern; other names and files are skipped), newest first, as a
-# data.frame of id, created, path, status, pid, port and url. A folder that is
-# not there has none.
+# data.frame of id, created, path, status, pid, host, port and url
+# (session_status()). A folder that is not there has none.
 list_sessions_in_root <- function(root, paths = launcher_paths(), marker) {
   out <- data.frame(
     id = character(), created = as.POSIXct(character()), path = character(),
-    status = character(), pid = integer(), port = integer(), url = character(),
+    status = character(), pid = integer(), host = character(), port = integer(), url = character(),
     stringsAsFactors = FALSE
   )
   root <- as.character(root)
@@ -349,7 +354,7 @@ list_sessions_in_root <- function(root, paths = launcher_paths(), marker) {
     status <- session_status(id, session_path, paths, marker)
     data.frame(
       id = id, created = session_id_time(id), path = session_path,
-      status = as.character(status), pid = attr(status, "pid"),
+      status = as.character(status), pid = attr(status, "pid"), host = attr(status, "host"),
       port = attr(status, "port"), url = attr(status, "url"),
       stringsAsFactors = FALSE
     )

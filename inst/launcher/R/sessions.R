@@ -119,6 +119,13 @@ apps_sessions <- function(ctx) {
   rownames(listed) <- NULL
   starting <- listed$id %in% session_task_ids(ctx$supervisor) & listed$status != "running"
   listed$status[starting] <- "starting"
+  # A start under way listens where its task says: the record may still be
+  # the last start's
+  for (i in which(listed$id %in% session_task_ids(ctx$supervisor))) {
+    task <- session_task_for(ctx$supervisor, listed$id[[i]])
+    listed$host[[i]] <- task$host
+    listed$port[[i]] <- task$port
+  }
   listed$root <- dirname(listed$path)
   listed$profile <- vapply(listed$id, function(id) {
     recorded <- records$profile[records$id == id]
@@ -314,10 +321,53 @@ choose_session_port <- function(port, host = "127.0.0.1") {
   list(port = port)
 }
 
+# The address the launcher opens a session at: its recorded `url`, or else
+# its `port` on 127.0.0.1, where a session on every interface answers too
+session_link <- function(url, port) {
+  if (length(url) != 1 || is.na(url) || !nzchar(url)) sprintf("http://127.0.0.1:%d/", as.integer(port)) else url
+}
+
 # The address of a running session, from its apps_session_status()
 session_url <- function(status) {
-  url <- attr(status, "url")
-  if (is.na(url)) sprintf("http://127.0.0.1:%d/", attr(status, "port")) else url
+  session_link(attr(status, "url"), attr(status, "port"))
+}
+
+# Where a session listens, as its row shows it: "<host>:<port>" (an IPv6
+# host in brackets), or "port <port>" when its host was not recorded; ""
+# when its port is not known
+session_address <- function(host, port) {
+  if (length(port) != 1 || is.na(port)) {
+    return("")
+  }
+  if (length(host) != 1 || is.na(host) || !nzchar(host)) {
+    return(sprintf("port %d", as.integer(port)))
+  }
+  if (grepl(":", host, fixed = TRUE)) {
+    host <- sprintf("[%s]", host)
+  }
+  sprintf("%s:%d", host, as.integer(port))
+}
+
+# Where the start dialog starts for session `id` (NULL: a new one), as
+# list(host, port): the host and the port of its last start, so that it can
+# listen where it did; localhost and no port (a random free one) for a new
+# session, or what is not known. A host the dialog does not offer
+# (session_hosts) or a port it refuses (choose_session_port()), from a start
+# in Terminal, is not known.
+apps_start_address <- function(ctx, id = NULL) {
+  address <- list(host = session_hosts[[1]], port = NULL)
+  row <- if (!is.null(id)) apps_session_row(ctx, id)
+  if (is.null(row)) {
+    return(address)
+  }
+  if (isTRUE(row$host %in% session_hosts)) {
+    address$host <- row$host
+  }
+  port <- row$port
+  if (length(port) == 1 && !is.na(port) && port >= 1024 && port <= 65535) {
+    address$port <- as.integer(port)
+  }
+  address
 }
 
 # Start, from the start dialog: session `id` (NULL: a new one, made first)
@@ -663,7 +713,8 @@ session_task_step <- function(ctx, task) {
         url <- sprintf("http://127.0.0.1:%d/", task$port)
         write_server_record(ctx, task, "running", url = url)
         ravemanager:::append_launcher_log(sprintf("%s runs at %s", task$id, url), paths = ctx$paths)
-        # The page shows no ports: other computers need this one
+        # Other computers need the port of this Mac (the session's row shows
+        # it too)
         where <- sprintf("%s runs at %s.", task$id, url)
         if (identical(task$host, "0.0.0.0")) {
           where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", task$port))
