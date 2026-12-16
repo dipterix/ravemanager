@@ -447,7 +447,6 @@ paths/pandoc: /Applications/rave/ExternBin/pandoc
 paths/conda: /Applications/rave/ExternBin/conda
 paths/bin: /Applications/rave/bin
 conda/env_prefix: rave
-threeBrain/ensure_templates: cvs_avg35_inMNI152
 threeBrain/template_subject: cvs_avg35_inMNI152
 build/root: /Applications/rave/current
 ```
@@ -464,7 +463,7 @@ build/root: /Applications/rave/current
 | `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
 | `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
-| `threeBrain/ensure_templates` | The templates RAVE expects. The pkg ships them; a pkg profile never downloads them. A `rave.dcf` from an earlier install still lists `fsaverage` and `N27`, since the merge adds fields but never changes one; for a pkg profile the field changes nothing. |
+| `threeBrain/ensure_templates` | Not written by the pkg: templates the build lacks (such as `fsaverage` and `N27`) are not looked for, since getting them needs the internet. A `rave.dcf` from an earlier install may still list them, since the merge adds fields but never changes or removes one; for a pkg profile the field changes nothing, because `use_profile()` never downloads for a pkg profile. |
 | `threeBrain/template_subject` | The template brain RAVE uses by default, one the pkg ships. `use_profile()` makes it the account's (RAVE's setting `threeBrain_template_subject`) when the account's own isn't installed in the template folder, `<share_root>/UserPreferences/shared/data/R/threeBrain`; an account that chose another installed template keeps it. RAVE's own fallback is `N27`, which the pkg doesn't ship. Any profile may have this field. |
 | `build/root` | Marks a pkg profile (see below). Points at the build through `current`. |
 
@@ -972,10 +971,32 @@ browser too). Its pages:
   computers can open it too), and on which port: empty or 0 for a random free one,
   otherwise one from 1024 to 65535 that no program uses. The launcher reaches a session
   at `127.0.0.1` either way; there is no choice of one network address, where it could
-  not. A session on all interfaces has its port in the notice once it runs.
-- Profile: the profile in use, chosen from the installer's and the account's own ones or
-  opened from a file, with its editable fields and Save, Save as, Validate and Revert. The
-  account's own profiles are in `~/Library/Application Support/RAVE/profiles/`.
+  not. A session on all interfaces has its port in the toast that says it runs.
+- Profile: one card, RAVE Profile, with "Profile in use" in its header. Profiles are
+  chosen from two folders only: the application's, the folder of the installer's profile
+  (`/Applications/rave/profiles/`, where an administrator adds profiles by hand), and the
+  account's own, `~/Library/Application Support/RAVE/profiles/`. They show as `default
+  (Application)` (the installer's `rave.dcf`), `<name> (Application)` and `<name> (User)`,
+  named by their file names; a `.dcf` file that does not read as a profile (such as
+  `additions.dcf`) is left out. The menu ends with `[Import profile]`, a dialog with a
+  drop zone for a `.dcf` file (`dipsaus::fancyFileInput()`, or shiny's file field without
+  dipsaus) and the profile's name, filled from the file's name. The name cannot be one a
+  profile has already, case aside: an existing profile is changed by choosing it. The
+  imported profile shows as `<name> (Unsaved)`, is not in use, and is written nowhere
+  until Validate & Save finds no problems in it (the page's copy goes when the page
+  closes). The card shows the editable fields, each labelled with what it is (for
+  example "Path to processing folder (`paths/data`)"): `paths/data`, `paths/raw`,
+  `paths/bids` and `threeBrain/template_subject`, and in a User or Unsaved profile also
+  `paths/library`, `paths/pandoc` and `paths/conda` (a profile from another Mac may have
+  them elsewhere). The other fields, `paths/runtime_root` among them, are read only and
+  described, folded in a `<details>`; then Validate & Save, Validate and Revert. Validate
+  & Save saves only a profile without problems, and only into the account's folder: a
+  profile of the account's own in place, an imported one under its name, and changes to
+  an application profile as the account's own copy under the same name (`default
+  (User)` for the installer's), refused when that copy is there already. What it saves
+  becomes the profile in use. The launcher never writes into the application's folder.
+  On every page, what an action did, or why it did not, shows as one of shidashi's
+  toasts at the top right (an error stays until it is closed).
 - Configuration: R and Python packages, Update RAVE and the reinstall of packages a new
   build lacks (administrators; a standard account sees them disabled, with the `rave`
   command for an administrator), template brains and ANTs templates, snippets (Update
@@ -1005,9 +1026,18 @@ sessions running. The age mark is the age of the build's last change, `Updated` 
 green circle under 91 days, a yellow one from 91 days, a red one from 182 days, and none
 when neither date can be read. Nothing shows on hover; About has the change.
 
+The pages follow what changes through the launcher's one poll (`inst/launcher/R/poll.R`),
+a round once a second: the terminal panel gets what its log gained (its menu of logs is
+read again at most every 2 s), the badge and the status bar their counts, Apps its
+sessions (read again every 5 s, and sooner after the launcher's own changes), Profile the
+profile in use, and Configuration its templates and snippet folders. A round in which
+nothing changed sends a page nothing, so the page's busy bar stays still.
+
 Each account runs its own copy of the app, in
 `~/Library/Application Support/RAVE/LauncherApp/`: every start of the launcher replaces
-it, except `user-settings.dcf`, the account's settings: the profile in use (`Profile`),
+it, except `user-settings.dcf`, the account's settings: the profile in use (`Profile`; a
+file outside the two profile folders, which an earlier launcher could open, is not used,
+and the installer's profile is used instead),
 whether the terminal panel is open (`TerminalOpen`) and the window's size (`WindowWidth`,
 `WindowHeight`), which RAVE.app reads. Fields it does not know are kept (an earlier
 launcher's port choice, `PortMode` and `Port`, among them; nothing reads them now).
@@ -1055,7 +1085,7 @@ update, which goes on to its end in its own process group, as the sessions do.
 Each start of a session by the launcher gives `rave start` an empty
 `~/Library/Logs/RAVE/Session-<id>/warnings.txt` to write its warnings to
 (`RAVE_WARNING_FILE`). When the start ends, running or failed, the warnings show once in
-the Apps page's notice (cut to 300 characters, with "(see warnings.txt)"), with the
+the Apps page's toast (cut to 300 characters, with "(see warnings.txt)"), with the
 address of a session that runs, or with the failure. A session started with `rave start`
 in Terminal has no such file. The launcher also writes the line `library paths: ...` to
 `launcher.log`, the `.libPaths()` it runs on: the build's library, then R's own, whatever
@@ -2593,7 +2623,9 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `bids_dir`), shared by every account on the Mac. An administrator moves the folders for
   everyone in `/Applications/rave/profiles/rave.dcf` (`paths/data`, `paths/raw`,
   `paths/bids`); RAVE reads that file at every start. To use other folders in one
-  account, copy the file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
+  account, change them on the launcher's Profile page (Validate & Save keeps them in the
+  account's own copy, `default (User)`, which RAVE.app's sessions then use), or copy the
+  file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
   or in `~/.Renviron`, or name it for one command with `--profile`, as in
   `rave start --profile ~/my-rave.dcf` (see "Choosing the profile").
 - Deleting `/Applications/rave` by hand deletes the default subject folders too; the

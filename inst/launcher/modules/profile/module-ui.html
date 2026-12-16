@@ -12,12 +12,7 @@
 {{ launcher_dependency() }}
 
 <div class="container-fluid py-3">
-  <h4>Profile</h4>
-  <p class="text-muted small">The profile tells RAVE where your data are and which template brain it shows. Change the fields below, Validate checks them, and Save or Save as keeps them.</p>
-  {{ shiny::uiOutput(ns("notice")) }}
-  {{ shiny::uiOutput(ns("picker")) }}
-  {{ shiny::uiOutput(ns("editor")) }}
-  {{ shiny::uiOutput(ns("problems")) }}
+  {{ profile_ui(ns) }}
 </div>
 
 {{ shidashi::include_view("footer.html") }}

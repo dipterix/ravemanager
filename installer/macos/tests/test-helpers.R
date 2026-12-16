@@ -135,7 +135,6 @@ design_profile <- function(root, runtime_root = "/tmp/tmp-rave-cache-{user_md5}"
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),
     "conda/env_prefix" = "rave",
-    "threeBrain/ensure_templates" = "cvs_avg35_inMNI152",
     "threeBrain/template_subject" = "cvs_avg35_inMNI152",
     "build/root" = paste0(root, "/current"))
 }

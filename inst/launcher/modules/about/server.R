@@ -55,11 +55,10 @@ about_ui <- function(ns, ctx) {
 
 server <- function(input, output, session, ...) {
   ctx <- launcher_context()
+  # The last notice, which shows as a toast
   notice <- shiny::reactiveVal(NULL)
 
-  output$about <- shiny::renderUI({
-    shiny::tagList(launcher_notice_ui(notice()), about_ui(session$ns, ctx))
-  })
+  output$about <- shiny::renderUI(about_ui(session$ns, ctx))
 
   shiny::observeEvent(input$open_logs, {
     result <- apps_try({
@@ -69,6 +68,7 @@ server <- function(input, output, session, ...) {
     })
     if (!is.null(result)) {
       notice(result)
+      launcher_toast(result, session)
     }
   })
 }

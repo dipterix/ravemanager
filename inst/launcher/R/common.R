@@ -17,8 +17,9 @@ launcher_context <- function() {
 
 # A context for the build `build` (BUILD, bin/rave, library/) and the account
 # whose home is `home`: the build record, the launcher's folders, the
-# supervisor and the terminal panel's state. With no build (NULL or NA) the
-# build, its root and `rave` are NA and the record's fields are "".
+# supervisor, the terminal panel's state and the launcher's one poll (`poll`,
+# R/poll.R). With no build (NULL or NA) the build, its root and `rave` are NA
+# and the record's fields are "".
 # `installer_profile` is the profile used until the account chooses another.
 # What reaches outside the page, so tests give recorders: `reveal(path)` shows
 # a file in Finder, `open(path)` opens a folder, `copy(text)` puts text on the
@@ -70,6 +71,10 @@ new_launcher_context <- function(build, home = Sys.getenv("HOME"),
   ctx$supervisor <- new_supervisor(rave, ctx$paths, on_start = function(job) {
     terminal_show(ctx, job$log, open = TRUE)
   })
+  # The launcher's one poll, a round once a second: the supervisor's round
+  # (launcher_start_ticking()) and what each page watches (launcher_poll()).
+  # A function that fails is logged once for each distinct error.
+  ctx$poll <- new_poll_registry(1, on_error = function(key, error) launcher_poll_failed(ctx, key, error))
   ctx
 }
 
@@ -116,11 +121,26 @@ save_window_size <- function(ctx, size) {
   invisible(TRUE)
 }
 
-# The active profile: the one chosen last, while its file is there, otherwise
-# the installer's
+# The active profile: the one chosen last, while its file is there in the
+# account's profiles folder or the application's (launcher_profile_listed()),
+# otherwise the installer's
 launcher_profile_path <- function(ctx) {
   chosen <- launcher_settings(ctx)[["Profile"]]
-  if (nzchar(chosen) && file.exists(chosen)) chosen else ctx$installer_profile
+  if (launcher_profile_listed(ctx, chosen)) chosen else ctx$installer_profile
+}
+
+# Whether `path` is a .dcf file in one of the two folders profiles are
+# chosen from: the account's (~/Library/Application Support/RAVE/profiles)
+# and the application's (the installer profile's folder). A file elsewhere,
+# one an earlier launcher opened among them, is not used.
+launcher_profile_listed <- function(ctx, path) {
+  if (length(path) != 1 || is.na(path) || !nzchar(path) || !file.exists(path) || dir.exists(path) ||
+      !grepl("[.]dcf$", path, ignore.case = TRUE)) {
+    return(FALSE)
+  }
+  folders <- c(ctx$paths$profiles, ravemanager:::launcher_application_dir(ctx$installer_profile))
+  folders <- folders[nzchar(folders)]
+  normalizePath(dirname(path), mustWork = FALSE) %in% normalizePath(folders, mustWork = FALSE)
 }
 
 # Makes `path` the profile in use; an error means it is not. The change is
@@ -274,19 +294,19 @@ launcher_dependency <- function() {
   )
 }
 
-# The profiles to choose from, as a data.frame of path and label: the
-# installer's and the personal ones (list_launcher_profiles()), then the
-# profile in use when it is another file (one the Profile page opened)
-launcher_profile_choices <- function(ctx, active = launcher_profile_path(ctx)) {
+# The profiles to choose from (list_launcher_profiles()), as a data.frame of
+# name, path, kind ("application" or "user"), writable and label: "default
+# (Application)" for the installer's, "<name> (Application)" for one an
+# administrator put in its folder, "<name> (User)" for the account's own
+launcher_profile_choices <- function(ctx) {
   profiles <- ravemanager:::list_launcher_profiles(ctx$installer_profile, ctx$paths$profiles)
-  path <- profiles$path
-  label <- sprintf("%s (%s)", profiles$name, profiles$kind)
-  if (length(active) == 1 && !is.na(active) && nzchar(active) && file.exists(active) &&
-      !(active %in% path)) {
-    path <- c(path, active)
-    label <- c(label, sprintf("%s (file)", tools::file_path_sans_ext(basename(active))))
-  }
-  data.frame(path = as.character(path), label = as.character(label), stringsAsFactors = FALSE)
+  where <- unname(c(application = "Application", user = "User")[profiles$kind])
+  data.frame(
+    name = as.character(profiles$name), path = as.character(profiles$path),
+    kind = as.character(profiles$kind), writable = as.logical(profiles$writable),
+    label = as.character(sprintf("%s (%s)", profiles$name, where)),
+    stringsAsFactors = FALSE
+  )
 }
 
 launcher_profile_menu <- function(ctx) {
@@ -487,7 +507,7 @@ launcher_frame_server <- function(input, output, session, ctx = launcher_context
     }
     # The menu follows the profile in use, which the Profile page changes too
     active <- launcher_profile_path(ctx)
-    profiles <- launcher_profile_choices(ctx, active)
+    profiles <- launcher_profile_choices(ctx)
     if (!identical(list(profiles, active), last$profiles)) {
       last$profiles <- list(profiles, active)
       send_profiles(profiles)
@@ -505,19 +525,15 @@ launcher_frame_server <- function(input, output, session, ctx = launcher_context
     }
   }
 
-  shiny::observe({
-    shiny::invalidateLater(1000)
-    # An error must not end the page's session; it is logged once
-    tryCatch(status_poll(), error = function(e) {
-      launcher_warn(ctx, "could not update the status bar", e, key = "status")
-    })
-  })
+  # At each round of the launcher's poll (R/poll.R); an error is logged once
+  launcher_poll(ctx, session, status_poll, key = "status")
 
   # A change that fails leaves the profile in use: the page says why and its
-  # menu goes back to that profile
+  # menu goes back to that profile. Only a profile of the menu is taken.
   shiny::observeEvent(input$launcher_profile, {
     path <- input$launcher_profile
-    if (is.character(path) && length(path) == 1 && nzchar(path) && file.exists(path) &&
+    if (is.character(path) && length(path) == 1 && nzchar(path) &&
+        path %in% launcher_profile_choices(ctx)$path &&
         !identical(path, launcher_profile_path(ctx))) {
       tryCatch(set_launcher_profile(ctx, path), error = function(e) {
         launcher_warn(ctx, sprintf("could not change the profile to %s", path), e)

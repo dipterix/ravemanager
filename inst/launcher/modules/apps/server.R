@@ -3,6 +3,7 @@
 # id, its status and its operations as icons with tooltips: Start (Stop while
 # it runs or starts), Open in browser, Log, Open folder and Delete. New
 # session and Start ask for the host and the port first (apps_start_dialog()).
+# What an action did, or why it did not, shows as a toast (launcher_toast()).
 # The work is done by R/sessions.R and R/supervisor.R; this file is the page.
 
 apps_ui <- function(ns) {
@@ -11,28 +12,22 @@ apps_ui <- function(ns) {
     tools = shiny::actionButton(
       ns("new_session"), "New session", icon = shiny::icon("plus"), class = "btn-sm btn-primary"
     ),
-    shiny::uiOutput(ns("notice")),
     shiny::uiOutput(ns("sessions"))
   )
 }
 
 # The dialog before a start: where RAVE listens (session_hosts; localhost by
 # default) and the port (empty or 0 for a random free one), then Cancel and
-# Start. `id` NULL is a new session. `problem`, a host or port refused, shows
-# in red above them, with the values given kept.
-apps_start_dialog <- function(ns, id = NULL, host = "127.0.0.1", port = NULL, problem = NULL) {
-  port <- suppressWarnings(as.numeric(port))
-  port <- if (length(port) == 1 && !is.na(port)) port
-  port_input <- shiny::numericInput(ns("start_port"), "Port", value = port, min = 0, max = 65535, step = 1)
+# Start. `id` NULL is a new session. A host or port refused shows as a toast,
+# and the dialog stays as it is.
+apps_start_dialog <- function(ns, id = NULL) {
+  port_input <- shiny::numericInput(ns("start_port"), "Port", value = NULL, min = 0, max = 65535, step = 1)
   port_input <- htmltools::tagQuery(port_input)$find("input")$addAttrs(placeholder = "random")$allTags()
   shiny::modalDialog(
     title = if (is.null(id)) "New RAVE session" else paste("Start", id),
     easyClose = TRUE,
-    if (length(problem)) shiny::div(class = "alert alert-danger py-2", role = "alert", problem),
     shiny::selectInput(
-      ns("start_host"), "Host", choices = session_hosts,
-      selected = if (length(host) == 1 && host %in% session_hosts) host else session_hosts[[1]],
-      selectize = FALSE
+      ns("start_host"), "Host", choices = session_hosts, selected = session_hosts[[1]], selectize = FALSE
     ),
     shiny::p(
       class = "small text-muted launcher-field-help",
@@ -86,8 +81,8 @@ apps_sessions_ui <- function(sessions, input) {
   problems <- attr(sessions, "problems")
   if (length(problems)) {
     return(shiny::div(
-      class = "alert alert-warning mb-1", role = "alert",
-      shiny::p("The active profile has problems, so its sessions cannot be listed:"),
+      class = "text-danger small my-1",
+      shiny::p(class = "mb-1", "The profile in use has problems, so its sessions cannot be listed:"),
       shiny::tags$ul(class = "mb-0", lapply(problems, shiny::tags$li))
     ))
   }
@@ -117,34 +112,41 @@ apps_sessions_ui <- function(sessions, input) {
 server <- function(input, output, session, ...) {
   ctx <- launcher_context()
   ns <- session$ns
+  # The last notice, which shows as a toast
   notice <- shiny::reactiveVal(NULL)
+  show <- function(result) {
+    if (!is.null(result)) {
+      notice(result)
+      launcher_toast(result, session)
+    }
+  }
   # What the start dialog is open for: list(id = <id>), or list(id = NULL)
   # for a new session; NULL when it is closed
   pending <- shiny::reactiveVal(NULL)
 
-  polled <- shiny::reactivePoll(
-    1000, session,
-    checkFunc = function() apps_poll_key(ctx),
-    valueFunc = function() apps_sessions(ctx)
-  )
-  # The table's listing changes only when the sessions do: the poll's key
-  # changes every 5 s and with every job, and drawing the table again would
-  # drop a click launcher.js waits on (Delete? needs a second one)
+  # At each round of the launcher's poll, the sessions are listed again when
+  # the poll's key (apps_poll_key()) has changed, every 5 s and with every
+  # job. The table's listing changes only when the sessions do: drawing the
+  # table again would drop a click launcher.js waits on (Delete? needs a
+  # second one).
   sessions <- shiny::reactiveVal(NULL)
-  shiny::observe({
-    listed <- polled()
-    if (!identical(listed, shiny::isolate(sessions()))) {
-      sessions(listed)
+  launcher_poll(ctx, session, local({
+    seen <- NULL
+    function() {
+      key <- apps_poll_key(ctx)
+      if (!identical(key, seen)) {
+        listed <- apps_sessions(ctx)
+        seen <<- key
+        if (!identical(listed, shiny::isolate(sessions()))) {
+          sessions(listed)
+        }
+      }
     }
-  })
+  }), key = "apps")
   output$sessions <- shiny::renderUI({
     shiny::req(!is.null(sessions()))
     apps_sessions_ui(sessions(), ns("action"))
   })
-  output$notice <- shiny::renderUI({
-    launcher_notice_ui(notice())
-  })
-
   # What a start found out later (it runs, or it failed)
   message <- shiny::reactivePoll(
     1000, session,
@@ -152,7 +154,7 @@ server <- function(input, output, session, ...) {
     valueFunc = function() ctx$message
   )
   shiny::observeEvent(message(), {
-    notice(message()[c("type", "text")])
+    show(message()[c("type", "text")])
   }, ignoreInit = TRUE)
 
   open_start_dialog <- function(id) {
@@ -170,18 +172,15 @@ server <- function(input, output, session, ...) {
       if (apps_valid_id(action$id)) {
         open_start_dialog(action$id)
       } else {
-        notice(apps_notice("danger", "That is not a RAVE session."))
+        show(apps_notice("danger", "That is not a RAVE session."))
       }
       return()
     }
-    result <- apps_try(apps_action(ctx, action$action, action$id))
-    if (!is.null(result)) {
-      notice(result)
-    }
+    show(apps_try(apps_action(ctx, action$action, action$id)))
   })
 
-  # Start in the dialog: a host or port refused keeps it open, with the
-  # problem; anything else closes it and shows in the notice
+  # Start in the dialog: a host or port refused keeps it open, as it is, and
+  # shows why; anything else closes it
   shiny::observeEvent(input$start_confirm, {
     target <- pending()
     if (is.null(target)) {
@@ -190,13 +189,11 @@ server <- function(input, output, session, ...) {
     }
     result <- apps_try(apps_start_session(ctx, target$id, input$start_port, input$start_host))
     if (length(result$field)) {
-      shiny::showModal(apps_start_dialog(
-        ns, target$id, host = input$start_host, port = input$start_port, problem = result$text
-      ))
+      show(result)
       return()
     }
     pending(NULL)
     shiny::removeModal()
-    notice(result)
+    show(result)
   })
 }

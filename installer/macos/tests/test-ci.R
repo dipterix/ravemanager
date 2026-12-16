@@ -1185,6 +1185,10 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     "### The launcher", "Apps:", "Profile:", "Configuration:", "About:", "read only, with Copy and Show in Finder",
     "`~/Library/Application Support/RAVE/LauncherApp/`", "`user-settings.dcf`",
     "a\ngreen circle under 91 days, a yellow one from 91 days, a red one from 182 days",
+    # How the pages follow what changes: the launcher's one poll, a round once
+    # a second
+    "The pages follow what changes through the launcher's one poll (`inst/launcher/R/poll.R`),\na round once a second:",
+    "nothing changed sends a page nothing, so the page's busy bar stays still.",
     # The launcher's one log: what it holds, its rotation, what goes, the
     # terminal panel and its badge
     "launcher.log     the launcher's one log: its events, one line each with the level, what",

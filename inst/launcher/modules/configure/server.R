@@ -307,9 +307,11 @@ server <- function(input, output, session, ...) {
   # Make default is saving (`default`)
   pending <- new.env(parent = emptyenv())
 
+  # The last notice, which shows as a toast
   show <- function(result) {
     if (!is.null(result)) {
       notice(result)
+      launcher_toast(result, session)
     }
   }
   bump <- function() refresh(shiny::isolate(refresh()) + 1L)
@@ -328,17 +330,17 @@ server <- function(input, output, session, ...) {
     if (is.null(state) || !length(state$names)) NULL else command_text(c("rave", "install", state$names))
   }
   # The templates are listed again when a command ends or the profile in use
-  # changes (or its file)
-  templates_changed <- shiny::reactivePoll(
-    1000, session,
-    checkFunc = function() {
-      profile <- launcher_profile_path(ctx)
-      list(ctx$supervisor$serial, profile, if (nzchar(profile)) file.mtime(profile))
-    },
-    valueFunc = function() as.numeric(Sys.time())
-  )
+  # changes (or its file): what they depend on, as the last round of the
+  # launcher's poll found it
+  templates_changed <- shiny::reactiveVal(NULL)
+  launcher_poll(ctx, session, function() {
+    profile <- launcher_profile_path(ctx)
+    key <- list(ctx$supervisor$serial, profile, if (nzchar(profile)) file.mtime(profile))
+    if (!identical(key, shiny::isolate(templates_changed()))) {
+      templates_changed(key)
+    }
+  }, key = "templates")
 
-  output$notice <- shiny::renderUI(launcher_notice_ui(notice()))
   output$r_packages <- shiny::renderUI({
     refresh()
     configure_r_packages_ui(ctx)
@@ -358,11 +360,13 @@ server <- function(input, output, session, ...) {
   })
   # The offer follows the snippet folders: it goes once the command has
   # linked the account's folder
-  snippets_state <- shiny::reactivePoll(
-    1000, session,
-    checkFunc = function() configure_snippets_state(ctx),
-    valueFunc = function() configure_snippets_state(ctx)
-  )
+  snippets_state <- shiny::reactiveVal(NULL)
+  launcher_poll(ctx, session, function() {
+    state <- configure_snippets_state(ctx)
+    if (!identical(state, shiny::isolate(snippets_state()))) {
+      snippets_state(state)
+    }
+  }, key = "snippets")
   output$snippets_shared <- shiny::renderUI(configure_snippets_ui(snippets_state(), ns))
 
   # ---- installs and updates: administrators, after the dialog ----
@@ -400,7 +404,7 @@ server <- function(input, output, session, ...) {
     pending$args <- NULL
     shiny::removeModal()
     queue_package_change(ctx, args)
-    # The notice adds what happens when it ends (launcher_notice_ui())
+    # The notice adds what happens when it ends (launcher_toast())
     notice <- apps_notice("info", sprintf("Queued %s.", command_text(c("rave", args))))
     notice$restart <- TRUE
     notice
@@ -525,16 +529,11 @@ server <- function(input, output, session, ...) {
     }
   })
 
-  # ---- Make default: the profile in use, through Save or Save as ----
+  # ---- Make default: the template brain of the profile in use ----
 
-  write_default <- function(job, target = job$path) {
-    profile_write(ctx, job$path, job$edits, target)
-    bump()
-    apps_notice("success", sprintf(
-      "%s is the default template brain of %s now.", job$edits[[1]], basename(target)
-    ))
-  }
-
+  # Saved where the Profile page's Validate & Save saves (profile_save_target()):
+  # into a profile of the account's own, or, for an application profile, into
+  # the account's own copy of it, which becomes the profile in use
   make_default <- function(name) {
     profile <- launcher_profile_path(ctx)
     if (length(profile) != 1 || !nzchar(profile) || !file.exists(profile)) {
@@ -543,61 +542,16 @@ server <- function(input, output, session, ...) {
     if (!(name %in% ravemanager:::installed_template_subjects(profile))) {
       return(apps_notice("danger", sprintf("%s is not installed. Add it first, then make it the default.", name)))
     }
-    fields <- ravemanager:::read_dcf_record(profile)
-    job <- list(path = profile, edits = c("threeBrain/template_subject" = name), fields = fields)
-    refusal <- profile_save_refusal(ctx, profile)
-    if (is.null(refusal) && !profile_is_installer(ctx, profile)) {
-      return(write_default(job))
+    target <- profile_save_target(ctx, profile)
+    if (!is.null(target$problem)) {
+      return(apps_notice("danger", target$problem))
     }
-    if (is.null(refusal)) {
-      pending$default <- job
-      shiny::showModal(profile_confirm_dialog(ns, profile, job$edits, fields, "default_confirm"))
-      return(NULL)
-    }
-    job$text <- sprintf(
-      "%s cannot be changed from this account. Save a copy of it as a profile of your own, with %s as its template brain; the copy becomes the profile in use.",
-      basename(profile), name
-    )
-    pending$default <- job
-    shiny::showModal(profile_save_as_dialog(ns, job$text, "default_name", "default_save_as"))
-    NULL
+    profile_write(ctx, profile, c("threeBrain/template_subject" = name), target$path)
+    bump()
+    saved <- profile_entry(ctx, target$path)
+    label <- if (is.null(saved)) target$path else saved$label
+    apps_notice("success", sprintf("%s is the default template brain of %s now.", name, label))
   }
-
-  default_confirmed <- function() {
-    job <- pending$default
-    pending$default <- NULL
-    if (is.null(job)) {
-      return(NULL)
-    }
-    refusal <- profile_save_refusal(ctx, job$path)
-    if (!is.null(refusal)) {
-      return(apps_notice("danger", refusal))
-    }
-    write_default(job)
-  }
-
-  default_saved_as <- function() {
-    job <- pending$default
-    if (is.null(job)) {
-      return(NULL)
-    }
-    target <- profile_save_as_target(ctx, input$default_name, job$path)
-    if (!is.null(target$notice)) {
-      shiny::showModal(profile_save_as_dialog(
-        ns, job$text, "default_name", "default_save_as", input_text(input$default_name), target$notice$text
-      ))
-      return(NULL)
-    }
-    pending$default <- NULL
-    shiny::removeModal()
-    write_default(job, target$path)
-  }
-
-  shiny::observeEvent(input$default_confirm, {
-    shiny::removeModal()
-    show(apps_try(default_confirmed()))
-  })
-  shiny::observeEvent(input$default_save_as, show(apps_try(default_saved_as())))
 
   # ---- the buttons in lists: Copy, Add, Make default ----
 

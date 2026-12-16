@@ -16,7 +16,8 @@
 # - Tasks: steps that wait for something (a session start, the restart after
 #   an install), advanced a little at each tick.
 # supervisor_tick() collects the children that ended, starts the next change
-# and steps the tasks; launcher_start_ticking() calls it every 0.5 s.
+# and steps the tasks; launcher_start_ticking() adds it to the launcher's
+# poll (R/poll.R), which calls it once a second.
 # When the launcher ends by an interrupt, launcher_cancel_downloads() stops
 # the downloads (templates, subjects, snippets); installs and updates go on.
 
@@ -423,16 +424,21 @@ restart_when_idle <- function(ctx, after) {
   add_task(sup, task)
 }
 
-# Calls supervisor_tick() every `interval` seconds while the launcher runs
-# (later's event loop, which shiny runs)
-launcher_start_ticking <- function(ctx, interval = 0.5) {
-  tick <- function() {
+# Adds the supervisor's round, supervisor_tick(), to the launcher's poll
+# (ctx$poll, R/poll.R) and starts the poll: a round once a second while the
+# launcher runs, in later's event loop, which shiny runs. Once ctx$stopping
+# is TRUE (the launcher has ended), the next round ends the poll instead of
+# running the supervisor's round, so no change that waits starts after the
+# launcher has ended.
+launcher_start_ticking <- function(ctx) {
+  poll <- ctx$poll
+  poll$add(function() {
     if (isTRUE(ctx$stopping)) {
-      return(invisible())
+      poll$stop()
+    } else {
+      supervisor_tick(ctx$supervisor)
     }
-    supervisor_tick(ctx$supervisor)
-    later::later(tick, interval)
-  }
-  later::later(tick, interval)
+  }, key = "supervisor")
+  poll$start()
   invisible()
 }

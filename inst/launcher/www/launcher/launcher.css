@@ -205,6 +205,18 @@ body.rave-native .rave-browser-only {
   display: none !important;
 }
 
+/* Profile: the menu in the card's header, and the read-only fields folded
+   in a <details> */
+.launcher-profile-select {
+  width: auto;
+  max-width: 18rem;
+}
+
+.launcher-details > summary {
+  cursor: pointer;
+  color: var(--bs-secondary-color);
+}
+
 /* Profile, Configuration and About */
 .launcher-scroll {
   max-height: 16rem;

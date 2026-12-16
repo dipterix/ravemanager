@@ -1,29 +1,60 @@
 skip_on_os("windows")
 
-test_that("list_launcher_profiles() lists the installer's and personal profiles", {
+test_that("list_launcher_profiles() lists the application's profiles, the installer's first as default, then the account's own", {
   root <- tempfile("pkgroot-")
   personal <- tempfile("personal-")
   on.exit(unlink(c(root, personal), recursive = TRUE))
-  installer <- make_launcher_profile(root, "installer.dcf")
+  installer <- make_launcher_profile(root, "rave.dcf")
+  # An administrator's profile next to the installer's, and .dcf files there
+  # that are not profiles: the packages added (additions.dcf) and a note
+  lab <- make_launcher_profile(root, "lab.dcf")
+  write.dcf(data.frame(Package = c("foo", "bar"), Added = "2026-12-01T09:00:00-05:00",
+                       stringsAsFactors = FALSE), file.path(root, "additions.dcf"))
+  writeLines("not a profile", file.path(root, "notes.dcf"))
   dir.create(personal)
   writeLines("paths/data: /x", file.path(personal, "mine.dcf"))
   writeLines("paths/data: /x", file.path(personal, "other.dcf"))
   writeLines("x", file.path(personal, "notes.txt"))
+  writeLines("nosection: x", file.path(personal, "broken.dcf"))
 
+  expect_identical(ravemanager:::launcher_application_dir(installer), root)
   profiles <- ravemanager:::list_launcher_profiles(installer, personal)
   expect_identical(names(profiles), c("name", "path", "kind", "writable"))
-  expect_identical(profiles$kind, c("installer", "personal", "personal"))
-  expect_identical(profiles$name, c("installer", "mine", "other"))
-  expect_identical(profiles$path[[2]], file.path(personal, "mine.dcf"))
-  expect_true(all(profiles$writable[2:3]))
+  expect_identical(profiles$name, c("default", "lab", "mine", "other"))
+  expect_identical(profiles$kind, c("application", "application", "user", "user"))
+  expect_identical(profiles$path, c(installer, lab, file.path(personal, c("mine.dcf", "other.dcf"))))
+  expect_true(all(profiles$writable[3:4]))
   expect_type(profiles$writable, "logical")
+  # The application's folder can be another
+  elsewhere <- ravemanager:::list_launcher_profiles(installer, personal, application_dir = personal)
+  expect_identical(elsewhere$name, c("default", "mine", "other", "mine", "other"))
 
   # no installer profile, no personal folder
   none <- ravemanager:::list_launcher_profiles("", tempfile("none-"))
   expect_identical(nrow(none), 0L)
   expect_identical(names(none), c("name", "path", "kind", "writable"))
-  # an installer profile named by a path that is gone is not listed
-  expect_identical(nrow(ravemanager:::list_launcher_profiles(tempfile(), tempfile())), 0L)
+  # an installer profile named by a path that is gone is not listed, and
+  # its folder is no application folder
+  gone <- file.path(root, "gone.dcf")
+  expect_identical(ravemanager:::launcher_application_dir(gone), "")
+  expect_identical(nrow(ravemanager:::list_launcher_profiles(gone, tempfile())), 0L)
+  expect_identical(ravemanager:::launcher_application_dir(""), "")
+})
+
+test_that("is_launcher_profile() takes a .dcf file of one record of <section>/<key> fields", {
+  root <- tempfile("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE))
+  profile <- make_launcher_profile(root)
+  expect_true(ravemanager:::is_launcher_profile(profile))
+  write.dcf(data.frame(Package = c("foo", "bar"), stringsAsFactors = FALSE), file.path(root, "two.dcf"))
+  writeLines("nosection: x", file.path(root, "flat.dcf"))
+  writeLines("paths/data: /x", file.path(root, "profile.txt"))
+  file.create(file.path(root, "empty.dcf"))
+  for (path in c(file.path(root, c("two.dcf", "flat.dcf", "profile.txt", "empty.dcf", "missing.dcf")), root)) {
+    expect_false(ravemanager:::is_launcher_profile(path), info = path)
+  }
+  expect_false(ravemanager:::is_launcher_profile(NA_character_))
+  expect_false(ravemanager:::is_launcher_profile(character()))
 })
 
 test_that("save_profile_fields() changes only editable fields", {
@@ -54,7 +85,7 @@ test_that("save_profile_fields() changes only editable fields", {
   expect_identical(list.files(target_dir, all.files = TRUE, no.. = TRUE), "alice.dcf")
 })
 
-test_that("save_profile_fields() refuses build/root", {
+test_that("save_profile_fields() refuses build/root and the runtime folder", {
   root <- tempfile("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   source <- make_launcher_profile(root)
@@ -62,6 +93,10 @@ test_that("save_profile_fields() refuses build/root", {
   expect_error(
     ravemanager:::save_profile_fields(source, c("build/root" = "/elsewhere")),
     "build/root"
+  )
+  expect_error(
+    ravemanager:::save_profile_fields(source, c("paths/runtime_root" = "/elsewhere")),
+    "paths/runtime_root"
   )
   expect_error(
     ravemanager:::save_profile_fields(

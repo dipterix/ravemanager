@@ -1,8 +1,9 @@
 # The terminal panel: a read-only view of one log at a time (the launcher's
 # launcher.log, which the commands it runs write into too, or a session's
 # console.log), which follows the file as it grows. The page asks for
-# nothing: the frame's server reads the chosen file from where it left off
-# every 500 ms and sends what is new.
+# nothing: at each round of the launcher's poll (R/poll.R), once a second,
+# the frame's server reads the chosen file from where it left off and sends
+# what is new, if anything; the menu of logs is read again at most every 2 s.
 #
 # Which log the panel shows, and whether it is open, is in the launcher
 # context (ctx$terminal), so any page can ask for it: terminal_show().
@@ -201,14 +202,9 @@ terminal_server <- function(input, output, session, ctx = launcher_context()) {
     }
   }
 
-  shiny::observe({
-    shiny::invalidateLater(500)
-    # A log that cannot be read must not end the page's session; the error is
-    # logged once
-    tryCatch(terminal_poll(), error = function(e) {
-      launcher_warn(ctx, "could not update the terminal panel", e, key = "terminal")
-    })
-  })
+  # At each round of the launcher's poll; a log that cannot be read is logged
+  # once
+  launcher_poll(ctx, session, terminal_poll, key = "terminal")
 
   # The page reports the panel opened or closed, or another log chosen
   shiny::observeEvent(input$launcher_terminal_state, {

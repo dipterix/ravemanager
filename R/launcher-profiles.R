@@ -1,31 +1,74 @@
 # Profiles as the launcher lists, edits and checks them. Base R only;
 # everything is internal.
 
-# The profile fields a person may change from the launcher
+# The profile fields a person may change from the launcher: the data
+# folders and the template brain, and, in the account's own profiles, the
+# library, pandoc and conda (the launcher decides which a profile shows).
+# The other fields, the runtime folder among them, are shown and not changed.
 launcher_editable_fields <- c(
-  "paths/data", "paths/raw", "paths/bids", "paths/runtime_root",
-  "threeBrain/template_subject"
+  "paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
+  "paths/library", "paths/pandoc", "paths/conda"
 )
 
-# The profiles to choose from, as a data.frame of name, path, kind
-# ("installer" or "personal") and writable: the installer's profile (when
-# `installer` names a file) and the `*.dcf` files in `personal_dir`
+# The folder of the application's profiles: the folder of the installer's
+# profile (`<root>/profiles`, /Applications/rave/profiles), "" when
+# `installer` names no file
+launcher_application_dir <- function(installer = Sys.getenv("RAVE_PKG_PROFILE")) {
+  if (length(installer) == 1 && !is.na(installer) && nzchar(installer) &&
+      file.exists(installer) && !dir.exists(installer)) {
+    dirname(installer)
+  } else {
+    ""
+  }
+}
+
+# Whether `path` is a DCF file that reads as a RAVE profile: one record whose
+# fields are all named <section>/<key>. additions.dcf, next to the installer's
+# profile, is not one.
+is_launcher_profile <- function(path) {
+  length(path) == 1 && !is.na(path) && file.exists(path) && !dir.exists(path) &&
+    is_dcf_profile(path) &&
+    tryCatch({
+      suppressWarnings(read_profile(path))
+      TRUE
+    }, error = function(e) FALSE)
+}
+
+# The profiles to choose from, as a data.frame of name, path, kind and
+# writable. Kind "application": the installer's profile, named "default"
+# (when `installer` names a file), then the other profiles an administrator
+# put in `application_dir` (/Applications/rave/profiles); kind "user": the
+# account's own, in `personal_dir`. A profile there is a `*.dcf` file that
+# reads as one (is_launcher_profile()), named by its file name; each kind is
+# sorted by file name.
 list_launcher_profiles <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
-                                   personal_dir = launcher_paths()$profiles) {
+                                   personal_dir = launcher_paths()$profiles,
+                                   application_dir = launcher_application_dir(installer)) {
   name <- character()
   path <- character()
   kind <- character()
-  if (length(installer) == 1 && !is.na(installer) && nzchar(installer) &&
-      file.exists(installer) && !dir.exists(installer)) {
-    name <- tools::file_path_sans_ext(basename(installer))
+  has_installer <- nzchar(launcher_application_dir(installer))
+  if (has_installer) {
+    name <- "default"
     path <- installer
-    kind <- "installer"
+    kind <- "application"
   }
-  personal <- sort(list.files(personal_dir, pattern = "\\.dcf$", full.names = TRUE))
-  personal <- personal[!dir.exists(personal)]
-  name <- c(name, tools::file_path_sans_ext(basename(personal)))
-  path <- c(path, personal)
-  kind <- c(kind, rep("personal", length(personal)))
+  found <- function(dir) {
+    if (length(dir) != 1 || is.na(dir) || !nzchar(dir) || !dir.exists(dir)) {
+      return(character())
+    }
+    files <- sort(list.files(dir, pattern = "\\.dcf$", ignore.case = TRUE, full.names = TRUE))
+    files[vapply(files, is_launcher_profile, NA)]
+  }
+  application <- found(application_dir)
+  if (has_installer) {
+    same <- normalizePath(application, mustWork = FALSE) == normalizePath(installer, mustWork = FALSE)
+    application <- application[!same]
+  }
+  user <- found(personal_dir)
+  name <- c(name, tools::file_path_sans_ext(basename(c(application, user))))
+  path <- c(path, application, user)
+  kind <- c(kind, rep("application", length(application)), rep("user", length(user)))
   data.frame(
     name = as.character(name), path = as.character(path), kind = as.character(kind),
     writable = unname(file.access(path, 2L) == 0L),
@@ -36,8 +79,9 @@ list_launcher_profiles <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
 # Copies the profile `source` to `target` with some fields changed. `fields`
 # is a named character vector or list; only `launcher_editable_fields` may be
 # in it. Every other field of `source` is kept as it is (its comment lines
-# are not). A `target` other than `source` is a personal profile and its file
-# name must match `^[A-Za-z0-9][A-Za-z0-9._-]*\.dcf$`. Written atomically.
+# are not). A `target` other than `source` is a profile of the account's own
+# and its file name must match `^[A-Za-z0-9][A-Za-z0-9._-]*\.dcf$`. Written
+# atomically.
 save_profile_fields <- function(source, fields, target = source) {
   fields <- unlist(fields)
   if (length(fields) && (is.null(names(fields)) || anyNA(names(fields)))) {

@@ -1,17 +1,29 @@
 # Pieces the pages share: the notice, the buttons launcher.js handles (with a
 # label or an icon), a command with Copy, a card and a table.
 
-# A notice (list(type, text), apps_notice()) as an alert; NULL for none. A
-# notice with `restart` TRUE (an install or update queued) adds what happens
-# when the command ends (restart_note_ui()).
-launcher_notice_ui <- function(notice) {
-  if (is.null(notice)) {
-    return(NULL)
+# Shows a notice (list(type, text), apps_notice()) as one of shidashi's
+# toasts, at the top right of the page; NULL shows nothing. `items`, a
+# character vector, are listed under the text. A notice with `restart` TRUE
+# (an install or update queued) adds what happens when the command ends
+# (restart_note_ui()). An error stays until it is closed; the others go
+# after 6 s. Returns the notice, invisibly.
+launcher_toast <- function(notice, session = shiny::getDefaultReactiveDomain()) {
+  if (is.null(notice) || is.null(session)) {
+    return(invisible(notice))
   }
-  shiny::div(
-    class = sprintf("alert alert-%s py-2", notice$type), role = "alert", notice$text,
-    if (isTRUE(notice$restart)) restart_note_ui()
+  type <- if (isTRUE(notice$type %in% c("success", "info", "warning", "danger"))) notice$type else "info"
+  title <- c(success = "Done", info = "Note", warning = "Warning", danger = "Error")[[type]]
+  text <- gsub("\n", "<br>", htmltools::htmlEscape(paste(notice$text, collapse = " ")), fixed = TRUE)
+  body <- shiny::tagList(
+    shiny::HTML(text),
+    if (length(notice$items)) shiny::tags$ul(class = "mb-0 mt-1 ps-3", lapply(notice$items, shiny::tags$li)),
+    if (isTRUE(notice$restart)) shiny::div(class = "mt-1", restart_note_ui())
   )
+  shidashi::show_notification(
+    as.character(body), title = title, type = type, class = paste0("text-bg-", type),
+    autohide = type != "danger", delay = 6000, session = session
+  )
+  invisible(notice)
 }
 
 # The note a list that could not be read carries (its attribute "problem",
