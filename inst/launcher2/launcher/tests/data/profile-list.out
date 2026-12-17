@@ -1,0 +1,23 @@
+[
+  {
+    "name": "default",
+    "kind": "application",
+    "label": "default (Application)",
+    "path": "/Applications/rave/profiles/rave.dcf",
+    "writable": false
+  },
+  {
+    "name": "lab",
+    "kind": "application",
+    "label": "lab (Application)",
+    "path": "/Applications/rave/profiles/lab.dcf",
+    "writable": false
+  },
+  {
+    "name": "mine",
+    "kind": "user",
+    "label": "mine (User)",
+    "path": "/Users/someone/Library/Application Support/RAVE/profiles/mine.dcf",
+    "writable": true
+  }
+]

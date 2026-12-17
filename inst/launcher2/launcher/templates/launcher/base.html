@@ -1,0 +1,103 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}{% endblock %} - {{ launcher_name }}</title>
+  <link rel="icon" href="{% static 'shidashi/favicon.ico' %}">
+  <link rel="stylesheet" href="{% static 'bootstrap/bootstrap.min.css' %}">
+  <link rel="stylesheet" href="{% static 'fontawesome/css/all.min.css' %}">
+  <link rel="stylesheet" href="{% static 'shidashi/shidashi/css/shidashi.css' %}">
+  <link rel="stylesheet" href="{% static 'launcher/launcher.css' %}">
+  <script src="{% static 'launcher/launcher.js' %}" defer></script>
+</head>
+<body class="launcher-frame has-sidebar sidebar-open" data-launcher-login="{% url 'login' %}">
+<div class="shidashi-wrapper">
+
+  <nav class="shidashi-header navbar navbar-expand">
+    <ul class="navbar-nav">
+      <li class="nav-item">
+        <a class="nav-link" href="#" role="button" title="Menu" aria-label="Menu" data-launcher-toggle="sidebar"><i class="fas fa-bars" aria-hidden="true"></i></a>
+      </li>
+    </ul>
+    <ul class="navbar-nav ms-auto">
+      <li class="nav-item me-1">
+        <button id="launcher_terminal_toggle" type="button" class="btn btn-sm btn-outline-secondary" title="Terminal" aria-controls="launcher_terminal" aria-expanded="false">
+          <i class="fas fa-terminal" aria-hidden="true"></i> Terminal
+          <span id="launcher_terminal_count" class="badge text-bg-secondary">{{ statusbar.sessions_running|add:statusbar.jobs_running }}</span>
+        </button>
+      </li>
+      <li class="nav-item">
+        <a class="nav-link" href="#" role="button" title="Toggle theme" aria-label="Toggle theme" data-launcher-toggle="theme"><i class="fas fa-moon" aria-hidden="true"></i></a>
+      </li>
+      {% if user.is_authenticated and not launcher_local %}
+      <li class="nav-item ms-2">
+        <span class="navbar-text launcher-user">{{ user.get_username }}</span>
+      </li>
+      <li class="nav-item">
+        <form method="post" action="{% url 'logout' %}" class="launcher-signout">{% csrf_token %}<button type="submit" class="btn btn-sm btn-link nav-link">Sign out</button></form>
+      </li>
+      {% endif %}
+    </ul>
+  </nav>
+
+  <nav class="shidashi-sidebar shidashi-sidebar--dark" aria-label="Pages">
+    <a href="{% url 'launcher:apps' %}" class="shidashi-brand-link justify-content-center align-items-center">
+      <span class="shidashi-brand-text">{{ launcher_name }}</span>
+    </a>
+    <div class="shidashi-sidebar-content">
+      <ul class="shidashi-nav">
+        <li class="shidashi-nav-item{% if page == 'apps' %} active{% endif %}">
+          <a href="{% url 'launcher:apps' %}" class="shidashi-nav-link" title="Apps"><i class="nav-icon fas fa-rocket" aria-hidden="true"></i><span>Apps</span></a>
+        </li>
+        <li class="shidashi-nav-item{% if page == 'launchers' %} active{% endif %}">
+          <a href="{% url 'launcher:launchers' %}" class="shidashi-nav-link" title="Other launchers"><i class="nav-icon fas fa-network-wired" aria-hidden="true"></i><span>Other launchers</span></a>
+        </li>
+        {% if is_owner %}
+        <li class="shidashi-nav-item{% if page == 'settings' %} active{% endif %}">
+          <a href="{% url 'launcher:settings' %}" class="shidashi-nav-link" title="Settings"><i class="nav-icon fas fa-gear" aria-hidden="true"></i><span>Settings</span></a>
+        </li>
+        {% endif %}
+        {% if user.is_staff %}
+        <li class="shidashi-nav-item">
+          <a href="{% url 'admin:index' %}" class="shidashi-nav-link" title="Admin"><i class="nav-icon fas fa-user-shield" aria-hidden="true"></i><span>Admin</span></a>
+        </li>
+        {% endif %}
+      </ul>
+    </div>
+  </nav>
+
+  <div class="shidashi-content">
+    <main class="container-fluid py-3">
+      {% for message in messages %}
+      <div class="alert alert-{% if message.level_tag == 'error' %}danger{% else %}{{ message.level_tag|default:'info' }}{% endif %}" role="status">{{ message }}</div>
+      {% endfor %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <footer id="launcher_statusbar" class="launcher-statusbar">
+    <span class="launcher-status-items">{% for item in statusbar.items %}<span class="launcher-status-item">{{ item }}{% if statusbar.age and item|slice:":5" == "RAVE " %}<span class="launcher-age-dot launcher-age-{{ statusbar.age }}" title="{% if statusbar.age == 'green' %}RAVE was updated less than 91 days ago.{% elif statusbar.age == 'yellow' %}RAVE was last updated 91 or more days ago.{% else %}RAVE was last updated 182 or more days ago.{% endif %}"></span>{% endif %}</span>{% endfor %}</span>
+    <span id="launcher_poll_error" class="launcher-poll-error" title="{{ statusbar.error }}">{{ statusbar.error }}</span>
+    <span id="launcher_sessions_running" class="launcher-sessions-running">{{ statusbar.sessions_running }} session{{ statusbar.sessions_running|pluralize }} running</span>
+  </footer>
+
+  <aside id="launcher_terminal" class="launcher-terminal" aria-label="Terminal" aria-hidden="true">
+    <div class="launcher-terminal-head">
+      <strong>Terminal</strong>
+      <select class="form-select form-select-sm launcher-terminal-select" aria-label="Log"></select>
+      <button type="button" class="btn-close launcher-terminal-close" aria-label="Close"></button>
+    </div>
+    <pre id="launcher_terminal_output" class="launcher-terminal-output"></pre>
+    <div class="launcher-terminal-foot">
+      <button type="button" class="btn btn-sm btn-outline-secondary launcher-terminal-copy">Copy</button>
+      <span class="small text-muted text-truncate launcher-terminal-path"></span>
+    </div>
+  </aside>
+
+  <div id="launcher_toasts" class="launcher-toasts" aria-live="polite"></div>
+
+</div>
+</body>
+</html>

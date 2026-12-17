@@ -1,0 +1,99 @@
+"""Who a request is.
+
+A request from this Mac (127.0.0.1, ::1, also as ::ffff:127.0.0.1, or one of
+this Mac's addresses) is the owner: a superuser named after the macOS
+account. Everyone else signs in through Django's login.
+"""
+import os
+import pwd
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import make_password
+
+from .models import GroupSettings, Job, Session, UserSettings
+from .net import local_addresses, normal_address
+
+
+def owner_username() -> str:
+    """The name of the macOS account that runs the launcher."""
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+# the flags the owner always has: unticked in the admin, they are set again
+OWNER_FLAGS = ("is_superuser", "is_staff", "is_active")
+
+
+def owner_user():
+    """The owner's User: made on first use as a superuser and staff, with an
+    unusable password. An existing one whose OWNER_FLAGS were unticked (in
+    the admin) gets them back in one save; otherwise it is given as it is,
+    with no write."""
+    user, _ = get_user_model().objects.get_or_create(
+        username=owner_username(),
+        defaults={"is_superuser": True, "is_staff": True, "password": make_password(None)},
+    )
+    unticked = [flag for flag in OWNER_FLAGS if not getattr(user, flag)]
+    if unticked:
+        for flag in unticked:
+            setattr(user, flag, True)
+        user.save(update_fields=unticked)
+    return user
+
+
+def is_local(request) -> bool:
+    """Whether the request comes from this Mac."""
+    return normal_address(request.META.get("REMOTE_ADDR", "")) in local_addresses()
+
+
+class LocalOwnerMiddleware:
+    """After AuthenticationMiddleware: a request from this Mac is the owner
+    (no session cookie needed). Every request gets `launcher_local`."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        request.launcher_local = is_local(request)
+        if request.launcher_local:
+            user = owner_user()
+            request.user = user
+
+            async def auser():
+                return user
+
+            request.auser = auser
+        return self.get_response(request)
+
+
+def allowed_profile(user) -> str | None:
+    """The profile a person who is not a superuser starts sessions with.
+
+    None without an enabled group (a group whose GroupSettings say enabled);
+    else the person's default profile when set; else the profile of their
+    first enabled group by name, None when it is empty. Superusers choose
+    any profile: the pages do not ask this for them.
+    """
+    groups = GroupSettings.objects.filter(group__user=user, enabled=True)
+    first = groups.order_by("group__name").first()
+    if first is None:
+        return None
+    own = UserSettings.objects.filter(user=user).first()
+    if own is not None and own.default_profile:
+        return own.default_profile
+    return first.profile or None
+
+
+def visible_jobs(user):
+    """Every Job row for a superuser; else the user's own."""
+    rows = Job.objects.all()
+    if not user.is_authenticated:
+        return rows.none()
+    return rows if user.is_superuser else rows.filter(user=user)
+
+
+def visible_sessions(user):
+    """Every Session row for a superuser; else the user's own."""
+    rows = Session.objects.all()
+    if not user.is_authenticated:
+        return rows.none()
+    return rows if user.is_superuser else rows.filter(user=user)

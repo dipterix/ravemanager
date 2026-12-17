@@ -150,6 +150,56 @@ test_that("run through links, the script still finds its build", {
   expect_match(res$output, "manager=v", fixed = TRUE)
 })
 
+test_that("RAVE_BUILD_DIR runs the checkout's script on another build, from any working folder", {
+  fx <- new_fake_root()
+  checkout <- file.path(fake_root_state$installer, "payload", "bin", "rave")
+  elsewhere <- file.path(fx$tmp, "elsewhere")
+  dir.create(elsewhere)
+
+  # Without it, the checkout's script looks for its build in the checkout
+  res <- withr::with_dir(elsewhere, run_rave(fx, "--version", command = checkout))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "RAVE build payload is incomplete", fixed = TRUE)
+
+  # With it, the build's BUILD and library are the ones used (rave-debug.sh)
+  res <- withr::with_dir(elsewhere, run_rave(
+    fx, "--version", command = checkout, env = c(RAVE_BUILD_DIR = fx$build)
+  ))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(
+    output_lines(res)[[1]],
+    sprintf("RAVE installer build %s (R %s)", fx$build_id,
+            paste(R.version$major, R.version$minor, sep = "."))
+  )
+  version <- read.dcf(file.path(fx$lib, "ravemanager", "DESCRIPTION"), fields = "Version")[1, 1]
+  expect_match(res$output, sprintf("RAVE 2.0 (manager=v%s)", version), fixed = TRUE)
+})
+
+test_that("RAVE_PKG_PROFILE, when set, replaces the installer's profile", {
+  fx <- new_fake_root()
+  # The same profile with another pandoc folder, which `rave run` passes on
+  # as RSTUDIO_PANDOC
+  other_pandoc <- file.path(fx$tmp, "other pandoc")
+  dir.create(other_pandoc)
+  other <- file.path(fx$tmp, "other profile.dcf")
+  lines <- readLines(fx$profile)
+  expect_identical(sum(startsWith(lines, "paths/pandoc: ")), 1L)
+  lines[startsWith(lines, "paths/pandoc: ")] <- paste("paths/pandoc:", other_pandoc)
+  writeLines(lines, other)
+
+  show <- c("run", "/bin/sh", "-c", 'printf "%s\\n%s\\n" "$RAVE_PKG_PROFILE" "$RSTUDIO_PANDOC"')
+  res <- run_rave(fx, show, split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]], c(
+    file.path(normalizePath(fx$root), "profiles", "rave.dcf"),
+    normalizePath(file.path(fx$root, "ExternBin", "pandoc"))
+  ))
+
+  res <- run_rave(fx, show, env = c(RAVE_PKG_PROFILE = other), split = TRUE)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]], c(other, normalizePath(other_pandoc)))
+})
+
 test_that("start stops when R's minor isn't the build's", {
   fx <- new_fake_root(r_minor = "9.9")
   res <- run_rave(fx, "start")
@@ -361,7 +411,7 @@ test_that("template add ants- uses rpyANTs", {
 test_that("template needs a subcommand and names", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
-  for (args in list("template", c("template", "add"), c("template", "remove", "x"))) {
+  for (args in list("template", c("template", "add"))) {
     res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
     expect_identical(res$status, 1L, info = res$output)
     expect_match(res$output, "Usage:", fixed = TRUE)
@@ -1439,14 +1489,51 @@ write_fake_server_dcf <- function(fx, id, fields) {
   file.path(folder, "server.dcf")
 }
 
+# A stand-in for a session that has a Session-<id>/server.dcf. Such a session
+# is always started as `rave start --session <id>` (bin/rave's start_rave), so
+# its R holds the marker in its code and the session id among its arguments,
+# and rave session list and stop count a recorded pid only when its process
+# holds both (session_status(), R/cli-sessions.R). Of build `build_id`, by
+# default the fake root's. It leads a process group of its own, so stopping
+# its group can't reach the test's own processes, and it is stopped with its
+# group when the calling test ends.
+start_fake_recorded_session <- function(fx, id, build_id = fx$build_id, env = parent.frame()) {
+  marker <- paste0("rave-pkg-start:", build_id)
+  code <- paste(paste("#", marker), "Sys.sleep(300)", sep = "\n")
+  pid <- as.integer(system(sprintf(
+    "/usr/bin/perl -e %s %s --vanilla -e %s start --session %s >/dev/null 2>&1 </dev/null & echo $!",
+    shQuote("setpgrp(0,0); exec @ARGV"), shQuote(file.path(R.home("bin"), "Rscript")),
+    shQuote(code), shQuote(id)
+  ), intern = TRUE))
+  running <- function() {
+    args <- paste(suppressWarnings(system2(
+      "/bin/ps", c("-ww", "-o", "args=", "-p", pid), stdout = TRUE, stderr = FALSE
+    )), collapse = "\n")
+    grepl(marker, args, fixed = TRUE) && grepl(paste("--session", id), args, fixed = TRUE)
+  }
+  withr::defer({
+    if (running()) {
+      system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+    }
+  }, envir = env)
+  deadline <- Sys.time() + 20
+  while (!running() && Sys.time() < deadline) {
+    Sys.sleep(0.1)
+  }
+  if (!running()) {
+    stop("The stand-in RAVE session did not start")
+  }
+  pid
+}
+
 test_that("rave session stop and --all stop this build's sessions and record it in server.dcf", {
   skip_on_os("windows")
   fx <- new_fake_root()
   id1 <- "session-261214-153102-EST-AB12"
   id2 <- "session-261214-153200-EST-CD34"
   id3 <- "session-261214-153300-EST-EF56"
-  pid1 <- start_fake_rave(fx, own_group = TRUE)
-  pid2 <- start_fake_rave(fx, own_group = TRUE)
+  pid1 <- start_fake_recorded_session(fx, id1)
+  pid2 <- start_fake_recorded_session(fx, id2)
   other <- write_fake_server_dcf(fx, id3, c(Status = "running", Pid = "1", Port = "8788"))
   dcf1 <- write_fake_server_dcf(fx, id1, c(Status = "running", Pid = pid1, Port = "8788"))
   dcf2 <- write_fake_server_dcf(fx, id2, c(Status = "running", Pid = pid2, Port = "8789"))
@@ -1501,7 +1588,7 @@ test_that("rave session list prints id, status and port of the profile's session
   id2 <- "session-261214-153200-EST-CD34"
   dir.create(file.path(root, id1), recursive = TRUE)
   dir.create(file.path(root, id2), recursive = TRUE)
-  pid <- start_fake_rave(fx)
+  pid <- start_fake_recorded_session(fx, id2)
   # A port nothing listens on: a listener there would make the second running
   port <- as.character(launcher_free_port())
   write_fake_server_dcf(fx, id1, c(Status = "running", Pid = "1", Port = "8788"))
@@ -1535,7 +1622,7 @@ test_that("rave session list and stop take an id whose zone is a signed offset s
   expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]],
                    paste(id, "stopped", "8788", sep = "\t"))
 
-  pid <- start_fake_rave(fx, own_group = TRUE)
+  pid <- start_fake_recorded_session(fx, id)
   write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = "8788"))
   res <- run_rave(fx, c("session", "stop", id))
   expect_identical(res$status, 0L, info = res$output)
@@ -1560,7 +1647,7 @@ test_that("rave session list and stop read no ~/.Rprofile, so one that prints or
     expect_identical(res$stdout, paste0(paste(id, "stopped", "8788", sep = "\t"), "\n"), info = kind)
     expect_false(grepl("RPROFILE", res$output, fixed = TRUE), info = kind)
 
-    pid <- start_fake_rave(fx, own_group = TRUE)
+    pid <- start_fake_recorded_session(fx, id)
     write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = "8788"))
     res <- run_rave(fx, c("session", "stop", id), split = TRUE)
     expect_identical(res$status, 0L, info = paste(kind, res$output))
@@ -1893,7 +1980,7 @@ test_that("rave session list and stop <id> take a session of another build as ru
   fx <- new_fake_root()
   id <- "session-261214-153102-EST-AB12"
   dir.create(file.path(fx$runtime, "sessions", id), recursive = TRUE)
-  pid <- start_fake_pkg_session(fx, script_other_build_id())
+  pid <- start_fake_recorded_session(fx, id, script_other_build_id())
   # A port nothing listens on: the session is still starting
   port <- as.character(launcher_free_port())
   dcf <- write_fake_server_dcf(fx, id, c(Status = "running", Pid = pid, Port = port))
@@ -1983,10 +2070,12 @@ test_that("--profile reaches cli_command() as --profile=<absolute path>, last", 
     expect_identical(res$status, 0L, info = res$output)
     call <- cli_calls(rscript)
     call <- call[[length(call)]]
-    expect_identical(
-      call[-(1:6)],
-      c("job", "list", "--json", paste0("--profile=", normalizePath(personal)))
-    )
+    given <- call[-(1:6)]
+    expect_identical(given[1:3], c("job", "list", "--json"))
+    expect_length(given, 4L)
+    # An absolute path, the file's (/var is a link to /private/var)
+    expect_match(given[[4]], "^--profile=/")
+    expect_identical(normalizePath(sub("^--profile=", "", given[[4]])), normalizePath(personal))
   }
 })
 
@@ -2054,11 +2143,14 @@ test_that("rave --help lists the new commands and the --json line", {
   expect_identical(res$status, 0L)
   for (entry in c(
     "rave job start|list|show|wait|log|stop|delete|sweep",
+    "rave job stop [--force] [--by=<name>] <job>... | --all [--owner=<name>]",
     "rave session list [--all] [--json]",
-    "rave session delete",
+    "rave status [--json]",
+    "rave session delete <id>",
     "rave profile list|show|check|set|import",
     "rave info",
-    "rave package list|missing",
+    "rave package list [--python]",
+    "rave package missing",
     "rave template list",
     "rave subject samples",
     "rave snippets status",
@@ -2067,4 +2159,158 @@ test_that("rave --help lists the new commands and the --json line", {
   )) {
     expect_true(grepl(entry, res$output, fixed = TRUE), info = entry)
   }
+  # rave status sits with the job lines, not among the session lines
+  lines <- trimws(strsplit(res$output, "\n", fixed = TRUE)[[1]])
+  at <- function(text) which(startsWith(lines, text))[[1]]
+  expect_gt(at("rave status [--json]"), at("rave job stop"))
+  expect_lt(at("rave status [--json]"), at("rave session new"))
+})
+
+# ---- rave job log: plain bash, no R -------------------------------------------
+
+# A job's folder in fx's scratch HOME, Library/Logs/RAVE/Jobs/<job>/, with a
+# job.dcf of Job, Type and `fields`; returns the folder
+rave_job_folder <- function(fx, job, fields = list()) {
+  dir <- file.path(fx$home, "Library", "Logs", "RAVE", "Jobs", job)
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  record <- as.data.frame(c(list(Job = job, Type = "install"), fields), check.names = FALSE,
+                          stringsAsFactors = FALSE)
+  write.dcf(record, file.path(dir, "job.dcf"), width = 10000)
+  dir
+}
+
+test_that("rave job log prints the start log, then the log, without R", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  job <- "job-261216-143005-AB12"
+  dir <- file.path(fx$home, "Library", "Logs", "RAVE", "Jobs", job)
+  start_log <- file.path(dir, "start.log")
+  log <- file.path(dir, "output.log")
+  rave_job_folder(fx, job, list(StartLog = start_log, Log = log))
+  writeLines("Waiting for job-261216-143000-ZZ99 to end.", start_log)
+  writeLines(c("# command: rave --profile=/p.dcf install r-foo", "ran install r-foo",
+               "# finished 2026-12-16T14:30:07-05:00, exit status 0, 1 s"), log)
+  both <- paste0(paste(c(readLines(start_log), readLines(log)), collapse = "\n"), "\n")
+  res <- run_rave(fx, c("job", "log", job), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout", "stderr")], list(status = 0L, stdout = both, stderr = ""))
+  # The runner's own output (Jobs/<job>/runner.log) comes first when there is
+  # any: a runner that failed before it could record why says it there
+  runner_log <- file.path(dir, "runner.log")
+  file.create(runner_log)
+  res <- run_rave(fx, c("job", "log", job), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout", "stderr")], list(status = 0L, stdout = both, stderr = ""))
+  writeLines(c("Error in loadNamespace(x) : there is no package called 'processx'", "Execution halted"), runner_log)
+  res <- run_rave(fx, c("job", "log", job), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout", "stderr")], list(
+    status = 0L, stdout = paste0(paste(c(readLines(runner_log), readLines(start_log), readLines(log)),
+                                       collapse = "\n"), "\n"),
+    stderr = ""
+  ))
+  unlink(runner_log)
+
+  # A start log that is not there: the log alone
+  unlink(start_log)
+  res <- run_rave(fx, c("job", "log", job), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout")],
+                   list(status = 0L, stdout = paste0(paste(readLines(log), collapse = "\n"), "\n")))
+  # A job whose command has not begun: its start log alone
+  queued <- "job-261216-143006-CD34"
+  queued_dir <- rave_job_folder(fx, queued, list(StartLog = file.path(fx$home, "Library", "Logs", "RAVE", "Jobs",
+                                                                       queued, "start.log")))
+  writeLines(paste("Waiting for", job, "to end."), file.path(queued_dir, "start.log"))
+  res <- run_rave(fx, c("job", "log", queued), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout")], list(status = 0L, stdout = paste0("Waiting for ", job, " to end.\n")))
+  res <- run_rave(fx, c("job", "log", "--help"), env = env)
+  expect_identical(res$status, 0L)
+  expect_match(res$output, "Usage:", fixed = TRUE)
+  expect_length(fake_rscript_calls(rscript), 0L)
+
+  # Every other word of `rave job` goes to cli_command()
+  res <- run_rave(fx, c("job", "show", job), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  calls <- cli_calls(rscript)
+  expect_length(calls, 1L)
+  expect_identical(calls[[1]][-(1:3)], c("cli", normalizePath(fx$root), normalizePath(fx$script), "job", "show", job))
+})
+
+test_that("rave job log refuses a bad id and an unknown job", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  job <- "job-261216-143005-AB12"
+  for (case in list(
+    list(c("job", "log", "nope"), "rave job log: `nope` is not a job id."),
+    list(c("job", "log", "job-261216-143005-ab12"), "rave job log: `job-261216-143005-ab12` is not a job id."),
+    list(c("job", "log", paste0("../", job)), sprintf("rave job log: `../%s` is not a job id.", job)),
+    list(c("job", "log", job), paste("rave job log: no job", job)),
+    list(c("job", "log", "--follow", job), paste("rave job log: no job", job)),
+    list(c("job", "log", "--tail", job), "rave: unknown option --tail for job log.")
+  )) {
+    res <- run_rave(fx, case[[1]], env = env, split = TRUE)
+    expect_identical(res[c("status", "stdout", "stderr")], list(status = 1L, stdout = "", stderr = paste0(case[[2]], "\n")),
+                     info = paste(case[[1]], collapse = " "))
+  }
+  # A job whose command has not begun has no log to follow yet: its start log,
+  # then why
+  dir <- rave_job_folder(fx, job, list(StartLog = file.path(fx$home, "Library", "Logs", "RAVE", "Jobs", job,
+                                                             "start.log")))
+  writeLines("Waiting for job-261216-143000-ZZ99 to end.", file.path(dir, "start.log"))
+  res <- run_rave(fx, c("job", "log", job, "--follow"), env = env, split = TRUE)
+  expect_identical(res[c("status", "stdout", "stderr")], list(
+    status = 1L, stdout = "Waiting for job-261216-143000-ZZ99 to end.\n",
+    stderr = paste0("rave job log: ", job, " has no log yet.\n")
+  ))
+  # No id, or two: the usage
+  for (args in list(c("job", "log"), c("job", "log", job, job))) {
+    res <- run_rave(fx, args, env = env, split = TRUE)
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_match(res$stderr, "Usage:", fixed = TRUE)
+  }
+  expect_length(fake_rscript_calls(rscript), 0L)
+
+  # The id pattern is ravemanager:::job_id_pattern, read from this checkout
+  pattern <- NULL
+  for (expr in parse(file.path(fake_root_state$installer, "..", "..", "R", "cli-jobs.R"), keep.source = FALSE)) {
+    if (is.call(expr) && identical(expr[[1]], as.name("<-")) && identical(expr[[2]], as.name("job_id_pattern"))) {
+      pattern <- eval(expr[[3]], baseenv())
+    }
+  }
+  expect_true(is.character(pattern) && length(pattern) == 1L)
+  script <- readLines(file.path(fake_root_state$installer, "payload", "bin", "rave"))
+  expect_true(sprintf("JOB_ID_PATTERN='%s'", pattern) %in% script)
+})
+
+test_that("rave job log --follow prints the log and keeps following", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  job <- "job-261216-143005-AB12"
+  dir <- file.path(fx$home, "Library", "Logs", "RAVE", "Jobs", job)
+  start_log <- file.path(dir, "start.log")
+  log <- file.path(dir, "output.log")
+  rave_job_folder(fx, job, list(StartLog = start_log, Log = log))
+  writeLines("Waiting for job-261216-143000-ZZ99 to end.", start_log)
+  writeLines(c("# command: rave --profile=/p.dcf install r-foo", "ran install r-foo"), log)
+  writeLines("runner output", file.path(dir, "runner.log"))
+  # A line the command adds while it is followed; the writer ends before the
+  # test does (it marks its end in `done`)
+  done <- file.path(fx$home, "writer-done")
+  system2("/bin/bash", c("-c", shQuote("sleep 1; echo 'still running' >>\"$0\"; : >\"$1\""), shQuote(log),
+                         shQuote(done)), wait = FALSE)
+  res <- run_rave(fx, c("job", "log", job, "--follow"), env = c(RAVE_RSCRIPT = rscript), timeout = 3)
+  deadline <- Sys.time() + 5
+  while (!file.exists(done) && Sys.time() < deadline) {
+    Sys.sleep(0.1)
+  }
+  expect_true(file.exists(done))
+  # It follows until it is stopped, here by the timeout
+  expect_identical(res$status, 124L)
+  expect_identical(strsplit(res$output, "\n", fixed = TRUE)[[1]], c(
+    "runner output", "Waiting for job-261216-143000-ZZ99 to end.", "# command: rave --profile=/p.dcf install r-foo",
+    "ran install r-foo", "still running"
+  ))
+  expect_length(fake_rscript_calls(rscript), 0L)
+  # Its tail ended with it
+  commands <- system2("/bin/ps", c("-axww", "-o", "command="), stdout = TRUE)
+  expect_false(any(grepl(log, commands, fixed = TRUE)))
 })

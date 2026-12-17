@@ -22,6 +22,12 @@ command_option <- function(options, name, default = "") {
   if (name %in% names(options)) options[[name]] else default
 }
 
+# TRUE when the option `name` is given with an empty value, "--name=", as a
+# script with an empty variable gives it (`--owner="$who"`)
+command_option_empty <- function(options, name) {
+  name %in% names(options) && !nzchar(options[[name]])
+}
+
 # ---- The entry point of the `rave` command (bin/rave runs it) -------------
 
 # Every function of `env` named cli_topic_<topic>, as a list keyed by <topic>.
@@ -67,12 +73,20 @@ cli_allow <- function(options, allowed, command) {
   invisible(TRUE)
 }
 
+# The build folder `rave` runs with: RAVE_BUILD_DIR when it is set and not
+# empty, as bin/rave takes it (installer/macos/rave-debug.sh sets it, so that
+# a checkout's script runs on another build), else the folder above the
+# script's bin/
+rave_build_dir <- function(script, env = Sys.getenv("RAVE_BUILD_DIR")) {
+  if (length(env) == 1L && !is.na(env) && nzchar(env)) env else dirname(dirname(script))
+}
+
 # What the handlers know about the run
 cli_context <- function(root, script, options, paths) {
   list(
     root = root,
     script = script,
-    build = dirname(dirname(script)),
+    build = rave_build_dir(script),
     paths = paths,
     profile_given = command_option(options, "profile"),
     json = command_option(options, "json") == "true",
@@ -87,6 +101,16 @@ cli_profile_path <- function(ctx) {
 
 # `args` is <topic> <words...>, with --profile=<path> last when the command was
 # given --profile. Never stops: returns the exit status.
+#
+# Keep this contract stable, as for session_list_command() and
+# session_stop_command() (R/cli-session-commands.R): an installed
+# payload/bin/rave calls ravemanager:::cli_command(args, root, script) by
+# name, with positional arguments (CODE_CLI in cli_route()), for `rave job`,
+# `rave status`, `rave info` and the other commands it hands to R, while
+# `rave update` replaces ravemanager under that bin/rave. A renamed function,
+# a reordered argument, or a change in what it prints and returns breaks
+# those commands of every installed build after an update (and launcher 2,
+# which runs them).
 cli_command <- function(args, root, script, handlers = cli_handlers(), paths = rave_paths()) {
   tryCatch({
     parsed <- command_args(args)
@@ -109,15 +133,23 @@ cli_command <- function(args, root, script, handlers = cli_handlers(), paths = r
 # ---- Output ---------------------------------------------------------------
 
 # Lines: each column as wide as its widest cell (header included), two spaces
-# apart, no trailing spaces. `rows` is a list of character vectors.
+# apart, no trailing spaces. `rows` is a list of character vectors; each row
+# gets exactly one cell per column (a short row is filled with empty cells,
+# the cells past the last column are left out), and NA is an empty cell.
 cli_table <- function(rows, columns) {
-  cells <- c(list(columns), lapply(rows, as.character))
-  widths <- vapply(seq_along(columns), function(j) {
-    max(nchar(vapply(cells, function(row) if (j <= length(row)) row[[j]] else "", ""), type = "width"))
+  n <- length(columns)
+  fit <- function(row) {
+    row <- as.character(row)
+    row[is.na(row)] <- ""
+    row <- row[seq_len(min(length(row), n))]
+    c(row, rep("", n - length(row)))
+  }
+  cells <- lapply(c(list(columns), rows), fit)
+  widths <- vapply(seq_len(n), function(j) {
+    max(nchar(vapply(cells, function(row) row[[j]], ""), type = "width"))
   }, 1L)
   vapply(cells, function(row) {
-    row <- c(row, rep("", length(columns) - length(row)))
-    padded <- paste0(row, strrep(" ", pmax(0L, widths - nchar(row, type = "width"))))
+    padded <- paste0(row, strrep(" ", widths - nchar(row, type = "width")))
     sub(" +$", "", paste(padded, collapse = "  "))
   }, "")
 }

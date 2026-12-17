@@ -1952,12 +1952,30 @@ test_that("stage check fails an app without NSAllowsLocalNetworking", {
 
 # ---- RAVE.app's launcher logic (Launcher.swift), headless ----
 
-# The processes whose command line has `harness` (the driver's harness folder)
+# The processes whose command line has `harness` (the driver's harness
+# folder). build_test_scratch() gives the folder with its links resolved
+# (/private/var/...), but a program that Foundation's Process starts shows it
+# without /private (/var/..., as NSString's standardizingPath has it), so the
+# leading /private is left out of the pattern: what remains is in both forms.
 build_test_harness_pids <- function(harness) {
+  harness <- sub("^/private/", "/", harness)
   pattern <- gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", harness)
   pids <- suppressWarnings(system2("/usr/bin/pgrep", c("-f", shQuote(pattern)), stdout = TRUE, stderr = FALSE))
   pids <- suppressWarnings(as.integer(pids))
   pids[!is.na(pids)]
+}
+
+# Kills each process of build_test_harness_pids(harness) with its process
+# group (the launchers RAVE.app's logic starts lead a group of their own, with
+# the `sleep` they run), then once more for what a dying loop started
+build_test_kill_harness <- function(harness) {
+  for (round in 1:2) {
+    for (pid in build_test_harness_pids(harness)) {
+      system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+      system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
+    }
+    Sys.sleep(0.2)
+  }
 }
 
 # Compiles installer/macos/tests/swift/launcher-driver.swift with RAVE.app's
@@ -1977,11 +1995,7 @@ build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
   Sys.chmod(file.path(build, "bin", "rave"), "0755", use_umask = FALSE)
   writeLines(c("BuildId: 2099.01.1", "RMinor: 9.9"), file.path(build, "BUILD"))
   stopifnot(file.symlink("r9.9", file.path(harness, "root", "current")))
-  withr::defer({
-    for (pid in build_test_harness_pids(harness)) {
-      tools::pskill(pid, tools::SIGKILL)
-    }
-  }, envir = env)
+  withr::defer(build_test_kill_harness(harness), envir = env)
 
   exe <- file.path(tmp, "launcher-driver")
   compile <- suppressWarnings(system2("/usr/bin/xcrun", c(
@@ -2004,6 +2018,31 @@ build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
   list(compile = compile, compile_status = compile_status, output = output,
        status = as.integer(attr(output, "status") %||% 0L), harness = harness)
 }
+
+test_that("the driver's cleanup finds a process that shows the harness as /var/..., and ends it with its group", {
+  tmp <- build_test_scratch()
+  harness <- file.path(tmp, "harness")
+  dir.create(harness)
+  expect_match(harness, "^/private/")
+  shown <- sub("^/private/", "/", harness)
+  # A loop that leads a process group of its own (bash job control), with
+  # the harness as Foundation's Process shows it, as a leaked launcher does
+  pid <- suppressWarnings(as.integer(system2("/bin/bash", c(
+    "-c", shQuote("set -m; /bin/bash -c 'while :; do sleep 0.1; done' loop \"$0\" >/dev/null 2>&1 & echo $!"),
+    shQuote(shown)
+  ), stdout = TRUE)))
+  withr::defer({
+    system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+    system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
+  })
+  expect_true(isTRUE(pid > 1L))
+  command <- system2("/bin/ps", c("-ww", "-o", "command=", "-p", pid), stdout = TRUE)
+  expect_true(grepl(shown, command, fixed = TRUE) && !grepl(harness, command, fixed = TRUE))
+  expect_identical(build_test_harness_pids(harness), pid)
+  build_test_kill_harness(harness)
+  expect_identical(build_test_harness_pids(harness), integer())
+  expect_identical(suppressWarnings(system2("/bin/kill", c("-0", pid), stdout = FALSE, stderr = FALSE)), 1L)
+})
 
 test_that("Launcher.swift, RAVE.app's launcher logic, passes its headless driver", {
   build_test_swiftc()

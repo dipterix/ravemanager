@@ -1,0 +1,221 @@
+"""The launcher's tables.
+
+Profile, Job and Session are copies of what `rave` reports: only the poller
+creates, changes and deletes their rows. Text that `rave` reports is a
+TextField (blank allowed; null becomes ""), numbers are IntegerField (null
+allowed). The others are Django's own data.
+"""
+import json
+
+from django.conf import settings
+from django.contrib.auth.models import Group
+from django.db import models
+
+
+class Profile(models.Model):
+    """One profile of `rave profile list --json`; `position` is its index."""
+
+    path = models.TextField(unique=True)
+    name = models.TextField(blank=True)
+    kind = models.TextField(blank=True)
+    label = models.TextField(blank=True)
+    writable = models.BooleanField(default=False)
+    position = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["position"]
+
+    def __str__(self):
+        return self.label or self.path
+
+
+class Job(models.Model):
+    """One job of `rave status --json` (its 25 keys), plus `user` (the
+    Django user its owner label names, else the owner), `created_at`
+    (`created` parsed) and `changed`."""
+
+    job = models.CharField(max_length=40, primary_key=True)
+    type = models.TextField(blank=True)
+    title = models.TextField(blank=True)
+    status = models.TextField(blank=True)
+    owner = models.TextField(blank=True)
+    client = models.TextField(blank=True)
+    created = models.TextField(blank=True)
+    started = models.TextField(blank=True)
+    finished = models.TextField(blank=True)
+    profile = models.TextField(blank=True)
+    command = models.TextField(blank=True)
+    method = models.TextField(blank=True)
+    session_id = models.TextField(blank=True)
+    session_path = models.TextField(blank=True)
+    host = models.TextField(blank=True)
+    port = models.IntegerField(null=True, blank=True)
+    url = models.TextField(blank=True)
+    log = models.TextField(blank=True)
+    start_log = models.TextField(blank=True)
+    pid = models.IntegerField(null=True, blank=True)
+    exit_status = models.IntegerField(null=True, blank=True)
+    error = models.TextField(blank=True)
+    stopped_by = models.TextField(blank=True)
+    message = models.TextField(blank=True)
+    warnings = models.TextField(blank=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    created_at = models.DateTimeField(null=True, blank=True)
+    changed = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-job"]
+
+    def __str__(self):
+        return self.job
+
+
+class Session(models.Model):
+    """One session of `rave status --json` (its 12 keys), plus
+    `user` (its job's, else the owner), `created_at` and `changed`."""
+
+    id = models.CharField(max_length=64, primary_key=True)
+    created = models.TextField(blank=True)
+    path = models.TextField(blank=True)
+    status = models.TextField(blank=True)
+    pid = models.IntegerField(null=True, blank=True)
+    host = models.TextField(blank=True)
+    port = models.IntegerField(null=True, blank=True)
+    url = models.TextField(blank=True)
+    root = models.TextField(blank=True)
+    profile = models.TextField(blank=True)
+    log = models.TextField(blank=True)
+    job = models.CharField(max_length=40, blank=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    created_at = models.DateTimeField(null=True, blank=True)
+    changed = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return self.id
+
+
+class GroupSettings(models.Model):
+    """The profile a group's members start sessions with, and whether the
+    group may start any."""
+
+    group = models.OneToOneField(Group, primary_key=True, on_delete=models.CASCADE)
+    profile = models.TextField(blank=True)
+    enabled = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name = "launcher settings"
+        verbose_name_plural = "launcher settings"
+
+    def __str__(self):
+        return str(self.group)
+
+
+class UserSettings(models.Model):
+    """A person's default profile."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE
+    )
+    default_profile = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name = "launcher settings"
+        verbose_name_plural = "launcher settings"
+
+    def __str__(self):
+        return str(self.user)
+
+
+class OtherLauncher(models.Model):
+    """A link on the page "Other launchers"."""
+
+    name = models.CharField(max_length=100)
+    url = models.URLField(max_length=500)
+    note = models.CharField(max_length=200, blank=True)
+    order = models.IntegerField(default=0)
+
+    class Meta:
+        ordering = ["order", "name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Toast(models.Model):
+    """A message the pages show as a toast, to `user` (superusers see all)."""
+
+    created = models.DateTimeField(auto_now_add=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE
+    )
+    level = models.CharField(max_length=10)
+    text = models.TextField(blank=True)
+    job = models.CharField(max_length=40, blank=True)
+
+    def __str__(self):
+        return self.text
+
+
+class Action(models.Model):
+    """One Start, Stop or Delete, from the request to its end. `words` is a
+    JSON list: the words given to `rave`."""
+
+    created = models.DateTimeField(auto_now_add=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=20)
+    target = models.CharField(max_length=64, blank=True)
+    words = models.TextField(default="[]")
+    status = models.CharField(max_length=10, default="queued")
+    output = models.TextField(blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.kind} {self.target}".strip()
+
+
+class Fact(models.Model):
+    """A JSON object kept by key; `info` holds `rave info --json`."""
+
+    key = models.CharField(max_length=40, primary_key=True)
+    value = models.TextField(default="{}")
+    updated = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.key
+
+    @staticmethod
+    def _text(value) -> str:
+        return json.dumps(value, sort_keys=True)
+
+    @classmethod
+    def read(cls, key: str) -> dict:
+        """The object kept under `key`; {} when there is none."""
+        row = cls.objects.filter(key=key).first()
+        if row is None:
+            return {}
+        try:
+            value = json.loads(row.value)
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    @classmethod
+    def write(cls, key: str, value: dict) -> bool:
+        """Keep `value` under `key` when its JSON text differs from the one
+        kept (keys sorted); True when it wrote."""
+        text = cls._text(value)
+        row = cls.objects.filter(key=key).first()
+        if row is not None and row.value == text:
+            return False
+        if row is None:
+            row = cls(key=key)
+        row.value = text
+        row.save()
+        return True

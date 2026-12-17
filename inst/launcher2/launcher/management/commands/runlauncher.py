@@ -1,0 +1,150 @@
+"""`manage.py runlauncher [--no-browser] [--restarted]`: run launcher 2 for
+this account.
+
+In order: take the account's lock, migrate, fail the actions an earlier
+launcher left, start the poller, print the URL, serve with waitress.
+The browser opens the URL (OpenBrowser yes and no --no-browser) at a start;
+after a Restart (--restarted: start_launcher2() gives it to each run after
+exit status 75) only when the URL is not the last run's, which the lock
+file still holds, as the page that asked for the restart reconnects to it.
+Exit status 0: stopped, or another launcher of the account runs (its URL is
+printed). 1: the address is in use (the message is printed).
+"""
+import fcntl
+import os
+import sys
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+import waitress
+from django.conf import settings
+from django.core.management import call_command
+from django.core.management.base import BaseCommand
+from django.utils import timezone
+
+from launcher.auth import owner_user, owner_username
+from launcher.dcf import DcfFile, LauncherSettings, free_port
+from launcher.models import Action
+from launcher.poller import get_poller
+
+# Replaced by the tests.
+serve = waitress.serve
+open_browser = webbrowser.open
+
+LEFT_BEHIND = "The launcher stopped before this action ended."
+
+
+def take_lock(folder: Path):
+    """Try the account's lock: <folder>/launcher.lock, flock LOCK_EX|LOCK_NB.
+
+    Held now: (the open file, {}); keep the file open as long as the lock
+    should last. Held by another launcher: (None, the record in the file).
+    The file is opened without emptying it ("a+"): only the launcher that
+    holds the lock empties it and writes its record (write_record()).
+    """
+    path = Path(folder) / "launcher.lock"
+    stream = open(path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        stream.close()
+        return None, DcfFile(path).read()
+    return stream, {}
+
+
+def write_record(stream, record: dict) -> None:
+    """Write the record into the file that holds the lock, in place.
+
+    Never DcfFile.write(): its os.replace() gives the file a new inode while
+    the flock stays on the old one, and a second launcher would get a lock
+    on the new file.
+    """
+    stream.seek(0)
+    stream.truncate()
+    stream.write("".join(f"{name}: {value}\n" for name, value in record.items()))
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def launcher_url(host: str, port: int) -> str:
+    """The URL of a launcher that listens on host:port."""
+    if host in ("127.0.0.1", "0.0.0.0"):
+        return f"http://127.0.0.1:{port}/"
+    if ":" in host:
+        return f"http://[{host}]:{port}/"
+    return f"http://{host}:{port}/"
+
+
+class Command(BaseCommand):
+    help = "Run RAVE launcher 2 for this account."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--no-browser", action="store_true", dest="no_browser",
+                            help="do not open the browser")
+        parser.add_argument("--restarted", action="store_true", dest="restarted",
+                            help="this run follows a Restart: open the browser only when "
+                                 "the URL is not the last run's")
+
+    def _say(self, text):
+        self.stdout.write(text)
+        self.stdout.flush()
+
+    def handle(self, *args, **options):
+        folder = Path(settings.DATA_DIR)
+        config = LauncherSettings(folder).load()
+        browser = config.open_browser and not options["no_browser"]
+
+        lock, record = take_lock(folder)
+        if lock is None:
+            self._say("A launcher runs already for this account.")
+            url = record.get("URL", "")
+            self._say(f"URL: {url}")
+            if browser and url:
+                open_browser(url)
+            return
+
+        # a restart: the last run's URL, from its record (still in the file
+        # until write_record() empties it); None when not a restart
+        last_url = None
+        if options["restarted"]:
+            last_url = DcfFile(folder / "launcher.lock").read().get("URL")
+        try:
+            self._run(config, lock, browser, last_url)
+        finally:
+            lock.close()
+
+    def _run(self, config, lock, browser, last_url=None):
+        call_command("migrate", interactive=False, verbosity=0)
+        owner_user()
+        Action.objects.filter(status__in=("queued", "running")).update(
+            status="failed", output=LEFT_BEHIND, finished=timezone.now())
+        poller = get_poller()
+        poller.start()
+        try:
+            port = config.port if config.port is not None else free_port(config.host)
+            url = launcher_url(config.host, port)
+            write_record(lock, {
+                "Pid": str(os.getpid()),
+                "URL": url,
+                "Started": datetime.now().astimezone().isoformat(timespec="seconds"),
+            })
+            self._say(f"RAVE launcher 2 of {owner_username()}")
+            self._say(f"URL: {url}")
+            if browser and url != last_url:
+                open_browser(url)
+            from launcher2.wsgi import application
+            try:
+                serve(application, host=config.host, port=port, threads=config.threads,
+                      ident="RAVE launcher")
+            except OSError:
+                self.stderr.write(
+                    f"Port {port} of {config.host} is in use, or that address is not this "
+                    f"Mac's. Change Host or Port in {config.path} (an empty Port picks a "
+                    "free one), then start the launcher again.")
+                self.stderr.flush()
+                sys.exit(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            get_poller().stop()

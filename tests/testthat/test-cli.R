@@ -65,6 +65,8 @@ test_that("cli_command() answers an unknown topic, or a missing subcommand, with
 })
 
 test_that("cli_command() takes --profile=<path> off the end and gives it to the handler", {
+  # The build folder is the script's, as no RAVE_BUILD_DIR names another
+  asNamespace("withr")$local_envvar(RAVE_BUILD_DIR = NA)
   seen <- NULL
   handlers <- list(job = function(words, options, ctx) {
     seen <<- list(words = words, options = options, ctx = ctx)
@@ -94,6 +96,32 @@ test_that("cli_command() takes --profile=<path> off the end and gives it to the 
   ravemanager:::cli_command("job", "root", "script", handlers = handlers)
   expect_identical(seen$profile_given, "")
   expect_false(seen$json)
+})
+
+test_that("rave_build_dir() is RAVE_BUILD_DIR when it is set and not empty, else the folder above the script's", {
+  withr <- asNamespace("withr")
+  build <- ravemanager:::rave_build_dir
+  withr$local_envvar(RAVE_BUILD_DIR = NA)
+  expect_identical(build("/the root/r4.6/bin/rave"), "/the root/r4.6")
+  expect_identical(build("/the root/r4.6/bin/rave", env = "/other build"), "/other build")
+  for (env in list("", NA_character_, character())) {
+    expect_identical(build("/the root/r4.6/bin/rave", env = env), "/the root/r4.6")
+  }
+  # cli_command() gives the handlers that folder as ctx$build
+  seen <- NULL
+  handlers <- list(job = function(words, options, ctx) {
+    seen <<- ctx$build
+    0L
+  })
+  ravemanager:::cli_command("job", "/the root", "/the root/r4.6/bin/rave", handlers = handlers)
+  expect_identical(seen, "/the root/r4.6")
+  withr$local_envvar(RAVE_BUILD_DIR = "/checkout build")
+  expect_identical(build("/the root/r4.6/bin/rave"), "/checkout build")
+  ravemanager:::cli_command("job", "/the root", "/the root/r4.6/bin/rave", handlers = handlers)
+  expect_identical(seen, "/checkout build")
+  withr$local_envvar(RAVE_BUILD_DIR = "")
+  ravemanager:::cli_command("job", "/the root", "/the root/r4.6/bin/rave", handlers = handlers)
+  expect_identical(seen, "/the root/r4.6")
 })
 
 test_that("cli_command() turns an error into a message and status 1", {
@@ -142,6 +170,18 @@ test_that("cli_table() pads columns and leaves no trailing spaces", {
     ravemanager:::cli_table(rows, c("ID", "Status", "Port")),
     c("ID   Status  Port", "a    bb", "ccc  d       e")
   )
+})
+
+test_that("cli_table() prints an NA cell as empty, and gives each row exactly the columns' cells", {
+  rows <- list(c("a", NA, "x"), c("bb", "c", "d", "extra"), "e", character())
+  expect_silent(lines <- ravemanager:::cli_table(rows, c("ID", "Status", "Port")))
+  expect_identical(lines, c(
+    "ID  Status  Port",
+    paste0("a", strrep(" ", 11), "x"),
+    paste0("bb  c", strrep(" ", 7), "d"),
+    "e",
+    ""
+  ))
 })
 
 test_that("cli_record() prints Name: value lines", {

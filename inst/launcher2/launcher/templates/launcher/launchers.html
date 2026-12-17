@@ -1,0 +1,20 @@
+{% extends "launcher/base.html" %}
+{% block title %}Other launchers{% endblock %}
+{% block content %}
+<div class="card card-single ravedash-input-card" data-title="Other launchers">
+  <div class="card-header">
+    <h5 class="card-title">Other launchers</h5>
+  </div>
+  <div class="card-body">
+    {% if launchers %}
+    <ul class="list-unstyled mb-0 launcher-links">
+      {% for item in launchers %}
+      <li><a href="{{ item.url }}" target="_blank" rel="noopener">{{ item.name }}</a>{% if item.note %}<div class="small text-muted">{{ item.note }}</div>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted my-1">No other launchers yet. The owner adds them in the admin pages.{% if user.is_staff %} <a href="{% url 'admin:launcher_otherlauncher_add' %}">Add one</a>{% endif %}</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

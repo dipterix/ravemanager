@@ -11,7 +11,12 @@
 # arrays, no ${var,,}, no mapfile, and no `readlink -f`.
 #
 # For tests: RAVE_RSCRIPT replaces CRAN's Rscript, and RAVE_RLIB replaces R's
-# own library.
+# own library. RAVE_BUILD_DIR replaces the build this script is in, so the
+# script can run from a checkout (installer/macos/rave-debug.sh), and
+# RAVE_PKG_PROFILE replaces the installer's profile, <root>/profiles/rave.dcf.
+
+# For Debug locally using vanilla installation:
+# eval "$(installer/macos/rave-debug.sh --env)"; bash -x $RAVE_CLI info
 
 set -u
 unset CDPATH
@@ -55,9 +60,35 @@ Usage:
   rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]
                                 Install a subject from OpenNeuro
   rave configure python         Check RAVE's Python (no internet needed)
+  rave job start|list|show|wait|log|stop|delete|sweep
+                                Start, follow and stop work that runs in the
+                                background, such as a RAVE session
+  rave job stop [--force] [--by=<name>] <job>... | --all [--owner=<name>]
+                                Stop jobs, or with --all every job that waits
+                                or runs; a running install or update stops
+                                only with --force
+  rave status [--json]          Count the RAVE sessions and jobs; with --json,
+                                list them all
+  rave profile list|show|check|set|import
+                                List, show, check, change or import profiles
+  rave info                     Show this installation and its profile
+  rave package list [--python]  List the R packages installed in the
+                                profile's library, or with --python the
+                                Python packages of its Python environment
+  rave package missing          List the packages added with rave install
+                                that are missing
+  rave template list            List the brain templates RAVE offers and the
+                                installed ones
+  rave subject samples          List the sample subjects
+  rave snippets status          Show the state of the RAVE snippets
+  rave module list|show         List the RAVE modules, or show one
   rave session new              Make a RAVE session and print its id
-  rave session list             List the sessions of the profile: id, status
+  rave session list [--all] [--json]
+                                List the sessions of the profile: id, status
                                 and port, separated by tabs
+  rave session delete <id>      Delete a session that neither runs nor
+                                starts: its folder, its Session-<id> log
+                                folder and the job that owns it
   rave session stop <id> | --all
                                 Stop one session, or with --all the sessions
                                 recorded in your account (any RAVE build) and
@@ -67,6 +98,8 @@ Usage:
                                 <file>, with a header and a footer
   rave -h | --help              Show this screen
   rave --version                Show version
+
+Commands that list or show things take --json, for output that programs read.
 
 Every command takes --profile <file> (or --profile=<file>): a RAVE profile to
 use instead of the installer's, as RAVE_PROFILE_PATH does, except that a
@@ -112,15 +145,18 @@ resolve_script() {
 SCRIPT=$(resolve_script "${BASH_SOURCE[0]}") ||
   fail "Could not find the RAVE build of ${BASH_SOURCE[0]}."
 # <build>/bin/rave; the root holds profiles/rave.dcf
-BUILD_DIR=$(dirname "$(dirname "$SCRIPT")")
+BUILD_DIR="${RAVE_BUILD_DIR:-$(dirname "$(dirname "$SCRIPT")")}"
 ROOT_DIR=$(dirname "$BUILD_DIR")
 LIBRARY="$BUILD_DIR/library"
 # The same pattern as ravemanager:::session_id_pattern (tests/test-ci.R
 # checks that they agree)
 SESSION_ID_PATTERN='^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
+# The same pattern as ravemanager:::job_id_pattern (tests/test-rave-script.R
+# checks that they agree)
+JOB_ID_PATTERN='^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$'
 
 export R_LIBS="$LIBRARY"
-export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"
+export RAVE_PKG_PROFILE="${RAVE_PKG_PROFILE:-$ROOT_DIR/profiles/rave.dcf}"
 
 # The installer's optional items, which `rave --version` names when they are
 # installed
@@ -181,8 +217,13 @@ ravemanager:::write_env_records(ravemanager:::pkg_profile_env(ravemanager:::pkg_
 # gets the id or --all, then the installation's root (ROOT_DIR): --all stops
 # the sessions recorded in the account, of any build (the records do not say
 # which installation started them), and those this installation started
-# without a record, each with the processes it started.
+# without a record, each with the processes it started. Every other new
+# command runs ravemanager:::cli_command(args, root, script) (CODE_CLI, by
+# cli_route()), also with --no-init-file: R's arguments are `cli`, the root,
+# this script, then the command's words and options, with --profile=<path>
+# last when the command was given --profile.
 CODE_SESSION_LIST="quit(save = 'no', status = ravemanager:::session_list_command())"
+CODE_CLI="quit(save = 'no', status = ravemanager:::cli_command(commandArgs(TRUE)[-(1:3)], commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
 CODE_SESSION_STOP="quit(save = 'no', status = ravemanager:::session_stop_command(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
 
 # Before every command but --help: the build is complete, R is there, and R's
@@ -378,6 +419,22 @@ $CODE_PROFILE
 source($LAUNCHER_R)" start "$@"
 }
 
+# The commands that are R's: `rave <topic> <words...>`, run by
+# ravemanager:::cli_command() (CODE_CLI), also any word this script does not
+# know. -h and --help anywhere print the usage, with no R.
+cli_route() {
+  local arg args
+  for arg in "$@"; do
+    case "$arg" in -h | --help) usage; exit 0 ;; esac
+  done
+  refuse_sudo
+  check_build
+  args=("$@")
+  [ -z "$PROFILE_GIVEN" ] || args+=("--profile=$RAVE_PROFILE_PATH")
+  exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_CLI" cli "$ROOT_DIR" "$SCRIPT" ${args[@]+"${args[@]}"} </dev/null
+}
+
 # `rave launcher [anything]`: the old launcher is gone, and its replacement is
 # not here yet. The notice goes to standard error before any check of the
 # build, sudo or R, and the exit status is 1, whatever the options are.
@@ -407,7 +464,7 @@ if (nzchar(.rave_id_file)) writeLines(.rave_session_id, .rave_id_file)
 cat(.rave_session_id, '\\n', sep = '')" </dev/null
       ;;
     list)
-      [ $# -eq 0 ] || { usage >&2; exit 1; }
+      [ $# -eq 0 ] || cli_route session list "$@"
       check_build
       # Like stop, it reads no ~/.Rprofile (--no-init-file): RAVE.app and
       # the launcher parse what it prints, and must work when it is broken
@@ -424,11 +481,60 @@ $CODE_SESSION_LIST" session-list </dev/null
       exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
 $CODE_SESSION_STOP" session-stop "$1" "$ROOT_DIR" </dev/null
       ;;
-    *)
+    "")
       usage >&2
       exit 1
       ;;
+    *)
+      cli_route session "$sub" "$@"
+      ;;
   esac
+}
+
+# `rave job log <job> [--follow]`, plain bash with no R: prints the output
+# of the job's runner (runner.log in the job's folder), when there is any (a
+# runner that failed before it could record why says it there), then the
+# job's start log (its record's StartLog), when it is there, then its log
+# (Log). With --follow it prints those two, then follows the log from its
+# first line with tail -f, exec'd so that no line falls between the two; a
+# job whose command has not begun has no log to follow yet. Every other word
+# of `rave job` is R's (cli_route()).
+job_log_command() {
+  local arg follow="" job="" ids=0 record runner_log start_log log
+  for arg in "$@"; do
+    case "$arg" in
+      -h | --help) usage; exit 0 ;;
+      --follow) follow=yes ;;
+      -?*) fail "rave: unknown option ${arg%%=*} for job log." ;;
+      *)
+        ids=$((ids + 1))
+        job="$arg"
+        ;;
+    esac
+  done
+  [ "$ids" -eq 1 ] || { usage >&2; exit 1; }
+  [[ "$job" =~ $JOB_ID_PATTERN ]] || fail "rave job log: \`$job\` is not a job id."
+  # The job's folder: the same folder as ravemanager:::rave_paths()$jobs
+  # (R/cli-state.R), with the file names R/cli-jobs.R and
+  # R/cli-job-runner.R give them
+  record="${HOME:-}/Library/Logs/RAVE/Jobs/$job/job.dcf"
+  [ -f "$record" ] || fail "rave job log: no job $job"
+  runner_log="${HOME:-}/Library/Logs/RAVE/Jobs/$job/runner.log"
+  start_log=$(sed -n 's/^StartLog:[[:space:]]*//p' "$record" | head -n 1)
+  log=$(sed -n 's/^Log:[[:space:]]*//p' "$record" | head -n 1)
+  if [ -s "$runner_log" ]; then
+    cat "$runner_log"
+  fi
+  if [ -n "$start_log" ] && [ -f "$start_log" ]; then
+    cat "$start_log"
+  fi
+  if [ -n "$follow" ]; then
+    { [ -n "$log" ] && [ -f "$log" ]; } || fail "rave job log: $job has no log yet."
+    exec tail -n +1 -f "$log"
+  fi
+  if [ -n "$log" ] && [ -f "$log" ]; then
+    cat "$log"
+  fi
 }
 
 show_version() {
@@ -635,9 +741,12 @@ for (name in commandArgs(TRUE)[-1]) {
     -h | --help)
       usage
       ;;
-    *)
+    "")
       usage >&2
       exit 1
+      ;;
+    *)
+      cli_route template "$@"
       ;;
   esac
 }
@@ -657,9 +766,12 @@ snippets_command() {
     -h | --help)
       usage
       ;;
-    *)
+    "")
       usage >&2
       exit 1
+      ;;
+    *)
+      cli_route snippets "$@"
       ;;
   esac
 }
@@ -721,9 +833,12 @@ do.call(ravecore::install_openneuro, .rave_call)' openneuro "$accession" "$subje
     -h | --help)
       usage
       ;;
-    *)
+    "")
       usage >&2
       exit 1
+      ;;
+    *)
+      cli_route subject "$@"
       ;;
   esac
 }
@@ -968,6 +1083,14 @@ case "$command" in
   session)
     session_command "$@"
     ;;
+  job)
+    if [ "${1:-}" = log ]; then
+      shift
+      job_log_command "$@"
+    else
+      cli_route job "$@"
+    fi
+    ;;
   configure)
     case "${1:-}" in
       python)
@@ -983,7 +1106,6 @@ case "$command" in
     usage
     ;;
   *)
-    usage >&2
-    exit 1
+    cli_route "$command" "$@"
     ;;
 esac

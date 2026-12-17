@@ -1,0 +1,360 @@
+/* RAVE launcher 2: the frame (status bar, terminal panel, toasts, the start
+   dialog) and its pages. This file loads after shidashi.css. */
+
+body.launcher-frame {
+  --launcher-statusbar-height: 26px;
+  --launcher-terminal-width: min(560px, 60vw);
+}
+
+/* No iframes: the page scrolls inside the content, above the status bar */
+body.launcher-frame .shidashi-content {
+  height: calc(100vh - 54px - var(--launcher-statusbar-height));
+  overflow-y: auto;
+}
+
+body.launcher-frame .shidashi-sidebar {
+  min-height: 0;
+  bottom: var(--launcher-statusbar-height);
+}
+
+.launcher-statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--launcher-statusbar-height);
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0 0.75rem;
+  font-size: 0.8rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+  z-index: 1041;
+}
+
+/* The account, the build, Python: one row, a thin rule between items; on a
+   narrow window the row is cut, not wrapped */
+.launcher-statusbar .launcher-status-items {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.launcher-statusbar .launcher-status-item + .launcher-status-item {
+  margin-left: 0.65rem;
+  padding-left: 0.65rem;
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* How old the build is: green under 91 days, yellow from 91, red from 182 */
+.launcher-age-dot {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-left: 0.35rem;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.launcher-age-dot.launcher-age-green {
+  background-color: #198754;
+}
+
+.launcher-age-dot.launcher-age-yellow {
+  background-color: #ffc107;
+}
+
+.launcher-age-dot.launcher-age-red {
+  background-color: #dc3545;
+}
+
+/* The errors of the last poll, refresh and sweep: one line, cut when long
+   (its title has all of it) */
+.launcher-statusbar .launcher-poll-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bs-danger, #dc3545);
+}
+
+.launcher-statusbar .launcher-sessions-running {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.launcher-terminal {
+  position: fixed;
+  top: 54px;
+  right: 0;
+  bottom: var(--launcher-statusbar-height);
+  width: var(--launcher-terminal-width);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bs-body-bg, #fff);
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.12);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.2s ease, visibility 0.2s;
+  z-index: 1045;
+}
+
+body.launcher-terminal-open .launcher-terminal {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+.launcher-terminal-head,
+.launcher-terminal-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.launcher-terminal-head .launcher-terminal-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.launcher-terminal-output {
+  flex: 1;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background-color: #1e1e1e;
+  color: #e6e6e6;
+}
+
+.launcher-terminal-path {
+  margin-left: auto;
+  max-width: 50%;
+}
+
+/* The toasts: at the top right, under the header, above the terminal
+   panel; the newest last */
+#launcher_toasts {
+  position: fixed;
+  top: 62px;
+  right: 1rem;
+  width: 22rem;
+  max-width: calc(100vw - 2rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  z-index: 1090;
+  pointer-events: none;
+}
+
+#launcher_toasts .toast {
+  pointer-events: auto;
+}
+
+#launcher_toasts .toast-body {
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+/* The start dialog (<dialog>, no Bootstrap script): a modal's look; its
+   colors follow data-bs-theme on <html> */
+dialog.launcher-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--bs-border-color, #dee2e6);
+  border-radius: 0.5rem;
+  background-color: var(--bs-body-bg, #fff);
+  color: var(--bs-body-color, #212529);
+  box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+}
+
+dialog.launcher-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+body.dark-mode dialog.launcher-dialog {
+  background-color: #343a40;
+  border-color: #454d55;
+}
+
+dialog.launcher-dialog .launcher-dialog-header,
+dialog.launcher-dialog .launcher-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+dialog.launcher-dialog .launcher-dialog-header {
+  border-bottom: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+dialog.launcher-dialog .launcher-dialog-title {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+dialog.launcher-dialog .launcher-dialog-body {
+  padding: 1rem;
+}
+
+dialog.launcher-dialog .launcher-dialog-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* Apps: RAVE Sessions and Other jobs. Address, Status and Operation take
+   the width they need; the ids and the profile take the rest. */
+.launcher-sessions .launcher-job-id,
+.launcher-sessions .launcher-session-id,
+.launcher-sessions .launcher-session-address,
+.launcher-jobs .launcher-job-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+
+.launcher-sessions .launcher-fit,
+.launcher-jobs .launcher-fit {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Icon buttons: no border, the icon's own color; a faded one
+   (aria-disabled) keeps its place and its tooltip */
+.launcher-icon-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  white-space: nowrap;
+}
+
+/* The hover tint is see-through, so it shows on a hovered row and in the
+   dark theme alike */
+.btn.launcher-icon-button {
+  --bs-btn-padding-x: 0.45rem;
+  --bs-btn-padding-y: 0.2rem;
+  --bs-btn-color: var(--bs-secondary-color);
+  --bs-btn-hover-color: var(--bs-emphasis-color);
+  --bs-btn-hover-bg: rgba(var(--bs-emphasis-color-rgb), 0.08);
+  --bs-btn-active-color: var(--bs-emphasis-color);
+  --bs-btn-active-bg: rgba(var(--bs-emphasis-color-rgb), 0.15);
+  --bs-btn-border-color: transparent;
+  --bs-btn-hover-border-color: transparent;
+  --bs-btn-active-border-color: transparent;
+  --bs-btn-focus-shadow-rgb: var(--bs-secondary-rgb);
+  line-height: 1.2;
+}
+
+.btn.launcher-icon-button.launcher-icon-start {
+  --bs-btn-color: var(--bs-success);
+  --bs-btn-hover-color: var(--bs-success);
+}
+
+.btn.launcher-icon-button.launcher-icon-stop {
+  --bs-btn-color: var(--bs-danger);
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button.launcher-icon-browse {
+  --bs-btn-color: var(--bs-primary);
+  --bs-btn-hover-color: var(--bs-primary);
+}
+
+.btn.launcher-icon-button.launcher-icon-delete {
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button[aria-disabled="true"],
+.btn.launcher-icon-button[aria-disabled="true"]:hover {
+  color: var(--bs-secondary-color);
+  background-color: transparent;
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* A button with a label that does not apply (New session for an account
+   that cannot start sessions) */
+.btn[aria-disabled="true"]:not(.launcher-icon-button) {
+  opacity: 0.65;
+  cursor: default;
+}
+
+/* The first click of a button that asks first (Delete?) */
+.launcher-confirming {
+  font-weight: 600;
+}
+
+.btn.launcher-icon-button.launcher-confirming,
+.btn.launcher-icon-button.launcher-confirming:hover {
+  color: #fff;
+  background-color: var(--bs-danger);
+  font-size: 0.75rem;
+}
+
+/* A line of help under a field of the start dialog */
+.launcher-field-help {
+  margin-top: 0.25rem;
+}
+
+/* The start dialog: a profile or a host shown as text in a field's place */
+.launcher-start-profile,
+.launcher-start-host {
+  padding: 0.375rem 0;
+}
+
+/* Settings: a field whose value was refused */
+.launcher-settings-form .form-control[aria-invalid="true"],
+.launcher-settings-form .form-select[aria-invalid="true"] {
+  border-color: var(--bs-form-invalid-border-color, #dc3545);
+}
+
+/* The header: Sign out is a form, on the line of the links */
+.launcher-signout {
+  margin: 0;
+}
+
+/* Other launchers: one link a line, its note under it */
+.launcher-links > li + li {
+  margin-top: 0.5rem;
+}
+
+/* Profile and Configuration: the menu of profiles; Profile's read-only
+   fields folded in a <details> */
+.launcher-profile-select {
+  width: auto;
+  max-width: 18rem;
+}
+
+.launcher-details > summary {
+  cursor: pointer;
+  color: var(--bs-secondary-color);
+}
+
+/* Profile, Configuration and About */
+.launcher-scroll {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.launcher-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+pre.launcher-command {
+  padding: 0.5rem 0.75rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-radius: 0.25rem;
+}

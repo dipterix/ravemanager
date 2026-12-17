@@ -1,0 +1,207 @@
+#' @title Open launcher 2 of 'RAVE'
+#' @description Starts launcher 2, a web page (a \pkg{Django} application
+#' that ships with this package) that lists, starts and stops 'RAVE' sessions
+#' and jobs by running the \code{rave} command. The function finds the Python
+#' of the R package \pkg{rpymat}, checks that it imports \pkg{Django},
+#' \pkg{waitress}, \pkg{whitenoise} and \pkg{psutil}, then runs the launcher
+#' in the foreground until it stops; it runs it again when the launcher asks
+#' for a restart (exit status 75).
+#' @details Right after its first poll, and then every 10 minutes, the
+#' launcher runs \code{rave job sweep}. The sweep stops every 'RAVE' session
+#' of the account that has run longer than \code{SessionMaxDays} days (2 by
+#' default; 0 turns this off), sessions started in the terminal included, and
+#' deletes the logs of jobs that ended more than \code{LogKeepDays} days ago
+#' (30 by default; 0 turns this off). So at the first start, such sessions
+#' are stopped within seconds, before the launcher's settings page can
+#' change the limit, and work not saved in them is lost. To keep them, write
+#' the line \code{SessionMaxDays: 0} into the file \file{settings.dcf} in
+#' \code{home} before the first start.
+#' @param launch_browser whether the launcher opens the page in the default
+#' web browser when it starts; after a restart, it opens the page only when
+#' the address of the launcher changed; default is true
+#' @param rave path of the \code{rave} command; the default is the
+#' environment variable \verb{RAVE_CLI} when it is not empty, otherwise
+#' \code{/Applications/rave/current/bin/rave}
+#' @param python path of the Python executable; the default \code{NULL} is
+#' the Python of the environment of \pkg{rpymat}
+#' @param home folder where the launcher keeps its data; the default is the
+#' environment variable \verb{RAVE_LAUNCHER2_HOME} when it is not empty,
+#' otherwise the \code{launcher2} folder in the 'RAVE' folder of the
+#' account's application support
+#' @returns Invisible \code{0L} when the launcher stopped normally; an error
+#' when it could not start or ended with another exit status.
+#' @examples
+#' if (interactive()) {
+#'   ravemanager::start_launcher2()
+#' }
+#' @export
+start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
+                            python = NULL, home = launcher2_home()) {
+  # 1. Python
+  if (is.null(python)) {
+    if (!is_installed("rpymat")) {
+      stop("Launcher 2 finds its Python through the R package rpymat, which is not installed.",
+           call. = FALSE)
+    }
+    python <- launcher2_python()
+  }
+  # Absolute paths from here on, for the checks and for the launcher, which
+  # runs `rave` in its data folder
+  python <- launcher2_path(python)
+  rave <- launcher2_path(rave)
+  home <- launcher2_path(home)
+  if (!file.exists(python)) {
+    stop(sprintf("Launcher 2 needs rpymat's Python, which is not at %s.", python), call. = FALSE)
+  }
+
+  # 2. Python packages
+  missing_modules <- launcher2_missing_modules(python)
+  if (length(missing_modules)) {
+    stop(sprintf(
+      "Launcher 2 needs the Python packages django, waitress, whitenoise and psutil in %s; these do not import: %s.",
+      dirname(dirname(python)), paste(missing_modules, collapse = ", ")
+    ), call. = FALSE)
+  }
+
+  # 3. rave and the launcher itself
+  if (!file.exists(rave) || dir.exists(rave) || file.access(rave, 1L) != 0L) {
+    stop(sprintf(
+      "Launcher 2 runs the rave command, which is not at %s. Give its path: start_launcher2(rave = \"<path>\").",
+      rave
+    ), call. = FALSE)
+  }
+  manage <- launcher2_manage()
+  if (!nzchar(manage) || !file.exists(manage)) {
+    stop("This ravemanager has no launcher 2 (inst/launcher2/manage.py).", call. = FALSE)
+  }
+
+  # 4. Environment, put back on exit
+  assets <- launcher2_assets()
+  lacking <- setdiff(c("bootstrap", "fontawesome", "shidashi"), names(assets))
+  if (length(lacking)) {
+    message(sprintf(
+      "Launcher 2 runs without the styles of %s: their R packages are not installed.",
+      paste(lacking, collapse = ", ")
+    ))
+  }
+  dir.create(home, showWarnings = FALSE, recursive = TRUE)
+  new_env <- c(
+    RAVE_LAUNCHER2_HOME = home,
+    RAVE_LAUNCHER2_RAVE = rave,
+    RAVE_LAUNCHER2_ASSETS = paste(sprintf("%s=%s", names(assets), assets), collapse = "\n"),
+    PYTHONDONTWRITEBYTECODE = "1"
+  )
+  old_env <- Sys.getenv(names(new_env), unset = NA_character_)
+  on.exit({
+    for (name in names(old_env)) {
+      if (is.na(old_env[[name]])) {
+        Sys.unsetenv(name)
+      } else {
+        restore <- list(old_env[[name]])
+        names(restore) <- name
+        do.call(Sys.setenv, restore)
+      }
+    }
+  }, add = TRUE)
+  do.call(Sys.setenv, as.list(new_env))
+
+  # 5. Run, again after exit status 75. A run after a 75 is told so
+  # (--restarted): it opens the browser only when its address changed, as
+  # the page that asked for the restart reconnects by itself
+  args <- c("-B", "-E", "-s", manage, "runlauncher", if (!launch_browser) "--no-browser")
+  restarted <- FALSE
+  repeat {
+    status <- system2(python, shQuote(c(args, if (restarted) "--restarted")),
+                      stdout = "", stderr = "")
+    status <- as.integer(status)
+    if (identical(status, 75L)) {
+      message("Launcher 2 restarts.")
+      restarted <- TRUE
+      next
+    }
+    if (!identical(status, 0L)) {
+      stop(sprintf("Launcher 2 stopped with exit status %s; its messages are above.", status),
+           call. = FALSE)
+    }
+    break
+  }
+  invisible(0L)
+}
+
+launcher2_default_rave <- function() {
+  path <- Sys.getenv("RAVE_CLI", unset = "")
+  if (nzchar(path)) {
+    return(path)
+  }
+  "/Applications/rave/current/bin/rave"
+}
+
+launcher2_home <- function() {
+  path <- Sys.getenv("RAVE_LAUNCHER2_HOME", unset = "")
+  if (nzchar(path)) {
+    return(path)
+  }
+  file.path(rave_paths()$support, "launcher2")
+}
+
+launcher2_python <- function() {
+  file.path(asNamespace("rpymat")$env_path(), "bin", "python")
+}
+
+# `path` with "~" expanded and, when relative, taken from the working folder.
+# Links stay as given (no normalizePath()): /Applications/rave/current links
+# to the build of an R version, which an update to another R version
+# deletes, and a virtual environment's bin/python is a link that Python
+# follows only as given (PEP 405).
+launcher2_path <- function(path) {
+  path <- path.expand(path)
+  if (nzchar(path) && !startsWith(path, "/")) {
+    path <- file.path(getwd(), path)
+  }
+  path
+}
+
+launcher2_manage <- function() {
+  system.file("launcher2", "manage.py", package = "ravemanager")
+}
+
+# The names among `modules` that `python` fails to import
+launcher2_missing_modules <- function(python, modules = c("django", "waitress", "whitenoise", "psutil")) {
+  code <- paste(
+    "import importlib",
+    sprintf("names = [%s]", paste(sprintf("'%s'", modules), collapse = ", ")),
+    "bad = []",
+    "for name in names:",
+    "    try:",
+    "        importlib.import_module(name)",
+    "    except Exception:",
+    "        bad.append(name)",
+    "print(' '.join(bad))",
+    sep = "\n"
+  )
+  out <- suppressWarnings(system2(
+    python, shQuote(c("-B", "-E", "-s", "-c", code)), stdout = TRUE, stderr = TRUE
+  ))
+  status <- attr(out, "status")
+  if (!is.null(status) && !identical(as.integer(status), 0L)) {
+    stop(sprintf("Could not run %s: %s", python, paste(out, collapse = "\n")), call. = FALSE)
+  }
+  out <- trimws(out)
+  out <- out[nzchar(out)]
+  if (!length(out)) {
+    return(character())
+  }
+  found <- strsplit(out[[length(out)]], " +")[[1]]
+  found[found %in% modules]
+}
+
+# The folders of the R packages whose styles the launcher serves; only those
+# that exist
+launcher2_assets <- function() {
+  assets <- c(
+    bootstrap = system.file("css-precompiled", "5", package = "bslib"),
+    fontawesome = system.file("fontawesome", package = "fontawesome"),
+    shidashi = system.file("builtin-templates", "bslib-bare", "www", package = "shidashi")
+  )
+  assets[nzchar(assets) & dir.exists(assets)]
+}

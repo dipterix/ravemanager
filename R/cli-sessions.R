@@ -225,17 +225,45 @@ read_server_info <- function(session_path) {
   values
 }
 
-# Where a session that listens on `host` is probed (session_status(), the
-# a session's start): 127.0.0.1 for a session on this Mac only, on every
-# interface ("0.0.0.0", "::"), or with no host recorded; otherwise the
-# address itself, since a session bound to one address of the network (a
-# remote user's, on the RAVE server's address) answers only there
+# Where a session that listens on `host` is probed (session_status(), and the
+# runner that starts it, job_run_session()): 127.0.0.1 for a session on this
+# Mac only, on every interface ("0.0.0.0", "::"), or with no host recorded;
+# otherwise the address itself, since a session bound to one address of the
+# network (a remote user's, on the RAVE server's address) answers only there
 session_probe_host <- function(host) {
   host <- as.character(host)
   if (length(host) != 1 || is.na(host) || host %in% c("", "0.0.0.0", "::", "127.0.0.1", "localhost")) {
     return("127.0.0.1")
   }
   host
+}
+
+# Where a session listens, as `rave job list` shows it: "<host>:<port>" (an
+# IPv6 host in brackets), or "port <port>" when its host was not recorded; ""
+# when its port is not known
+session_address <- function(host, port) {
+  if (length(port) != 1 || is.na(port)) {
+    return("")
+  }
+  if (length(host) != 1 || is.na(host) || !nzchar(host)) {
+    return(sprintf("port %d", as.integer(port)))
+  }
+  if (grepl(":", host, fixed = TRUE)) {
+    host <- sprintf("[%s]", host)
+  }
+  sprintf("%s:%d", host, as.integer(port))
+}
+
+# The address of a session that listens on `host` and `port`, where `rave`
+# opens it and checks that it answers: 127.0.0.1 for every interface and
+# localhost (session_probe_host()), the host itself otherwise, an IPv6 one in
+# brackets
+session_url_for <- function(host, port) {
+  host <- session_probe_host(host)
+  if (grepl(":", host, fixed = TRUE)) {
+    host <- sprintf("[%s]", host)
+  }
+  sprintf("http://%s:%d/", host, as.integer(port))
 }
 
 # The state of a session, one of "running", "starting", "stopped" and "failed",
@@ -245,7 +273,12 @@ session_probe_host <- function(host) {
 # URL); a session started from Terminal has none, and shidashi's
 # server-info.log in `session_path` stands in for it while it runs. A session
 # runs only when its pid is alive and has `marker` on its command line (a pid
-# another program has taken over never runs), and its port shows it serves:
+# another program has taken over never runs), and for a session with a record
+# the session id too: such a session was started with `--session <id>` (by a
+# job's runner, or by the old launcher), so its R holds the id, and a pid that
+# another session's process has taken over never runs. A session known only
+# from server-info.log (a plain `rave start` in Terminal makes its id inside
+# R) has the marker alone to go by. Then its port must show it serves:
 # - recorded "running", or known from server-info.log (shidashi writes it for
 #   a running app and removes it when the app stops): the port takes a TCP
 #   connection, or `port_owner()` names the pid. A busy R does not reply to
@@ -256,9 +289,16 @@ session_probe_host <- function(host) {
 # A recorded "running" whose process lives but whose port takes no
 # connection is "starting"; one whose process is gone (or not RAVE) is
 # "stopped".
-session_status <- function(id, session_path, paths = rave_paths(), marker) {
-  dcf <- file.path(session_log_dir(id, paths), "server.dcf")
-  record <- read_state_dcf(dcf)
+# `table` (process_command_table()), when given, holds the command lines: a
+# list reads the processes once (job_process_alive()) instead of one `ps` per
+# session. `record` (read_state_dcf() of the session's server.dcf), when given,
+# is used instead of reading the file: a list reads the records before the
+# table of processes and works the status out from those.
+session_status <- function(id, session_path, paths = rave_paths(), marker, table = NULL,
+                           record = NULL) {
+  if (is.null(record)) {
+    record <- read_state_dcf(file.path(session_log_dir(id, paths), "server.dcf"))
+  }
   recorded <- NA_character_
   if (length(record)) {
     recorded <- tolower(if ("Status" %in% names(record)) record[["Status"]] else "")
@@ -280,7 +320,11 @@ session_status <- function(id, session_path, paths = rave_paths(), marker) {
   host <- if (!is.na(host) && nzchar(host)) unname(host) else NA_character_
   url <- if (nzchar(url)) url else NA_character_
 
-  ours <- process_has_marker(pid, marker)
+  holds <- function(needle) {
+    if (is.null(table)) process_has_marker(pid, needle) else job_process_alive(pid, needle, table)
+  }
+  # With a record, the process must hold the session id as well
+  ours <- holds(marker) && (is.na(recorded) || holds(id))
   probe <- session_probe_host(host)
   serves <- ours && (
     if (is.na(recorded) || recorded == "running") {
@@ -314,31 +358,46 @@ session_id_time <- function(id) {
   as.POSIXct(strptime(stamp, "%y%m%d-%H%M%S"))
 }
 
-# The sessions of a profile, newest first, as a data.frame of id, created,
-# path, status, pid, host, port and url (session_status()). A profile that
-# cannot be read or has problems gives no rows; its problems are the
-# attribute `problems`.
-list_profile_sessions <- function(profile_path, paths = rave_paths(), marker,
-                                  user = profile_user()) {
-  fail <- function(problems) {
-    empty <- list_sessions_in_root(character(), paths, marker)
-    attr(empty, "problems") <- as.character(problems)
-    empty
-  }
+# The folder of the sessions of a profile file, links resolved, from the one
+# computation `rave` uses (session_root_for_config()), after the checks of a
+# profile that is used: it must read and have no problems. The value is NA
+# for a profile that does not, and its attribute `problems` says why (empty
+# otherwise).
+profile_session_folder <- function(profile_path, user = profile_user()) {
   config <- tryCatch(
     suppressWarnings(expand_profile_paths(read_profile(profile_path), user = user)),
     error = function(e) e
   )
   if (inherits(config, "error")) {
-    return(fail(conditionMessage(config)))
+    return(structure(NA_character_, problems = conditionMessage(config)))
   }
   problems <- profile_problems(config)
   if (length(problems)) {
-    return(fail(problems))
+    return(structure(NA_character_, problems = as.character(problems)))
   }
+  root <- resolve_missing_path(as.character(session_root_for_config(config, user, ensure = FALSE)))
+  structure(root, problems = character())
+}
 
-  root <- as.character(session_root_for_config(config, user, ensure = FALSE))
-  out <- list_sessions_in_root(root, paths, marker)
+# The sessions of a profile, newest first, as a data.frame of id, created,
+# path, status, pid, host, port and url (session_status(), given `table`). A
+# profile that cannot be read or has problems gives no rows; its problems are
+# the attribute `problems`. `records`, a list of server.dcf records named by
+# session id (read_state_dcf()), gives each session's record to
+# session_status(); a session it lacks has its file read.
+list_profile_sessions <- function(profile_path, paths = rave_paths(), marker,
+                                  user = profile_user(), table = NULL, records = NULL) {
+  fail <- function(problems) {
+    empty <- list_sessions_in_root(character(), paths, marker)
+    attr(empty, "problems") <- as.character(problems)
+    empty
+  }
+  folder <- profile_session_folder(profile_path, user)
+  if (length(attr(folder, "problems"))) {
+    return(fail(attr(folder, "problems")))
+  }
+  root <- as.character(folder)
+  out <- list_sessions_in_root(root, paths, marker, table, records)
   attr(out, "problems") <- character()
   out
 }
@@ -346,8 +405,9 @@ list_profile_sessions <- function(profile_path, paths = rave_paths(), marker,
 # The sessions in the folder `root` (session folders, named by
 # session_id_pattern; other names and files are skipped), newest first, as a
 # data.frame of id, created, path, status, pid, host, port and url
-# (session_status()). A folder that is not there has none.
-list_sessions_in_root <- function(root, paths = rave_paths(), marker) {
+# (session_status(), given `table` and `records` as in list_profile_sessions()).
+# A folder that is not there has none.
+list_sessions_in_root <- function(root, paths = rave_paths(), marker, table = NULL, records = NULL) {
   out <- data.frame(
     id = character(), created = as.POSIXct(character()), path = character(),
     status = character(), pid = integer(), host = character(), port = integer(), url = character(),
@@ -366,7 +426,8 @@ list_sessions_in_root <- function(root, paths = rave_paths(), marker) {
   ids <- ids[order(created, ids, decreasing = TRUE)]
   rows <- lapply(ids, function(id) {
     session_path <- file.path(root, id)
-    status <- session_status(id, session_path, paths, marker)
+    record <- if (id %in% names(records)) records[[id]] else NULL
+    status <- session_status(id, session_path, paths, marker, table, record)
     data.frame(
       id = id, created = session_id_time(id), path = session_path,
       status = as.character(status), pid = attr(status, "pid"), host = attr(status, "host"),
@@ -579,15 +640,6 @@ stop_session_processes <- function(pids, marker = session_marker_prefix, wait = 
   ours & !(pids %in% running(seq_along(sessions)))
 }
 
-# Stops one session's process with what it started (stop_session_processes()):
-# TRUE when it is gone, FALSE when it lacked `marker` or still runs
-stop_session_process <- function(pid, marker, wait = 10) {
-  if (length(pid) != 1) {
-    return(FALSE)
-  }
-  isTRUE(stop_session_processes(pid, marker, wait)[[1]])
-}
-
 # The pids of this account's processes that `rave start` of the installation
 # at `root` started, of any build: their command line holds the session marker
 # prefix and `"<root>/`, the start of the library line `rave start` writes
@@ -659,4 +711,33 @@ session_start_time <- function(session, paths = rave_paths(), pid = NA, now = Sy
     return(as.POSIXct(NA))
   }
   now - elapsed
+}
+
+# ---- What a session's start leaves --------------------------------------------
+
+# The warnings of a session's start, from Session-<id>/warnings.txt (`rave
+# start` adds them to the file RAVE_WARNING_FILE names), as one line of
+# text: "" when the file is missing or empty, and cut to 300 characters, with
+# "(see warnings.txt)" at the end, when it is longer
+session_warning_text <- function(path) {
+  lines <- tryCatch(
+    suppressWarnings(readLines(path, warn = FALSE)), error = function(e) character()
+  )
+  lines <- trimws(gsub("[[:space:]]+", " ", lines))
+  text <- paste(lines[nzchar(lines)], collapse = " ")
+  if (nchar(text) > 300L) {
+    text <- paste0(trimws(substr(text, 1L, 270L)), " ... (see warnings.txt)")
+  }
+  text
+}
+
+# The id `rave session new` wrote to `path`, the file RAVE_SESSION_ID_FILE
+# named (its last line that is an id), or NA. The id is not read from the
+# command's log, which can hold other lines.
+new_session_id <- function(path) {
+  # A missing file (the command failed early) is no id, and no warning
+  lines <- tryCatch(suppressWarnings(readLines(path, warn = FALSE)), error = function(e) character())
+  ids <- trimws(lines)
+  ids <- ids[grepl(session_id_pattern, ids)]
+  if (length(ids)) ids[[length(ids)]] else NA_character_
 }

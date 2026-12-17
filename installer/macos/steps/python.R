@@ -170,6 +170,10 @@ local({
     "  message('Python for RAVE cannot import: ', paste(broken, collapse = ', '))",
     "  quit(save = 'no', status = 1)",
     "}",
+
+    # Draft: add django, whitenoise, 
+    "ravemanager::add_py_package(c('django', 'waitress', 'whitenoise', 'psutil'), method = 'conda')",
+
     "if (identical(args[[2]], 'register')) {",
     "  rpymat::jupyter_register_R(sys_prefix = TRUE)",
     "}"

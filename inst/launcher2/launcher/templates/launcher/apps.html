@@ -1,0 +1,71 @@
+{% extends "launcher/base.html" %}
+{% block title %}Apps{% endblock %}
+{% block content %}
+<div class="card card-single ravedash-input-card" data-title="RAVE Sessions">
+  <div class="card-header">
+    <h5 class="card-title">RAVE Sessions</h5>
+    <div class="card-tools">
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new" data-launcher-job="" data-launcher-session=""{% if not can_start %} aria-disabled="true" title="{{ cannot_start }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New session</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div id="launcher_sessions">{% include "launcher/_sessions.html" %}</div>
+  </div>
+</div>
+
+<div id="launcher_jobs_card" class="card card-single ravedash-input-card" data-title="Other jobs"{% if not job_rows %} hidden{% endif %}>
+  <div class="card-header">
+    <h5 class="card-title">Other jobs</h5>
+  </div>
+  <div class="card-body">
+    <div id="launcher_jobs">{% include "launcher/_jobs.html" %}</div>
+  </div>
+</div>
+
+<dialog id="launcher_start" class="launcher-dialog" aria-labelledby="launcher_start_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_start_title" class="launcher-dialog-title">New RAVE session</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body">
+      <input type="hidden" name="session" value="">
+      <div class="mb-3">
+        {% if is_owner %}
+        <label class="form-label" for="launcher_start_profile">Profile</label>
+        <select id="launcher_start_profile" name="profile" class="form-select" data-launcher-new>
+          {% for profile in profiles %}<option value="{{ profile.path }}"{% if profile.path == default_profile %} selected{% endif %}>{{ profile.label|default:profile.path }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <div class="form-label">Profile</div>
+        <div class="launcher-start-profile" data-launcher-new>{{ allowed_label }}</div>
+        {% endif %}
+        <div class="launcher-start-profile" data-launcher-restart hidden></div>
+        <p class="small text-muted launcher-field-help mb-0">The session keeps this profile.</p>
+      </div>
+      <div class="mb-3">
+        {% if is_owner %}
+        <label class="form-label" for="launcher_start_host">Host</label>
+        <select id="launcher_start_host" name="host" class="form-select">
+          {% for value, label in hosts %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+        <p class="small text-muted launcher-field-help mb-0">With all network interfaces, other computers on the network can open the session too.</p>
+        {% else %}
+        <div class="form-label">Host</div>
+        <div class="launcher-start-host">{{ remote_host }}</div>
+        {% endif %}
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="launcher_start_port">Port</label>
+        <input id="launcher_start_port" name="port" type="text" inputmode="numeric" class="form-control" placeholder="random" autocomplete="off">
+        <p class="small text-muted launcher-field-help mb-0">Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535.</p>
+      </div>
+      <div class="alert alert-danger launcher-dialog-error mb-0" role="alert" hidden></div>
+    </div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Start</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

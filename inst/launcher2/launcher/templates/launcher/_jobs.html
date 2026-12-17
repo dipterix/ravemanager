@@ -1,0 +1,34 @@
+{% if job_rows %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-jobs">
+  <thead>
+    <tr>
+      <th>Job ID</th>
+      <th>Type</th>
+      <th>What</th>
+      <th>Owner</th>
+      <th class="launcher-fit">Created</th>
+      <th class="launcher-fit">Status</th>
+      <th class="launcher-fit">Operation</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in job_rows %}
+    <tr>
+      <td class="launcher-job-id">{{ row.job }}</td>
+      <td class="launcher-job-type">{{ row.type }}</td>
+      <td>{{ row.title }}</td>
+      <td>{{ row.owner }}</td>
+      <td class="launcher-fit">{% if row.created_at %}{{ row.created_at|date:"Y-m-d H:i" }}{% else %}{{ row.created }}{% endif %}</td>
+      <td class="launcher-fit"><span class="badge {{ row.badge }}"{% if row.error %} title="{{ row.error }}"{% endif %}>{{ row.status }}</span></td>
+      <td class="launcher-fit">
+        <div class="launcher-icon-buttons">
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Stop" aria-label="Stop" data-launcher-action="stop" data-launcher-job="{{ row.job }}" data-launcher-session=""{% if not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-stop" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Show log" aria-label="Show log" data-launcher-action="log" data-launcher-job="{{ row.job }}" data-launcher-session=""><i class="fas fa-file-lines" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="{% if row.active %}Delete (stop it first){% else %}Delete{% endif %}" aria-label="Delete" data-launcher-action="delete" data-launcher-job="{{ row.job }}" data-launcher-session="" data-launcher-confirm="Delete?"{% if row.active %} aria-disabled="true"{% endif %}><i class="fas fa-trash-can" aria-hidden="true"></i></button>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}

@@ -24,7 +24,10 @@
 #      in RAVE's Python: the environment is complete
 #   7. rave start answers, for the administrator, then for the standard
 #      account (offline), whose start changes nothing that only
-#      administrators may change
+#      administrators may change; for each account, a RAVE session as a job
+#      (`rave job start --type=rave_session --wait` prints "runs at", `rave
+#      job list --json` has it running, `rave job stop` stops it, `rave job
+#      delete` removes it)
 #   8. the build record and the shared folder: <build>/UPDATED (root:admin,
 #      664, "RAVE installer <BuildId>"); UserPreferences/shared (root:staff,
 #      group writable, the inherited staff entry); files a standard account
@@ -164,6 +167,76 @@ check_snippet_link() {
     test "$link" = "$SHARED/data/R/raveio/rave-gists-main"
 }
 
+# check_session_job <as_admin or as_standard>: a RAVE session runs as a job of
+# that account: `rave job start
+# --type=rave_session --wait` prints the job id, then "<job> runs at <url>"
+# once the session answers; `rave job list --json` has the job running, with
+# its session; `rave job stop` stops it, and no process holds the session id
+# afterwards; `rave job delete` removes its folder
+# (~/Library/Logs/RAVE/Jobs/<job>/). The folder is checked as the account:
+# the runner's account cannot enter another account's ~/Library.
+check_session_job() {
+  local as=$1 port=8797 out job home dir status session pattern left
+  if [ "$as" = as_standard ]; then
+    port=8796
+  fi
+  ci_step "rave job start --type=rave_session, list, stop and delete ($as)"
+
+  # Standard error comes with the output, so a failed start says why
+  out=$("$as" "$RAVE_LINK job start --type=rave_session --port=$port --wait 2>&1") ||
+    ci_fail "rave job start --type=rave_session --wait failed ($as): $out"
+  printf '%s\n' "$out"
+  # The id is the first line of its own (a message may come before it)
+  job=$(printf '%s\n' "$out" | /usr/bin/grep -E '^job-' | /usr/bin/head -n 1)
+  ci_check "rave job start printed a job id ($as)" is_job_id "$job"
+  ci_check "rave job start --wait printed that the job runs at the session's address ($as)" \
+    /usr/bin/grep -qF "$job runs at http://127.0.0.1:$port" <<<"$out"
+
+  home=$("$as" 'printf %s "$HOME"')
+  dir="$home/Library/Logs/RAVE/Jobs/$job"
+  ci_check "the job has its folder, with job.dcf ($as)" "$as" "test -f '$dir/job.dcf'"
+  status=$(job_status "$as" "$job") || status=""
+  printf 'status: %s\n' "$status"
+  ci_check "rave job list --json has the job running ($as)" test "$status" = running
+  session=$("$as" "set -o pipefail; $RAVE_LINK job list --json | $RAVE_LINK run python -c '$JOB_SESSION_PYTHON' $job") ||
+    session=""
+  printf 'session: %s\n' "$session"
+  ci_check "the job names its session ($as)" is_session_id "$session"
+
+  out=$("$as" "$RAVE_LINK job stop $job") || ci_fail "rave job stop failed ($as): $out"
+  printf '%s\n' "$out"
+  ci_check "rave job stop printed Stopped $job ($as)" /usr/bin/grep -qF "Stopped $job" <<<"$out"
+  status=$(job_status "$as" "$job") || status=""
+  printf 'status: %s\n' "$status"
+  ci_check "the stopped job no longer runs ($as)" test "$status" = stopped
+  # No process of the session is left: its R held the session id (`start
+  # --session <id>`), and so does every process it started with the id on
+  # its command line. pgrep runs here, so its own shell holds no id. pgrep
+  # reads an extended regular expression, so the id's special characters
+  # (the `+` of a zone such as +0545) are escaped: the id is matched as it is.
+  pattern=$(printf '%s' "$session" | /usr/bin/sed 's/[][\\.*^$+?(){}|]/\\&/g')
+  left=""
+  for _ in 1 2 3 4 5; do
+    left=$(/usr/bin/pgrep -f -- "$pattern" || true)
+    [ -n "$left" ] || break
+    sleep 2
+  done
+  [ -z "$left" ] || /bin/ps -ww -o pid=,user=,command= -p "$(printf '%s\n' "$left" | /usr/bin/paste -sd, -)" || true
+  ci_check "no process holds the session id after rave job stop ($as)" test -z "$left"
+
+  "$as" "$RAVE_LINK job delete $job" || ci_fail "rave job delete failed ($as)"
+  ci_check "rave job delete removed the job's folder ($as)" "$as" "test ! -e '$dir'"
+  status=$(job_status "$as" "$job") || ci_fail "rave job list --json failed after rave job delete ($as)"
+  ci_check "rave job list --json no longer has the job ($as)" test -z "$status"
+}
+
+# job_status <as_admin or as_standard> <job>: the job's status in that
+# account's `rave job list --json` ("" for no such job); fails when the list
+# or its reading fails (pipefail: an empty list on a failure is no answer)
+job_status() {
+  "$1" "set -o pipefail; $RAVE_LINK job list --json | $RAVE_LINK run python -c '$JOB_STATUS_PYTHON' $2"
+}
+
 # numpy_scipy: the versions of numpy and scipy in RAVE's Python, as the
 # administrator
 numpy_scipy() {
@@ -175,6 +248,19 @@ numpy_scipy() {
 is_session_id() {
   printf '%s\n' "$1" | /usr/bin/grep -Eq '^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
 }
+
+# is_job_id <text>: the text is a job id (the pattern is
+# ravemanager:::job_id_pattern; tests/test-ci.R checks that they agree)
+is_job_id() {
+  printf '%s\n' "$1" | /usr/bin/grep -Eq '^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$'
+}
+
+# The status that `rave job list --json` gives job <argument 1>, read by
+# RAVE's Python from the list on its standard input ("" for no such job)
+JOB_STATUS_PYTHON='import json, sys; rows = [r for r in json.load(sys.stdin) if r["job"] == sys.argv[1]]; print(rows[0]["status"] if rows else "")'
+# The session id of job <argument 1>, read the same way ("" for no such job,
+# or a job without a session)
+JOB_SESSION_PYTHON='import json, sys; rows = [r for r in json.load(sys.stdin) if r["job"] == sys.argv[1]]; print((rows[0]["session_id"] or "") if rows else "")'
 
 if [ "$SIGNED" = true ]; then
   ci_step "The pkg is signed with a Developer ID Installer identity"
@@ -283,6 +369,9 @@ if [ -n "$changed" ]; then
   ci_fail "The standard account's start changed what only administrators may change, under $RAVE_ROOT"
 fi
 printf 'ok: nothing changed outside data/ and R/threeBrain\n'
+
+check_session_job as_admin
+check_session_job as_standard
 
 ci_step "Snippet folders link to the shared one"
 check_snippet_link as_admin

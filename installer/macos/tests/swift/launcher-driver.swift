@@ -557,6 +557,14 @@ func checkLauncher() {
         var stopped = false
         launcher.stop { stopped = true }
         expect(spin(until: { stopped }, timeout: 10), "truncated: stopped")
+        // No launcher.dcf named it, so the app took it for a launcher that
+        // runs already, which ends by itself, and did not signal it; this one
+        // never ends by itself, so the driver ends it (SIGINT, its trap)
+        if let child = launcher.process, child.isRunning {
+            kill(child.processIdentifier, SIGINT)
+            _ = spin(until: { !child.isRunning }, timeout: 5)
+        }
+        expect(!(launcher.process?.isRunning ?? false), "truncated: its launcher has ended")
     }
     do {
         // Another writer's "URL: " line (the commands the launcher runs write
