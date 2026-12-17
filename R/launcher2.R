@@ -239,7 +239,8 @@ launcher2_assets <- function() {
   assets <- c(
     bootstrap = system.file("css-precompiled", "5", package = "bslib"),
     fontawesome = system.file("fontawesome", package = "fontawesome"),
-    shidashi = system.file("builtin-templates", "bslib-bare", "www", package = "shidashi")
+    shidashi = system.file("builtin-templates", "bslib-bare", "www", package = "shidashi"),
+    ravemanager = system.file("www", package = "ravemanager")
   )
   assets[nzchar(assets) & dir.exists(assets)]
 }

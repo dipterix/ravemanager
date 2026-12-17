@@ -73,12 +73,12 @@ class SignInTests(TestCase):
                 self.assertEqual([getattr(again, name) for name in flags], [True] * 3)
                 again.refresh_from_db()
                 self.assertEqual([getattr(again, name) for name in flags], [True] * 3)
-        # all three unticked in the admin: Settings and Admin still open from
-        # this Mac
+        # all three unticked in the admin: Admin and the card Launcher
+        # settings still open from this Mac
         User.objects.filter(pk=owner.pk).update(is_superuser=False, is_staff=False,
                                                 is_active=False)
         self.assertEqual(self.client.get("/admin/").status_code, 200)
-        self.assertEqual(self.client.get("/settings/").status_code, 200)
+        self.assertContains(self.client.get("/configuration/"), 'id="launcher_settings"')
         # nothing to put back: only the read
         with self.assertNumQueries(1):
             owner_user()
@@ -262,6 +262,9 @@ class AdminTests(TestCase):
                 "groupsettings-MAX_NUM_FORMS": "1",
                 "groupsettings-0-profile": profile,
                 "groupsettings-0-enabled": "on",
+                # the group's umasks (launcher.permissions): none
+                "launcher_umasks-TOTAL_FORMS": "0",
+                "launcher_umasks-INITIAL_FORMS": "0",
             })
 
         self.assertEqual(add_group("lab", "/Applications/rave/profiles/lab.dcf").status_code, 302)

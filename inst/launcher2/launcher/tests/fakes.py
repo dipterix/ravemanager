@@ -1,6 +1,7 @@
-"""The fake rave for tests (pure Python, no Django)."""
+"""The fake rave for tests (pure Python, no Django), and page_messages()."""
 import json
 import os
+import re
 import shutil
 import stat
 
@@ -65,3 +66,15 @@ def make_fake_rave(tmp):
 def canned(key):
     with open(os.path.join(DATA, key + ".out"), encoding="utf-8") as handle:
         return json.loads(handle.read())
+
+
+_MESSAGES = re.compile(r'<script id="launcher_messages" type="application/json">(.*?)</script>',
+                       re.S)
+
+
+def page_messages(response) -> list[dict]:
+    """The toasts a page's own request brings: the [{level, text}] of its
+    <script id="launcher_messages"> (none when the page has no such
+    script)."""
+    found = _MESSAGES.search(response.content.decode())
+    return json.loads(found.group(1)) if found else []

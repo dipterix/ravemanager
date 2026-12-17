@@ -1,0 +1,35 @@
+<p class="small text-muted">Template brains for the 3D viewer, and the ANTs templates for registration.</p>
+<div class="row g-4">
+  <div class="col-12 col-lg-6">
+    <h6 class="launcher-config-subtitle">Template brains (threeBrain)</h6>
+    <table class="table table-sm align-middle launcher-config-templates">
+      <tbody>
+        {% for row in brains %}
+        <tr>
+          <td><code>{{ row.name }}</code></td>
+          <td>{% if row.default %}<span class="badge text-bg-success">default</span>{% elif row.installed %}installed{% else %}not installed{% endif %}</td>
+          <td class="launcher-fit text-end">{% if not row.installed %}<button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-config="add_template" data-launcher-name="{{ row.name }}" data-launcher-kind="threebrain"{% if not rights.config_templates.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Add</button>{% elif not row.default %}<button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-config="make_default" data-launcher-name="{{ row.name }}"{% if not rights.config_template_default.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Make default</button>{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td class="text-muted">None listed.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="col-12 col-lg-6">
+    <h6 class="launcher-config-subtitle">ANTs templates</h6>
+    <table class="table table-sm align-middle launcher-config-templates">
+      <tbody>
+        {% for row in ants %}
+        <tr>
+          <td><code>{{ row.name }}</code></td>
+          <td>{% if row.installed %}installed{% else %}not installed{% endif %}</td>
+          <td class="launcher-fit text-end">{% if not row.installed %}<button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-config="add_template" data-launcher-name="{{ row.name }}" data-launcher-kind="ants"{% if not rights.config_templates.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Add</button>{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td class="text-muted">None listed.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>

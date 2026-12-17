@@ -97,6 +97,9 @@ class ActionsTests(TestCase):
         self.assertEqual(
             (toast.level, toast.text),
             ("info", "Starting a new RAVE session (job-261216-170000-FFFF)."))
+        # the toast is about the job and the action: a page shows one toast
+        # for them, the newest
+        self.assertEqual((toast.job, toast.action), ("job-261216-170000-FFFF", action))
         self.assertEqual(self.fake.calls()[0], words)
 
     def test_a_start_of_a_running_session_says_where_it_runs(self):
@@ -116,6 +119,7 @@ class ActionsTests(TestCase):
                                      ["job", "stop", "job-261216-160000-DDDD"])
         self.assertEqual(action.status, "failed")
         self.assertEqual((toast.level, toast.text), ("danger", message))
+        self.assertEqual((toast.job, toast.action), ("job-261216-160000-DDDD", action))
 
     def test_stop_and_delete_repeat_what_rave_printed(self):
         _, toast = self.run_new("stop", "job-261216-150000-AAAA",

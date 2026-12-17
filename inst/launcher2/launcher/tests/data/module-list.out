@@ -1,0 +1,8 @@
+{
+  "modules": [
+    {"id": "import_lfp_native", "label": "Import Signal Data"},
+    {"id": "notch_filter", "label": "Notch Filter"},
+    {"id": "power_explorer", "label": "Power Explorer"},
+    {"id": "jupyterlab", "label": "JupyterLab"}
+  ]
+}

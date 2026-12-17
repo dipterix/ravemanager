@@ -1,4 +1,5 @@
-"""Start, Stop and Delete as Action rows, run by worker threads through `rave`."""
+"""Start, Stop and Delete (Apps) and the jobs of Configuration as Action rows,
+run by worker threads through `rave`."""
 import json
 import logging
 import threading
@@ -44,17 +45,29 @@ def new_action(user, kind, target, words):
         status="queued")
 
 
+def _job_of(action) -> dict:
+    """The job record `rave job start --json` printed; {} without one."""
+    try:
+        job = json.loads(action.output)
+    except ValueError:
+        return {}
+    return job if isinstance(job, dict) else {}
+
+
 def action_toast(action):
     """(level, text) of the toast for a finished action."""
     if action.status == "failed":
         return "danger", action.output
+    if action.kind == "job":
+        # a job of Configuration: it waits its turn, or has started
+        job = _job_of(action)
+        what = job.get("title") or "The job"
+        ident = job.get("job") or "no id"
+        if job.get("status") == "queued":
+            return "info", "%s (%s) waits for the jobs before it." % (what, ident)
+        return "info", "%s (%s) started. Its log is in Terminal." % (what, ident)
     if action.kind == "start":
-        try:
-            job = json.loads(action.output)
-        except ValueError:
-            job = None
-        if not isinstance(job, dict):
-            job = {}
+        job = _job_of(action)
         if job.get("status") == "running":
             return "success", "%s runs at %s." % (job.get("session_id"), job.get("url"))
         return "info", "Starting %s (%s)." % (
@@ -64,14 +77,8 @@ def action_toast(action):
 
 
 def _toast_job(action):
-    if action.kind == "start":
-        try:
-            job = json.loads(action.output)
-            if isinstance(job, dict):
-                return str(job.get("job") or "")
-        except ValueError:
-            return ""
-        return ""
+    if action.kind in ("start", "job"):
+        return str(_job_of(action).get("job") or "")
     return action.target if action.target.startswith("job-") else ""
 
 
@@ -107,7 +114,7 @@ def run_action(action_id, rave=None):
         action.save(update_fields=["status", "output"])
         level, text, job = "danger", action.output, ""
     try:
-        Toast.objects.create(user=action.user, level=level, text=text, job=job)
+        Toast.objects.create(user=action.user, level=level, text=text, job=job, action=action)
     except Exception:
         logger.exception("Could not make the toast of action %s", action.pk)
     return action

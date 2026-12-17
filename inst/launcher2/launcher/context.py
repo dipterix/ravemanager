@@ -1,9 +1,11 @@
 """Values every page's template gets, and the status bar's values (the same
 for a page's first render and for /state/)."""
+import functools
 import math
 import time
 
 from django.conf import settings
+from django.contrib.messages import get_messages
 from django.utils.functional import SimpleLazyObject
 
 from .auth import visible_jobs, visible_sessions
@@ -83,16 +85,32 @@ def statusbar(user) -> dict:
     }
 
 
+# Django's message levels as the toasts' levels
+TOAST_LEVELS = {"debug": "info", "info": "info", "success": "success", "warning": "warning",
+                "error": "danger"}
+
+
+def page_messages(request) -> list[dict]:
+    """The request's messages as [{level, text}]: the page shows them as
+    toasts (launcher.js), never in its content. Reading them marks them
+    shown."""
+    return [{"level": TOAST_LEVELS.get(message.level_tag, "info"), "text": str(message)}
+            for message in get_messages(request)]
+
+
 def launcher(request) -> dict:
     """The launcher's name (settings.dcf's Name, read now, so a saved Name
     shows at once), whether the request comes from this Mac, whether it is
-    the owner's (a superuser), and the status bar (statusbar(), worked out
-    only when a template uses it, so a page shows it before its first
-    fetch of /state/)."""
+    the owner's (a superuser), the status bar (statusbar(), worked out only
+    when a template uses it, so a page shows it before its first fetch of
+    /state/), and the messages for the toasts (page_messages(), read only
+    when a template uses them: the sign-in page does not, and leaves them
+    for the next page)."""
     user = getattr(request, "user", None)
     return {
         "launcher_name": LauncherSettings(settings.DATA_DIR).load().name,
         "launcher_local": getattr(request, "launcher_local", False),
         "is_owner": bool(getattr(user, "is_superuser", False)),
         "statusbar": SimpleLazyObject(lambda: statusbar(user)),
+        "launcher_messages": functools.partial(page_messages, request),
     }

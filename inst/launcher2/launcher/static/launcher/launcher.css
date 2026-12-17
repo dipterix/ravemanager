@@ -17,6 +17,25 @@ body.launcher-frame .shidashi-sidebar {
   bottom: var(--launcher-statusbar-height);
 }
 
+.shidashi-header:before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-image: url(/static/ravemanager/img/header-bg.png);
+  background-size: contain;
+  background-position: left;
+  z-index: -1;
+  filter: blur(.3px);
+}
+
+.dark-mode .shidashi-header:before {
+  background-image: linear-gradient(.325turn,#ffa5004d,#1874cd4d,#0064004d,#ff45004d,#a52a2a4d,#7d26cd4d),url(/static/ravemanager/img/header-bg.png);
+  filter: invert(80%) blur(.3px);
+}
+
 .launcher-statusbar {
   position: fixed;
   left: 0;
@@ -156,6 +175,21 @@ body.launcher-terminal-open .launcher-terminal {
   pointer-events: none;
 }
 
+/* The box is a popover (popover="manual"), shown again after a dialog
+   opens, so it is above the dialog in the top layer; these undo a
+   popover's own box (centered, bordered, a background) */
+#launcher_toasts[popover] {
+  inset: auto;
+  top: 62px;
+  right: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+
 #launcher_toasts .toast {
   pointer-events: auto;
 }
@@ -207,6 +241,10 @@ dialog.launcher-dialog .launcher-dialog-title {
 
 dialog.launcher-dialog .launcher-dialog-body {
   padding: 1rem;
+}
+
+dialog.launcher-dialog .launcher-dialog-body > :last-child {
+  margin-bottom: 0;
 }
 
 dialog.launcher-dialog .launcher-dialog-footer {
@@ -302,6 +340,26 @@ dialog.launcher-dialog .launcher-dialog-footer {
   font-size: 0.75rem;
 }
 
+/* A radio or a checkbox with its label: bslib's Bootstrap leaves the box
+   no room (.form-check has no left padding), so a long label wrapped
+   under its box; the box keeps its own column here */
+body.launcher-frame .form-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+body.launcher-frame .form-check .form-check-input {
+  float: none;
+  flex: 0 0 auto;
+  margin-top: 0.25em;
+}
+
+body.launcher-frame .form-check .form-check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A line of help under a field of the start dialog */
 .launcher-field-help {
   margin-top: 0.25rem;
@@ -313,7 +371,54 @@ dialog.launcher-dialog .launcher-dialog-footer {
   padding: 0.375rem 0;
 }
 
-/* Settings: a field whose value was refused */
+/* Launcher settings (admin): three columns of fields, two on a middle
+   window, one on a narrow one; a label's help is its tooltip */
+.launcher-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 1199.98px) {
+  .launcher-settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767.98px) {
+  .launcher-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.launcher-settings-field .form-label {
+  margin-bottom: 0.25rem;
+}
+
+.launcher-settings-field label[title] {
+  cursor: help;
+}
+
+.launcher-help-icon {
+  font-size: 0.8em;
+  color: var(--bs-secondary-color);
+}
+
+.launcher-settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.launcher-settings-path {
+  margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A field whose value was refused */
 .launcher-settings-form .form-control[aria-invalid="true"],
 .launcher-settings-form .form-select[aria-invalid="true"] {
   border-color: var(--bs-form-invalid-border-color, #dc3545);
@@ -422,20 +527,191 @@ pre.launcher-command {
   gap: 0.5rem;
 }
 
-.launcher-profile-result {
-  overflow-wrap: anywhere;
-}
-
-/* A dialog's error: the problems one a line */
-dialog.launcher-dialog .launcher-dialog-error {
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-
 dialog.launcher-dialog .launcher-profile-folders legend {
   font-size: 1rem;
 }
 
 dialog.launcher-dialog .launcher-profile-folders code {
   overflow-wrap: anywhere;
+}
+
+/* Configuration: the profile it configures, above the cards */
+.launcher-config-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.launcher-config-profile-label {
+  font-weight: 600;
+}
+
+.launcher-config-profile-name {
+  overflow-wrap: anywhere;
+}
+
+/* Add new subjects: the method, its fields (the rest of the line), then
+   Install, all on one line on a wide window */
+.launcher-config-subjects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.launcher-config-subjects .form-label {
+  margin-bottom: 0.25rem;
+}
+
+.launcher-config-method {
+  flex: 0 0 16rem;
+  max-width: 100%;
+}
+
+.launcher-config-grow {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.launcher-config-openneuro:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+@media (max-width: 767.98px) {
+  .launcher-config-openneuro:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Code snippets: a button and what it does, a line each */
+.launcher-config-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.launcher-config-line + .launcher-config-line {
+  margin-top: 0.75rem;
+}
+
+/* Templates */
+.launcher-config-subtitle {
+  font-weight: 600;
+}
+
+.launcher-config-templates {
+  margin-bottom: 0;
+}
+
+.launcher-config-templates .launcher-fit {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* R and Python packages: the count and where, the list, what is missing,
+   and the line that adds packages */
+.launcher-config-target {
+  overflow-wrap: anywhere;
+}
+
+.launcher-config-packages {
+  margin-bottom: 0;
+}
+
+.launcher-config-packages thead th {
+  position: sticky;
+  top: 0;
+  background-color: var(--bs-body-bg, #fff);
+}
+
+body.dark-mode .launcher-config-packages thead th {
+  background-color: #343a40;
+}
+
+.launcher-config-missing {
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.launcher-config-add {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.launcher-config-add .form-control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.launcher-config-via {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.launcher-config-packages-row > [class*="col-"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.launcher-config-packages-row .card {
+  flex: 1 1 auto;
+}
+
+/* About: the cover of the RAVE paper floats at the right of its card (above
+   the text on a narrow window); Module citations starts below it */
+.launcher-about-cover {
+  width: 16rem;
+  margin: 0 auto 1rem;
+}
+
+@media (min-width: 576px) {
+  .launcher-about-cover {
+    float: right;
+    margin: 0 0 1rem 1rem;
+  }
+}
+
+.launcher-about-modules-title {
+  clear: both;
+  padding-top: 0.5rem;
+}
+
+.launcher-about-modules .btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.launcher-about-build dd {
+  overflow-wrap: anywhere;
+}
+
+.launcher-about-build pre.launcher-command {
+  margin-bottom: 0.5rem;
+}
+
+/* The dialog Module Information: wider than the start dialog; its body
+   scrolls when the citations are long */
+dialog.launcher-dialog.launcher-dialog-wide {
+  width: min(48rem, calc(100vw - 2rem));
+}
+
+dialog.launcher-dialog-wide .launcher-dialog-body {
+  max-height: calc(100vh - 10rem);
+  overflow-y: auto;
+}
+
+.launcher-about-module dd {
+  overflow-wrap: anywhere;
+}
+
+.launcher-about-module ul,
+.launcher-about-module ol {
+  margin-bottom: 0;
+  padding-left: 1.25rem;
 }

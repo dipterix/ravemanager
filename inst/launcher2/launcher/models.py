@@ -9,6 +9,7 @@ import json
 
 from django.conf import settings
 from django.contrib.auth.models import Group
+from django.core.validators import MaxValueValidator
 from django.db import models
 
 
@@ -133,6 +134,61 @@ class UserSettings(models.Model):
         return str(self.user)
 
 
+class ItemPermission(models.Model):
+    """An item's owner, group and mode (launcher.permissions). An item
+    without a row has no owner, no group and its mode in ITEMS."""
+
+    item = models.CharField(max_length=64, unique=True)
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="+")
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    mode = models.PositiveSmallIntegerField(default=0o755, validators=[MaxValueValidator(0o777)])
+
+    class Meta:
+        ordering = ["item"]
+        verbose_name = "item permission"
+
+    def __str__(self):
+        return self.item
+
+
+class UserPermission(models.Model):
+    """What a person may have on an item (launcher.permissions); without a
+    row, 0777."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="launcher_permissions")
+    item = models.CharField(max_length=64)
+    mode = models.PositiveSmallIntegerField(default=0o777, validators=[MaxValueValidator(0o777)])
+
+    class Meta:
+        ordering = ["user", "item"]
+        constraints = [models.UniqueConstraint(fields=["user", "item"], name="one_user_item")]
+        verbose_name = "user permission"
+
+    def __str__(self):
+        return f"{self.user} {self.item}"
+
+
+class GroupPermission(models.Model):
+    """What a group takes away from its members on an item
+    (launcher.permissions); without a row, 0022."""
+
+    group = models.ForeignKey(Group, on_delete=models.CASCADE, related_name="launcher_umasks")
+    item = models.CharField(max_length=64)
+    umask = models.PositiveSmallIntegerField(default=0o022, validators=[MaxValueValidator(0o777)])
+
+    class Meta:
+        ordering = ["group", "item"]
+        constraints = [models.UniqueConstraint(fields=["group", "item"], name="one_group_item")]
+        verbose_name = "group umask"
+
+    def __str__(self):
+        return f"{self.group} {self.item}"
+
+
 class OtherLauncher(models.Model):
     """A link on the page "Other launchers"."""
 
@@ -149,7 +205,11 @@ class OtherLauncher(models.Model):
 
 
 class Toast(models.Model):
-    """A message the pages show as a toast, to `user` (superusers see all)."""
+    """A message the pages show as a toast, to `user` (superusers see all).
+
+    `job` and `action` say what it is about: a page shows one toast per job
+    (or per action, before its job is known), the newest in place of the
+    others."""
 
     created = models.DateTimeField(auto_now_add=True)
     user = models.ForeignKey(
@@ -158,6 +218,8 @@ class Toast(models.Model):
     level = models.CharField(max_length=10)
     text = models.TextField(blank=True)
     job = models.CharField(max_length=40, blank=True)
+    action = models.ForeignKey(
+        "Action", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
     def __str__(self):
         return self.text

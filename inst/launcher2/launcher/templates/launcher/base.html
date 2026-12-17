@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}{% endblock %} - {{ launcher_name }}</title>
-  <link rel="icon" href="{% static 'shidashi/favicon.ico' %}">
+  <link rel="icon" href="{% static 'ravemanager/img/favicon.ico' %}">
   <link rel="stylesheet" href="{% static 'bootstrap/bootstrap.min.css' %}">
   <link rel="stylesheet" href="{% static 'fontawesome/css/all.min.css' %}">
   <link rel="stylesheet" href="{% static 'shidashi/shidashi/css/shidashi.css' %}">
@@ -44,6 +44,7 @@
 
   <nav class="shidashi-sidebar shidashi-sidebar--dark" aria-label="Pages">
     <a href="{% url 'launcher:apps' %}" class="shidashi-brand-link justify-content-center align-items-center">
+      <img src="{% static 'ravemanager/img/icon.png' %}" alt="Logo" class="shidashi-brand-image rounded" style="opacity:.8">
       <span class="shidashi-brand-text">{{ launcher_name }}</span>
     </a>
     <div class="shidashi-sidebar-content">
@@ -56,14 +57,15 @@
           <a href="{% url 'launcher:profile' %}" class="shidashi-nav-link" title="Profile"><i class="nav-icon fas fa-id-card" aria-hidden="true"></i><span>Profile</span></a>
         </li>
         {% endif %}
+        <li class="shidashi-nav-item{% if page == 'configuration' %} active{% endif %}">
+          <a href="{% url 'launcher:configuration' %}" class="shidashi-nav-link" title="Configuration"><i class="nav-icon fas fa-gear" aria-hidden="true"></i><span>Configuration</span></a>
+        </li>
+        <li class="shidashi-nav-item{% if page == 'about' %} active{% endif %}">
+          <a href="{% url 'launcher:about' %}" class="shidashi-nav-link" title="About"><i class="nav-icon fas fa-circle-info" aria-hidden="true"></i><span>About</span></a>
+        </li>
         <li class="shidashi-nav-item{% if page == 'launchers' %} active{% endif %}">
           <a href="{% url 'launcher:launchers' %}" class="shidashi-nav-link" title="Other launchers"><i class="nav-icon fas fa-network-wired" aria-hidden="true"></i><span>Other launchers</span></a>
         </li>
-        {% if is_owner %}
-        <li class="shidashi-nav-item{% if page == 'settings' %} active{% endif %}">
-          <a href="{% url 'launcher:settings' %}" class="shidashi-nav-link" title="Settings"><i class="nav-icon fas fa-gear" aria-hidden="true"></i><span>Settings</span></a>
-        </li>
-        {% endif %}
         {% if user.is_staff %}
         <li class="shidashi-nav-item">
           <a href="{% url 'admin:index' %}" class="shidashi-nav-link" title="Admin"><i class="nav-icon fas fa-user-shield" aria-hidden="true"></i><span>Admin</span></a>
@@ -75,9 +77,6 @@
 
   <div class="shidashi-content">
     <main class="container-fluid py-3">
-      {% for message in messages %}
-      <div class="alert alert-{% if message.level_tag == 'error' %}danger{% else %}{{ message.level_tag|default:'info' }}{% endif %}" role="status">{{ message }}</div>
-      {% endfor %}
       {% block content %}{% endblock %}
     </main>
   </div>
@@ -101,7 +100,8 @@
     </div>
   </aside>
 
-  <div id="launcher_toasts" class="launcher-toasts" aria-live="polite"></div>
+  <div id="launcher_toasts" class="launcher-toasts" aria-live="polite" popover="manual"></div>
+  {{ launcher_messages|json_script:"launcher_messages" }}
 
 </div>
 </body>

@@ -1,0 +1,10 @@
+<div class="launcher-config-line">
+  <button type="button" class="btn btn-sm btn-outline-primary" data-launcher-config="update_snippets"{% if not rights.config_snippets.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Update snippets</button>
+  <span class="small text-muted">The latest RAVE code snippets, from the internet.</span>
+</div>
+{% if snippets.offered %}
+<div class="launcher-config-line">
+  <button type="button" class="btn btn-sm btn-outline-primary" data-launcher-config="use_shared_snippets" data-launcher-confirm="Use the shared?"{% if not rights.config_snippets.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Use the shared snippets</button>
+  <span class="small text-muted">The snippets are in a folder of their own, <code>{{ snippets.own }}</code>. This links it to the shared snippet folder every account uses; the folder is kept as rave-gists-main.own-&lt;time&gt;.</span>
+</div>
+{% endif %}

@@ -1,0 +1,19 @@
+{% if target %}
+<p class="small text-muted mb-1 launcher-config-target">{{ packages|length }} package{{ packages|length|pluralize }} in <code>{{ target }}</code>{% if shared %} (shared by all accounts){% endif %}</p>
+<div class="launcher-scroll">
+  <table class="table table-sm table-striped launcher-config-packages">
+    <thead><tr><th scope="col">Package</th><th scope="col">Version</th><th scope="col">Installer</th></tr></thead>
+    <tbody>{% for item in packages %}<tr><td>{{ item.package }}</td><td>{{ item.version }}</td><td>{{ item.installer }}</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% else %}
+<p class="small text-muted launcher-config-target">{{ lock_reason }}</p>
+{% endif %}
+<form class="launcher-config-add" data-launcher-config-form="install_python" novalidate>
+  <input name="names" type="text" class="form-control" placeholder="Add Python packages: nibabel" aria-label="Add Python packages" autocomplete="off" spellcheck="false">
+  <select name="via" class="form-select launcher-config-via" aria-label="Install with">
+    <option value="conda" selected>conda</option>
+    <option value="pip">pip</option>
+  </select>
+  <button type="submit" class="btn btn-primary"{% if not rights.config_python_packages.run %} aria-disabled="true" title="{{ not_allowed }}"{% elif locked %} aria-disabled="true" title="{{ lock_reason }}"{% endif %}>Add</button>
+</form>

@@ -1,0 +1,11 @@
+{
+  "threebrain": {
+    "offered": ["N27", "fsaverage", "cvs_avg35_inMNI152", "bert"],
+    "installed": ["N27", "cvs_avg35_inMNI152"],
+    "default": "cvs_avg35_inMNI152"
+  },
+  "ants": {
+    "offered": ["mni_icbm152_nlin_asym_09a", "mni_icbm152_nlin_asym_09b"],
+    "installed": ["mni_icbm152_nlin_asym_09b"]
+  }
+}

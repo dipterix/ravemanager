@@ -1,7 +1,7 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
-from . import profile_views, views
+from . import about_views, config_views, profile_views, views
 
 app_name = "launcher"
 
@@ -19,7 +19,18 @@ urlpatterns = [
     path("profile/save/", profile_views.profile_save, name="profile_save"),
     path("profile/save-as/", profile_views.profile_save_as, name="profile_save_as"),
     path("profile/import/", profile_views.profile_import, name="profile_import"),
+    path("configuration/", config_views.configuration_page, name="configuration"),
+    path("configuration/section/<str:name>/", config_views.section, name="config_section"),
+    path("configuration/run/", config_views.run, name="config_run"),
+    path("configuration/make-default/", config_views.make_default, name="config_make_default"),
+    path("configuration/settings/", config_views.settings_save, name="config_settings"),
+    path("configuration/restart/", views.restart, name="restart"),
+    path("about/", about_views.about_page, name="about"),
+    path("about/modules/", about_views.modules, name="about_modules"),
+    path("about/module/<str:ident>/", about_views.module, name="about_module"),
+    path("about/open-logs/", about_views.open_logs, name="about_open_logs"),
     path("launchers/", views.launchers, name="launchers"),
-    path("settings/", views.settings_page, name="settings"),
-    path("settings/restart/", views.restart, name="restart"),
+    # the old Settings page is the card Launcher settings of Configuration
+    path("settings/", RedirectView.as_view(url="/configuration/#launcher_settings",
+                                           permanent=False), name="settings"),
 ]

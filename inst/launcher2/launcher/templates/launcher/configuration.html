@@ -1,0 +1,91 @@
+{% extends "launcher/base.html" %}
+{% block title %}Configuration{% endblock %}
+{% block content %}
+<div id="launcher_configuration" data-launcher-path="{{ chosen }}">
+  <div class="launcher-config-profile">
+    {% if can_choose %}
+    <label class="launcher-config-profile-label" for="launcher_config_profile">Choose a profile</label>
+    <select id="launcher_config_profile" class="form-select launcher-profile-select">
+      {% for path, label in choices %}<option value="{{ path }}"{% if path == chosen %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    {% else %}
+    <span class="launcher-config-profile-label">Profile</span>
+    {% if chosen %}<span class="launcher-config-profile-name" title="{{ chosen }}">{{ chosen_label }}</span>{% else %}<span class="text-muted">{{ no_profile }}</span>{% endif %}
+    {% endif %}
+  </div>
+
+  {% if rights.config_subjects.view %}
+  <div class="card card-single ravedash-input-card" data-title="Add new subjects">
+    <div class="card-header"><h5 class="card-title">Add new subjects</h5></div>
+    {% if chosen %}<div class="card-body" data-launcher-section="subjects" data-launcher-about-profile>{% include "launcher/_config_loading.html" %}</div>
+    {% else %}<div class="card-body text-muted">{{ no_profile }}</div>{% endif %}
+  </div>
+  {% endif %}
+
+  {% if rights.config_snippets.view %}
+  <div class="card card-single ravedash-input-card" data-title="Code snippets">
+    <div class="card-header"><h5 class="card-title">Code snippets</h5></div>
+    <div class="card-body" data-launcher-section="snippets">{% include "launcher/_config_loading.html" %}</div>
+  </div>
+  {% endif %}
+
+  {% if rights.config_templates.view %}
+  <div class="card card-single ravedash-input-card" data-title="Templates">
+    <div class="card-header"><h5 class="card-title">Templates</h5></div>
+    {% if chosen %}<div class="card-body" data-launcher-section="templates" data-launcher-about-profile>{% include "launcher/_config_loading.html" %}</div>
+    {% else %}<div class="card-body text-muted">{{ no_profile }}</div>{% endif %}
+  </div>
+  {% endif %}
+
+  {% if rights.config_r_packages.view or rights.config_python_packages.view %}
+  <div class="row launcher-config-packages-row">
+    {% if rights.config_r_packages.view %}
+    <div class="col-12 col-lg-6">
+      <div class="card card-single ravedash-input-card" data-title="R packages">
+        <div class="card-header">
+          <h5 class="card-title">R packages</h5>
+          <div class="card-tools">
+            <button type="button" class="btn btn-sm btn-outline-primary" data-launcher-config="update_rave" data-launcher-confirm="Update RAVE?"{% if not rights.config_update_rave.run %} aria-disabled="true" title="{{ not_allowed }}"{% elif not chosen %} aria-disabled="true" title="{{ no_profile }}"{% else %} title="Update RAVE's packages in this profile's library"{% endif %}>Update RAVE</button>
+          </div>
+        </div>
+        {% if chosen %}<div class="card-body" data-launcher-section="r" data-launcher-about-profile>{% include "launcher/_config_loading.html" %}</div>
+        {% else %}<div class="card-body text-muted">{{ no_profile }}</div>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+    {% if rights.config_python_packages.view %}
+    <div class="col-12 col-lg-6">
+      <div class="card card-single ravedash-input-card" data-title="Python packages">
+        <div class="card-header"><h5 class="card-title">Python packages</h5></div>
+        {% if chosen %}<div class="card-body" data-launcher-section="python" data-launcher-about-profile>{% include "launcher/_config_loading.html" %}</div>
+        {% else %}<div class="card-body text-muted">{{ no_profile }}</div>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if rights.launcher_settings.view %}
+  <div id="launcher_settings" class="card card-single ravedash-input-card" data-title="Launcher settings (admin)">
+    <div class="card-header"><h5 class="card-title">Launcher settings (admin)</h5></div>
+    <div class="card-body">
+      <form id="launcher_settings_form" class="launcher-settings-form" novalidate>
+        <div class="launcher-settings-grid">
+          {% for field in form %}
+          <div class="launcher-settings-field">
+            <label class="form-label" for="{{ field.id_for_label }}" title="{{ field.help_text }}">{{ field.label }} <i class="fas fa-circle-info launcher-help-icon" aria-hidden="true"></i></label>
+            {{ field }}
+          </div>
+          {% endfor %}
+        </div>
+        <div class="launcher-settings-buttons">
+          <button type="submit" class="btn btn-primary"{% if not rights.launcher_settings.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Save</button>
+          <button type="button" class="btn btn-outline-danger" data-launcher-action="restart" data-launcher-job="" data-launcher-session="" data-launcher-confirm="Restart?"{% if not rights.launcher_settings.run %} aria-disabled="true" title="{{ not_allowed }}"{% else %} title="The launcher stops and starts again, with the saved settings. RAVE sessions keep running."{% endif %}>Restart</button>
+          <span class="small text-muted launcher-settings-path" title="{{ settings_path }}">Kept in <code>{{ settings_path }}</code></span>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

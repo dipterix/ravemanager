@@ -13,9 +13,6 @@
     </div>
   </div>
   <div class="card-body">
-    {% if error %}
-    <div class="alert alert-danger launcher-profile-error" role="alert">{{ error }}</div>
-    {% endif %}
     {% if not profiles %}
     <button type="button" class="btn btn-primary" data-launcher-profile="import">Import a profile</button>
     {% endif %}
@@ -24,12 +21,6 @@
       <span class="badge {% if profile.kind == 'user' %}text-bg-primary{% else %}text-bg-secondary{% endif %}">{{ profile.kind_label }}</span>
       <span class="text-muted">{{ profile.path }}</span>
     </p>
-    {% if problems %}
-    <div class="alert alert-warning launcher-profile-problems" role="status">
-      <div>This profile has problems as it is saved now:</div>
-      <ul class="mb-0">{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>
-    </div>
-    {% endif %}
     <form id="launcher_profile_form" class="launcher-profile-form" novalidate>
       <div class="launcher-profile-fields">
         {% for field in editable_fields %}
@@ -57,7 +48,6 @@
         </table>
       </details>
       {% endif %}
-      <div class="launcher-profile-result" role="status" hidden></div>
       <div class="launcher-profile-buttons">
         <button type="button" class="btn btn-primary" data-launcher-profile="save"{% if not profile.writable %} aria-disabled="true" title="This account cannot write this profile: Save As saves a copy."{% else %} title="Check the changes and save them in this profile"{% endif %}>Save</button>
         <button type="button" class="btn btn-outline-secondary" data-launcher-profile="check" title="Check the changes; nothing is saved">Validate</button>
@@ -87,8 +77,7 @@
         <input id="launcher_profile_save_as_overwrite" name="overwrite" type="checkbox" class="form-check-input" value="1">
         <label class="form-check-label" for="launcher_profile_save_as_overwrite">Overwrite a profile of that name there</label>
       </div>
-      <p class="small text-muted launcher-field-help">The copy has the changes made on this page. They are checked first, as Validate does; nothing is saved while problems remain.</p>
-      <div class="alert alert-danger launcher-dialog-error mb-0" role="alert" hidden></div>
+      <p class="small text-muted launcher-field-help mb-0">The copy has the changes made on this page. They are checked first, as Validate does; nothing is saved while problems remain.</p>
     </div>
     <div class="launcher-dialog-footer">
       <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
@@ -116,7 +105,6 @@
         <p class="small text-muted launcher-field-help mb-0">The file's name when empty. Letters, digits, '.', '_' and '-'; a name taken there is refused.</p>
       </div>
       {% include "launcher/_profile_folders.html" with prefix="launcher_profile_import" %}
-      <div class="alert alert-danger launcher-dialog-error mb-0" role="alert" hidden></div>
     </div>
     <div class="launcher-dialog-footer">
       <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>

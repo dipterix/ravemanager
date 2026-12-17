@@ -1,5 +1,8 @@
-"""The Settings page's form: the fields of settings.dcf but SecretKey, and the
-default profile of the person who saves (the owner)."""
+"""The form of the card Launcher settings (Configuration): the fields of
+settings.dcf but SecretKey, and, for a superuser, their default profile. A
+person who is not a superuser never gets that field, even when the admin
+pages let them change the settings: allowed_profile() starts their sessions
+with their default profile."""
 from django import forms
 from django.conf import settings
 
@@ -59,10 +62,11 @@ class SettingsForm(forms.Form):
             # required=False: an empty value gets problems()'s text, not Django's
             self.fields[name] = forms.CharField(
                 label=name, required=False, help_text=HELP[name], widget=widget)
-        self.fields["default_profile"] = forms.ChoiceField(
-            label="Default profile", required=False, choices=profile_choices(default_profile),
-            help_text="New session chooses this profile first.",
-            widget=forms.Select(attrs={"class": "form-select"}))
+        if user is not None and user.is_superuser:
+            self.fields["default_profile"] = forms.ChoiceField(
+                label="Default profile", required=False, choices=profile_choices(default_profile),
+                help_text="New session, Profile and Configuration choose this profile first.",
+                widget=forms.Select(attrs={"class": "form-select"}))
 
     def clean(self):
         cleaned = super().clean()
@@ -86,5 +90,6 @@ class SettingsForm(forms.Form):
         and then nothing is saved.
         """
         LauncherSettings(settings.DATA_DIR).update(self.changes())
-        UserSettings.objects.update_or_create(
-            user=self.user, defaults={"default_profile": self.cleaned_data["default_profile"]})
+        if "default_profile" in self.fields:
+            UserSettings.objects.update_or_create(
+                user=self.user, defaults={"default_profile": self.cleaned_data["default_profile"]})

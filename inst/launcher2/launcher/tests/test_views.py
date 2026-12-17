@@ -25,9 +25,8 @@ from launcher import actions
 from launcher import poller as poller_module
 from launcher.actions import ActionRunner, set_runner, start_words
 from launcher.auth import owner_user, owner_username
-from launcher.dcf import DcfFile, LauncherSettings
 from launcher.models import (
-    Action, Fact, GroupSettings, Job, OtherLauncher, Profile, Session, Toast, UserSettings,
+    Action, Fact, GroupSettings, Job, OtherLauncher, Profile, Session, Toast,
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -54,7 +53,6 @@ PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a
 CANNOT_START = ("Your account cannot start RAVE sessions: ask the owner to add you to an "
                 "enabled group.")
 OFFSET_TEXT = "The offset must be a whole number of bytes."
-SAVED = "Saved. Host, Port, AllowedHosts, Threads and Debug take effect after a restart."
 
 
 class FakePoller:
@@ -201,8 +199,9 @@ class ViewTests(TestCase):
         self.assertContains(response, '<option value="0.0.0.0">All network interfaces (0.0.0.0)'
                                       "</option>", html=True)
         self.assertNotContains(response, "Sign out")
-        for link in ("/apps/", "/launchers/", "/settings/", "/admin/"):
+        for link in ("/apps/", "/profile/", "/configuration/", "/launchers/", "/admin/"):
             self.assertContains(response, f'href="{link}"')
+        self.assertNotContains(response, 'href="/settings/"')
 
     def test_a_remote_user_sees_only_their_own_rows(self):
         client = self.remote()
@@ -213,12 +212,13 @@ class ViewTests(TestCase):
         for ident in (S1, S3, J1, J2, J4):
             self.assertNotContains(response, ident)
         self.assertNotContains(response, "Install r-foo")
-        # their name and Sign out (a POST form); no Settings or Admin, and
-        # their profile and host as text
+        # their name and Sign out (a POST form); Configuration but no Admin,
+        # and their profile and host as text
         self.assertContains(response, "alice")
         self.assertInHTML('<button type="submit" class="btn btn-sm btn-link nav-link">Sign out'
                           "</button>", response.content.decode())
         self.assertContains(response, 'action="/accounts/logout/"')
+        self.assertContains(response, 'href="/configuration/"')
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin/"')
         self.assertNotContains(response, "Open folder in Finder")
@@ -271,11 +271,20 @@ class ViewTests(TestCase):
         self.assertEqual(set(data), {"toast_after", "toasts", "statusbar", "logs"})
         self.assertEqual(self.poller.touched, 2)
         self.assertEqual(data["toasts"], [{"id": toast.pk, "level": "success",
-                                           "text": "Stopped job-1"}])
+                                           "text": "Stopped job-1", "job": "", "action": None}])
         self.assertEqual(data["toast_after"], toast.pk)
         data = self.client.get("/state/", {"after": data["toast_after"]}).json()
         self.assertEqual((data["toasts"], data["toast_after"]), ([], toast.pk))
         self.assertEqual(self.poller.touched, 3)
+        # a toast names the job and the action it is about
+        action = Action.objects.create(user=self.owner, kind="stop", target="job-1", words="[]")
+        about = Toast.objects.create(level="success", text="Stopped job-1", user=self.owner,
+                                     job="job-1", action=action)
+        data = self.client.get("/state/", {"after": toast.pk}).json()
+        self.assertEqual(data["toasts"], [{"id": about.pk, "level": "success",
+                                           "text": "Stopped job-1", "job": "job-1",
+                                           "action": action.pk}])
+        toast = about
         # others see their own toasts; the owner sees every one
         theirs = Toast.objects.create(level="danger", text="alice's failed", user=self.alice)
         mine = Toast.objects.create(level="info", text="the owner's", user=self.owner)
@@ -629,61 +638,19 @@ class ViewTests(TestCase):
         self.assertEqual(client.get(f"/logs/session/{S3}/").status_code, 404)
         self.assertEqual(client.get(f"/logs/job/{J3}/").status_code, 200)
 
-    def test_settings_are_the_owners_and_save_settings_dcf(self):
-        settings_dcf = self.data / "settings.dcf"
-        values = {"Name": "Lab Launcher", "Host": "0.0.0.0", "Port": "18765",
-                  "AllowedHosts": "lab.example.org, 10.0.0.5", "Threads": "4",
-                  "SessionMaxDays": "3", "LogKeepDays": "10", "OpenBrowser": "no",
-                  "Debug": "no", "default_profile": LAB}
-        client = self.remote()
-        self.assertEqual(client.get("/settings/").status_code, 403)
-        self.assertEqual(client.post("/settings/", values).status_code, 403)
-        self.assertFalse(settings_dcf.exists())
-        # Threads "0": the problem's text, and nothing written
-        response = self.client.post("/settings/", {**values, "Threads": "0"})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Threads must be a number from 1 to 64.")
-        self.assertFalse(settings_dcf.exists())
-        self.assertFalse(UserSettings.objects.exists())
-        # the page shows what the file holds, but never its SecretKey
-        DcfFile(settings_dcf).write({"Name": "Old Name", "Port": "18001", "SecretKey": "k" * 60,
-                                     "Extra": "kept"})
-        page = self.client.get("/settings/")
-        self.assertEqual(page.status_code, 200)
-        self.assertContains(page, 'value="Old Name"')
-        self.assertContains(page, 'value="18001"')
-        self.assertNotContains(page, "SecretKey")
-        self.assertNotContains(page, "k" * 60)
-        before = settings_dcf.read_bytes()
-        response = self.client.post("/settings/", {**values, "Threads": "0", "Port": "80"})
-        self.assertContains(response, "Threads must be a number from 1 to 64.")
-        self.assertContains(response, "Port must be empty, or a number from 1024 to 65535.")
-        self.assertEqual(settings_dcf.read_bytes(), before)
-        # a valid save writes settings.dcf of DATA_DIR and the default profile
-        response = self.client.post("/settings/", values, follow=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, SAVED)
-        written = DcfFile(settings_dcf).read()
-        self.assertEqual(written, {**{name: values[name] for name in LauncherSettings.DEFAULTS},
-                                   "SecretKey": "k" * 60, "Extra": "kept"})
-        self.assertEqual(UserSettings.objects.get(user=self.owner).default_profile, LAB)
-        self.assertContains(self.client.get("/settings/"), "Lab Launcher")
-        # New session chooses the default profile first
-        self.assertContains(self.client.get("/apps/"),
-                            f'<option value="{LAB}" selected>lab (Application)</option>', html=True)
-
     def test_restart_asks_for_exit_status_75(self):
         with mock.patch("launcher.lifecycle.request_exit") as request_exit:
-            response = self.remote().post("/settings/restart/")
+            response = self.remote().post("/configuration/restart/")
             self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json(), {"error": "Your account may not restart the launcher."})
             request_exit.assert_not_called()
-            self.assertEqual(self.client.get("/settings/restart/").status_code, 405)
-            response = self.client.post("/settings/restart/")
+            self.assertEqual(self.client.get("/configuration/restart/").status_code, 405)
+            response = self.client.post("/configuration/restart/")
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {
                 "text": "The launcher restarts; this page reconnects in a few seconds."})
             request_exit.assert_called_once_with(75)
-        self.assertContains(self.client.get("/settings/"), 'data-launcher-action="restart"')
+        self.assertContains(self.client.get("/configuration/"), 'data-launcher-action="restart"')
 
     def test_other_launchers_page_lists_them(self):
         OtherLauncher.objects.create(name="Lab Mac", url="http://lab-mac.local:18000/",
@@ -745,7 +712,7 @@ class ViewTests(TestCase):
         response = self.client.get("/apps/")
         self.assertContains(response, "No sessions yet. New session makes one and starts it.")
         for url, client in (("/apps/", self.client), ("/launchers/", self.client),
-                            ("/settings/", self.client),
+                            ("/configuration/", self.client),
                             ("/accounts/login/", Client(REMOTE_ADDR=REMOTE))):
             with self.subTest(url=url):
                 response = client.get(url)
@@ -758,6 +725,7 @@ class ViewTests(TestCase):
                     for css in ("bootstrap/bootstrap.min.css", "fontawesome/css/all.min.css",
                                 "shidashi/shidashi/css/shidashi.css", "launcher/launcher.css"):
                         self.assertIn(f'<link rel="stylesheet" href="/static/{css}">', text)
-                    self.assertIn('<link rel="icon" href="/static/shidashi/favicon.ico">', text)
+                    # the icon is the launcher's own, wherever it sits under /static/
+                    self.assertRegex(text, r'<link rel="icon" href="/static/[^"]+">')
                     self.assertIn('<script src="/static/launcher/launcher.js" defer></script>',
                                   text)

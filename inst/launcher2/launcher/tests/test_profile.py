@@ -24,10 +24,11 @@ from launcher.models import Fact, Profile, UserSettings
 from launcher.poller import set_poller
 from launcher.profile_views import (
     CHECKED, CONTROL, FOLDER_TEXT, NO_FILE, NO_PROFILES, NOT_EDITABLE, NOT_LISTED, NOT_SAVED,
-    NOTHING, OWNER_ONLY, PROBLEMS, PROFILE_TEXT, TOO_BIG, name_from_file, page_url,
+    NOTHING, OWNER_ONLY, PROBLEMS, PROFILE_TEXT, SAVED_PROBLEMS, TOO_BIG, name_from_file,
+    page_url,
 )
 from launcher.rave import RaveCommand, RaveError
-from launcher.tests.fakes import canned, make_fake_rave
+from launcher.tests.fakes import canned, make_fake_rave, page_messages
 from launcher.tests.test_views import FakePoller
 
 User = get_user_model()
@@ -146,7 +147,7 @@ class ProfilePageTests(TestCase):
                          ["save", "check", "revert", "save-as"])
         save = re.search(r'<button[^>]*data-launcher-profile="save"[^>]*>', text).group(0)
         self.assertNotIn("aria-disabled", save)
-        for label in ("Validate &amp; Save", "Validate", "Revert", "Save As"):
+        for label in ("Save", "Validate", "Revert", "Save as a copy"):
             self.assertContains(response, f">{label}</button>")
         # Save As: a name (this one's), the user folder, and the application
         # folder offered only where this account may write
@@ -161,7 +162,9 @@ class ProfilePageTests(TestCase):
         self.assertContains(response, 'id="launcher_profile_save_as_overwrite"')
         self.assertContains(response, '<dialog id="launcher_profile_import"')
         self.assertContains(response, 'accept=".dcf"')
-        self.assertNotContains(response, "launcher-profile-problems")
+        # no problems: no toast, and nothing in the page says any
+        self.assertEqual(page_messages(response), [])
+        self.assertNotContains(response, "alert")
 
     def test_an_application_profile_shows_four_fields_and_save_points_to_save_as(self):
         shown = application_show()
@@ -194,13 +197,17 @@ class ProfilePageTests(TestCase):
         text = self.client.get(page_url(MINE)).content.decode()
         self.assertInHTML('<option value="" selected>(none)</option>', text)
 
-    def test_the_problems_of_the_saved_profile_show_above_the_fields(self):
+    def test_the_problems_of_the_saved_profile_are_a_warning_toast(self):
         shown = canned("profile-show")
-        shown["problems"] = ["paths/data: /nowhere cannot be made."]
+        shown["problems"] = ["paths/data: /nowhere cannot be made.", "paths/raw: <none>"]
         self.fake.set("profile-show", out=json.dumps(shown))
         response = self.client.get(page_url(MINE))
-        self.assertContains(response, "launcher-profile-problems")
-        self.assertContains(response, "<li>paths/data: /nowhere cannot be made.</li>", html=True)
+        self.assertEqual(page_messages(response), [{
+            "level": "warning",
+            "text": f"{SAVED_PROBLEMS}\npaths/data: /nowhere cannot be made.\npaths/raw: <none>"}])
+        # a toast, not a line in the page; the text cannot end the script
+        self.assertNotContains(response, "alert")
+        self.assertNotContains(response, "<none>")
 
     def test_without_a_path_the_default_profile_opens_and_an_unlisted_path_is_reported(self):
         self.client.get("/profile/")
@@ -210,14 +217,16 @@ class ProfilePageTests(TestCase):
         self.assertEqual(self.last_call(), ["profile", "show", LAB, "--json"])
         response = self.client.get(page_url("/nowhere/x.dcf"))
         self.assertEqual(self.last_call(), ["profile", "show", LAB, "--json"])
-        self.assertContains(response, NOT_LISTED.format(path="/nowhere/x.dcf",
-                                                        label="lab (Application)"))
+        self.assertEqual(page_messages(response), [{
+            "level": "warning",
+            "text": NOT_LISTED.format(path="/nowhere/x.dcf", label="lab (Application)")}])
 
     def test_a_profile_rave_cannot_show_leaves_the_menu_and_the_import(self):
         self.fake.set("profile-show", err="rave profile: mine.dcf cannot be read\n", status=1)
         response = self.client.get(page_url(MINE))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "rave profile: mine.dcf cannot be read")
+        self.assertEqual(page_messages(response), [
+            {"level": "danger", "text": "rave profile: mine.dcf cannot be read"}])
         self.assertContains(response, 'id="launcher_profile_choose"')
         self.assertContains(response, '<dialog id="launcher_profile_import"')
         self.assertNotContains(response, 'id="launcher_profile_form"')
@@ -227,7 +236,7 @@ class ProfilePageTests(TestCase):
         Profile.objects.all().delete()
         self.fake.set("profile-list", out="[]")
         response = self.client.get("/profile/")
-        self.assertContains(response, NO_PROFILES)
+        self.assertEqual(page_messages(response), [{"level": "info", "text": NO_PROFILES}])
         self.assertContains(response, 'data-launcher-profile="import"')
         self.assertEqual(self.fake.calls(), [["profile", "list", "--json"]])
         text = response.content.decode()
@@ -238,7 +247,8 @@ class ProfilePageTests(TestCase):
     def test_a_failed_profile_list_is_a_warning_and_the_page_still_works(self):
         self.fake.set("profile-list", err="rave profile list: boom\n", status=1)
         response = self.client.get(page_url(MINE))
-        self.assertContains(response, "rave profile list failed: rave profile list: boom")
+        self.assertEqual(page_messages(response), [
+            {"level": "warning", "text": "rave profile list failed: rave profile list: boom"}])
         self.assertContains(response, 'id="launcher_profile_form"')
 
     # ---- Validate -----------------------------------------------------------------
@@ -292,7 +302,10 @@ class ProfilePageTests(TestCase):
             ["profile", "set", MINE, "paths/raw=/raw", "--json"],
             ["profile", "list", "--json"],
         ])
-        self.assertContains(self.client.get(page_url(MINE)), f"Saved {MINE}.")
+        # the page it opens says so in a toast, once
+        response = self.client.get(page_url(MINE))
+        self.assertEqual(page_messages(response), [{"level": "success", "text": f"Saved {MINE}."}])
+        self.assertEqual(page_messages(self.client.get(page_url(MINE))), [])
 
     def test_save_with_problems_or_refused_writes_nothing(self):
         self.fake.set("profile-set", out=json.dumps(

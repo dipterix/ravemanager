@@ -15,25 +15,21 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
-from django.conf import settings
-from django.contrib import messages
-from django.core.exceptions import PermissionDenied
 from django.db.models import Max
 from django.http import JsonResponse
 from django.http.request import split_domain_port
-from django.shortcuts import redirect, render
+from django.shortcuts import render
 from django.template.loader import render_to_string
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from . import lifecycle
 from .actions import delete_words, get_runner, new_action, start_words, stop_words
 from .auth import allowed_profile, visible_jobs, visible_sessions
 from .context import statusbar
-from .dcf import LauncherSettings
-from .forms import SAVED, SettingsForm
 from .logs import read_log
 from .models import OtherLauncher, Profile, Toast, UserSettings
 from .net import ipv4_addresses, local_addresses, normal_address
+from .permissions import Rights
 from .poller import get_poller
 
 PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
@@ -262,8 +258,9 @@ def log_entries(user, jobs: list) -> list[dict]:
 
 def _toasts(request) -> tuple[list[dict], int]:
     """(toasts, toast_after) of /state/: with `after` (an id), the toasts the
-    user may see after it, their text as remote_text() gives it; without
-    one, none and the newest id."""
+    user may see after it, their text as remote_text() gives it, with the
+    job and the action each is about ("" and null when none); without one,
+    none and the newest id."""
     user = request.user
     rows = Toast.objects.all() if user.is_superuser else Toast.objects.filter(user=user)
     newest = rows.aggregate(newest=Max("id"))["newest"] or 0
@@ -272,7 +269,8 @@ def _toasts(request) -> tuple[list[dict], int]:
     if not _WHOLE.fullmatch(text) or int(text) > newest:
         return [], newest
     after = int(text)
-    found = [{"id": toast.pk, "level": toast.level, "text": remote_text(toast.text, request)}
+    found = [{"id": toast.pk, "level": toast.level, "text": remote_text(toast.text, request),
+              "job": toast.job, "action": toast.action_id}
              for toast in rows.filter(pk__gt=after).order_by("pk")]
     return found, (found[-1]["id"] if found else after)
 
@@ -301,29 +299,6 @@ def apps(request):
 def launchers(request):
     return render(request, "launcher/launchers.html",
                   {"page": "launchers", "launchers": list(OtherLauncher.objects.all())})
-
-
-@require_http_methods(["GET", "POST"])
-def settings_page(request):
-    if not request.user.is_superuser:
-        raise PermissionDenied("Only the owner changes the launcher's settings.")
-    if request.method == "POST":
-        form = SettingsForm(request.POST, user=request.user)
-        if form.is_valid():
-            try:
-                form.save()
-            except (ValueError, OSError) as error:
-                for line in str(error).splitlines() or [type(error).__name__]:
-                    form.add_error(None, line)
-            else:
-                messages.success(request, SAVED)
-                return redirect("launcher:settings")
-    else:
-        form = SettingsForm(user=request.user)
-    return render(request, "launcher/settings.html", {
-        "page": "settings", "form": form,
-        "settings_path": LauncherSettings(settings.DATA_DIR).path,
-    })
 
 
 # ---- what the pages fetch ----------------------------------------------------
@@ -485,9 +460,9 @@ def reveal(request):
 
 @require_POST
 def restart(request):
-    """Restart: the launcher exits with status 75, and start_launcher2()
-    runs it again."""
-    if not request.user.is_superuser:
-        return _error("Only the owner can restart the launcher.", 403)
+    """Restart (the card Launcher settings): the launcher exits with status
+    75, and start_launcher2() runs it again."""
+    if not Rights(request.user).run("launcher.settings"):
+        return _error("Your account may not restart the launcher.", 403)
     lifecycle.request_exit(75)
     return JsonResponse({"text": RESTARTING}, status=202)

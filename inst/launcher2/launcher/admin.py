@@ -1,5 +1,8 @@
-"""The admin pages: people and groups with their launcher settings, other
-launchers, and read-only views of what `rave` reports."""
+"""The admin pages: people and groups with their launcher settings and
+permissions, the items' permissions, other launchers, and read-only views of
+what `rave` reports."""
+import re
+
 from django import forms
 from django.contrib import admin
 from django.contrib.auth import get_user_model
@@ -8,14 +11,18 @@ from django.contrib.auth.models import Group
 
 from .models import (
     Action,
+    GroupPermission,
     GroupSettings,
+    ItemPermission,
     Job,
     OtherLauncher,
     Profile,
     Session,
     Toast,
+    UserPermission,
     UserSettings,
 )
+from .permissions import ITEMS, mode_text
 
 
 def profile_choices(current: str = "") -> list[tuple[str, str]]:
@@ -80,6 +87,90 @@ class UserSettingsInline(admin.StackedInline):
     can_delete = False
 
 
+# ---- permissions (launcher.permissions) --------------------------------------
+
+MODE_HELP = {
+    "mode": "Octal, as in 0755: owner, group and other digits; r=4 see, w=2 change, x=1 run.",
+    "umask": "Octal, as in 0022: the bits this group takes away from its members.",
+}
+
+
+def item_choices(current: str = "") -> list[tuple[str, str]]:
+    choices = [(key, f"{key}: {item.label}") for key, item in ITEMS.items()]
+    if current and current not in ITEMS:
+        choices.append((current, f"{current} (not an item)"))
+    return choices
+
+
+class OctalField(forms.CharField):
+    """A mode typed and shown as octal text (0755 or 755), kept as a number."""
+
+    def prepare_value(self, value):
+        if isinstance(value, int):
+            return mode_text(value)
+        return value
+
+    def to_python(self, value):
+        text = (super().to_python(value) or "").strip()
+        if not re.fullmatch(r"0?[0-7]{3}", text):
+            raise forms.ValidationError("Type three octal digits, as in 0755.")
+        return int(text, 8)
+
+
+class PermissionForm(forms.ModelForm):
+    """The item as a choice among ITEMS, the mode (or umask) as octal text."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        current = getattr(self.instance, "item", "") or ""
+        self.fields["item"] = forms.ChoiceField(choices=item_choices(current))
+        for name, help_text in MODE_HELP.items():
+            if name in self.fields:
+                field = self.fields[name]
+                self.fields[name] = OctalField(label=field.label, help_text=help_text,
+                                               initial=field.initial)
+
+
+class ItemPermissionForm(PermissionForm):
+    class Meta:
+        model = ItemPermission
+        fields = ["item", "owner", "group", "mode"]
+
+
+class UserPermissionForm(PermissionForm):
+    class Meta:
+        model = UserPermission
+        fields = ["item", "mode"]
+
+
+class GroupPermissionForm(PermissionForm):
+    class Meta:
+        model = GroupPermission
+        fields = ["item", "umask"]
+
+
+class UserPermissionInline(admin.TabularInline):
+    model = UserPermission
+    form = UserPermissionForm
+    extra = 0
+
+
+class GroupPermissionInline(admin.TabularInline):
+    model = GroupPermission
+    form = GroupPermissionForm
+    extra = 0
+
+
+@admin.register(ItemPermission)
+class ItemPermissionAdmin(admin.ModelAdmin):
+    form = ItemPermissionForm
+    list_display = ["item", "owner", "group", "octal_mode"]
+
+    @admin.display(description="mode", ordering="mode")
+    def octal_mode(self, obj):
+        return mode_text(obj.mode)
+
+
 User = get_user_model()
 admin.site.unregister(User)
 admin.site.unregister(Group)
@@ -87,12 +178,12 @@ admin.site.unregister(Group)
 
 @admin.register(User)
 class LauncherUserAdmin(UserAdmin):
-    inlines = [UserSettingsInline]
+    inlines = [UserSettingsInline, UserPermissionInline]
 
 
 @admin.register(Group)
 class LauncherGroupAdmin(GroupAdmin):
-    inlines = [GroupSettingsInline]
+    inlines = [GroupSettingsInline, GroupPermissionInline]
 
 
 @admin.register(OtherLauncher)

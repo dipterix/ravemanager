@@ -54,6 +54,7 @@ NOT_SAVED = "Not saved."
 CHECKED = "No problems found."
 PROBLEMS = "Problems found:"
 NO_PROFILES = "There is no profile to edit yet: import one with [new profile]."
+SAVED_PROBLEMS = "This profile has problems as it is saved now:"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -215,9 +216,9 @@ def profile_page(request):
     rave = rave_command()
     _refresh_quietly(request)
     profiles = list(Profile.objects.all())
-    context = {"page": "profile", "profiles": profiles, "profile": None, "error": ""}
+    context = {"page": "profile", "profiles": profiles, "profile": None}
     if not profiles:
-        context["error"] = NO_PROFILES
+        messages.info(request, NO_PROFILES)
         return render(request, "launcher/profile.html", context)
     wanted = request.GET.get("path", "")
     row = next((item for item in profiles if item.path == wanted), None)
@@ -231,17 +232,20 @@ def profile_page(request):
             raise RaveError("rave profile show --json printed something that is not an object.")
     except RaveError as error:
         # the menu still works: another profile, or [new profile]
-        context.update(chosen=row.path, error=str(error))
+        messages.error(request, str(error))
+        context.update(chosen=row.path)
         return render(request, "launcher/profile.html", context)
     editable, readonly = _fields(shown)
     kind = str(shown.get("kind") or row.kind)
+    problems = _problems(shown)
+    if problems:
+        messages.warning(request, "\n".join([SAVED_PROBLEMS, *problems]))
     context.update(
         chosen=row.path,
         profile={"path": row.path, "name": str(shown.get("name") or row.name),
                  "kind": kind, "kind_label": KIND_LABELS.get(kind, kind),
                  "writable": shown.get("writable") is True},
-        editable_fields=editable, readonly_fields=readonly,
-        problems=_problems(shown), folders=_folders(shown),
+        editable_fields=editable, readonly_fields=readonly, folders=_folders(shown),
     )
     return render(request, "launcher/profile.html", context)
 

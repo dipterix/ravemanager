@@ -1,0 +1,7 @@
+{
+  "python": true,
+  "missing": [
+    {"package": "r-ggplot2", "kind": "r", "name": "ggplot2", "waits_for_python": false},
+    {"package": "py-nibabel", "kind": "py", "name": "nibabel", "waits_for_python": false}
+  ]
+}

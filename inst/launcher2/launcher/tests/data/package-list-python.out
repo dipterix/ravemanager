@@ -1,0 +1,11 @@
+{
+  "kind": "python",
+  "target": "/Applications/rave/ExternBin/conda/envs/rave",
+  "shared": true,
+  "locked": false,
+  "lock_reason": "",
+  "packages": [
+    {"package": "antspyx", "version": "0.6.3", "installer": "pip"},
+    {"package": "numpy", "version": "2.2.6", "installer": "conda"}
+  ]
+}

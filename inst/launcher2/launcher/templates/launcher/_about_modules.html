@@ -1,0 +1,4 @@
+{% if modules %}<div class="d-flex flex-wrap gap-2 launcher-about-modules">
+  {% for module in modules %}<button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-module="{{ module.id }}" title="{{ module.id }}">{{ module.label }}</button>
+  {% endfor %}
+</div>{% else %}<p class="text-muted mb-0">No RAVE modules are installed.</p>{% endif %}

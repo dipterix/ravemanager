@@ -8,17 +8,26 @@
  *   Terminal button's badge, the toasts, the terminal panel's list of logs,
  *   and on Apps the two tables. A table is drawn again only when its HTML
  *   changed and no "Delete?" in it waits for its second click.
- * - Toasts: Done, Note, Warning or Error. An Error stays until it is closed;
- *   the others go after 6 s. The id of the last toast is kept in
- *   sessionStorage for a minute, so the tab's next page goes on from it.
+ * - Toasts: Done, Note, Warning or Error. Done goes after 2 s, Note after
+ *   5 s, Warning after 10 s; an Error stays until it is closed. One toast per
+ *   thing: a toast's id names the job (or the action, until its job is
+ *   known) it is about, and a newer toast about it takes its place; one
+ *   about nothing takes the place of the same text. The id of the last
+ *   toast of /state/ is kept in sessionStorage for a minute, so the tab's
+ *   next page goes on from it.
+ *   Everything the launcher says in answer to an action, and the messages of
+ *   the page's own request (<script id="launcher_messages">), is a toast,
+ *   never a line in the page. The toast box is a popover, so a toast shows
+ *   above an open dialog; it moves into the dialog while the dialog is open,
+ *   since a modal dialog makes everything outside it inert.
  * - Buttons with data-launcher-action: Stop, Delete, Open folder and Restart
  *   POST with the X-CSRFToken header; New session and Start open the start
  *   dialog; Show log opens the terminal panel on that log. A button with
- *   aria-disabled="true" does nothing. With data-launcher-confirm, the first
- *   click shows that text in place of the button's label, and a second click
- *   within 4 s does it.
+ *   aria-disabled="true" does nothing (on Configuration, its title shows in a
+ *   toast). With data-launcher-confirm, the first click shows that text in
+ *   place of the button's label, and a second click within 4 s does it.
  * - The start dialog (<dialog id="launcher_start">): filled from the button's
- *   data; Start POSTs it; an error shows in it and keeps it open.
+ *   data; Start POSTs it; an error is a toast, and the dialog stays open.
  * - The terminal panel: open or closed (kept in localStorage). While open, it
  *   reads its log from /logs/<kind>/<id>/ every 1 s from its offset, follows
  *   the bottom (unless scrolled up), and keeps at most 2,000,000 characters.
@@ -27,8 +36,20 @@
  *   Validate and Validate & Save post the changed fields (field:<name>);
  *   Revert puts back the values the page was loaded with; Save As opens its
  *   dialog. A save, a copy or an import that worked opens the saved profile;
- *   problems show under the fields, or in the dialog. Leaving with changed
+ *   problems are a toast, and a dialog stays open. Leaving with changed
  *   fields asks first.
+ * - The Configuration page: each card with data-launcher-section reads its
+ *   content from /configuration/section/<name>/?path=<profile>, all at once;
+ *   what a list could not read is a toast, once. The owner's menu of
+ *   profiles reads the profile's cards again (the address keeps ?path=).
+ *   The cards' buttons and forms POST /configuration/run/ (Make default:
+ *   /configuration/make-default/), and the job's toasts come through
+ *   /state/; toasts from /state/ read the lists again, quietly, skipping a
+ *   card that is being typed in. Launcher settings (admin): Save POSTs the
+ *   form; refused fields are marked and named in one toast.
+ * - The About page: the module buttons come from /about/modules/; a
+ *   button opens the dialog Module Information with /about/module/<id>/.
+ *   Open of Logs POSTs /about/open-logs/. What could not be read is a toast.
  * - A response that is the login page (the sign-in ended) reloads the page.
  */
 (function () {
@@ -40,19 +61,28 @@
     stop: '/apps/stop/',
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
-    restart: '/settings/restart/',
+    restart: '/configuration/restart/',
     logs: '/logs/',
     profile: '/profile/',
     profileCheck: '/profile/check/',
     profileSave: '/profile/save/',
     profileSaveAs: '/profile/save-as/',
-    profileImport: '/profile/import/'
+    profileImport: '/profile/import/',
+    configuration: '/configuration/',
+    configSection: '/configuration/section/',
+    configRun: '/configuration/run/',
+    configMakeDefault: '/configuration/make-default/',
+    configSettings: '/configuration/settings/',
+    aboutModules: '/about/modules/',
+    aboutModule: '/about/module/',
+    aboutOpenLogs: '/about/open-logs/'
   };
   var STATE_MS = 3000;
   var SOON_MS = 1000;
   var LOG_MS = 1000;
   var CONFIRM_MS = 4000;
-  var TOAST_MS = 6000;
+  // How long a toast shows, by level; an Error stays until it is closed
+  var TOAST_MS = { success: 2000, info: 5000, warning: 10000 };
   var TOASTS_SHOWN = 8;
   var AFTER_MS = 60000;
   var MAX_CHARS = 2000000;
@@ -133,7 +163,8 @@
     };
     if (method === 'POST') {
       options.headers['X-CSRFToken'] = csrfToken();
-      options.body = fields instanceof FormData ? fields : new URLSearchParams(fields || {});
+      options.body = fields instanceof FormData || fields instanceof URLSearchParams
+        ? fields : new URLSearchParams(fields || {});
     }
     return fetch(url, options).then(function (response) {
       if (isLoginPage(response)) {
@@ -164,15 +195,80 @@
     }
   }
 
-  function showToast(level, text) {
+  // The toast box is a popover (popover="manual"): shown again after a
+  // dialog opens, it is above that dialog in the top layer, so a toast is
+  // never under a dialog's backdrop. A browser without popovers shows the
+  // box as a plain fixed box.
+  function raiseToasts() {
+    var box = document.getElementById('launcher_toasts');
+    if (!box || typeof box.showPopover !== 'function') {
+      return;
+    }
+    try {
+      if (box.matches(':popover-open')) {
+        box.hidePopover();
+      }
+      box.showPopover();
+    } catch (e) {
+      // not shown as a popover: it stays a fixed box
+    }
+  }
+
+  var toastTimers = new WeakMap();
+
+  function hashText(text) {
+    var hash = 0;
+    for (var i = 0; i < text.length; i++) {
+      hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    }
+    return (hash >>> 0).toString(36);
+  }
+
+  // A toast's id: launcher_toast_<key>, its key what it is about
+  function toastId(key) {
+    return 'launcher_toast_' + String(key).replace(/[^A-Za-z0-9_-]/g, '_');
+  }
+
+  // The toast shown about `key` (a job, an action) or one of `replaces`,
+  // when there is one: the others about them go
+  function shownToast(box, ids) {
+    var shown = null;
+    ids.forEach(function (id) {
+      var found = document.getElementById(id);
+      if (!found || found.parentNode !== box) {
+        return;
+      }
+      if (shown) {
+        removeNode(found);
+      } else {
+        shown = found;
+      }
+    });
+    return shown;
+  }
+
+  // One toast per thing: a toast about `key` (a job: its id; an action:
+  // action-<id>, until its job is known) takes the place of the toast shown
+  // about it, or about one of `replaces` (the action a job's toast answers);
+  // without a key, a toast takes the place of one with the same text. A
+  // toast goes after TOAST_MS of its level; an Error stays.
+  function showToast(level, text, key, replaces) {
     var box = document.getElementById('launcher_toasts');
     if (!box || !text) {
       return;
     }
+    if (typeof box.showPopover === 'function' && !box.matches(':popover-open')) {
+      raiseToasts();
+    }
     if (!Object.prototype.hasOwnProperty.call(TITLES, level)) {
       level = 'info';
     }
+    if (!key) {
+      key = 'text-' + level + '-' + hashText(String(text));
+    }
+    var ids = [toastId(key)].concat((replaces || []).filter(Boolean).map(toastId));
     var toast = document.createElement('div');
+    toast.id = toastId(key);
     toast.className = 'toast show text-bg-' + level;
     toast.setAttribute('role', level === 'danger' ? 'alert' : 'status');
     var head = document.createElement('div');
@@ -194,14 +290,44 @@
     body.textContent = String(text);
     toast.appendChild(head);
     toast.appendChild(body);
-    box.appendChild(toast);
+    var shown = shownToast(box, ids);
+    if (shown) {
+      clearTimeout(toastTimers.get(shown));
+      box.replaceChild(toast, shown);
+    } else {
+      box.appendChild(toast);
+    }
     while (box.childElementCount > TOASTS_SHOWN) {
       box.removeChild(box.firstElementChild);
     }
-    if (level !== 'danger') {
-      setTimeout(function () {
+    if (TOAST_MS[level]) {
+      toastTimers.set(toast, setTimeout(function () {
         removeNode(toast);
-      }, TOAST_MS);
+      }, TOAST_MS[level]));
+    }
+  }
+
+  // The key of the toast that answers a request which made an action
+  function actionKey(data) {
+    return data && typeof data.action === 'number' ? 'action-' + data.action : '';
+  }
+
+  // The messages of the page's request (a save that worked, a profile with
+  // problems): [{level, text}] in <script id="launcher_messages">
+  function showPageMessages() {
+    var script = document.getElementById('launcher_messages');
+    var list = null;
+    try {
+      list = JSON.parse(script ? script.textContent : '[]');
+    } catch (e) {
+      logError(e);
+    }
+    if (Array.isArray(list)) {
+      list.forEach(function (message) {
+        if (message && typeof message === 'object') {
+          showToast(message.level, message.text);
+        }
+      });
     }
   }
 
@@ -311,8 +437,13 @@
   function applyState(data) {
     if (Array.isArray(data.toasts)) {
       data.toasts.forEach(function (toast) {
-        showToast(toast.level, toast.text);
+        var action = actionKey(toast);
+        showToast(toast.level, toast.text, toast.job || action, [action]);
       });
+      // A job that started or ended may change Configuration's lists
+      if (data.toasts.length) {
+        refreshSoon();
+      }
     }
     if (typeof data.toast_after === 'number') {
       toastAfter = data.toast_after;
@@ -606,11 +737,38 @@
 
   // ---- dialogs ----------------------------------------------------------------
 
+  var toastHome = null;
+  var dialogsWatched = new WeakSet();
+
+  // A modal dialog makes everything outside it inert, a popover too: a toast
+  // would show above the dialog and its close button would not work. While
+  // a dialog is open, the toast box is inside it; when the dialog closes
+  // (Cancel, Escape), the box goes back. Moving the box hides the popover,
+  // so it is shown again (raiseToasts), above the dialog.
+  function placeToasts(dialog) {
+    var box = document.getElementById('launcher_toasts');
+    if (!box) {
+      return;
+    }
+    if (!toastHome) {
+      toastHome = { parent: box.parentNode, next: box.nextSibling };
+    }
+    if (dialog && dialog.open) {
+      if (box.parentNode !== dialog) {
+        dialog.appendChild(box);
+      }
+    } else if (box.parentNode !== toastHome.parent) {
+      toastHome.parent.insertBefore(box, toastHome.next);
+    }
+    raiseToasts();
+  }
+
   function closeDialog(dialog) {
     if (typeof dialog.close === 'function') {
       dialog.close();
     } else {
       dialog.removeAttribute('open');
+      placeToasts(null);
     }
   }
 
@@ -622,22 +780,24 @@
     } else {
       dialog.setAttribute('open', '');
     }
+    if (!dialogsWatched.has(dialog)) {
+      dialogsWatched.add(dialog);
+      dialog.addEventListener('close', function () {
+        placeToasts(null);
+      });
+    }
+    placeToasts(dialog);
   }
 
-  // The error box of a dialog: empty hides it
-  function setDialogError(dialog, text) {
-    var box = dialog ? dialog.querySelector('.launcher-dialog-error') : null;
-    if (box) {
-      box.textContent = text;
-      box.hidden = !text;
+  // Why a dialog's request did not work: a toast (above the dialog), and the
+  // dialog stays open. No text says nothing.
+  function dialogError(text) {
+    if (text) {
+      showToast('danger', text);
     }
   }
 
   // ---- the start dialog -------------------------------------------------------
-
-  function showDialogError(text) {
-    setDialogError(document.getElementById('launcher_start'), text);
-  }
 
   function selectValue(select, wanted) {
     var index = 0;
@@ -680,7 +840,6 @@
       selectValue(host, restart ? button.getAttribute('data-launcher-host') || '' : '');
     }
     form.elements.namedItem('port').value = restart ? button.getAttribute('data-launcher-port') || '' : '';
-    showDialogError('');
     openDialog(dialog);
   }
 
@@ -706,17 +865,16 @@
       }
       var submit = form.querySelector('button[type="submit"]');
       submit.disabled = true;
-      showDialogError('');
       request('POST', URLS.start, fields).then(function (answer) {
         if (answer.ok) {
           closeDialog(dialog);
-          showToast('info', answer.data.text);
+          showToast('info', answer.data.text, actionKey(answer.data));
           pollSoon();
         } else {
-          showDialogError(answer.data.error || statusText(answer.status));
+          dialogError(answer.data.error || statusText(answer.status));
         }
       }, function () {
-        showDialogError(NO_ANSWER);
+        dialogError(NO_ANSWER);
       }).catch(logError).then(function () {
         submit.disabled = false;
       });
@@ -762,7 +920,7 @@
   function send(url, fields) {
     request('POST', url, fields).then(function (answer) {
       if (answer.ok) {
-        showToast('info', answer.data.text);
+        showToast('info', answer.data.text, actionKey(answer.data));
         pollSoon();
       } else {
         showToast('danger', answer.data.error || statusText(answer.status));
@@ -855,32 +1013,11 @@
     return Array.isArray(data.problems) ? data.problems.map(String) : [];
   }
 
-  // The answer under the fields: a line, and the problems as a list; no
-  // text hides it
+  // An answer of the page (Validate, Validate & Save): a toast with its
+  // line and its problems, one a line. No text says nothing.
   function showResult(level, text, problems) {
-    var box = profile.result;
-    if (!box) {
+    if (text) {
       showToast(level, [text].concat(problems || []).join('\n'));
-      return;
-    }
-    box.textContent = '';
-    box.hidden = !text;
-    if (!text) {
-      return;
-    }
-    box.className = 'launcher-profile-result alert alert-' + level;
-    var line = document.createElement('div');
-    line.textContent = String(text);
-    box.appendChild(line);
-    if (problems && problems.length) {
-      var list = document.createElement('ul');
-      list.className = 'mb-0';
-      problems.forEach(function (problem) {
-        var item = document.createElement('li');
-        item.textContent = problem;
-        list.appendChild(item);
-      });
-      box.appendChild(list);
     }
   }
 
@@ -913,7 +1050,6 @@
     if (!setBusy(true)) {
       return;
     }
-    showResult('', '');
     request('POST', URLS.profileCheck, withPath(changedFields())).then(function (answer) {
       if (!answer.ok) {
         showResult('danger', answer.data.error || statusText(answer.status));
@@ -936,7 +1072,6 @@
     if (!setBusy(true)) {
       return;
     }
-    showResult('', '');
     request('POST', URLS.profileSave, withPath(changedFields())).then(function (answer) {
       if (!answer.ok) {
         showResult('danger', answer.data.error || statusText(answer.status));
@@ -963,7 +1098,6 @@
       }
     }
     markChanged();
-    showResult('', '');
   }
 
   function checkedValue(form, name) {
@@ -979,17 +1113,16 @@
       return;
     }
     submit.disabled = true;
-    setDialogError(dialog, '');
     request('POST', url, fields).then(function (answer) {
       if (!answer.ok) {
-        setDialogError(dialog, answer.data.error || statusText(answer.status));
+        dialogError(answer.data.error || statusText(answer.status));
       } else if (answer.data.saved === true) {
         openSaved(answer.data);
       } else {
-        setDialogError(dialog, [answer.data.text].concat(problemsOf(answer.data)).join('\n'));
+        dialogError([answer.data.text].concat(problemsOf(answer.data)).join('\n'));
       }
     }, function () {
-      setDialogError(dialog, NO_ANSWER);
+      dialogError(NO_ANSWER);
     }).catch(logError).then(function () {
       if (!profile.leaving) {
         submit.disabled = false;
@@ -1001,7 +1134,6 @@
     if (!dialog) {
       return;
     }
-    setDialogError(dialog, '');
     openDialog(dialog);
     var input = dialog.querySelector(focus);
     if (input) {
@@ -1034,7 +1166,7 @@
     var form = dialog.querySelector('form');
     var file = form.elements.namedItem('file');
     if (!file.files || !file.files.length) {
-      setDialogError(dialog, NO_FILE_TEXT);
+      dialogError(NO_FILE_TEXT);
       return;
     }
     if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
@@ -1096,7 +1228,6 @@
       chosen: card.getAttribute('data-launcher-chosen') || '',
       select: document.getElementById('launcher_profile_choose'),
       form: document.getElementById('launcher_profile_form'),
-      result: card.querySelector('.launcher-profile-result'),
       saveAs: document.getElementById('launcher_profile_save_as'),
       importer: document.getElementById('launcher_profile_import'),
       busy: false,
@@ -1141,6 +1272,484 @@
         evt.returnValue = '';
       }
     });
+  }
+
+  // ---- the Configuration page -----------------------------------------------------
+
+  var REFRESH_MS = 1500;
+  var NOT_READ_TEXT = 'The list could not be read.';
+  var config = null;
+
+  // The cards whose content comes from /configuration/section/<name>/; with
+  // `aboutProfile`, only those about the chosen profile
+  function configSections(aboutProfile) {
+    return config.root.querySelectorAll(aboutProfile
+      ? '[data-launcher-section][data-launcher-about-profile]' : '[data-launcher-section]');
+  }
+
+  // A note (a list that could not be read in full) is said once for its
+  // card and profile, not at each refresh
+  function showNotes(name, notes) {
+    if (!Array.isArray(notes)) {
+      return;
+    }
+    notes.forEach(function (text) {
+      var key = name + '\n' + config.path + '\n' + text;
+      if (text && !config.noted[key]) {
+        config.noted[key] = true;
+        showToast('warning', text);
+      }
+    });
+  }
+
+  function fieldKey(input) {
+    return input.id || input.name || '';
+  }
+
+  // The values in a card's fields, to put back when it is drawn again
+  function typedValues(body) {
+    var values = {};
+    var inputs = body.querySelectorAll('input, select');
+    for (var i = 0; i < inputs.length; i++) {
+      var key = fieldKey(inputs[i]);
+      if (key && inputs[i].type !== 'checkbox' && inputs[i].type !== 'radio') {
+        values[key] = inputs[i].value;
+      }
+    }
+    return values;
+  }
+
+  function restoreValues(body, values) {
+    var inputs = body.querySelectorAll('input, select');
+    for (var i = 0; i < inputs.length; i++) {
+      var key = fieldKey(inputs[i]);
+      if (!key || !Object.prototype.hasOwnProperty.call(values, key)) {
+        continue;
+      }
+      if (inputs[i].tagName === 'SELECT') {
+        for (var j = 0; j < inputs[i].options.length; j++) {
+          if (inputs[i].options[j].value === values[key]) {
+            inputs[i].selectedIndex = j;
+            break;
+          }
+        }
+      } else if (inputs[i].type !== 'checkbox' && inputs[i].type !== 'radio') {
+        inputs[i].value = values[key];
+      }
+    }
+  }
+
+  // Add new subjects: only the fields of the chosen method show and are sent
+  function showMethod(form) {
+    var select = form ? form.querySelector('[data-launcher-method-select]') : null;
+    if (!select) {
+      return;
+    }
+    var groups = form.querySelectorAll('[data-launcher-method]');
+    for (var i = 0; i < groups.length; i++) {
+      var shown = groups[i].getAttribute('data-launcher-method') === select.value;
+      groups[i].hidden = !shown;
+      var inputs = groups[i].querySelectorAll('input, select');
+      for (var j = 0; j < inputs.length; j++) {
+        inputs[j].disabled = !shown;
+      }
+    }
+  }
+
+  function drawSection(body, html) {
+    var values = typedValues(body);
+    body.innerHTML = html;
+    restoreValues(body, values);
+    var select = body.querySelector('[data-launcher-method-select]');
+    if (select) {
+      showMethod(select.form);
+    }
+  }
+
+  // Not while a field in it is being typed in, a button waits for its second
+  // click, or a request of its buttons runs
+  function canRefresh(body) {
+    var active = document.activeElement;
+    if (active && body.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) {
+      return false;
+    }
+    return !body.querySelector('.launcher-confirming, button:disabled');
+  }
+
+  function notRead(body, text) {
+    body.textContent = '';
+    var line = document.createElement('div');
+    line.className = 'small text-muted';
+    line.textContent = NOT_READ_TEXT;
+    body.appendChild(line);
+    showToast('danger', text);
+  }
+
+  // Reads a card's content. `quiet` (a refresh): the card keeps its content
+  // while it is read, and keeps it when the read fails; else it shows the
+  // loading line, and a failure says why in a toast. The answer of an older
+  // read of the card is dropped.
+  function loadSection(body, quiet) {
+    var name = body.getAttribute('data-launcher-section');
+    var token = (config.tokens[name] || 0) + 1;
+    config.tokens[name] = token;
+    if (!quiet) {
+      body.innerHTML = config.loading;
+    }
+    var url = URLS.configSection + encodeURIComponent(name) + '/?path=' +
+      encodeURIComponent(config.path);
+    request('GET', url).then(function (answer) {
+      if (config.tokens[name] !== token || (quiet && !canRefresh(body))) {
+        return;
+      }
+      if (answer.ok && typeof answer.data.html === 'string') {
+        drawSection(body, answer.data.html);
+        showNotes(name, answer.data.notes);
+      } else if (!quiet) {
+        notRead(body, answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      if (config.tokens[name] === token && !quiet) {
+        notRead(body, NO_ANSWER);
+      }
+    }).catch(logError);
+  }
+
+  function reloadSection(name) {
+    var body = config.root.querySelector('[data-launcher-section="' + name + '"]');
+    if (body) {
+      loadSection(body, true);
+    }
+  }
+
+  // After toasts of /state/ (a job started or ended): the lists are read
+  // again, once the toasts stop coming for a moment
+  function refreshSoon() {
+    if (!config) {
+      return;
+    }
+    if (config.refreshTimer !== null) {
+      clearTimeout(config.refreshTimer);
+    }
+    config.refreshTimer = setTimeout(function () {
+      config.refreshTimer = null;
+      var bodies = configSections(false);
+      for (var i = 0; i < bodies.length; i++) {
+        if (canRefresh(bodies[i])) {
+          loadSection(bodies[i], true);
+        }
+      }
+    }, REFRESH_MS);
+  }
+
+  // Another profile: its cards are read again, and the address names it
+  function chooseConfigProfile() {
+    config.path = config.select.value;
+    config.root.setAttribute('data-launcher-path', config.path);
+    try {
+      window.history.replaceState(null, '', URLS.configuration + '?path=' +
+        encodeURIComponent(config.path) + window.location.hash);
+    } catch (e) {
+      // the address stays; the page works without it
+    }
+    var bodies = configSections(true);
+    for (var i = 0; i < bodies.length; i++) {
+      loadSection(bodies[i], false);
+    }
+  }
+
+  // Posts an action that starts a job: its toast says it is starting; the
+  // job's own toast comes through /state/
+  function startJob(fields, button, done) {
+    button.disabled = true;
+    request('POST', URLS.configRun, fields).then(function (answer) {
+      if (answer.ok) {
+        showToast('info', answer.data.text, actionKey(answer.data));
+        if (done) {
+          done();
+        }
+        pollSoon();
+      } else {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      button.disabled = false;
+    });
+  }
+
+  // Make default: `rave profile set` answers in the request; the templates
+  // are read again
+  function makeDefault(button) {
+    button.disabled = true;
+    var fields = { path: config.path, name: button.getAttribute('data-launcher-name') || '' };
+    request('POST', URLS.configMakeDefault, fields).then(function (answer) {
+      if (!answer.ok) {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      } else if (answer.data.saved === true) {
+        showToast('success', answer.data.text);
+      } else {
+        showToast('warning', [answer.data.text].concat(problemsOf(answer.data)).join('\n'));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      button.disabled = false;
+      reloadSection('templates');
+    });
+  }
+
+  // A card's button (data-launcher-config="<action>")
+  function configButton(button) {
+    if (!confirmed(button)) {
+      return;
+    }
+    var action = button.getAttribute('data-launcher-config');
+    if (action === 'make_default') {
+      makeDefault(button);
+      return;
+    }
+    var fields;
+    if (action === 'reinstall') {
+      fields = new URLSearchParams();
+      fields.append('action', action);
+      fields.append('path', config.path);
+      (button.getAttribute('data-launcher-names') || '').split(/\s+/).forEach(function (name) {
+        if (name) {
+          fields.append('name', name);
+        }
+      });
+    } else {
+      fields = { action: action, path: config.path };
+      if (button.hasAttribute('data-launcher-name')) {
+        fields.name = button.getAttribute('data-launcher-name');
+      }
+      if (button.hasAttribute('data-launcher-kind')) {
+        fields.kind = button.getAttribute('data-launcher-kind');
+      }
+    }
+    startJob(fields, button);
+  }
+
+  // A card's form (data-launcher-config-form="<action>"): its named fields
+  // that are not disabled; a start that worked empties its package names
+  function submitConfigForm(form) {
+    var submit = form.querySelector('button[type="submit"]');
+    if (!submit || submit.disabled) {
+      return;
+    }
+    if (submit.getAttribute('aria-disabled') === 'true') {
+      showToast('warning', submit.title);
+      return;
+    }
+    var fields = { action: form.getAttribute('data-launcher-config-form'), path: config.path };
+    for (var i = 0; i < form.elements.length; i++) {
+      var input = form.elements[i];
+      if (input.name && !input.disabled && input.tagName !== 'BUTTON') {
+        fields[input.name] = input.value;
+      }
+    }
+    startJob(fields, submit, function () {
+      var names = form.elements.namedItem('names');
+      if (names) {
+        names.value = '';
+      }
+    });
+  }
+
+  function fieldLabel(form, name) {
+    var input = form.elements.namedItem(name);
+    var label = input && input.id ? form.querySelector('label[for="' + input.id + '"]') : null;
+    return label ? label.textContent.trim() : name;
+  }
+
+  // Launcher settings: Save posts the form; what was refused is one toast,
+  // a line a problem, and its fields are marked
+  function saveSettings(form) {
+    var submit = form.querySelector('button[type="submit"]');
+    if (!submit || submit.disabled) {
+      return;
+    }
+    if (submit.getAttribute('aria-disabled') === 'true') {
+      showToast('warning', submit.title);
+      return;
+    }
+    var marked = form.querySelectorAll('[aria-invalid="true"]');
+    for (var i = 0; i < marked.length; i++) {
+      marked[i].removeAttribute('aria-invalid');
+    }
+    submit.disabled = true;
+    request('POST', URLS.configSettings, new FormData(form)).then(function (answer) {
+      if (answer.ok) {
+        showToast('success', answer.data.text);
+        return;
+      }
+      var lines = [answer.data.error || statusText(answer.status)];
+      var errors = answer.data.errors && typeof answer.data.errors === 'object' ? answer.data.errors : {};
+      Object.keys(errors).forEach(function (name) {
+        var input = form.elements.namedItem(name);
+        if (input && typeof input.setAttribute === 'function') {
+          input.setAttribute('aria-invalid', 'true');
+        }
+        [].concat(errors[name]).forEach(function (text) {
+          lines.push(name === '__all__' ? String(text) : fieldLabel(form, name) + ': ' + text);
+        });
+      });
+      showToast('danger', lines.join('\n'));
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      submit.disabled = false;
+    });
+  }
+
+  // A button that does not apply (aria-disabled) says why in a toast: its
+  // title. Restart (data-launcher-action) is done by the page's listener.
+  function clickConfig(evt) {
+    var target = evt.target;
+    var button = target && typeof target.closest === 'function' ? target.closest('button') : null;
+    if (!button) {
+      return;
+    }
+    if (button.getAttribute('aria-disabled') === 'true') {
+      evt.preventDefault();
+      if (button.title) {
+        showToast('warning', button.title);
+      }
+      return;
+    }
+    if (!button.disabled && button.hasAttribute('data-launcher-config')) {
+      evt.preventDefault();
+      configButton(button);
+    }
+  }
+
+  function initConfiguration() {
+    var root = document.getElementById('launcher_configuration');
+    if (!root) {
+      return;
+    }
+    var first = root.querySelector('[data-launcher-section]');
+    config = {
+      root: root,
+      path: root.getAttribute('data-launcher-path') || '',
+      select: document.getElementById('launcher_config_profile'),
+      loading: first ? first.innerHTML : '',
+      tokens: {},
+      noted: {},
+      refreshTimer: null
+    };
+    if (config.select) {
+      config.select.addEventListener('change', chooseConfigProfile);
+    }
+    root.addEventListener('click', clickConfig);
+    root.addEventListener('change', function (evt) {
+      var target = evt.target;
+      if (target && typeof target.hasAttribute === 'function' &&
+          target.hasAttribute('data-launcher-method-select')) {
+        showMethod(target.form);
+      }
+    });
+    root.addEventListener('submit', function (evt) {
+      var form = evt.target;
+      if (form.id === 'launcher_settings_form') {
+        evt.preventDefault();
+        saveSettings(form);
+      } else if (form.hasAttribute('data-launcher-config-form')) {
+        evt.preventDefault();
+        submitConfigForm(form);
+      }
+    });
+    var bodies = configSections(false);
+    for (var i = 0; i < bodies.length; i++) {
+      loadSection(bodies[i], false);
+    }
+  }
+
+  // ---- the About page ----------------------------------------------------------
+
+  // The module buttons come from /about/modules/; a button's dialog from
+  // /about/module/<id>/. The dialog opens once its content is there; the
+  // answer of an older click is dropped.
+  var about = null;
+
+  function loadModules(body) {
+    request('GET', URLS.aboutModules).then(function (answer) {
+      if (answer.ok && typeof answer.data.html === 'string') {
+        body.innerHTML = answer.data.html;
+        (Array.isArray(answer.data.notes) ? answer.data.notes : []).forEach(function (text) {
+          if (text) {
+            showToast('warning', text);
+          }
+        });
+      } else {
+        notRead(body, answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      notRead(body, NO_ANSWER);
+    }).catch(logError);
+  }
+
+  function showModule(button) {
+    var ident = button.getAttribute('data-launcher-module');
+    var token = ++about.token;
+    button.setAttribute('aria-busy', 'true');
+    request('GET', URLS.aboutModule + encodeURIComponent(ident) + '/').then(function (answer) {
+      button.removeAttribute('aria-busy');
+      if (token !== about.token) {
+        return;
+      }
+      if (answer.ok && typeof answer.data.html === 'string') {
+        about.body.innerHTML = answer.data.html;
+        openDialog(about.dialog);
+      } else {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      button.removeAttribute('aria-busy');
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  function openLogs() {
+    request('POST', URLS.aboutOpenLogs, {}).then(function (answer) {
+      showToast(answer.ok ? 'success' : 'danger',
+        answer.data.text || answer.data.error || statusText(answer.status), 'open-logs');
+    }, function () {
+      showToast('danger', NO_ANSWER, 'open-logs');
+    }).catch(logError);
+  }
+
+  function initAbout() {
+    var root = document.getElementById('launcher_about');
+    var dialog = document.getElementById('launcher_module');
+    if (!root || !dialog) {
+      return;
+    }
+    about = {
+      dialog: dialog,
+      body: dialog.querySelector('[data-launcher-module-body]'),
+      token: 0
+    };
+    root.addEventListener('click', function (evt) {
+      var target = evt.target;
+      if (!target || typeof target.closest !== 'function') {
+        return;
+      }
+      var button = target.closest('[data-launcher-module]');
+      if (button) {
+        evt.preventDefault();
+        showModule(button);
+      } else if (target.closest('[data-launcher-open-logs]')) {
+        evt.preventDefault();
+        openLogs();
+      }
+    });
+    var modules = root.querySelector('[data-launcher-about-modules]');
+    if (modules) {
+      loadModules(modules);
+    }
   }
 
   // ---- the sidebar and the theme ------------------------------------------------
@@ -1226,9 +1835,12 @@
     }
     // A narrow window starts with the sidebar closed; a wide one as it was left
     applySidebar(!narrow() && load('localStorage', KEYS.sidebar) !== 'collapsed');
+    showPageMessages();
     initTerminal();
     initDialog();
     initProfile();
+    initConfiguration();
+    initAbout();
     toastAfter = loadAfter();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {

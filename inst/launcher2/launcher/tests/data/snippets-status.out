@@ -1,0 +1,9 @@
+{
+  "own": "/Users/someone/Library/Application Support/org.R-project.R/R/raveio/rave-gists-main",
+  "own_exists": true,
+  "link": false,
+  "link_target": "",
+  "shared": "/Applications/rave/r4.6/share/snippets",
+  "shared_exists": true,
+  "offered": true
+}

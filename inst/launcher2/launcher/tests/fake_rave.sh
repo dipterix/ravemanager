@@ -20,12 +20,20 @@ for arg in "$@"; do
   esac
 done
 case "$key" in
-  job|profile|session)
+  job|profile|session|package|template|subject|snippets|module)
     if [ -n "$second" ]; then
       key="$key-$second"
     fi
     ;;
 esac
+# `rave package list --python`: package-list-python
+if [ "$key" = "package-list" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--python" ]; then
+      key="$key-python"
+    fi
+  done
+fi
 
 if [ -n "${FAKE_RAVE_TRACE:-}" ]; then
   {

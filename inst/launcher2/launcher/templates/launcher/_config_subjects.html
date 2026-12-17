@@ -1,0 +1,34 @@
+<form class="launcher-config-subjects" data-launcher-config-form="add_subject" novalidate>
+  <div class="launcher-config-method">
+    <label class="form-label" for="launcher_subject_method">Method</label>
+    <select id="launcher_subject_method" name="method" class="form-select" data-launcher-method-select>
+      <option value="sample" selected>Sample data or URL</option>
+      <option value="openneuro">OpenNeuro</option>
+      <option value="archive">RAVE subject archive (.zip)</option>
+    </select>
+  </div>
+  <div class="launcher-config-grow" data-launcher-method="sample">
+    <label class="form-label" for="launcher_subject_sample">Sample subject or URL</label>
+    <input id="launcher_subject_sample" name="what" type="text" class="form-control" list="launcher_subject_samples" placeholder="Choose a sample, or paste a URL" autocomplete="off" spellcheck="false">
+    <datalist id="launcher_subject_samples">{% for name in samples %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+  </div>
+  <div class="launcher-config-grow" data-launcher-method="archive" hidden>
+    <label class="form-label" for="launcher_subject_archive" title="The full path of a .zip file, or of a folder, on the computer RAVE runs on">Archive on this Mac</label>
+    <input id="launcher_subject_archive" name="what" type="text" class="form-control" placeholder="/full/path/to/subject.zip" autocomplete="off" spellcheck="false" disabled>
+  </div>
+  <div class="launcher-config-grow launcher-config-openneuro" data-launcher-method="openneuro" hidden>
+    <div>
+      <label class="form-label" for="launcher_subject_accession">Accession</label>
+      <input id="launcher_subject_accession" name="accession" type="text" class="form-control" placeholder="ds000001" autocomplete="off" spellcheck="false" disabled>
+    </div>
+    <div>
+      <label class="form-label" for="launcher_subject_subjects" title="Separated by commas; empty for every subject">Subjects</label>
+      <input id="launcher_subject_subjects" name="subjects" type="text" class="form-control" placeholder="all" autocomplete="off" spellcheck="false" disabled>
+    </div>
+    <div>
+      <label class="form-label" for="launcher_subject_tag" title="The data set's version; empty for the latest">Version</label>
+      <input id="launcher_subject_tag" name="tag" type="text" class="form-control" placeholder="latest" autocomplete="off" spellcheck="false" disabled>
+    </div>
+  </div>
+  <button type="submit" class="btn btn-primary launcher-config-submit"{% if not rights.config_subjects.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Install</button>
+</form>
