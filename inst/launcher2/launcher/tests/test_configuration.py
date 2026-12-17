@@ -106,10 +106,10 @@ class ConfigurationTests(TestCase):
         self.assertNotContains(response, "Restart")
         self.assertNotIn("SecretKey", text)
         # the nav: Configuration is this page; Settings is gone
-        self.assertInHTML('<li class="shidashi-nav-item active"><a href="/configuration/"'
-                          ' class="shidashi-nav-link" title="Configuration"><i class="nav-icon'
-                          ' fas fa-gear" aria-hidden="true"></i><span>Configuration</span></a>'
-                          '</li>', text)
+        self.assertInHTML('<a href="/configuration/" class="nav-link active"'
+                          ' title="Configuration" aria-current="page"><i class="fas fa-gear"'
+                          ' aria-hidden="true"></i><span class="launcher-nav-label">'
+                          'Configuration</span></a>', text)
         self.assertNotContains(response, 'href="/settings/"')
         # no line in the page says anything: toasts do
         self.assertNotContains(response, "alert")

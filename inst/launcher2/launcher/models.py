@@ -12,6 +12,13 @@ from django.contrib.auth.models import Group
 from django.core.validators import MaxValueValidator
 from django.db import models
 
+# a session that runs or starts is stopped, not started or deleted
+SESSION_BUSY = ("running", "starting")
+# a job in these has not ended: it is stopped before it can be deleted, and
+# the status bar counts it; Stop applies to the first three
+JOB_ACTIVE = ("queued", "starting", "running", "stopping")
+JOB_STOPPABLE = ("queued", "starting", "running")
+
 
 class Profile(models.Model):
     """One profile of `rave profile list --json`; `position` is its index."""

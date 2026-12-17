@@ -1,9 +1,11 @@
 /*
  * RAVE launcher 2: the script of its pages (plain JavaScript, no library).
  *
- * - The sidebar toggle (body.sidebar-collapsed; on a narrow window
- *   body.sidebar-open) and the theme toggle (body.dark-mode, and
- *   data-bs-theme="dark" on <html>), both kept in localStorage.
+ * - The theme (body.dark-mode, and data-bs-theme on <html>): the system's
+ *   light or dark, followed when it changes. The theme button chooses the
+ *   other one for this tab (sessionStorage), until the system's changes.
+ *   _theme.html sets it before the first paint. RAVE sessions keep their
+ *   own theme (shidashi's key is another).
  * - /state/ every 3 s while the page is visible: the status bar, the
  *   Terminal button's badge, the toasts, the terminal panel's list of logs,
  *   and on Apps the two tables. A table is drawn again only when its HTML
@@ -20,14 +22,21 @@
  *   never a line in the page. The toast box is a popover, so a toast shows
  *   above an open dialog; it moves into the dialog while the dialog is open,
  *   since a modal dialog makes everything outside it inert.
- * - Buttons with data-launcher-action: Stop, Delete, Open folder and Restart
- *   POST with the X-CSRFToken header; New session and Start open the start
- *   dialog; Show log opens the terminal panel on that log. A button with
+ * - Buttons with data-launcher-action: Stop, Stop all, Delete, Open folder
+ *   and Restart POST with the X-CSRFToken header; New session and Start open
+ *   the start dialog, New job the New job dialog; Show log opens the
+ *   terminal panel on that log. A button with
  *   aria-disabled="true" does nothing (on Configuration and Admin Tools, its
  *   title shows in a toast). With data-launcher-confirm, the first click shows that text in
  *   place of the button's label, and a second click within 4 s does it.
  * - The start dialog (<dialog id="launcher_start">): filled from the button's
  *   data; Start POSTs it; an error is a toast, and the dialog stays open.
+ * - The New job dialog (Apps, Background Jobs): the chosen type shows its
+ *   fields (only those are sent) and the profile when the job is about one;
+ *   Run POSTs /configuration/run/, as the Configuration page's buttons do.
+ * - Switch user (the status bar's first entry): its dialog POSTs a name and
+ *   a password to /switch-user/; the page loads again as that person. When
+ *   it fails, the person stays who they were, and the dialog says why.
  * - The terminal panel: open or closed (kept in localStorage). While open, it
  *   reads its log from /logs/<kind>/<id>/ every 1 s from its offset, follows
  *   the bottom (unless scrolled up), and keeps at most 2,000,000 characters.
@@ -69,7 +78,9 @@
     stop: '/apps/stop/',
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
+    stopAll: '/apps/stop-all/',
     restart: '/admin-tools/restart/',
+    switchUser: '/switch-user/',
     logs: '/logs/',
     profile: '/admin-tools/',
     profileCheck: '/profile/check/',
@@ -96,7 +107,6 @@
   var TOASTS_SHOWN = 8;
   var AFTER_MS = 60000;
   var MAX_CHARS = 2000000;
-  var NARROW_PX = 992;
   var NO_ANSWER = 'The launcher does not answer.';
   var TITLES = { success: 'Done', info: 'Note', warning: 'Warning', danger: 'Error' };
   var AGE_TITLES = {
@@ -105,7 +115,6 @@
     red: 'RAVE was last updated 182 or more days ago.'
   };
   var KEYS = {
-    sidebar: 'launcher2.sidebar',
     theme: 'launcher2.theme',
     terminal: 'launcher2.terminal',
     log: 'launcher2.terminal.log',
@@ -378,15 +387,19 @@
     }
     showPollError(bar.error ? String(bar.error) : '');
     var sessions = Number(bar.sessions_running) || 0;
-    var jobs = Number(bar.jobs_running) || 0;
+    var jobs = Number(bar.jobs_active) || 0;
     var running = document.getElementById('launcher_sessions_running');
     if (running) {
       running.textContent = plural(sessions, 'session') + ' running';
     }
+    var active = document.getElementById('launcher_jobs_active');
+    if (active) {
+      active.textContent = plural(jobs, 'job') + ' active';
+    }
     var count = document.getElementById('launcher_terminal_count');
     if (count) {
       count.textContent = String(sessions + jobs);
-      count.title = plural(sessions, 'session') + ' and ' + plural(jobs, 'other job') + ' running';
+      count.title = plural(sessions, 'session') + ' running and ' + plural(jobs, 'background job') + ' active';
     }
   }
 
@@ -405,12 +418,6 @@
     }
     box.innerHTML = html;
     tablesDrawn[id] = html;
-    if (id === 'launcher_jobs') {
-      var card = document.getElementById('launcher_jobs_card');
-      if (card) {
-        card.hidden = !html.trim();
-      }
-    }
   }
 
   // ---- /state/ ----------------------------------------------------------------
@@ -894,6 +901,170 @@
     });
   }
 
+  // ---- the New job dialog (Apps, Background Jobs) -----------------------------------
+
+  // Shows the parts of `root` whose `attribute` is `value`, and disables the
+  // fields of the others, so a form sends only what is shown
+  function showOnly(root, attribute, value) {
+    var parts = root.querySelectorAll('[' + attribute + ']');
+    for (var i = 0; i < parts.length; i++) {
+      var shown = parts[i].getAttribute(attribute) === value;
+      parts[i].hidden = !shown;
+      if (parts[i].tagName === 'FIELDSET') {
+        parts[i].disabled = !shown;
+      } else {
+        var inputs = parts[i].querySelectorAll('input, select, textarea');
+        for (var j = 0; j < inputs.length; j++) {
+          inputs[j].disabled = !shown;
+        }
+      }
+    }
+  }
+
+  // The chosen type's fields, its method's fields (Add a subject), and the
+  // profile when the job is about one
+  function showJobType(form) {
+    var type = form.querySelector('[data-launcher-job-type]');
+    if (!type) {
+      return;
+    }
+    showOnly(form, 'data-launcher-job-fields', type.value);
+    var method = form.querySelector('[data-launcher-job-method]');
+    if (method && !method.disabled) {
+      showOnly(form, 'data-launcher-job-method-fields', method.value);
+    }
+    var option = type.options[type.selectedIndex];
+    var aboutProfile = !option || option.getAttribute('data-launcher-profile') !== 'no';
+    var profile = form.querySelector('[data-launcher-job-profile]');
+    if (profile) {
+      profile.hidden = !aboutProfile;
+      var inputs = profile.querySelectorAll('input, select');
+      for (var i = 0; i < inputs.length; i++) {
+        inputs[i].disabled = !aboutProfile;
+      }
+    }
+  }
+
+  function openNewJob() {
+    var dialog = document.getElementById('launcher_new_job');
+    if (!dialog) {
+      return;
+    }
+    showJobType(dialog.querySelector('form'));
+    openDialog(dialog);
+    var first = dialog.querySelector('fieldset:not([disabled]) input:not([disabled])');
+    if (first) {
+      first.focus();
+    }
+  }
+
+  function initNewJob() {
+    var dialog = document.getElementById('launcher_new_job');
+    if (!dialog) {
+      return;
+    }
+    var form = dialog.querySelector('form');
+    showJobType(form);
+    form.addEventListener('change', function (evt) {
+      var target = evt.target;
+      if (target && (target.hasAttribute('data-launcher-job-type') ||
+                     target.hasAttribute('data-launcher-job-method'))) {
+        showJobType(form);
+      }
+    });
+    form.addEventListener('submit', function (evt) {
+      evt.preventDefault();
+      var submit = form.querySelector('button[type="submit"]');
+      if (submit.disabled) {
+        return;
+      }
+      // FormData leaves out the disabled fields: the hidden types' and
+      // methods', and the profile of a job that is about none
+      var fields = new FormData(form);
+      submit.disabled = true;
+      request('POST', URLS.configRun, fields).then(function (answer) {
+        if (answer.ok) {
+          closeDialog(dialog);
+          showToast('info', answer.data.text, actionKey(answer.data));
+          var inputs = form.querySelectorAll('fieldset input[type="text"]');
+          for (var i = 0; i < inputs.length; i++) {
+            inputs[i].value = '';
+          }
+          pollSoon();
+        } else {
+          dialogError(answer.data.error || statusText(answer.status));
+        }
+      }, function () {
+        dialogError(NO_ANSWER);
+      }).catch(logError).then(function () {
+        submit.disabled = false;
+      });
+    });
+  }
+
+  // ---- Switch user ---------------------------------------------------------------
+
+  function openSwitch() {
+    var dialog = document.getElementById('launcher_switch');
+    if (!dialog) {
+      return;
+    }
+    var form = dialog.querySelector('form');
+    form.reset();
+    markInvalid(form, false);
+    openDialog(dialog);
+    form.elements.namedItem('username').focus();
+  }
+
+  function markInvalid(form, invalid) {
+    var password = form.elements.namedItem('password');
+    password.classList.toggle('is-invalid', invalid);
+    password.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+  }
+
+  function initSwitch() {
+    var dialog = document.getElementById('launcher_switch');
+    if (!dialog) {
+      return;
+    }
+    var form = dialog.querySelector('form');
+    form.addEventListener('submit', function (evt) {
+      evt.preventDefault();
+      var submit = form.querySelector('button[type="submit"]');
+      if (submit.disabled) {
+        return;
+      }
+      var fields = {
+        username: form.elements.namedItem('username').value.trim(),
+        password: form.elements.namedItem('password').value
+      };
+      submit.disabled = true;
+      request('POST', URLS.switchUser, fields).then(function (answer) {
+        if (answer.ok) {
+          // The page of the new person; its toast says who it is. The last
+          // toast id was the other person's: the new page starts afresh
+          try {
+            window.sessionStorage.removeItem(KEYS.after);
+          } catch (e) {
+            // nothing kept, nothing to forget
+          }
+          window.location.reload();
+          return;
+        }
+        form.elements.namedItem('password').value = '';
+        markInvalid(form, true);
+        dialogError(answer.data.error || statusText(answer.status));
+      }, function () {
+        dialogError(NO_ANSWER);
+      }).catch(logError).then(function () {
+        submit.disabled = false;
+      });
+    });
+    form.elements.namedItem('password').addEventListener('input', function () {
+      markInvalid(form, false);
+    });
+  }
+
   // ---- buttons ----------------------------------------------------------------
 
   var waiting = new WeakMap();
@@ -951,6 +1122,10 @@
     var session = button.getAttribute('data-launcher-session') || '';
     if (action === 'new') {
       openStart(button, '');
+    } else if (action === 'new-job') {
+      openNewJob();
+    } else if (action === 'stop-all') {
+      send(URLS.stopAll, { what: button.getAttribute('data-launcher-what') || '' });
     } else if (action === 'start') {
       openStart(button, session);
     } else if (action === 'browse') {
@@ -1912,27 +2087,7 @@
     }
   }
 
-  // ---- the sidebar and the theme ------------------------------------------------
-
-  function narrow() {
-    return window.innerWidth < NARROW_PX;
-  }
-
-  function applySidebar(open) {
-    var body = document.body;
-    body.classList.toggle('sidebar-open', open);
-    body.classList.toggle('sidebar-collapsed', !open && !narrow());
-  }
-
-  function toggleSidebar() {
-    var body = document.body;
-    var open = narrow() ? !body.classList.contains('sidebar-open')
-      : body.classList.contains('sidebar-collapsed');
-    applySidebar(open);
-    if (!narrow()) {
-      save('localStorage', KEYS.sidebar, open ? 'open' : 'collapsed');
-    }
-  }
+  // ---- the theme ------------------------------------------------------------------
 
   function applyTheme(dark) {
     document.body.classList.toggle('dark-mode', dark);
@@ -1944,10 +2099,41 @@
     }
   }
 
+  var systemTheme = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  // This tab's choice, else the system's
+  function darkTheme() {
+    var chosen = load('sessionStorage', KEYS.theme);
+    if (chosen === 'dark' || chosen === 'light') {
+      return chosen === 'dark';
+    }
+    return !!(systemTheme && systemTheme.matches);
+  }
+
   function toggleTheme() {
     var dark = !document.body.classList.contains('dark-mode');
     applyTheme(dark);
-    save('localStorage', KEYS.theme, dark ? 'dark' : 'light');
+    save('sessionStorage', KEYS.theme, dark ? 'dark' : 'light');
+  }
+
+  // A change of the system's theme wins over the tab's choice
+  function followSystemTheme() {
+    if (!systemTheme) {
+      return;
+    }
+    var follow = function (evt) {
+      try {
+        window.sessionStorage.removeItem(KEYS.theme);
+      } catch (e) {
+        // nothing kept, nothing to forget
+      }
+      applyTheme(!!evt.matches);
+    };
+    if (typeof systemTheme.addEventListener === 'function') {
+      systemTheme.addEventListener('change', follow);
+    } else if (typeof systemTheme.addListener === 'function') {
+      systemTheme.addListener(follow);
+    }
   }
 
   // ---- one click listener for the page --------------------------------------------
@@ -1960,11 +2146,14 @@
     var toggle = target.closest('[data-launcher-toggle]');
     if (toggle) {
       evt.preventDefault();
-      if (toggle.getAttribute('data-launcher-toggle') === 'sidebar') {
-        toggleSidebar();
-      } else if (toggle.getAttribute('data-launcher-toggle') === 'theme') {
+      if (toggle.getAttribute('data-launcher-toggle') === 'theme') {
         toggleTheme();
       }
+      return;
+    }
+    if (target.closest('[data-launcher-switch]')) {
+      evt.preventDefault();
+      openSwitch();
       return;
     }
     var closer = target.closest('[data-launcher-dialog-close]');
@@ -1989,15 +2178,16 @@
   });
 
   function init() {
-    applyTheme(load('localStorage', KEYS.theme) === 'dark');
+    applyTheme(darkTheme());
+    followSystemTheme();
     if (!document.body.classList.contains('launcher-frame')) {
       return;
     }
-    // A narrow window starts with the sidebar closed; a wide one as it was left
-    applySidebar(!narrow() && load('localStorage', KEYS.sidebar) !== 'collapsed');
     showPageMessages();
     initTerminal();
     initDialog();
+    initNewJob();
+    initSwitch();
     initProfile();
     initConfiguration();
     initAbout();

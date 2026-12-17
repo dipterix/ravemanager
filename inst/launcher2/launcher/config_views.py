@@ -14,7 +14,8 @@ action runner, as Apps starts sessions: `rave --profile=<p> job start
 --type=<type> ... --owner=<user> --client=<address> --json`; `rave job
 start` checks the words with the old page's rules and messages, so the
 launcher checks only what makes a word safe to pass. Make default is `rave
-profile set` in the request, as the card RAVE Profile saves.
+profile set` in the request, as the card RAVE Profile saves. New job (Apps,
+Background Jobs) posts to the same address with one of NEW_JOB_TYPES.
 """
 import re
 
@@ -304,6 +305,35 @@ JOBS = {
     "reinstall": ("config.r_packages", True, None),
     "update_rave": ("config.update_rave", True, lambda source: ["--type=update"]),
 }
+
+
+# The types New job offers (Apps, Background Jobs), in its menu's order: the
+# actions of JOBS that take their words from the form (not Reinstall, which
+# takes the missing packages of the R packages card)
+NEW_JOB_TYPES = (
+    ("install_r", "Install R packages"),
+    ("install_python", "Install Python packages"),
+    ("add_template", "Add a template brain"),
+    ("add_subject", "Add a subject"),
+    ("update_snippets", "Update the code snippets"),
+    ("use_shared_snippets", "Use the shared code snippets"),
+    ("update_rave", "Update RAVE"),
+)
+
+
+def job_types(user) -> list[dict]:
+    """The types of NEW_JOB_TYPES that `user` may run: {action, label,
+    profile (whether the job is about a profile)}."""
+    rights = Rights(user)
+    return [{"action": action, "label": label, "profile": JOBS[action][1]}
+            for action, label in NEW_JOB_TYPES if rights.run(JOBS[action][0])]
+
+
+def job_profile(user) -> tuple[list, str]:
+    """The profiles New job offers `user` (profile_choices()) and the one it
+    chooses first."""
+    choices = profile_choices(user)
+    return choices, _first_profile(user, choices)
 
 
 def _reinstall_words(request, rights) -> list[str]:

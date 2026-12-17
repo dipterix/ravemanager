@@ -12,59 +12,42 @@
   <link rel="stylesheet" href="{% static 'launcher/launcher.css' %}">
   <script src="{% static 'launcher/launcher.js' %}" defer></script>
 </head>
-<body class="launcher-frame has-sidebar sidebar-open" data-launcher-login="{% url 'login' %}">
+<body class="launcher-frame" data-launcher-login="{% url 'login' %}">
+{% include "launcher/_theme.html" %}
 <div class="shidashi-wrapper">
 
-  <nav class="shidashi-header navbar navbar-expand">
-    <ul class="navbar-nav">
+  <nav class="shidashi-header navbar navbar-expand" aria-label="Pages">
+    <a href="{% url 'launcher:apps' %}" class="launcher-brand">
+      <img src="{% static 'ravemanager/img/icon.png' %}" alt="Logo" class="launcher-brand-image rounded">
+      <span class="launcher-brand-text">{{ launcher_name }}</span>
+    </a>
+    <ul class="navbar-nav launcher-nav">
       <li class="nav-item">
-        <a class="nav-link" href="#" role="button" title="Menu" aria-label="Menu" data-launcher-toggle="sidebar"><i class="fas fa-bars" aria-hidden="true"></i></a>
+        <a href="{% url 'launcher:apps' %}" class="nav-link{% if page == 'apps' %} active{% endif %}" title="Apps"{% if page == 'apps' %} aria-current="page"{% endif %}><i class="fas fa-rocket" aria-hidden="true"></i><span class="launcher-nav-label">Apps</span></a>
+      </li>
+      <li class="nav-item">
+        <a href="{% url 'launcher:configuration' %}" class="nav-link{% if page == 'configuration' %} active{% endif %}" title="Configuration"{% if page == 'configuration' %} aria-current="page"{% endif %}><i class="fas fa-gear" aria-hidden="true"></i><span class="launcher-nav-label">Configuration</span></a>
+      </li>
+      {% if is_owner %}
+      <li class="nav-item">
+        <a href="{% url 'launcher:admin_tools' %}" class="nav-link{% if page == 'admin_tools' %} active{% endif %}" title="Admin Tools"{% if page == 'admin_tools' %} aria-current="page"{% endif %}><i class="fas fa-screwdriver-wrench" aria-hidden="true"></i><span class="launcher-nav-label">Admin Tools</span></a>
+      </li>
+      {% endif %}
+      <li class="nav-item">
+        <a href="{% url 'launcher:about' %}" class="nav-link{% if page == 'about' %} active{% endif %}" title="About"{% if page == 'about' %} aria-current="page"{% endif %}><i class="fas fa-circle-info" aria-hidden="true"></i><span class="launcher-nav-label">About</span></a>
       </li>
     </ul>
     <ul class="navbar-nav ms-auto">
       <li class="nav-item me-1">
         <button id="launcher_terminal_toggle" type="button" class="btn btn-sm btn-outline-secondary" title="Terminal" aria-controls="launcher_terminal" aria-expanded="false">
           <i class="fas fa-terminal" aria-hidden="true"></i> Terminal
-          <span id="launcher_terminal_count" class="badge text-bg-secondary">{{ statusbar.sessions_running|add:statusbar.jobs_running }}</span>
+          <span id="launcher_terminal_count" class="badge text-bg-secondary">{{ statusbar.sessions_running|add:statusbar.jobs_active }}</span>
         </button>
       </li>
       <li class="nav-item">
         <a class="nav-link" href="#" role="button" title="Toggle theme" aria-label="Toggle theme" data-launcher-toggle="theme"><i class="fas fa-moon" aria-hidden="true"></i></a>
       </li>
-      {% if user.is_authenticated and not launcher_local %}
-      <li class="nav-item ms-2">
-        <span class="navbar-text launcher-user">{{ user.get_username }}</span>
-      </li>
-      <li class="nav-item">
-        <form method="post" action="{% url 'logout' %}" class="launcher-signout">{% csrf_token %}<button type="submit" class="btn btn-sm btn-link nav-link">Sign out</button></form>
-      </li>
-      {% endif %}
     </ul>
-  </nav>
-
-  <nav class="shidashi-sidebar shidashi-sidebar--dark" aria-label="Pages">
-    <a href="{% url 'launcher:apps' %}" class="shidashi-brand-link justify-content-center align-items-center">
-      <img src="{% static 'ravemanager/img/icon.png' %}" alt="Logo" class="shidashi-brand-image rounded" style="opacity:.8">
-      <span class="shidashi-brand-text">{{ launcher_name }}</span>
-    </a>
-    <div class="shidashi-sidebar-content">
-      <ul class="shidashi-nav">
-        <li class="shidashi-nav-item{% if page == 'apps' %} active{% endif %}">
-          <a href="{% url 'launcher:apps' %}" class="shidashi-nav-link" title="Apps"><i class="nav-icon fas fa-rocket" aria-hidden="true"></i><span>Apps</span></a>
-        </li>
-        {% if is_owner %}
-        <li class="shidashi-nav-item{% if page == 'admin_tools' %} active{% endif %}">
-          <a href="{% url 'launcher:admin_tools' %}" class="shidashi-nav-link" title="Admin Tools"><i class="nav-icon fas fa-screwdriver-wrench" aria-hidden="true"></i><span>Admin Tools</span></a>
-        </li>
-        {% endif %}
-        <li class="shidashi-nav-item{% if page == 'configuration' %} active{% endif %}">
-          <a href="{% url 'launcher:configuration' %}" class="shidashi-nav-link" title="Configuration"><i class="nav-icon fas fa-gear" aria-hidden="true"></i><span>Configuration</span></a>
-        </li>
-        <li class="shidashi-nav-item{% if page == 'about' %} active{% endif %}">
-          <a href="{% url 'launcher:about' %}" class="shidashi-nav-link" title="About"><i class="nav-icon fas fa-circle-info" aria-hidden="true"></i><span>About</span></a>
-        </li>
-      </ul>
-    </div>
   </nav>
 
   <div class="shidashi-content">
@@ -74,9 +57,11 @@
   </div>
 
   <footer id="launcher_statusbar" class="launcher-statusbar">
+    {% if user_entry.name %}<button type="button" id="launcher_user" class="launcher-status-item launcher-user-switch" title="Switch user" data-launcher-switch><i class="fas fa-user" aria-hidden="true"></i> {{ user_entry.name }}{% if user_entry.role %} ({{ user_entry.role }}){% endif %}</button>{% endif %}
     <span class="launcher-status-items">{% for item in statusbar.items %}<span class="launcher-status-item">{{ item }}{% if statusbar.age and item|slice:":5" == "RAVE " %}<span class="launcher-age-dot launcher-age-{{ statusbar.age }}" title="{% if statusbar.age == 'green' %}RAVE was updated less than 91 days ago.{% elif statusbar.age == 'yellow' %}RAVE was last updated 91 or more days ago.{% else %}RAVE was last updated 182 or more days ago.{% endif %}"></span>{% endif %}</span>{% endfor %}</span>
     <span id="launcher_poll_error" class="launcher-poll-error" title="{{ statusbar.error }}">{{ statusbar.error }}</span>
     <span id="launcher_sessions_running" class="launcher-sessions-running">{{ statusbar.sessions_running }} session{{ statusbar.sessions_running|pluralize }} running</span>
+    <span id="launcher_jobs_active" class="launcher-jobs-active" title="Background jobs that are queued, starting, running or stopping">{{ statusbar.jobs_active }} job{{ statusbar.jobs_active|pluralize }} active</span>
   </footer>
 
   <aside id="launcher_terminal" class="launcher-terminal" aria-label="Terminal" aria-hidden="true">
@@ -91,6 +76,33 @@
       <span class="small text-muted text-truncate launcher-terminal-path"></span>
     </div>
   </aside>
+
+  {% if user_entry.name %}
+  <dialog id="launcher_switch" class="launcher-dialog" aria-labelledby="launcher_switch_title">
+    <form method="dialog" class="launcher-dialog-form" novalidate>
+      <div class="launcher-dialog-header">
+        <h5 id="launcher_switch_title" class="launcher-dialog-title">Switch user</h5>
+        <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+      </div>
+      <div class="launcher-dialog-body">
+        <p class="small text-muted">You are {{ user_entry.name }}. Sign in as another account of this launcher; if that fails, you stay {{ user_entry.name }}.</p>
+        <div class="mb-3">
+          <label class="form-label" for="launcher_switch_username">User name</label>
+          <input id="launcher_switch_username" name="username" type="text" class="form-control" autocomplete="username" autocapitalize="none" spellcheck="false">
+        </div>
+        <div>
+          <label class="form-label" for="launcher_switch_password">Password</label>
+          <input id="launcher_switch_password" name="password" type="password" class="form-control" autocomplete="current-password">
+          {% if launcher_local %}<p class="small text-muted launcher-field-help mb-0">On this Mac, {{ user_entry.owner }} needs no password.</p>{% endif %}
+        </div>
+      </div>
+      <div class="launcher-dialog-footer">
+        <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">Switch</button>
+      </div>
+    </form>
+  </dialog>
+  {% endif %}
 
   <div id="launcher_toasts" class="launcher-toasts" aria-live="polite" popover="manual"></div>
   {{ launcher_messages|json_script:"launcher_messages" }}

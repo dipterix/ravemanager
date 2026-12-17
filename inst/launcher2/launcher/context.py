@@ -1,5 +1,6 @@
 """Values every page's template gets, and the status bar's values (the same
-for a page's first render and for /state/)."""
+for a page's first render and for /state/). The status bar starts with the
+person signed in (Switch user); /state/ never draws that entry again."""
 import functools
 import math
 import time
@@ -8,9 +9,9 @@ from django.conf import settings
 from django.contrib.messages import get_messages
 from django.utils.functional import SimpleLazyObject
 
-from .auth import visible_jobs, visible_sessions
+from .auth import owner_username, visible_jobs, visible_sessions
 from .dcf import LauncherSettings
-from .models import Fact
+from .models import JOB_ACTIVE, Fact
 from .poller import get_poller
 
 # a `rave status` that has run longer than this is named in the status bar
@@ -38,11 +39,12 @@ def _text(value) -> str:
 def statusbar(user) -> dict:
     """The status bar of `user`.
 
-    items: "<account> (admin)" or "<account> (standard)", "RAVE <build>"
-    and the Python version, from Fact `info` (each left out when its fact is
-    missing); age: age_color() of age_days; sessions_running: the user's
-    visible sessions that run; jobs_running: their visible jobs of other
-    types that run; error: "rave status has run for <n> s" when the poll
+    items: "RAVE <build>", "R <version>" and the Python version, from Fact
+    `info` (each left out when its fact is missing); age: age_color() of
+    age_days; sessions_running: the user's visible sessions that run;
+    jobs_active: their visible background jobs (of other types than
+    rave_session) that have not ended (JOB_ACTIVE: queued, starting,
+    running, stopping); error: "rave status has run for <n> s" when the poll
     that runs started more than HUNG_SECONDS ago, else the poller's last
     error, then the error of the last refresh (`rave profile list`, `rave
     info`) and of the last sweep (`rave job sweep`), each until its next
@@ -50,26 +52,21 @@ def statusbar(user) -> dict:
     """
     info = Fact.read("info")
     items = []
-    account = _text(info.get("account"))
-    if account:
-        admin = info.get("admin")
-        if admin is True:
-            account += " (admin)"
-        elif admin is False:
-            account += " (standard)"
-        items.append(account)
     build = _text(info.get("build"))
     if build:
         items.append(f"RAVE {build}")
+    r_version = _text(info.get("r_version"))
+    if r_version:
+        items.append(f"R {r_version}")
     python = _text(info.get("python"))
     if python:
         items.append(python)
     if user is not None:
         sessions_running = visible_sessions(user).filter(status="running").count()
-        jobs_running = (visible_jobs(user).exclude(type="rave_session")
-                        .filter(status="running").count())
+        jobs_active = (visible_jobs(user).exclude(type="rave_session")
+                       .filter(status__in=JOB_ACTIVE).count())
     else:
-        sessions_running = jobs_running = 0
+        sessions_running = jobs_active = 0
     state = get_poller().state()
     error = state.get("error") or ""
     since = state.get("running_since")
@@ -80,9 +77,23 @@ def statusbar(user) -> dict:
         "items": items,
         "age": age_color(info.get("age_days")),
         "sessions_running": sessions_running,
-        "jobs_running": jobs_running,
+        "jobs_active": jobs_active,
         "error": ERROR_SEPARATOR.join(text for text in errors if text),
     }
+
+
+def user_entry(user) -> dict:
+    """The status bar's first entry, Switch user: the name of the person
+    signed in; for the owner (the macOS account that runs the launcher), its
+    role, "admin" or "standard", as Fact `info` says the account is; and the
+    owner's name (the Switch user dialog says that on this Mac the owner
+    needs no password)."""
+    name = user.get_username() if getattr(user, "is_authenticated", False) else ""
+    role = ""
+    if name and name == owner_username():
+        admin = Fact.read("info").get("admin")
+        role = "admin" if admin is True else "standard" if admin is False else ""
+    return {"name": name, "role": role, "owner": owner_username()}
 
 
 # Django's message levels as the toasts' levels
@@ -103,7 +114,7 @@ def launcher(request) -> dict:
     shows at once), whether the request comes from this Mac, whether it is
     the owner's (a superuser), the status bar (statusbar(), worked out only
     when a template uses it, so a page shows it before its first fetch of
-    /state/), and the messages for the toasts (page_messages(), read only
+    /state/) and its Switch user entry (user_entry()), and the messages for the toasts (page_messages(), read only
     when a template uses them: the sign-in page does not, and leaves them
     for the next page)."""
     user = getattr(request, "user", None)
@@ -112,5 +123,6 @@ def launcher(request) -> dict:
         "launcher_local": getattr(request, "launcher_local", False),
         "is_owner": bool(getattr(user, "is_superuser", False)),
         "statusbar": SimpleLazyObject(lambda: statusbar(user)),
+        "user_entry": SimpleLazyObject(lambda: user_entry(user)),
         "launcher_messages": functools.partial(page_messages, request),
     }

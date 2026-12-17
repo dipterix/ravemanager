@@ -12,9 +12,72 @@ body.launcher-frame .shidashi-content {
   overflow-y: auto;
 }
 
-body.launcher-frame .shidashi-sidebar {
-  min-height: 0;
-  bottom: var(--launcher-statusbar-height);
+/* No sidebar: the pages are links in the header, so the content takes the
+   whole width (shidashi.css leaves a 250px margin for a sidebar) */
+body.launcher-frame .shidashi-content {
+  margin-left: 0;
+  width: 100%;
+}
+
+/* The header: the banner (logo and name), then the page links; the Terminal
+   button, theme toggle and account stay on the right */
+.launcher-brand {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 1rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  color: inherit;
+}
+
+.launcher-brand .launcher-brand-image {
+  max-height: 33px;
+  margin-right: 0.5rem;
+  opacity: 0.8;
+}
+
+/* The links sit on the banner (header-bg.png): a halo of the page colour keeps
+   them readable without hiding it */
+.launcher-brand,
+.launcher-nav .nav-link {
+  text-shadow: 0 0 2px var(--bs-body-bg), 0 0 4px var(--bs-body-bg), 0 0 8px var(--bs-body-bg);
+}
+
+.launcher-nav {
+  align-self: stretch;
+}
+
+.launcher-nav .nav-link {
+  gap: 0.4rem;
+  padding: 0 0.75rem;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  color: var(--bs-body-color);
+}
+
+.launcher-nav .nav-link:hover {
+  color: var(--bs-primary);
+}
+
+.launcher-nav .nav-link.active {
+  font-weight: 600;
+  color: var(--bs-primary);
+  border-bottom-color: var(--bs-primary);
+}
+
+/* A narrow window: the icons only (each link keeps its title) */
+@media (max-width: 767.98px) {
+  .launcher-brand .launcher-brand-text,
+  .launcher-nav .launcher-nav-label {
+    display: none;
+  }
+
+  .launcher-brand {
+    margin-right: 0.5rem;
+  }
 }
 
 .shidashi-header:before {
@@ -52,8 +115,8 @@ body.launcher-frame .shidashi-sidebar {
   z-index: 1041;
 }
 
-/* The account, the build, Python: one row, a thin rule between items; on a
-   narrow window the row is cut, not wrapped */
+/* The build, R, Python: one row, a thin rule between items; on a narrow
+   window the row is cut, not wrapped */
 .launcher-statusbar .launcher-status-items {
   display: flex;
   align-items: center;
@@ -104,6 +167,41 @@ body.launcher-frame .shidashi-sidebar {
   margin-left: auto;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.launcher-statusbar .launcher-jobs-active {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Switch user: the first entry, a button that looks like the text beside it */
+.launcher-statusbar .launcher-user-switch {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.launcher-statusbar .launcher-user-switch:hover,
+.launcher-statusbar .launcher-user-switch:focus-visible {
+  text-decoration: underline;
+}
+
+/* Apps: New session (New job) and Stop all, side by side in a card's header */
+.card-tools > .btn + .btn {
+  margin-left: 0.25rem;
+}
+
+/* New job: the fields of one type, in a fieldset with no frame of its own */
+.launcher-job-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .launcher-terminal {
@@ -415,11 +513,6 @@ body.launcher-frame .form-check .form-check-label {
 .launcher-settings-form .form-control[aria-invalid="true"],
 .launcher-settings-form .form-select[aria-invalid="true"] {
   border-color: var(--bs-form-invalid-border-color, #dc3545);
-}
-
-/* The header: Sign out is a form, on the line of the links */
-.launcher-signout {
-  margin: 0;
 }
 
 /* Profile and Configuration: the menu of profiles; Profile's read-only

@@ -103,7 +103,8 @@ class AboutTests(TestCase):
                       "/Applications/rave/builds/2026.12.1/uninstall.sh</pre>", text)
         self.assertIn("--dry-run only lists", text)
         # the nav names the page; the page itself runs no `rave`
-        self.assertRegex(text, r'<li class="shidashi-nav-item active">\s*<a href="/about/"')
+        self.assertRegex(text, r'<a href="/about/" class="nav-link active" title="About"'
+                               r' aria-current="page">')
         self.assertEqual(self.fake.calls(), [])
 
     def test_others_see_the_build_but_not_the_logs_or_uninstall(self):

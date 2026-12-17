@@ -62,6 +62,24 @@ class SignInTests(TestCase):
         self.assertIs(seen[-1].launcher_local, False)
         self.assertFalse(seen[-1].user.is_authenticated)
 
+    def test_a_local_request_signed_in_as_another_person_stays_that_person(self):
+        # Switch user on this Mac: the session's person, not the owner
+        alice = User.objects.create_user("alice", password="pw")
+        client = Client()
+        client.force_login(alice)
+        request = client.get("/apps/").wsgi_request
+        self.assertIs(request.launcher_local, True)
+        self.assertEqual(request.user.username, "alice")
+        self.assertFalse(request.user.is_superuser)
+        # a session of the owner's own name is the owner, as before
+        client.force_login(owner_user())
+        request = client.get("/apps/").wsgi_request
+        self.assertEqual(request.user.username, owner_username())
+        self.assertTrue(request.user.is_superuser)
+        # signed out: this Mac's requests are the owner's again
+        client.logout()
+        self.assertEqual(client.get("/apps/").wsgi_request.user.username, owner_username())
+
     def test_owner_user_puts_back_the_flags_the_owner_unticked(self):
         owner = owner_user()
         flags = ("is_superuser", "is_staff", "is_active")

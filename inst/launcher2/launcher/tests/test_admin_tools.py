@@ -132,10 +132,10 @@ class AdminToolsTests(TestCase):
         self.assertIn('href="/admin/auth/group/"', groups)
         self.assertIn('<dialog id="launcher_admin_dialog"', text)
         # the nav: Admin Tools is this page; no Other launchers, no Admin
-        self.assertInHTML('<li class="shidashi-nav-item active"><a href="/admin-tools/"'
-                          ' class="shidashi-nav-link" title="Admin Tools"><i class="nav-icon'
-                          ' fas fa-screwdriver-wrench" aria-hidden="true"></i><span>Admin'
-                          ' Tools</span></a></li>', text)
+        self.assertInHTML('<a href="/admin-tools/" class="nav-link active"'
+                          ' title="Admin Tools" aria-current="page"><i class="fas'
+                          ' fa-screwdriver-wrench" aria-hidden="true"></i><span'
+                          ' class="launcher-nav-label">Admin Tools</span></a>', text)
         self.assertNotIn('href="/launchers/"', text)
         self.assertNotIn('href="/admin/"', text)
 

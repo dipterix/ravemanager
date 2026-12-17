@@ -2,7 +2,8 @@
 
 A request from this Mac (127.0.0.1, ::1, also as ::ffff:127.0.0.1, or one of
 this Mac's addresses) is the owner: a superuser named after the macOS
-account. Everyone else signs in through Django's login.
+account, unless its session signed in as someone else (Switch user, in the
+status bar). Everyone else signs in through Django's login.
 """
 import os
 import pwd
@@ -45,16 +46,25 @@ def is_local(request) -> bool:
     return normal_address(request.META.get("REMOTE_ADDR", "")) in local_addresses()
 
 
+def switched(request) -> bool:
+    """Whether the session of a request signed in as someone other than the
+    owner (an inactive account's session signs in as nobody)."""
+    person = getattr(request, "user", None)
+    return bool(person is not None and person.is_authenticated
+                and person.get_username() != owner_username())
+
+
 class LocalOwnerMiddleware:
     """After AuthenticationMiddleware: a request from this Mac is the owner
-    (no session cookie needed). Every request gets `launcher_local`."""
+    (no session cookie needed), unless its session switched to another
+    person (switched()). Every request gets `launcher_local`."""
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
         request.launcher_local = is_local(request)
-        if request.launcher_local:
+        if request.launcher_local and not switched(request):
             user = owner_user()
             request.user = user
 

@@ -73,7 +73,8 @@ def action_toast(action):
         return "info", "Starting %s (%s)." % (
             job.get("session_id") or "a new RAVE session", job.get("job"))
     lines = [line.strip() for line in action.output.splitlines() if line.strip()]
-    return "success", " ".join(lines)
+    # Stop all: a line a job
+    return "success", ("\n" if action.target.startswith("all-") else " ").join(lines)
 
 
 def _toast_job(action):

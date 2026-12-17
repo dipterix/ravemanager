@@ -26,7 +26,7 @@ from launcher import poller as poller_module
 from launcher.actions import ActionRunner, set_runner, start_words
 from launcher.auth import owner_user, owner_username
 from launcher.models import (
-    Action, Fact, GroupSettings, Job, Profile, Session, Toast,
+    Action, Fact, GroupPermission, GroupSettings, Job, Profile, Session, Toast,
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -122,6 +122,12 @@ class ViewTests(TestCase):
         client.force_login(user or self.alice)
         return client
 
+    def nav_links(self, response):
+        """The hrefs of the header's links to pages (the banner first), in order."""
+        text = response.content.decode()
+        nav = re.search(r'<nav class="shidashi-header.*?</nav>', text, re.S).group(0)
+        return re.findall(r'<a href="(/[a-z-]+/)" class="(?:launcher-brand|nav-link)', nav)
+
     def words(self, response):
         """The words of the Action a 202 answer names."""
         return json.loads(Action.objects.get(pk=response.json()["action"]).words)
@@ -182,15 +188,55 @@ class ViewTests(TestCase):
                           ' title="its command ended with exit status 1">failed</span>', other_jobs)
         # the frame, and the status bar's first values before any fetch
         for ident in ("launcher_terminal_toggle", "launcher_terminal_count", "launcher_statusbar",
-                      "launcher_sessions_running", "launcher_poll_error", "launcher_terminal",
-                      "launcher_terminal_output", "launcher_toasts"):
+                      "launcher_sessions_running", "launcher_jobs_active", "launcher_poll_error",
+                      "launcher_terminal", "launcher_terminal_output", "launcher_toasts"):
             self.assertContains(response, f'id="{ident}"')
         self.assertContains(response, '<meta name="csrf-token"')
-        self.assertContains(response, '<body class="launcher-frame has-sidebar sidebar-open"')
-        self.assertContains(response, "someone (admin)")
+        self.assertContains(response, '<body class="launcher-frame"')
+        # the theme is set before the first paint, from the tab's choice else
+        # the system's; the key is the launcher's own, not shidashi's
+        self.assertRegex(text, r'<body class="launcher-frame"[^>]*>\s*<script>')
+        self.assertIn("sessionStorage.getItem('launcher2.theme')", text)
+        self.assertIn("prefers-color-scheme: dark", text)
+        # Switch user: the status bar's first entry, the owner with its role
+        self.assertRegex(text, r'<footer id="launcher_statusbar"[^>]*>\s*<button type="button" '
+                               r'id="launcher_user"')
+        self.assertInHTML('<button type="button" id="launcher_user" class="launcher-status-item '
+                          'launcher-user-switch" title="Switch user" data-launcher-switch>'
+                          f'<i class="fas fa-user" aria-hidden="true"></i> {owner_username()} '
+                          '(admin)</button>', text)
+        self.assertContains(response, '<dialog id="launcher_switch"')
+        self.assertContains(response, f"On this Mac, {owner_username()} needs no password.")
         self.assertContains(response, "RAVE 2026.12.1")
+        self.assertContains(response, "R 4.6.2")
         self.assertContains(response, "launcher-age-dot launcher-age-green")
         self.assertContains(response, "1 session running")
+        self.assertContains(response, "1 job active")
+        # the Terminal badge: running sessions and active background jobs
+        self.assertRegex(text, r'id="launcher_terminal_count"[^>]*>2</span>')
+        # Background Jobs: New job (every type for the owner) and Stop all of
+        # each card
+        self.assertContains(response, '<h5 class="card-title">Background Jobs</h5>', html=True)
+        self.assertNotContains(response, "Other jobs")
+        self.assertNotRegex(text, r'id="launcher_jobs_card"[^>]*hidden')
+        self.assertInHTML('<button type="button" class="btn btn-sm btn-primary" '
+                          'data-launcher-action="new-job"><i class="fas fa-plus" aria-hidden="true">'
+                          '</i> New job</button>', text)
+        for what in ("sessions", "jobs"):
+            self.assertRegex(text, rf'<button[^>]*data-launcher-action="stop-all" '
+                                   rf'data-launcher-what="{what}" data-launcher-confirm="Stop all\?"')
+        self.assertContains(response, '<dialog id="launcher_new_job"')
+        self.assertEqual(re.findall(r'<option value="([a-z_]+)" data-launcher-profile="(yes|no)"',
+                                    text),
+                         [("install_r", "yes"), ("install_python", "yes"),
+                          ("add_template", "yes"), ("add_subject", "yes"),
+                          ("update_snippets", "no"), ("use_shared_snippets", "no"),
+                          ("update_rave", "yes")])
+        new_job = re.search(r'<dialog id="launcher_new_job".*?</dialog>', text, re.S).group(0)
+        self.assertInHTML(f'<option value="{LAB}">lab (Application)</option>', new_job)
+        for action in ("install_r", "install_python", "add_template", "add_subject",
+                       "update_snippets", "use_shared_snippets", "update_rave"):
+            self.assertIn(f'data-launcher-job-fields="{action}" hidden disabled', new_job)
         self.assertContains(response, '<dialog id="launcher_start"')
         self.assertContains(response, "New RAVE session")
         self.assertContains(response, 'placeholder="random"')
@@ -202,6 +248,10 @@ class ViewTests(TestCase):
         # the owner's pages; the admin pages are reached from Admin Tools
         for link in ("/apps/", "/admin-tools/", "/configuration/", "/about/"):
             self.assertContains(response, f'href="{link}"')
+        # the nav bar, no sidebar: the banner, Apps, Configuration, Admin Tools, About
+        self.assertNotContains(response, "shidashi-sidebar")
+        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
+                                                    "/admin-tools/", "/about/"])
         for link in ("/settings/", "/profile/", "/launchers/", "/admin/"):
             self.assertNotContains(response, f'href="{link}"')
 
@@ -214,13 +264,19 @@ class ViewTests(TestCase):
         for ident in (S1, S3, J1, J2, J4):
             self.assertNotContains(response, ident)
         self.assertNotContains(response, "Install r-foo")
-        # their name and Sign out (a POST form); Configuration but no Admin,
-        # and their profile and host as text
-        self.assertContains(response, "alice")
-        self.assertInHTML('<button type="submit" class="btn btn-sm btn-link nav-link">Sign out'
-                          "</button>", response.content.decode())
-        self.assertContains(response, 'action="/accounts/logout/"')
+        # their name, to switch user (no role, no Sign out, and the owner
+        # needs a password from another computer); Configuration but no
+        # Admin, and their profile and host as text
+        text = response.content.decode()
+        self.assertInHTML('<button type="button" id="launcher_user" class="launcher-status-item '
+                          'launcher-user-switch" title="Switch user" data-launcher-switch>'
+                          '<i class="fas fa-user" aria-hidden="true"></i> alice</button>', text)
+        self.assertNotContains(response, "Sign out")
+        self.assertNotContains(response, 'action="/accounts/logout/"')
+        self.assertNotContains(response, "needs no password")
         self.assertContains(response, 'href="/configuration/"')
+        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
+                                                    "/about/"])
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
@@ -232,11 +288,14 @@ class ViewTests(TestCase):
         self.assertIn(S2, data["sessions_html"])
         self.assertNotIn(S1, data["sessions_html"])
         self.assertNotIn(S3, data["sessions_html"])
-        self.assertEqual(data["jobs_html"].strip(), "")
+        # Background Jobs shows even when they have none
+        self.assertEqual(data["jobs_html"].strip(),
+                         '<p class="text-muted mb-0">No background jobs.</p>')
+        self.assertContains(response, '<h5 class="card-title">Background Jobs</h5>', html=True)
         self.assertEqual(data["logs"], [{"kind": "job", "id": J3, "label": f"{J3} {S2}",
                                          "file": "log"}])
         self.assertEqual(data["statusbar"]["sessions_running"], 0)
-        self.assertEqual(data["statusbar"]["jobs_running"], 0)
+        self.assertEqual(data["statusbar"]["jobs_active"], 0)
         # a session of theirs that runs opens at the address they reached
         Session.objects.filter(id=S2).update(status="running")
         response = client.get("/apps/", HTTP_HOST="testserver:8000")
@@ -254,8 +313,8 @@ class ViewTests(TestCase):
         self.assertEqual(data["toasts"], [])
         self.assertEqual(data["toast_after"], old.pk)
         self.assertEqual(data["statusbar"], {
-            "items": ["someone (admin)", "RAVE 2026.12.1", "Python 3.11.17"],
-            "age": "green", "sessions_running": 1, "jobs_running": 1, "error": "",
+            "items": ["RAVE 2026.12.1", "R 4.6.2", "Python 3.11.17"],
+            "age": "green", "sessions_running": 1, "jobs_active": 1, "error": "",
         })
         for ident in (S1, S2, S3):
             self.assertIn(ident, data["sessions_html"])
@@ -305,11 +364,13 @@ class ViewTests(TestCase):
             with self.subTest(days=days):
                 Fact.write("info", {**canned("info"), "age_days": days})
                 self.assertEqual(self.client.get("/state/").json()["statusbar"]["age"], age)
-        # facts that are missing are left out; a standard account
+        # facts that are missing are left out; a standard account is named
+        # on the Switch user entry, not among the items
         Fact.write("info", {"account": "lab", "admin": False, "build": "2026.12.1",
                             "python": ""})
         self.assertEqual(self.client.get("/state/").json()["statusbar"]["items"],
-                         ["lab (standard)", "RAVE 2026.12.1"])
+                         ["RAVE 2026.12.1"])
+        self.assertContains(self.client.get("/apps/"), f"</i> {owner_username()} (standard)</button>")
         Fact.objects.all().delete()
         self.assertEqual(self.client.get("/state/").json()["statusbar"]["items"], [])
         # the poller's error, and a rave status that runs for long
@@ -376,7 +437,7 @@ class ViewTests(TestCase):
                 self.assertIn(job, other_jobs)
                 self.assertNotIn(job, sessions)
         # one that starts gets its session in a few seconds: it would only
-        # flash the Other jobs card; one with its session stays in its row
+        # flash in Background Jobs; one with its session stays in its row
         self.assertNotIn(J6, text)
         self.assertNotIn(J2, other_jobs)
         self.assertInHTML(f'<span class="badge text-bg-danger" title="{failed_error}">failed'
@@ -597,6 +658,158 @@ class ViewTests(TestCase):
         response = Client(REMOTE_ADDR=REMOTE).post("/apps/stop/", {"job": J3})
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response["Location"].startswith("/accounts/login/"))
+
+    def test_stop_all_stops_what_the_card_shows_with_one_rave_job_stop(self):
+        # RAVE Sessions: S1 runs under J2; S2 and S3 are stopped
+        response = self.client.post("/apps/stop-all/", {"what": "sessions"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["text"], "Stopping 1 session...")
+        self.assertEqual(self.words(response), ["job", "stop", f"--by={owner_username()}", J2])
+        action = Action.objects.get(pk=response.json()["action"])
+        self.assertEqual((action.kind, action.target), ("stop", "all-sessions"))
+        # Background Jobs: J1 (an install) runs; J4 failed. A running install
+        # is refused by `rave job stop` itself (it needs --force)
+        response = self.client.post("/apps/stop-all/", {"what": "jobs"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["text"], "Stopping 1 job...")
+        self.assertEqual(self.words(response), ["job", "stop", f"--by={owner_username()}", J1])
+        self.assertNotIn("--force", self.words(response))
+        # a session that no job owns runs: the owner stops it by its id, and
+        # a queued session job with no session yet is stopped too
+        Session.objects.filter(id=S3).update(status="running")
+        Job.objects.filter(job=J3).update(status="queued", user=self.owner)
+        response = self.client.post("/apps/stop-all/", {"what": "sessions"})
+        self.assertEqual(response.json()["text"], "Stopping 3 sessions...")
+        self.assertEqual(self.words(response), ["job", "stop", f"--by={owner_username()}", J2, J3])
+        stops = [json.loads(row.words) for row in Action.objects.order_by("pk")][-2:]
+        self.assertEqual(stops[1], ["session", "stop", S3])
+        self.assertEqual(len(self.executor.calls), 4)
+        self.assertEqual(self.fake.calls(), [])
+        # nothing to stop; a `what` that is neither; GET
+        Session.objects.update(status="stopped")
+        Job.objects.update(status="done")
+        for what, text in (("sessions", "No RAVE session of yours is running."),
+                           ("jobs", "No background job of yours is running.")):
+            with self.subTest(what=what):
+                response = self.client.post("/apps/stop-all/", {"what": what})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"text": text})
+        response = self.client.post("/apps/stop-all/", {"what": "everything"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "Name what to stop: sessions or jobs."})
+        self.assertEqual(self.client.get("/apps/stop-all/").status_code, 405)
+        self.assertEqual(len(self.executor.calls), 4)
+
+    def test_stop_all_of_a_person_stops_only_their_own_and_never_a_session_no_job_owns(self):
+        client = self.remote()
+        # alice's S2 is stopped; the owner's S1 and J1 run
+        for what in ("sessions", "jobs"):
+            with self.subTest(what=what):
+                response = client.post("/apps/stop-all/", {"what": what})
+                self.assertEqual(response.status_code, 200)
+        self.assertFalse(Action.objects.exists())
+        # her session runs; a session of hers that no job owns is the owner's
+        # to stop, so it is left out
+        Session.objects.filter(id=S2).update(status="running")
+        Job.objects.filter(job=J3).update(status="running")
+        Session.objects.filter(id=S3).update(status="running", user=self.alice)
+        response = client.post("/apps/stop-all/", {"what": "sessions"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["text"], "Stopping 1 session...")
+        self.assertEqual(self.words(response), ["job", "stop", "--by=alice", J3])
+        self.assertEqual(Action.objects.count(), 1)
+        # nobody signed in: the login page
+        response = Client(REMOTE_ADDR=REMOTE).post("/apps/stop-all/", {"what": "jobs"})
+        self.assertEqual(response.status_code, 302)
+
+    def test_switch_user_signs_in_as_another_and_stays_on_a_failure(self):
+        User.objects.create_user("bob", password="secret")
+        client = Client()
+        # the owner (this Mac) becomes alice with her password
+        response = client.post("/switch-user/", {"username": "alice", "password": "pw"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"text": "Switched to alice."})
+        page = client.get("/apps/")
+        self.assertEqual(page.wsgi_request.user.username, "alice")
+        self.assertContains(page, "</i> alice</button>")
+        self.assertContains(page, "Switched to alice.")
+        self.assertNotContains(page, 'href="/admin-tools/"')
+        # a wrong password, or a name nobody has: she stays alice
+        for name in ("bob", "carol"):
+            with self.subTest(name=name):
+                response = client.post("/switch-user/", {"username": name, "password": "x"})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(client.get("/apps/").wsgi_request.user.username, "alice")
+        self.assertEqual(response.json(), {
+            "error": "The name or the password is wrong, or the account is not active. "
+                     "You are still alice."})
+        self.assertEqual(client.get("/apps/").wsgi_request.user.username, "alice")
+        # back to the owner on this Mac: no password
+        response = client.post("/switch-user/", {"username": owner_username()})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"text": f"Switched to {owner_username()}."})
+        page = client.get("/apps/")
+        self.assertEqual(page.wsgi_request.user.username, owner_username())
+        self.assertTrue(page.wsgi_request.user.is_superuser)
+        # the same name; no name
+        response = client.post("/switch-user/", {"username": owner_username()})
+        self.assertEqual(response.json(), {"text": f"You are {owner_username()} already."})
+        response = client.post("/switch-user/", {"username": " "})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "Type the user name to switch to."})
+        self.assertEqual(client.get("/switch-user/").status_code, 405)
+
+    def test_from_another_computer_every_switch_needs_a_password(self):
+        bob = User.objects.create_user("bob", password="secret")
+        client = self.remote()
+        # the owner's account has no password: never from another computer
+        for password in ("", "pw"):
+            with self.subTest(password=password):
+                response = client.post("/switch-user/", {"username": owner_username(),
+                                                         "password": password})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(client.get("/apps/").wsgi_request.user.username, "alice")
+        # an account that is not active
+        User.objects.filter(pk=bob.pk).update(is_active=False)
+        response = client.post("/switch-user/", {"username": "bob", "password": "secret"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(client.get("/apps/").wsgi_request.user.username, "alice")
+        User.objects.filter(pk=bob.pk).update(is_active=True)
+        response = client.post("/switch-user/", {"username": "bob", "password": "secret"})
+        self.assertEqual(response.status_code, 200)
+        page = client.get("/apps/")
+        self.assertEqual(page.wsgi_request.user.username, "bob")
+        self.assertFalse(page.wsgi_request.launcher_local)
+
+    def test_new_job_offers_the_types_the_person_may_run(self):
+        # alice may add subjects and templates (the items any person may
+        # run), for her group's profile, shown as text
+        text = self.remote().get("/apps/").content.decode()
+        self.assertEqual(re.findall(r'<option value="([a-z_]+)" data-launcher-profile=', text),
+                         ["add_template", "add_subject"])
+        new_job = re.search(r'<dialog id="launcher_new_job".*?</dialog>', text, re.S).group(0)
+        self.assertInHTML(f'<input type="hidden" name="path" value="{LAB}">', new_job)
+        self.assertNotIn("<select id=\"launcher_job_profile\"", new_job)
+        # a person whose account may run none: New job does not apply, and
+        # says why
+        GroupPermission.objects.create(group=Group.objects.get(name="lab"),
+                                       item="config.subjects", umask=0o777)
+        GroupPermission.objects.create(group=Group.objects.get(name="lab"),
+                                       item="config.templates", umask=0o777)
+        text = self.remote().get("/apps/").content.decode()
+        self.assertNotIn('<dialog id="launcher_new_job"', text)
+        self.assertInHTML('<button type="button" class="btn btn-sm btn-primary" '
+                          'data-launcher-action="new-job" aria-disabled="true" title="Your account '
+                          'may not start background jobs. Ask the owner if it should.">'
+                          '<i class="fas fa-plus" aria-hidden="true"></i> New job</button>', text)
+        # a job from the dialog goes through /configuration/run/
+        response = self.client.post("/configuration/run/", {
+            "action": "add_subject", "path": LAB, "method": "openneuro",
+            "accession": "ds000001", "subjects": "01,02", "tag": ""})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.words(response)[:6], [
+            f"--profile={LAB}", "job", "start", "--type=add_subject", "--method=openneuro",
+            "ds000001"])
 
     def test_log_view_reads_only_the_file_rave_named(self):
         log = self.home / "J1 output.log"

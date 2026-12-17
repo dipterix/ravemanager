@@ -16,6 +16,10 @@ import re
 import subprocess
 from urllib.parse import urlsplit
 
+from django.contrib import messages
+from django.contrib.auth import authenticate
+from django.contrib.auth import login as auth_login
+from django.contrib.auth import logout as auth_logout
 from django.db.models import Max
 from django.http import JsonResponse
 from django.http.request import split_domain_port
@@ -25,10 +29,11 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import lifecycle
 from .actions import delete_words, get_runner, new_action, start_words, stop_words
-from .auth import allowed_profile, visible_jobs, visible_sessions
+from .auth import allowed_profile, owner_username, visible_jobs, visible_sessions
+from .config_views import NO_PROFILE, job_profile, job_types
 from .context import statusbar
 from .logs import read_log
-from .models import Profile, Toast, UserSettings
+from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Profile, Toast, UserSettings
 from .net import ipv4_addresses, local_addresses, normal_address
 from .poller import get_poller
 
@@ -43,17 +48,19 @@ OFFSET_TEXT = "The offset must be a whole number of bytes."
 STARTING = "Starting a RAVE session..."
 RESTARTING = "The launcher restarts; this page reconnects in a few seconds."
 NOT_RECORDED = "Not recorded: made in Terminal, or by an older launcher"
+NO_JOB_TYPES = "Your account may not start background jobs. Ask the owner if it should."
+STOP_WHAT = "Name what to stop: sessions or jobs."
+NOTHING_TO_STOP = {"sessions": "No RAVE session of yours is running.",
+                   "jobs": "No background job of yours is running."}
+NO_NAME = "Type the user name to switch to."
+SWITCH_FAILED = ("The name or the password is wrong, or the account is not active. You are "
+                 "still {name}.")
 
 # an empty port (or 0) is a random free one
 _PORT = re.compile(r"[0-9]{0,5}")
 # a byte offset or a toast id; 18 digits at most, so int() never refuses it
 _WHOLE = re.compile(r"[0-9]{1,18}")
 
-# a session that runs or starts is stopped, not started or deleted
-SESSION_BUSY = ("running", "starting")
-# a job in these is stopped before it can be deleted; Stop applies to the first three
-JOB_ACTIVE = ("queued", "starting", "running", "stopping")
-JOB_STOPPABLE = ("queued", "starting", "running")
 
 
 # ---- helpers ---------------------------------------------------------------
@@ -303,6 +310,12 @@ def apps(request):
         profiles = {row.path: row for row in Profile.objects.all()}
         context.update(allowed_label=profile_cell(allowed, profiles)["text"] if allowed else "",
                        remote_host=remote_host(request))
+    # New job: the types the person may run, and the profiles it may change
+    types = job_types(user)
+    choices, chosen = job_profile(user)
+    context.update(job_types=types, job_profiles=choices, job_profile=chosen,
+                   job_profile_label=dict(choices).get(chosen, ""), no_profile=NO_PROFILE,
+                   no_job_types=NO_JOB_TYPES)
     context["page"] = "apps"
     return render(request, "launcher/apps.html", context)
 
@@ -444,6 +457,52 @@ def stop(request):
     return _stop_or_delete(request, "stop")
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" + ("" if count == 1 else "s")
+
+
+@require_POST
+def stop_all(request):
+    """Stop all of a card of Apps: `what` is sessions (RAVE Sessions) or jobs
+    (Background Jobs), of those the person sees. Every job is stopped by one
+    `rave job stop --by=<user> <job>...`; a session that no job owns (the
+    owner's only) by `rave session stop <id>`. A running install or update
+    is not stopped: `rave job stop` says why (it needs --force). 202 {action,
+    text}; 200 {text} when nothing runs."""
+    user = request.user
+    what = request.POST.get("what", "")
+    if what not in NOTHING_TO_STOP:
+        return _error(STOP_WHAT, 400)
+    jobs = list(visible_jobs(user))
+    orphans = []
+    if what == "sessions":
+        ids = [job.job for job in jobs
+               if job.type == "rave_session" and job.status in JOB_STOPPABLE]
+        known = {job.job for job in jobs}
+        for session in visible_sessions(user).filter(status__in=SESSION_BUSY):
+            if session.job and session.job in known:
+                if session.job not in ids:
+                    ids.append(session.job)
+            elif user.is_superuser:
+                orphans.append(session.id)
+        word = "session"
+    else:
+        ids = [job.job for job in jobs
+               if job.type != "rave_session" and job.status in JOB_STOPPABLE]
+        word = "job"
+    if not ids and not orphans:
+        return JsonResponse({"text": NOTHING_TO_STOP[what]})
+    actions = []
+    if ids:
+        actions.append(new_action(user, "stop", f"all-{what}",
+                                  ["job", "stop", f"--by={user.username}", *ids]))
+    actions += [new_action(user, "stop", ident, stop_words(session=ident)) for ident in orphans]
+    for action in actions:
+        get_runner().submit(action)
+    text = f"Stopping {_plural(len(ids) + len(orphans), word)}..."
+    return JsonResponse({"action": actions[0].pk, "text": text}, status=202)
+
+
 @require_POST
 def delete(request):
     return _stop_or_delete(request, "delete")
@@ -466,6 +525,31 @@ def reveal(request):
     subprocess.Popen(["/usr/bin/open", session.path], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return JsonResponse({"text": f"Opened {session.path}."}, status=202)
+
+
+@require_POST
+def switch_user(request):
+    """Switch user (the status bar's first entry): sign in as `username`
+    with `password`; when that fails, the person stays who they are. On this
+    Mac the owner needs no password: the session signs out, and this Mac's
+    requests are the owner's. {text}; the page loads again."""
+    current = request.user.get_username()
+    username = request.POST.get("username", "").strip()
+    if not username:
+        return _error(NO_NAME, 400)
+    if username == current:
+        return JsonResponse({"text": f"You are {current} already."})
+    if _local(request) and username == owner_username():
+        auth_logout(request)
+    else:
+        person = authenticate(request, username=username,
+                              password=request.POST.get("password", ""))
+        if person is None:
+            return _error(SWITCH_FAILED.format(name=current), 400)
+        auth_login(request, person)
+    text = f"Switched to {username}."
+    messages.success(request, text)
+    return JsonResponse({"text": text})
 
 
 @require_POST

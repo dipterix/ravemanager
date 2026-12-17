@@ -6,3 +6,4 @@
 output.mat
 docs
 .positai
+*.pyc
