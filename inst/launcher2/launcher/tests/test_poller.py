@@ -31,7 +31,7 @@ from launcher.dcf import DcfFile, LauncherSettings
 from launcher.models import Fact, Job, Profile, Session, Toast
 from launcher.poller import (
     EVERY, FAST, PAGE_WINDOW, SLOW, TOAST_DAYS, ChangeConfirmer, Poller, apply_status,
-    get_poller, refresh, set_poller, sweep, toast_text,
+    get_poller, refresh, refresh_profiles, set_poller, sweep, toast_text,
 )
 from launcher.rave import JOB_KEYS, PROFILE_KEYS, SESSION_KEYS, rave_command
 from launcher.tests.fakes import canned, make_fake_rave
@@ -322,6 +322,21 @@ class PollerDatabaseTests(TestCase):
               "/Users/someone/Library/Application Support/RAVE/profiles/mine.dcf", True)])
         self.assertEqual(self.fake.calls(),
                          [["profile", "list", "--json"], ["info", "--json"]] * 3)
+
+    def test_a_profile_row_another_thread_just_wrote_is_no_error(self):
+        # the poller and the Profile page may copy a new profile at once: the
+        # other one writes its row after this one read the table
+        real = Profile.objects.bulk_create
+        first = canned("profile-list")[0]
+
+        def racing(rows, **options):
+            Profile.objects.create(position=0, **first)
+            return real(rows, **options)
+
+        with mock.patch.object(Profile.objects, "bulk_create", side_effect=racing):
+            refresh_profiles(rave_command())
+        self.assertEqual(list(Profile.objects.order_by("position").values_list("path", flat=True)),
+                         [item["path"] for item in canned("profile-list")])
 
     def test_the_models_hold_every_key_rave_reports(self):
         for model, keys in ((Job, JOB_KEYS), (Session, SESSION_KEYS), (Profile, PROFILE_KEYS)):

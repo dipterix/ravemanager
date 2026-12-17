@@ -36,7 +36,7 @@
 #' }
 #' @export
 start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
-                            python = NULL, home = launcher2_home()) {
+                            python = NULL, home = launcher2_home(), wait = TRUE) {
   # 1. Python
   if (is.null(python)) {
     if (!is_installed("rpymat")) {
@@ -110,18 +110,56 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
   # the page that asked for the restart reconnects by itself
   args <- c("-B", "-E", "-s", manage, "runlauncher", if (!launch_browser) "--no-browser")
   restarted <- FALSE
+
+  if (is_installed("processx")) {
+    processx <- asNamespace("processx")
+  } else {
+    processx <- NULL
+  }
+  
   repeat {
-    status <- system2(python, shQuote(c(args, if (restarted) "--restarted")),
-                      stdout = "", stderr = "")
+    if (is.null(processx)) {
+      status <- system2(python, shQuote(c(args, if (restarted) "--restarted")),
+                        stdout = "", stderr = "", wait = TRUE)
+    } else {
+      status <- tryCatch(
+        {
+          results <- processx$run(
+            command = python,
+            args = c(args, if (restarted) "--restarted"),
+            stdin = "|",          # Closes stdin cleanly
+            echo = TRUE, # Prints stdout and stderr live
+            cleanup_tree = TRUE, # Kills the entire process tree on Ctrl+C / Stop
+            error_on_status = TRUE,
+            wd = getwd()
+          )
+          as.integer(results$status %||% NA)
+        },
+        error = function(e) {
+          e$status %||% NA
+        },
+        interrupt = function(e) {
+          NULL
+        }
+      )
+    }
+
+    if (is.null(status)) {
+      message("User interruption triggered.")
+      return(invisible(0L))
+    }
+
     status <- as.integer(status)
+    
     if (identical(status, 75L)) {
       message("Launcher 2 restarts.")
       restarted <- TRUE
+      Sys.sleep(0.5)
       next
     }
     if (!identical(status, 0L)) {
       stop(sprintf("Launcher 2 stopped with exit status %s; its messages are above.", status),
-           call. = FALSE)
+            call. = FALSE)
     }
     break
   }

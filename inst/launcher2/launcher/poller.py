@@ -285,9 +285,21 @@ def sweep(rave: RaveCommand, settings: LauncherSettings) -> list[str]:
 
 
 def refresh(rave: RaveCommand) -> None:
+    """refresh_profiles(), then keep `rave info --json` as the Fact
+    `info`."""
+    refresh_profiles(rave)
+    info = rave.json(list(INFO_WORDS))
+    if not isinstance(info, dict):
+        raise RaveError("rave info --json printed something that is not an object.",
+                        list(INFO_WORDS))
+    Fact.write("info", info)
+
+
+def refresh_profiles(rave: RaveCommand) -> None:
     """Copy `rave profile list --json` into Profile (`position` is the
-    index; only changed rows are saved; rows gone are deleted), then keep
-    `rave info --json` as the Fact `info`."""
+    index; only changed rows are saved; rows gone are deleted). The Profile
+    page runs it too, so a profile it saved, or one put in a folder by hand,
+    is listed at once."""
     profiles = rave.json(list(PROFILE_WORDS))
     if not isinstance(profiles, list):
         raise RaveError("rave profile list --json printed something that is not a list.",
@@ -314,15 +326,13 @@ def refresh(rave: RaveCommand) -> None:
                     setattr(row, name, values[name])
                 row.save(update_fields=changed)
         if new:
-            Profile.objects.bulk_create(new)
+            # the poller and the Profile page may copy a new profile at once:
+            # a row the other one has just written is left as it is (the
+            # same `rave profile list` gave both)
+            Profile.objects.bulk_create(new, ignore_conflicts=True)
         gone = [path for path in existing if path not in wanted]
         if gone:
             Profile.objects.filter(path__in=gone).delete()
-    info = rave.json(list(INFO_WORDS))
-    if not isinstance(info, dict):
-        raise RaveError("rave info --json printed something that is not an object.",
-                        list(INFO_WORDS))
-    Fact.write("info", info)
 
 
 def _failure(caught: Exception, what: str) -> str:

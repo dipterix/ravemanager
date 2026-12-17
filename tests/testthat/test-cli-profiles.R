@@ -326,7 +326,17 @@ test_that("profile show marks the editable fields by kind and lists the problems
   expect_true("Problems:" %in% user$out || "No problems." %in% user$out)
 
   json <- parse_json(run_profile(world, "show", "lab", "--json")$out, simplifyVector = FALSE)
-  expect_identical(names(json), c("name", "kind", "label", "path", "writable", "fields", "problems"))
+  expect_identical(names(json), c("name", "kind", "label", "path", "writable", "fields", "problems",
+                                  "templates", "folders"))
+  # the template brains installed with RAVE, and where a copy may go
+  expect_identical(json$templates, list())
+  expect_identical(json$folders$user, list(path = world$paths$profiles, writable = TRUE))
+  expect_identical(json$folders$application, list(path = world$root, writable = TRUE))
+  dir.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "N27"),
+             recursive = TRUE)
+  file.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "notes.txt"))
+  json <- parse_json(run_profile(world, "show", "lab", "--json")$out, simplifyVector = FALSE)
+  expect_identical(json$templates, list("N27"))
   fields <- json$fields
   expect_identical(names(fields[[1]]), c("field", "value", "description", "editable"))
   editable <- vapply(fields, function(x) x$editable, NA)
@@ -370,7 +380,7 @@ test_that("profile check reports problems of the changes and saves nothing", {
   expect_identical(list.files(world$paths$profiles), "mine.dcf")
 })
 
-test_that("profile set saves the account's own profile in place, and an application profile as the account's copy", {
+test_that("profile set saves either kind of profile in place, keeping the file's mode", {
   skip_if_not_installed("jsonlite")
   world <- profile_world()
   new_data <- file.path(world$root, "d2")
@@ -379,20 +389,21 @@ test_that("profile set saves the account's own profile in place, and an applicat
   expect_identical(run$out, paste("Saved", world$mine))
   expect_identical(ravemanager:::read_state_dcf(world$mine)[["paths/data"]], new_data)
   expect_identical(ravemanager:::read_state_dcf(world$mine)[["paths/raw"]], file.path(world$root, "raw-mine"))
-  # an application profile: the account's copy, under its name
-  before <- ravemanager:::read_state_dcf(world$lab)
-  copy <- file.path(world$paths$profiles, "lab.dcf")
+  # an application profile is saved in the application's folder, not copied
+  Sys.chmod(world$lab, "0664", use_umask = FALSE)
+  others <- ravemanager:::read_state_dcf(world$lab)
   run <- run_profile(world, "set", "lab", paste0("paths/data=", new_data), "--json")
   expect_identical(run$status, 0L)
-  expect_identical(paste(run$out, collapse = ""), sprintf('{"path":"%s","saved":true,"problems":[]}', copy))
-  expect_identical(ravemanager:::read_state_dcf(copy)[["paths/data"]], new_data)
-  expect_identical(ravemanager:::read_state_dcf(world$lab), before)
-  # the installer's is "default"; --as names another copy
-  as <- run_profile(world, "set", "default", paste0("paths/raw=", new_data), "--as=mine2")
-  expect_identical(as$status, 0L)
-  expect_identical(as$out, paste("Saved", file.path(world$paths$profiles, "mine2.dcf")))
-  expect_identical(ravemanager:::read_state_dcf(file.path(world$paths$profiles, "mine2.dcf"))[["paths/raw"]], new_data)
-  expect_false(file.exists(file.path(world$paths$profiles, "default.dcf")))
+  expect_identical(paste(run$out, collapse = ""), sprintf('{"path":"%s","saved":true,"problems":[]}', world$lab))
+  saved <- ravemanager:::read_state_dcf(world$lab)
+  expect_identical(saved[["paths/data"]], new_data)
+  expect_identical(saved[setdiff(names(others), "paths/data")], others[setdiff(names(others), "paths/data")])
+  expect_identical(format(file.mode(world$lab)), "664")
+  expect_identical(list.files(world$paths$profiles), "mine.dcf")
+  # the installer's, by its name "default"
+  run <- run_profile(world, "set", "default", paste0("paths/raw=", new_data))
+  expect_identical(run$out, paste("Saved", world$installer))
+  expect_identical(ravemanager:::read_state_dcf(world$installer)[["paths/raw"]], new_data)
   # nothing to change
   nothing <- run_profile(world, "set", "mine")
   expect_identical(nothing$status, 0L)
@@ -401,7 +412,49 @@ test_that("profile set saves the account's own profile in place, and an applicat
   expect_identical(paste(nothing$out, collapse = ""), sprintf('{"path":"%s","saved":false,"problems":[]}', world$mine))
 })
 
-test_that("profile set refuses a field the kind may not change, a copy that exists, and a profile with problems", {
+test_that("profile set --as saves a copy, among the account's own or with --to=application the application's", {
+  skip_if_not_installed("jsonlite")
+  world <- profile_world()
+  new_data <- file.path(world$root, "d2")
+  lab_before <- ravemanager:::read_state_dcf(world$lab)
+  # an application profile's copy among the account's own, with the changes
+  copy <- file.path(world$paths$profiles, "lab2.dcf")
+  run <- run_profile(world, "set", "lab", paste0("paths/data=", new_data), "--as=lab2.dcf", "--json")
+  expect_identical(run$status, 0L)
+  expect_identical(paste(run$out, collapse = ""), sprintf('{"path":"%s","saved":true,"problems":[]}', copy))
+  expect_identical(ravemanager:::read_state_dcf(copy)[["paths/data"]], new_data)
+  expect_identical(ravemanager:::read_state_dcf(world$lab), lab_before)
+  # a name an application profile has is free among the account's own
+  run <- run_profile(world, "set", "lab", "--as=lab")
+  expect_identical(run$out, paste("Saved", file.path(world$paths$profiles, "lab.dcf")))
+  expect_identical(ravemanager:::read_state_dcf(file.path(world$paths$profiles, "lab.dcf")), lab_before)
+  # the account's own profile among the application's, as the group may change them
+  run <- run_profile(world, "set", "mine", "--as=shared", "--to=application")
+  shared <- file.path(world$root, "shared.dcf")
+  expect_identical(run$out, paste("Saved", shared))
+  expect_identical(ravemanager:::read_state_dcf(shared), ravemanager:::read_state_dcf(world$mine))
+  expect_identical(format(file.mode(shared)), "664")
+  # a name taken in that folder (case ignored): refused without --overwrite
+  taken <- run_profile(world, "set", "mine", "paths/data=/x", "--as=LAB2")
+  expect_identical(taken$status, 1L)
+  expect_match(taken$err, "lab2 (User) exists already. Choose another name, or overwrite it.", fixed = TRUE)
+  over <- run_profile(world, "set", "mine", paste0("paths/raw=", new_data), "--as=LAB2", "--overwrite")
+  expect_identical(over$status, 0L)
+  expect_identical(over$out, paste("Saved", copy))
+  expected <- ravemanager:::read_state_dcf(world$mine)
+  expected[["paths/raw"]] <- new_data
+  expect_identical(ravemanager:::read_state_dcf(copy), expected)
+  # "default" among the application's is the installer's profile
+  refused <- run_profile(world, "set", "mine", "--as=default", "--to=application")
+  expect_match(refused$err, "default (Application) exists already.", fixed = TRUE)
+  # (lab is a name of two profiles now: the file says which)
+  run <- run_profile(world, "set", world$lab, paste0("paths/bids=", new_data), "--as=default", "--to=application",
+                     "--overwrite")
+  expect_identical(run$out, paste("Saved", world$installer))
+  expect_identical(ravemanager:::read_state_dcf(world$installer)[["paths/bids"]], new_data)
+})
+
+test_that("profile set refuses a field the kind may not change, a copy it may not make, and a profile with problems", {
   skip_if_not_installed("jsonlite")
   world <- profile_world()
   before <- ravemanager:::read_state_dcf(world$mine)
@@ -411,16 +464,21 @@ test_that("profile set refuses a field the kind may not change, a copy that exis
   expect_match(refused$err, "paths/pandoc cannot be changed in this profile.", fixed = TRUE)
   expect_identical(run_profile(world, "set", "mine", "paths/data")$status, 1L)
   expect_identical(run_profile(world, "set", "mine", "paths/conda=/x")$status, 1L)
-  # a copy that exists
-  file.copy(world$lab, file.path(world$paths$profiles, "lab.dcf"))
-  exists <- run_profile(world, "set", world$lab, "paths/data=/x")
-  expect_identical(exists$status, 1L)
-  expect_false(grepl("Saved", exists$err))
-  expect_match(exists$err, "lab (User) exists: choose it to make changes.", fixed = TRUE)
-  taken <- run_profile(world, "set", world$lab, "paths/data=/x", "--as=Mine")
-  expect_identical(taken$status, 1L)
-  expect_match(taken$err, "mine (User) exists already. Choose another name.", fixed = TRUE)
+  # copies it may not make: a bad name, a folder that is not one, a file
+  # that is not a profile (even with --overwrite), --to without --as
   expect_identical(run_profile(world, "set", world$lab, "paths/data=/x", "--as=a b")$status, 1L)
+  expect_match(run_profile(world, "set", "mine", "--as=")$err, "Type a name for the profile.", fixed = TRUE)
+  expect_match(run_profile(world, "set", "mine", "--as=x", "--to=elsewhere")$err,
+               "--to must be user or application, not elsewhere.", fixed = TRUE)
+  write.dcf(data.frame(Package = "foo", stringsAsFactors = FALSE), file.path(world$root, "additions.dcf"))
+  notes <- run_profile(world, "set", "mine", "--as=additions", "--to=application", "--overwrite")
+  expect_identical(notes$status, 1L)
+  expect_match(notes$err, "additions.dcf is there and is not a RAVE profile. Choose another name.", fixed = TRUE)
+  expect_identical(read.dcf(file.path(world$root, "additions.dcf"))[, "Package"], c(Package = "foo"))
+  alone <- run_profile(world, "set", "mine", "--to=application")
+  expect_identical(alone$status, 1L)
+  expect_match(alone$err, "rave profile set: --to and --overwrite go with --as=<name>.", fixed = TRUE)
+  expect_match(run_profile(world, "set", "mine", "--overwrite")$err, "go with --as", fixed = TRUE)
   # problems: nothing is written
   blocker <- read_only_folder(world)
   bad <- run_profile(world, "set", "mine", paste0("paths/data=", blocker))
@@ -435,15 +493,29 @@ test_that("profile set refuses a field the kind may not change, a copy that exis
   expect_false(parsed$saved)
   expect_length(parsed$problems, 1L)
   expect_identical(ravemanager:::read_state_dcf(world$mine), before)
+  copied <- run_profile(world, "set", "mine", paste0("paths/data=", blocker), "--as=fresh")
+  expect_identical(copied$status, 1L)
+  expect_false(file.exists(file.path(world$paths$profiles, "fresh.dcf")))
   # a file that is not listed is not saved in place
   elsewhere <- make_test_profile(file.path(dirname(world$root), "elsewhere"), "x.dcf")
   expect_identical(run_profile(world, "set", elsewhere, "paths/data=/x")$status, 1L)
-  # a profile the account cannot write
+  # profiles and folders the account cannot write
+  Sys.chmod(world$lab, "0444")
   Sys.chmod(world$mine, "0444")
+  asNamespace("withr")$defer(Sys.chmod(c(world$lab, world$mine), "0644"))
   skip_if(file.access(world$mine, 2L) == 0L, "this account can write a read-only file")
-  locked <- run_profile(world, "set", "mine", "paths/raw=/x")
+  locked <- run_profile(world, "set", "lab", "paths/raw=/x")
   expect_identical(locked$status, 1L)
-  expect_match(locked$err, "This account cannot write this profile.", fixed = TRUE)
+  expect_match(locked$err, sprintf(
+    "This account cannot write this profile, %s. Save a copy instead (Save As, or --as=<name>).", world$lab
+  ), fixed = TRUE)
+  expect_identical(run_profile(world, "set", "mine", "paths/raw=/x")$status, 1L)
+  over <- run_profile(world, "set", "lab", "--as=mine", "--overwrite")
+  expect_match(over$err, sprintf("This account cannot write mine (User), %s.", world$mine), fixed = TRUE)
+  Sys.chmod(world$root, "0555")
+  asNamespace("withr")$defer(Sys.chmod(world$root, "0755"))
+  shut <- run_profile(world, "set", "lab", "--as=new", "--to=application")
+  expect_match(shut$err, sprintf("This account cannot write to %s.", world$root), fixed = TRUE)
 })
 
 test_that("profile import takes the name from the file or --name, with the old name rules", {
@@ -455,13 +527,26 @@ test_that("profile import takes the name from the file or --name, with the old n
   expect_identical(ravemanager:::profile_name_from_file(""), "")
   profiles <- ravemanager:::list_profiles()
   personal <- world$paths$profiles
-  expect_match(ravemanager:::profile_name_problem("", profiles, personal), "Type a name for the profile.", fixed = TRUE)
-  expect_match(ravemanager:::profile_name_problem("a b", profiles, personal), "use letters, digits", fixed = TRUE)
-  expect_identical(ravemanager:::profile_name_problem("LAB", profiles, personal), "lab (Application) exists already. Choose another name.")
+  target <- function(name, ...) ravemanager:::profile_copy_target(name, profiles = profiles, personal_dir = personal, ...)
+  expect_identical(target("")$problem, "Type a name for the profile.")
+  expect_match(target("a b")$problem, "use letters, digits", fixed = TRUE)
+  expect_identical(target("MINE", offer = FALSE)$problem, "mine (User) exists already. Choose another name.")
+  expect_identical(target("LAB", to = "application", offer = FALSE)$problem,
+                   "lab (Application) exists already. Choose another name.")
+  expect_identical(target("lab"), list(path = file.path(personal, "lab.dcf"), replaces = FALSE))
+  expect_identical(target("Fresh.dcf", to = "application"), list(path = file.path(world$root, "Fresh.dcf"), replaces = FALSE))
+  expect_identical(target("mine", overwrite = TRUE), list(path = world$mine, replaces = TRUE))
   file.create(file.path(personal, "taken.txt"))
   file.create(file.path(personal, "x.dcf"))
-  expect_match(ravemanager:::profile_name_problem("x", profiles, personal), "x.dcf exists already. Choose another name.", fixed = TRUE)
-  expect_null(ravemanager:::profile_name_problem("fresh", profiles, personal))
+  expect_identical(target("x", overwrite = TRUE)$problem,
+                   sprintf("%s is there and is not a RAVE profile. Choose another name.", file.path(personal, "x.dcf")))
+  expect_identical(ravemanager:::profile_copy_target("y", "application", profiles = profiles, personal_dir = personal,
+                                                     application_dir = "")$problem,
+                   "There is no folder of application profiles: the installer's profile is not there.")
+  # a folder of the account's own that is not there yet is made when written
+  folders <- ravemanager:::profile_folders(file.path(personal, "not", "yet"), "")
+  expect_identical(folders, list(user = list(path = file.path(personal, "not", "yet"), writable = TRUE),
+                                 application = list(path = "", writable = FALSE)))
 
   run <- run_profile(world, "import", other, paste0("paths/data=", file.path(world$root, "d3")))
   target <- file.path(personal, "Lab-Copy-2.dcf")
@@ -480,7 +565,16 @@ test_that("profile import takes the name from the file or --name, with the old n
   expect_identical(paste(named$out, collapse = ""),
                    sprintf('{"path":"%s","saved":true,"problems":[]}', file.path(personal, "Fresh.dcf")))
   expect_identical(ravemanager:::read_state_dcf(file.path(personal, "Fresh.dcf"))[["paths/raw"]], lib)
-  expect_identical(run_profile(world, "import", other, "--name=default")$status, 1L)
+  # a name is taken only in the folder it goes to
+  expect_identical(run_profile(world, "import", other, "--name=mine")$status, 1L)
+  expect_match(run_profile(world, "import", other, "--name=mine")$err,
+               "mine (User) exists already. Choose another name.", fixed = TRUE)
+  expect_identical(run_profile(world, "import", other, "--name=default")$out,
+                   paste("Saved", file.path(personal, "default.dcf")))
+  expect_identical(run_profile(world, "import", other, "--name=default", "--to=application")$status, 1L)
+  shared <- run_profile(world, "import", other, "--name=shared", "--to=application")
+  expect_identical(shared$out, paste("Saved", file.path(world$root, "shared.dcf")))
+  expect_identical(format(file.mode(file.path(world$root, "shared.dcf"))), "664")
   # not a profile, a file that is gone, problems
   writeLines("x", file.path(world$root, "notes.txt"))
   expect_identical(run_profile(world, "import", file.path(world$root, "notes.txt"))$status, 1L)

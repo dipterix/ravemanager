@@ -47,8 +47,9 @@ class RaveCommand:
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         return env
 
-    def run(self, words):
-        words = list(words)
+    def _call(self, words):
+        """The ended subprocess of `rave <words>`; RaveError when it cannot
+        run."""
         if not self.path:
             raise RaveError(
                 "The launcher has no rave command: start it with "
@@ -57,21 +58,46 @@ class RaveCommand:
             raise RaveError("There is no rave command at %s." % self.path, words)
         cwd = self.cwd if self.cwd and os.path.isdir(self.cwd) else None
         try:
-            done = subprocess.run(
+            return subprocess.run(
                 [self.path, *words], stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 env=self.environment(), cwd=cwd)
         except OSError as error:
             raise RaveError("Could not run %s: %s" % (self.path, error), words)
+
+    @staticmethod
+    def _failure(done, words):
+        message = (done.stderr or "").strip()
+        if not message:
+            message = "rave %s ended with exit status %d." % (" ".join(words), done.returncode)
+        return RaveError(message, words, done.returncode)
+
+    def run(self, words):
+        words = list(words)
+        done = self._call(words)
         if done.returncode != 0:
-            message = (done.stderr or "").strip()
-            if not message:
-                message = "rave %s ended with exit status %d." % (
-                    " ".join(words), done.returncode)
-            raise RaveError(message, words, done.returncode)
+            raise self._failure(done, words)
         if done.stderr:
             logger.debug("rave %s: %s", " ".join(words), done.stderr.strip())
         return done.stdout
+
+    def json_result(self, words):
+        """The JSON object `rave <words>` printed, whatever its exit status:
+        `rave profile check|set|import --json` print their answer and end
+        with status 1 when problems remain. RaveError when it printed no
+        JSON object: then standard error says why (an R error, say)."""
+        words = list(words)
+        done = self._call(words)
+        try:
+            answer = json.loads(done.stdout)
+        except ValueError:
+            answer = None
+        if isinstance(answer, dict):
+            return answer
+        if done.returncode != 0:
+            raise self._failure(done, words)
+        raise RaveError(
+            "rave %s printed something that is not a JSON object." % " ".join(words), words)
 
     def json(self, words):
         text = self.run(words)

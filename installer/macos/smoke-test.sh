@@ -27,7 +27,7 @@ rm -rf "$BUILD_DIR"
 # $BUILD_DIR/smoke/rave like /Applications/rave. Reaches cloud.r-project.org,
 # rave-ieeg.r-universe.dev, github.com and GitHub's download hosts.
 bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
-  --stages r,library,assets,pandoc,python,nodejs,info,check --no-sign
+  --stages r,library,assets,pandoc,python,nodejs,info,check,app,buildtools,sign,pkg --no-sign
 
 bash installer/macos/build.sh --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
   --stages library,assets,info,check --no-sign

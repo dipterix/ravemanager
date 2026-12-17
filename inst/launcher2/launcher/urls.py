@@ -1,7 +1,7 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
-from . import views
+from . import profile_views, views
 
 app_name = "launcher"
 
@@ -14,6 +14,11 @@ urlpatterns = [
     path("apps/reveal/", views.reveal, name="reveal"),
     path("state/", views.state, name="state"),
     path("logs/<str:kind>/<str:ident>/", views.log, name="log"),
+    path("profile/", profile_views.profile_page, name="profile"),
+    path("profile/check/", profile_views.profile_check, name="profile_check"),
+    path("profile/save/", profile_views.profile_save, name="profile_save"),
+    path("profile/save-as/", profile_views.profile_save_as, name="profile_save_as"),
+    path("profile/import/", profile_views.profile_import, name="profile_import"),
     path("launchers/", views.launchers, name="launchers"),
     path("settings/", views.settings_page, name="settings"),
     path("settings/restart/", views.restart, name="restart"),

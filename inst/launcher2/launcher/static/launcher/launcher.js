@@ -22,6 +22,13 @@
  * - The terminal panel: open or closed (kept in localStorage). While open, it
  *   reads its log from /logs/<kind>/<id>/ every 1 s from its offset, follows
  *   the bottom (unless scrolled up), and keeps at most 2,000,000 characters.
+ * - The Profile page: the menu at the top right opens another profile (after
+ *   asking, when fields changed) or, with [new profile], the import dialog.
+ *   Validate and Validate & Save post the changed fields (field:<name>);
+ *   Revert puts back the values the page was loaded with; Save As opens its
+ *   dialog. A save, a copy or an import that worked opens the saved profile;
+ *   problems show under the fields, or in the dialog. Leaving with changed
+ *   fields asks first.
  * - A response that is the login page (the sign-in ended) reloads the page.
  */
 (function () {
@@ -34,7 +41,12 @@
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
     restart: '/settings/restart/',
-    logs: '/logs/'
+    logs: '/logs/',
+    profile: '/profile/',
+    profileCheck: '/profile/check/',
+    profileSave: '/profile/save/',
+    profileSaveAs: '/profile/save-as/',
+    profileImport: '/profile/import/'
   };
   var STATE_MS = 3000;
   var SOON_MS = 1000;
@@ -110,7 +122,8 @@
 
   // Resolves to {ok, status, data}, `data` the JSON answer ({error} when it
   // is not JSON); rejects when the launcher does not answer. The login page
-  // reloads this page instead, and never resolves.
+  // reloads this page instead, and never resolves. `fields` is an object, or
+  // a FormData for a file.
   function request(method, url, fields) {
     var options = {
       method: method,
@@ -120,7 +133,7 @@
     };
     if (method === 'POST') {
       options.headers['X-CSRFToken'] = csrfToken();
-      options.body = new URLSearchParams(fields || {});
+      options.body = fields instanceof FormData ? fields : new URLSearchParams(fields || {});
     }
     return fetch(url, options).then(function (response) {
       if (isLoginPage(response)) {
@@ -591,7 +604,7 @@
     }
   }
 
-  // ---- the start dialog -------------------------------------------------------
+  // ---- dialogs ----------------------------------------------------------------
 
   function closeDialog(dialog) {
     if (typeof dialog.close === 'function') {
@@ -601,12 +614,29 @@
     }
   }
 
-  function showDialogError(text) {
-    var box = document.querySelector('#launcher_start .launcher-dialog-error');
+  function openDialog(dialog) {
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  // The error box of a dialog: empty hides it
+  function setDialogError(dialog, text) {
+    var box = dialog ? dialog.querySelector('.launcher-dialog-error') : null;
     if (box) {
       box.textContent = text;
       box.hidden = !text;
     }
+  }
+
+  // ---- the start dialog -------------------------------------------------------
+
+  function showDialogError(text) {
+    setDialogError(document.getElementById('launcher_start'), text);
   }
 
   function selectValue(select, wanted) {
@@ -651,13 +681,7 @@
     }
     form.elements.namedItem('port').value = restart ? button.getAttribute('data-launcher-port') || '' : '';
     showDialogError('');
-    if (typeof dialog.showModal === 'function') {
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-    } else {
-      dialog.setAttribute('open', '');
-    }
+    openDialog(dialog);
   }
 
   function initDialog() {
@@ -774,6 +798,351 @@
     }
   }
 
+  // ---- the Profile page ---------------------------------------------------------
+
+  var LEAVE_TEXT = 'The changes to this profile are not saved. Leave them?';
+  var NO_FILE_TEXT = 'Choose a profile file to import.';
+  var profile = null;
+
+  // The name a file's name suggests, as `rave profile import` makes it: the
+  // base name without ".dcf", what a name cannot hold made "-", starting
+  // with a letter or a digit
+  function nameFromFile(fileName) {
+    var name = String(fileName || '').replace(/\\/g, '/').split('/').pop().trim();
+    if (/\.dcf$/i.test(name)) {
+      name = name.slice(0, -4);
+    }
+    return name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '');
+  }
+
+  function profileInputs() {
+    return profile.form ? profile.form.querySelectorAll('[data-launcher-field]') : [];
+  }
+
+  function initialValue(input) {
+    return input.getAttribute('data-launcher-initial') || '';
+  }
+
+  // The fields whose value is not the page's, as field:<name> keys
+  function changedFields() {
+    var fields = {};
+    var inputs = profileInputs();
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].value !== initialValue(inputs[i])) {
+        fields['field:' + inputs[i].getAttribute('data-launcher-field')] = inputs[i].value;
+      }
+    }
+    return fields;
+  }
+
+  function hasChanges() {
+    return Object.keys(changedFields()).length > 0;
+  }
+
+  function markChanged() {
+    var inputs = profileInputs();
+    for (var i = 0; i < inputs.length; i++) {
+      inputs[i].classList.toggle('launcher-changed', inputs[i].value !== initialValue(inputs[i]));
+    }
+  }
+
+  function withPath(fields) {
+    fields.path = profile.path;
+    return fields;
+  }
+
+  function problemsOf(data) {
+    return Array.isArray(data.problems) ? data.problems.map(String) : [];
+  }
+
+  // The answer under the fields: a line, and the problems as a list; no
+  // text hides it
+  function showResult(level, text, problems) {
+    var box = profile.result;
+    if (!box) {
+      showToast(level, [text].concat(problems || []).join('\n'));
+      return;
+    }
+    box.textContent = '';
+    box.hidden = !text;
+    if (!text) {
+      return;
+    }
+    box.className = 'launcher-profile-result alert alert-' + level;
+    var line = document.createElement('div');
+    line.textContent = String(text);
+    box.appendChild(line);
+    if (problems && problems.length) {
+      var list = document.createElement('ul');
+      list.className = 'mb-0';
+      problems.forEach(function (problem) {
+        var item = document.createElement('li');
+        item.textContent = problem;
+        list.appendChild(item);
+      });
+      box.appendChild(list);
+    }
+  }
+
+  // The page's buttons wait while a request runs: false when one runs
+  function setBusy(busy) {
+    if (busy && profile.busy) {
+      return false;
+    }
+    profile.busy = busy;
+    var buttons = profile.card.querySelectorAll('[data-launcher-profile]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].disabled = busy;
+    }
+    return true;
+  }
+
+  function endWork() {
+    if (!profile.leaving) {
+      setBusy(false);
+    }
+  }
+
+  // A save, a copy or an import worked: its page (with the message "Saved")
+  function openSaved(data) {
+    profile.leaving = true;
+    window.location.assign(data.redirect || URLS.profile);
+  }
+
+  function checkProfile() {
+    if (!setBusy(true)) {
+      return;
+    }
+    showResult('', '');
+    request('POST', URLS.profileCheck, withPath(changedFields())).then(function (answer) {
+      if (!answer.ok) {
+        showResult('danger', answer.data.error || statusText(answer.status));
+        return;
+      }
+      var problems = problemsOf(answer.data);
+      showResult(problems.length ? 'warning' : 'success', answer.data.text, problems);
+    }, function () {
+      showResult('danger', NO_ANSWER);
+    }).catch(logError).then(endWork);
+  }
+
+  // A profile this account cannot write: its button says why, and Save As
+  // saves a copy
+  function saveProfile(button) {
+    if (button.getAttribute('aria-disabled') === 'true') {
+      showResult('warning', button.title);
+      return;
+    }
+    if (!setBusy(true)) {
+      return;
+    }
+    showResult('', '');
+    request('POST', URLS.profileSave, withPath(changedFields())).then(function (answer) {
+      if (!answer.ok) {
+        showResult('danger', answer.data.error || statusText(answer.status));
+        return;
+      }
+      if (answer.data.saved === true) {
+        openSaved(answer.data);
+        return;
+      }
+      var problems = problemsOf(answer.data);
+      showResult(problems.length ? 'warning' : 'info', answer.data.text, problems);
+    }, function () {
+      showResult('danger', NO_ANSWER);
+    }).catch(logError).then(endWork);
+  }
+
+  function revertProfile() {
+    var inputs = profileInputs();
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].tagName === 'SELECT') {
+        selectValue(inputs[i], initialValue(inputs[i]));
+      } else {
+        inputs[i].value = initialValue(inputs[i]);
+      }
+    }
+    markChanged();
+    showResult('', '');
+  }
+
+  function checkedValue(form, name) {
+    var input = form.querySelector('input[name="' + name + '"]:checked');
+    return input ? input.value : '';
+  }
+
+  // Posts a dialog's fields: saved opens the profile; otherwise the dialog
+  // stays open and says why
+  function sendDialog(dialog, url, fields) {
+    var submit = dialog.querySelector('button[type="submit"]');
+    if (submit.disabled) {
+      return;
+    }
+    submit.disabled = true;
+    setDialogError(dialog, '');
+    request('POST', url, fields).then(function (answer) {
+      if (!answer.ok) {
+        setDialogError(dialog, answer.data.error || statusText(answer.status));
+      } else if (answer.data.saved === true) {
+        openSaved(answer.data);
+      } else {
+        setDialogError(dialog, [answer.data.text].concat(problemsOf(answer.data)).join('\n'));
+      }
+    }, function () {
+      setDialogError(dialog, NO_ANSWER);
+    }).catch(logError).then(function () {
+      if (!profile.leaving) {
+        submit.disabled = false;
+      }
+    });
+  }
+
+  function openProfileDialog(dialog, focus) {
+    if (!dialog) {
+      return;
+    }
+    setDialogError(dialog, '');
+    openDialog(dialog);
+    var input = dialog.querySelector(focus);
+    if (input) {
+      input.focus();
+      if (typeof input.select === 'function' && input.type === 'text') {
+        input.select();
+      }
+    }
+  }
+
+  // Save As: the changes on the page go into the copy
+  function submitSaveAs(evt) {
+    evt.preventDefault();
+    var dialog = profile.saveAs;
+    var form = dialog.querySelector('form');
+    var fields = withPath(changedFields());
+    fields.name = form.elements.namedItem('name').value.trim();
+    fields.to = checkedValue(form, 'to') || 'user';
+    if (form.elements.namedItem('overwrite').checked) {
+      fields.overwrite = '1';
+    }
+    sendDialog(dialog, URLS.profileSaveAs, fields);
+  }
+
+  // An import opens the new profile: changes on this page are left, after
+  // asking
+  function submitImport(evt) {
+    evt.preventDefault();
+    var dialog = profile.importer;
+    var form = dialog.querySelector('form');
+    var file = form.elements.namedItem('file');
+    if (!file.files || !file.files.length) {
+      setDialogError(dialog, NO_FILE_TEXT);
+      return;
+    }
+    if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
+      return;
+    }
+    var fields = new FormData();
+    fields.append('file', file.files[0]);
+    fields.append('name', form.elements.namedItem('name').value.trim());
+    fields.append('to', checkedValue(form, 'to') || 'user');
+    sendDialog(dialog, URLS.profileImport, fields);
+  }
+
+  // The import dialog's name follows the file's until it is typed over
+  function initImportDialog() {
+    var dialog = profile.importer;
+    if (!dialog) {
+      return;
+    }
+    var form = dialog.querySelector('form');
+    var file = form.elements.namedItem('file');
+    var name = form.elements.namedItem('name');
+    var suggested = '';
+    file.addEventListener('change', function () {
+      if (!name.value.trim() || name.value === suggested) {
+        suggested = file.files && file.files.length ? nameFromFile(file.files[0].name) : '';
+        name.value = suggested;
+      }
+    });
+    form.addEventListener('submit', submitImport);
+  }
+
+  // The menu shows this page's profile until another one opens; [new
+  // profile] opens the import dialog
+  function chooseProfile() {
+    var select = profile.select;
+    var option = select.options[select.selectedIndex];
+    var wanted = select.value;
+    if (option && option.hasAttribute('data-launcher-new-profile')) {
+      selectValue(select, profile.chosen);
+      openProfileDialog(profile.importer, 'input[name="file"]');
+      return;
+    }
+    if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
+      selectValue(select, profile.chosen);
+      return;
+    }
+    profile.leaving = true;
+    window.location.assign(URLS.profile + '?path=' + encodeURIComponent(wanted));
+  }
+
+  function initProfile() {
+    var card = document.getElementById('launcher_profile');
+    if (!card) {
+      return;
+    }
+    profile = {
+      card: card,
+      path: card.getAttribute('data-launcher-path') || '',
+      chosen: card.getAttribute('data-launcher-chosen') || '',
+      select: document.getElementById('launcher_profile_choose'),
+      form: document.getElementById('launcher_profile_form'),
+      result: card.querySelector('.launcher-profile-result'),
+      saveAs: document.getElementById('launcher_profile_save_as'),
+      importer: document.getElementById('launcher_profile_import'),
+      busy: false,
+      leaving: false
+    };
+    if (profile.select) {
+      profile.select.addEventListener('change', chooseProfile);
+    }
+    if (profile.form) {
+      profile.form.addEventListener('input', markChanged);
+      profile.form.addEventListener('change', markChanged);
+      profile.form.addEventListener('submit', function (evt) {
+        evt.preventDefault();
+      });
+    }
+    if (profile.saveAs) {
+      profile.saveAs.querySelector('form').addEventListener('submit', submitSaveAs);
+    }
+    initImportDialog();
+    card.addEventListener('click', function (evt) {
+      var button = evt.target && typeof evt.target.closest === 'function'
+        ? evt.target.closest('[data-launcher-profile]') : null;
+      if (!button || button.disabled) {
+        return;
+      }
+      var what = button.getAttribute('data-launcher-profile');
+      if (what === 'check') {
+        checkProfile();
+      } else if (what === 'save') {
+        saveProfile(button);
+      } else if (what === 'revert') {
+        revertProfile();
+      } else if (what === 'save-as') {
+        openProfileDialog(profile.saveAs, 'input[name="name"]');
+      } else if (what === 'import') {
+        openProfileDialog(profile.importer, 'input[name="file"]');
+      }
+    });
+    window.addEventListener('beforeunload', function (evt) {
+      if (!profile.leaving && hasChanges()) {
+        evt.preventDefault();
+        evt.returnValue = '';
+      }
+    });
+  }
+
   // ---- the sidebar and the theme ------------------------------------------------
 
   function narrow() {
@@ -859,6 +1228,7 @@
     applySidebar(!narrow() && load('localStorage', KEYS.sidebar) !== 'collapsed');
     initTerminal();
     initDialog();
+    initProfile();
     toastAfter = loadAfter();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {

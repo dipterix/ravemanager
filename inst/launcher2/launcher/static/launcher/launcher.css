@@ -358,3 +358,84 @@ pre.launcher-command {
   background-color: var(--bs-tertiary-bg, #f8f9fa);
   border-radius: 0.25rem;
 }
+
+/* Profile: the menu of profiles at the top right of its card */
+.launcher-profile-choose {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.launcher-profile-where {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The fields that may change: two columns, one on a narrow window */
+.launcher-profile-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 767.98px) {
+  .launcher-profile-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.launcher-profile-field .form-label {
+  margin-bottom: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+/* A field whose value is not the saved one */
+.launcher-profile-field .launcher-changed {
+  border-color: var(--bs-warning, #ffc107);
+}
+
+.launcher-profile-readonly {
+  margin-bottom: 1rem;
+}
+
+.launcher-profile-readonly-table {
+  margin: 0.5rem 0 0;
+}
+
+.launcher-profile-readonly-table td {
+  overflow-wrap: anywhere;
+}
+
+.launcher-profile-readonly-table td:first-child {
+  width: 40%;
+  color: var(--bs-secondary-color);
+}
+
+.launcher-profile-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.launcher-profile-result {
+  overflow-wrap: anywhere;
+}
+
+/* A dialog's error: the problems one a line */
+dialog.launcher-dialog .launcher-dialog-error {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+dialog.launcher-dialog .launcher-profile-folders legend {
+  font-size: 1rem;
+}
+
+dialog.launcher-dialog .launcher-profile-folders code {
+  overflow-wrap: anywhere;
+}

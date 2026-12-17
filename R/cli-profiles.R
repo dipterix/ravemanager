@@ -93,10 +93,11 @@ profile_label <- function(path, profiles = list_profiles()) {
 # Copies the profile `source` to `target` with some fields changed. `fields`
 # is a named character vector or list; only `profile_editable_fields` may be
 # in it. Every other field of `source` is kept as it is (its comment lines
-# are not). A `target` other than `source` is a profile of the account's own
-# and its file name must match `^[A-Za-z0-9][A-Za-z0-9._-]*\.dcf$`. Written
-# atomically.
-save_profile_fields <- function(source, fields, target = source) {
+# are not). A `target` other than `source` is a new or replaced profile file,
+# whose name must match `^[A-Za-z0-9][A-Za-z0-9._-]*\.dcf$`. Written
+# atomically; a file that is replaced keeps its mode (an application
+# profile's group may write it), and `mode`, when given, is a new file's.
+save_profile_fields <- function(source, fields, target = source, mode = NULL) {
   fields <- unlist(fields)
   if (length(fields) && (is.null(names(fields)) || anyNA(names(fields)))) {
     stop("`fields` must be named", call. = FALSE)
@@ -117,7 +118,10 @@ save_profile_fields <- function(source, fields, target = source) {
   }
   current <- read_dcf_record(source)
   current[names(fields)] <- as.character(fields)
-  write_state_dcf(target, current)
+  if (file.exists(target)) {
+    mode <- file.mode(target)
+  }
+  write_state_dcf(target, current, mode = mode)
 }
 
 # Whether a folder exists and can be written to, or does not exist but can
@@ -290,64 +294,98 @@ profile_name_from_file <- function(file) {
   sub("^[^A-Za-z0-9]+", "", name)
 }
 
-# Why `name` cannot be the name of a new profile, or NULL when it can: it is
-# empty, is not a file name (letters, digits, '.', '_' and '-', starting with
-# a letter or a digit), or is taken: by a profile of `profiles`, of either
-# kind, or by a file in `personal_dir`. Case does not count, as in macOS file
-# names. An existing profile is changed by choosing it, never by importing
-# another under its name.
-profile_name_problem <- function(name, profiles = list_profiles(), personal_dir = rave_paths()$profiles) {
-  if (!nzchar(name)) {
-    return("Type a name for the profile.")
-  }
-  if (!grepl("^[A-Za-z0-9][A-Za-z0-9._-]*$", name)) {
-    return(sprintf("%s: use letters, digits, '.', '_' or '-', starting with a letter or a digit.", name))
-  }
-  taken <- tolower(profiles$name) == tolower(name)
-  if (any(taken)) {
-    return(sprintf("%s exists already. Choose another name.", profiles$label[taken][[1]]))
-  }
-  file <- file.path(personal_dir, paste0(name, ".dcf"))
-  if (file.exists(file)) {
-    return(sprintf("%s exists already. Choose another name.", file))
-  }
-  NULL
-}
-
-# Where a change to the profile `entry` (find_profile()) is saved:
-# list(path =, copy =), with `copy` TRUE for the account's own copy of an
-# application profile, or list(problem =) when it cannot be. A profile of the
-# account's own is saved in place, when this account can write it; an
-# application profile is copied into `personal_dir` under its own name
-# ("default" for the installer's) or, with `as`, under that name, unless the
-# account has a profile of the name already; a file that is not listed is not
-# saved at all (import it instead).
-profile_save_target <- function(entry, profiles = list_profiles(), personal_dir = rave_paths()$profiles,
-                                as = "") {
-  if (identical(entry$kind, "user")) {
-    if (!isTRUE(entry$writable)) {
-      return(list(problem = "This account cannot write this profile."))
-    }
-    return(list(path = entry$path, copy = FALSE))
-  }
-  if (!identical(entry$kind, "application")) {
+# Where a change to the profile `entry` (find_profile()) is saved: in its own
+# file, list(path =), for a listed profile of either kind (an application
+# profile in the application's folder, the account's own in the account's
+# folder) that this account can write; else list(problem =). A file that is
+# not listed is not saved at all (import it instead).
+profile_save_target <- function(entry) {
+  if (!entry$kind %in% c("user", "application")) {
     return(list(problem = sprintf("%s is not a listed profile: import it instead.", entry$path)))
   }
-  if (nzchar(as)) {
-    problem <- profile_name_problem(profile_name(as), profiles, personal_dir)
-    if (!is.null(problem)) {
-      return(list(problem = problem))
+  if (!isTRUE(entry$writable)) {
+    return(list(problem = sprintf(
+      "This account cannot write this profile, %s. Save a copy instead (Save As, or --as=<name>).",
+      entry$path
+    )))
+  }
+  list(path = entry$path)
+}
+
+# The folders a new profile goes to: "user", the account's own
+# (`personal_dir`), and "application", the folder of the application's
+# profiles (`application_dir`, "" when there is no installer's profile); each
+# as list(path =, writable =), writable when this account can write a new
+# file there or make the folder
+profile_folders <- function(personal_dir = rave_paths()$profiles,
+                            application_dir = application_profile_dir()) {
+  folder <- function(dir) {
+    known <- length(dir) == 1 && !is.na(dir) && nzchar(dir)
+    list(path = if (known) dir else "", writable = known && isTRUE(folder_usable(dir)))
+  }
+  list(user = folder(personal_dir), application = folder(application_dir))
+}
+
+# Where a copy of a profile named `name` is written in the folder `to`
+# ("user" or "application", profile_folders()): list(path =, replaces =), or
+# list(problem =) when it cannot be. The name follows the old rules (letters,
+# digits, '.', '_' and '-', starting with a letter or a digit; a ".dcf" at its
+# end is dropped). Only that folder counts, so a name may be both an
+# application profile's and one of the account's own (their labels differ).
+# A profile there with the name, case ignored (the installer's is "default"),
+# or a file <name>.dcf there is the one it would replace: it is replaced only
+# with `overwrite`, only when it is a listed profile, never another file
+# (additions.dcf), and only when this account can write it. `offer`: whether
+# the refusal of a name taken says that it can be overwritten.
+profile_copy_target <- function(name, to = "user", overwrite = FALSE, profiles = list_profiles(),
+                                personal_dir = rave_paths()$profiles,
+                                application_dir = application_profile_dir(), offer = TRUE) {
+  name <- profile_name(name)
+  if (!nzchar(name)) {
+    return(list(problem = "Type a name for the profile."))
+  }
+  if (!grepl("^[A-Za-z0-9][A-Za-z0-9._-]*$", name)) {
+    return(list(problem = sprintf(
+      "%s: use letters, digits, '.', '_' or '-', starting with a letter or a digit.", name
+    )))
+  }
+  if (!identical(to, "user") && !identical(to, "application")) {
+    return(list(problem = sprintf("--to must be user or application, not %s.", to)))
+  }
+  dir <- profile_folders(personal_dir, application_dir)[[to]]
+  if (!nzchar(dir$path)) {
+    return(list(problem = "There is no folder of application profiles: the installer's profile is not there."))
+  }
+  listed <- profiles[profiles$kind == to, , drop = FALSE]
+  hit <- which(tolower(listed$name) == tolower(name))
+  existing <- if (length(hit)) listed$path[[hit[[1]]]] else ""
+  if (!nzchar(existing) && dir.exists(dir$path)) {
+    files <- list.files(dir$path, full.names = TRUE)
+    same <- files[tolower(basename(files)) == tolower(paste0(name, ".dcf"))]
+    if (length(same)) {
+      existing <- same[[1]]
     }
-    return(list(path = file.path(personal_dir, paste0(profile_name(as), ".dcf")), copy = TRUE))
   }
-  if (!grepl("^[A-Za-z0-9][A-Za-z0-9._-]*$", entry$name)) {
-    return(list(problem = sprintf("%s cannot be copied under its name: import it instead.", entry$label)))
+  if (nzchar(existing)) {
+    known <- normalizePath(profiles$path, mustWork = FALSE) == normalizePath(existing, mustWork = FALSE)
+    if (!any(known)) {
+      return(list(problem = sprintf("%s is there and is not a RAVE profile. Choose another name.", existing)))
+    }
+    label <- profiles$label[which(known)[[1]]]
+    if (!isTRUE(overwrite)) {
+      return(list(problem = sprintf(
+        "%s exists already. Choose another name%s.", label, if (offer) ", or overwrite it" else ""
+      )))
+    }
+    if (file.access(existing, 2L) != 0L) {
+      return(list(problem = sprintf("This account cannot write %s, %s.", label, existing)))
+    }
+    return(list(path = existing, replaces = TRUE))
   }
-  target <- file.path(personal_dir, paste0(entry$name, ".dcf"))
-  if (file.exists(target)) {
-    return(list(problem = sprintf("%s (User) exists: choose it to make changes.", entry$name)))
+  if (!dir$writable) {
+    return(list(problem = sprintf("This account cannot write to %s.", dir$path)))
   }
-  list(path = target, copy = TRUE)
+  list(path = file.path(dir$path, paste0(name, ".dcf")), replaces = FALSE)
 }
 
 # The problems validate_profile_file() finds in the profile at `path` with
@@ -401,7 +439,10 @@ cli_profile_list <- function(words, options, ctx) {
 
 # `rave profile show <profile> [--json]`: the label, the path, each field as
 # `<field>: <value>` (an editable one followed by "(can change)" and, on the
-# next line, its description indented by four spaces), then the problems
+# next line, its description indented by four spaces), then the problems.
+# The JSON also has `templates`, the template brains installed with RAVE
+# (what threeBrain/template_subject may name), and `folders`, where a copy of
+# the profile may go (profile_folders())
 cli_profile_show <- function(words, options, ctx) {
   cli_allow(options, "json", "profile show")
   if (length(words) != 1L) {
@@ -420,7 +461,11 @@ cli_profile_show <- function(words, options, ctx) {
     shown <- lapply(names(fields), function(field) {
       list(field = field, value = fields[[field]], description = described(field), editable = field %in% editable)
     })
-    result <- c(cli_profile_json(entry), list(fields = shown, problems = as.list(problems)))
+    templates <- tryCatch(installed_template_subjects(entry$path), error = function(e) character())
+    result <- c(cli_profile_json(entry), list(
+      fields = shown, problems = as.list(problems), templates = as.list(templates),
+      folders = profile_folders(ctx$paths$profiles)
+    ))
     cli_out(cli_json(result))
     return(0L)
   }
@@ -471,23 +516,45 @@ cli_profile_result <- function(ctx, path, saved, problems = character(), text = 
   if (saved || (!length(problems))) 0L else 1L
 }
 
-# `rave profile set <profile> <field>=<value> ... [--as=<name>] [--json]`:
-# saves the changes: in place in the account's own profile, in the account's
-# own copy of an application profile (named like it, or --as); nothing is
-# written when the changes leave problems
+# The mode of a new profile file in the folder `to`: the application's
+# profiles are written so that the administrators' group can change them too,
+# as the installer's is; the account's own get the usual mode
+profile_new_file_mode <- function(to) {
+  if (identical(to, "application")) "0664" else NULL
+}
+
+# `rave profile set <profile> <field>=<value> ... [--json]`: saves the changes
+# in the profile's own file (an application profile's too), when this account
+# can write it. `--as=<name>` saves a copy with the changes instead (Save
+# As), even with no changes: a new profile <name> among the account's own,
+# or with `--to=application` among the application's; `--overwrite` lets it
+# replace a profile of that name there (profile_copy_target()). Nothing is
+# written when the changes leave problems.
 cli_profile_set <- function(words, options, ctx) {
-  cli_allow(options, c("as", "json"), "profile set")
+  cli_allow(options, c("as", "to", "overwrite", "json"), "profile set")
   if (length(words) < 1L) {
     return(cli_usage(ctx))
   }
   profiles <- cli_profile_entries(ctx)
   entry <- find_profile(words[[1]], profiles)
   edits <- parse_field_values(words[-1], profile_editable(entry$kind))
-  if (!length(edits)) {
-    if (!ctx$json) message("Nothing to save.")
-    return(cli_profile_result(ctx, entry$path, FALSE))
+  copy <- "as" %in% names(options)
+  if (!copy && any(c("to", "overwrite") %in% names(options))) {
+    stop("rave profile set: --to and --overwrite go with --as=<name>.", call. = FALSE)
   }
-  target <- profile_save_target(entry, profiles, ctx$paths$profiles, command_option(options, "as"))
+  mode <- NULL
+  if (copy) {
+    to <- command_option(options, "to", "user")
+    overwrite <- tolower(command_option(options, "overwrite", "false")) %in% c("true", "yes", "1")
+    target <- profile_copy_target(command_option(options, "as"), to, overwrite, profiles, ctx$paths$profiles)
+    mode <- profile_new_file_mode(to)
+  } else {
+    if (!length(edits)) {
+      if (!ctx$json) message("Nothing to save.")
+      return(cli_profile_result(ctx, entry$path, FALSE))
+    }
+    target <- profile_save_target(entry)
+  }
   if (!is.null(target$problem)) {
     return(cli_profile_result(ctx, entry$path, FALSE, target$problem))
   }
@@ -495,16 +562,18 @@ cli_profile_set <- function(words, options, ctx) {
   if (length(problems)) {
     return(cli_profile_result(ctx, entry$path, FALSE, problems, "Not saved. Fix these problems first:"))
   }
-  save_profile_fields(entry$path, edits, target$path)
+  save_profile_fields(entry$path, edits, target$path, mode = mode)
   cli_profile_result(ctx, target$path, TRUE)
 }
 
-# `rave profile import <file> [--name=<name>] [<field>=<value> ...]
-# [--json]`: saves a profile file, with the changes, as the account's own
-# profile <name> (the file's name by default); nothing is written when the
-# name is taken or the changes leave problems
+# `rave profile import <file> [--name=<name>] [--to=user|application]
+# [<field>=<value> ...] [--json]`: saves a profile file, with the changes, as
+# a new profile <name> (the file's name by default) among the account's own,
+# or with `--to=application` among the application's; nothing is written
+# when the name is taken there (profile_copy_target()) or the changes leave
+# problems
 cli_profile_import <- function(words, options, ctx) {
-  cli_allow(options, c("name", "json"), "profile import")
+  cli_allow(options, c("name", "to", "json"), "profile import")
   if (length(words) < 1L) {
     return(cli_usage(ctx))
   }
@@ -518,15 +587,15 @@ cli_profile_import <- function(words, options, ctx) {
   edits <- parse_field_values(words[-1], profile_editable("import"))
   given <- command_option(options, "name")
   name <- if (nzchar(given)) profile_name(given) else profile_name_from_file(file)
-  problem <- profile_name_problem(name, cli_profile_entries(ctx), ctx$paths$profiles)
-  if (!is.null(problem)) {
-    return(cli_profile_result(ctx, file, FALSE, problem))
+  to <- command_option(options, "to", "user")
+  target <- profile_copy_target(name, to, FALSE, cli_profile_entries(ctx), ctx$paths$profiles, offer = FALSE)
+  if (!is.null(target$problem)) {
+    return(cli_profile_result(ctx, file, FALSE, target$problem))
   }
   problems <- profile_check_edits(file, edits)
   if (length(problems)) {
     return(cli_profile_result(ctx, file, FALSE, problems, "Not saved. Fix these problems first:"))
   }
-  target <- file.path(ctx$paths$profiles, paste0(name, ".dcf"))
-  save_profile_fields(file, edits, target)
-  cli_profile_result(ctx, target, TRUE)
+  save_profile_fields(file, edits, target$path, mode = profile_new_file_mode(to))
+  cli_profile_result(ctx, target$path, TRUE)
 }

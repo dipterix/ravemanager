@@ -63,6 +63,32 @@ class RaveCommandTests(unittest.TestCase):
             "rave job stop job-261216-000000-ZZZZ ended with exit status 3.")
         self.assertEqual(caught.exception.status, 3)
 
+    def test_json_result_answers_whatever_the_exit_status(self):
+        # problems: `rave profile check --json` answers and ends with status 1
+        self.fake.set("profile-check", out='{"path": "/p.dcf", "problems": ["x"]}\n',
+                      err="", status=1)
+        self.assertEqual(self.rave.json_result(["profile", "check", "/p.dcf", "--json"]),
+                         {"path": "/p.dcf", "problems": ["x"]})
+        self.fake.set("profile-check", out='{"path": "/p.dcf", "problems": []}', status=0)
+        self.assertEqual(self.rave.json_result(["profile", "check", "/p.dcf", "--json"]),
+                         {"path": "/p.dcf", "problems": []})
+
+    def test_json_result_without_an_object_is_rave_s_message_or_says_so(self):
+        # an R error: nothing on standard output, the message on standard error
+        self.fake.set("profile-set", out="", err="rave profile: no profile named x\n", status=1)
+        with self.assertRaises(RaveError) as caught:
+            self.rave.json_result(["profile", "set", "x", "--json"])
+        self.assertEqual(str(caught.exception), "rave profile: no profile named x")
+        self.assertEqual(caught.exception.status, 1)
+        # status 0, but an array or text in place of the object
+        for out in ("[]", "Saved /p.dcf"):
+            self.fake.set("profile-set", out=out, err="", status=0)
+            with self.assertRaises(RaveError) as caught:
+                self.rave.json_result(["profile", "set", "x", "--json"])
+            self.assertEqual(str(caught.exception),
+                             "rave profile set x --json printed something that is not a JSON"
+                             " object.")
+
     def test_standard_error_of_a_success_is_not_a_failure(self):
         self.fake.set("status", err="Registered S3 methods overwritten by 'raveio'",
                       status=0)
@@ -114,6 +140,15 @@ class CannedOutputTests(unittest.TestCase):
             self.assertEqual(tuple(session), SESSION_KEYS)
         for profile in canned("profile-list"):
             self.assertEqual(tuple(profile), PROFILE_KEYS)
+        # `rave profile show --json` (cli_profile_show())
+        shown = canned("profile-show")
+        self.assertEqual(tuple(shown),
+                         PROFILE_KEYS + ("fields", "problems", "templates", "folders"))
+        for field in shown["fields"]:
+            self.assertEqual(tuple(field), ("field", "value", "description", "editable"))
+        self.assertEqual(tuple(shown["folders"]), ("user", "application"))
+        self.assertEqual(
+            tuple(shown["folders"]["user"]), ("path", "writable"))
         self.assertEqual(
             [s["id"] for s in status["sessions"]],
             ["session-261216-150000-EST-AAAA", "session-261216-140000-EST-BBBB",
