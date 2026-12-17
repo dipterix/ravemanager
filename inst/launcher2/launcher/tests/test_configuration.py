@@ -1,5 +1,6 @@
 """Tests of the Configuration page: launcher/config_views.py, its routes,
-its templates, and Restart and the old /settings/ address.
+its templates, and the old /settings/ address (Launcher settings and
+Restart are in Admin Tools: test_admin_tools.py).
 
 `rave` is the fake: the lists answer their canned files (template-list,
 package-list, package-list-python, package-missing, subject-samples,
@@ -26,8 +27,6 @@ from launcher.config_views import (
     CONTROL, DASH, NO_NAMES, NO_PROFILE, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED, NOT_SAVED,
     PROFILE_TEXT,
 )
-from launcher.dcf import DcfFile, LauncherSettings
-from launcher.forms import SAVED
 from launcher.models import (
     Action, Fact, GroupSettings, ItemPermission, Profile, UserPermission, UserSettings,
 )
@@ -86,7 +85,7 @@ class ConfigurationTests(TestCase):
 
     # ---- the page -------------------------------------------------------------------
 
-    def test_the_owner_has_every_card_the_menu_and_launcher_settings(self):
+    def test_the_owner_has_every_card_and_the_menu(self):
         response = self.client.get("/configuration/")
         self.assertEqual(response.status_code, 200)
         text = response.content.decode()
@@ -102,19 +101,9 @@ class ConfigurationTests(TestCase):
         self.assertIn(f'data-launcher-path="{DEFAULT}"', text)
         update = re.search(r'<button[^>]*data-launcher-config="update_rave"[^>]*>', text).group(0)
         self.assertNotIn("aria-disabled", update)
-        # Launcher settings: the fields of settings.dcf and the default
-        # profile, their help as tooltips; Save, then Restart
-        self.assertContains(response, 'id="launcher_settings"')
-        self.assertContains(response, "Launcher settings (admin)")
-        names = re.findall(r'<(?:input|select) [^>]*name="([^"]+)"',
-                           re.search(r'<form id="launcher_settings_form".*?</form>', text,
-                                     re.S).group(0))
-        self.assertEqual(names, [*LauncherSettings.DEFAULTS, "default_profile"])
-        self.assertContains(response, 'title="Empty: a free port, picked at the next start and'
-                                      ' kept here."')
-        buttons = re.search(r'<div class="launcher-settings-buttons">.*?</div>', text, re.S).group(0)
-        self.assertEqual(re.findall(r">(Save|Restart)</button>", buttons), ["Save", "Restart"])
-        self.assertNotIn("aria-disabled", buttons)
+        # Launcher settings and Restart live in Admin Tools now
+        self.assertNotContains(response, 'id="launcher_settings"')
+        self.assertNotContains(response, "Restart")
         self.assertNotIn("SecretKey", text)
         # the nav: Configuration is this page; Settings is gone
         self.assertInHTML('<li class="shidashi-nav-item active"><a href="/configuration/"'
@@ -160,16 +149,6 @@ class ConfigurationTests(TestCase):
         self.assertNotIn("Update RAVE", text)
         self.assertNotIn("R packages", text)
 
-    def test_launcher_settings_shown_to_someone_who_may_only_read_it(self):
-        ItemPermission.objects.create(item="launcher.settings", mode=0o744)
-        response = self.remote().get("/configuration/")
-        text = response.content.decode()
-        self.assertContains(response, 'id="launcher_settings"')
-        buttons = re.search(r'<div class="launcher-settings-buttons">.*?</div>', text, re.S).group(0)
-        self.assertEqual(buttons.count(f'aria-disabled="true" title="{NOT_ALLOWED}"'), 2)
-        # never the default profile: allowed_profile() trusts it
-        self.assertNotContains(response, "default_profile")
-
     def test_someone_without_an_enabled_group_has_no_profile_to_configure(self):
         response = self.remote(self.bob).get("/configuration/")
         self.assertEqual(response.status_code, 200)
@@ -183,10 +162,13 @@ class ConfigurationTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"error": NO_PROFILE})
 
-    def test_the_old_settings_address_opens_the_card(self):
+    def test_the_old_settings_address_opens_the_card_in_admin_tools(self):
         response = self.client.get("/settings/")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "/configuration/#launcher_settings")
+        self.assertEqual(response["Location"], "/admin-tools/#launcher_settings")
+        # the old addresses of Save and Restart are gone
+        self.assertEqual(self.client.post("/configuration/settings/").status_code, 404)
+        self.assertEqual(self.client.post("/configuration/restart/").status_code, 404)
 
     # ---- the cards' content --------------------------------------------------------------
 
@@ -501,74 +483,6 @@ class ConfigurationTests(TestCase):
         self.assertEqual((response.status_code, response.json()), (400, {"error": PROFILE_TEXT}))
         self.assertEqual(len(self.fake.calls()), calls)
         self.assertEqual(self.client.get("/configuration/make-default/").status_code, 405)
-
-    # ---- Launcher settings (admin) ---------------------------------------------------------------
-
-    def settings_values(self, **changes):
-        values = {"Name": "Lab Launcher", "Host": "0.0.0.0", "Port": "18765",
-                  "AllowedHosts": "lab.example.org, 10.0.0.5", "Threads": "4",
-                  "SessionMaxDays": "3", "LogKeepDays": "10", "OpenBrowser": "no",
-                  "Debug": "no", "default_profile": LAB}
-        values.update(changes)
-        return values
-
-    def test_save_writes_settings_dcf_and_the_owner_s_default_profile(self):
-        settings_dcf = self.data / "settings.dcf"
-        DcfFile(settings_dcf).write({"Name": "Old Name", "Port": "18001", "SecretKey": "k" * 60,
-                                     "Extra": "kept"})
-        page = self.client.get("/configuration/")
-        self.assertContains(page, 'value="Old Name"')
-        self.assertContains(page, 'value="18001"')
-        self.assertNotContains(page, "k" * 60)
-        before = settings_dcf.read_bytes()
-        response = self.client.post("/configuration/settings/",
-                                    self.settings_values(Threads="0", Port="80"))
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(), {"error": NOT_SAVED, "errors": {
-            "Port": ["Port must be empty, or a number from 1024 to 65535."],
-            "Threads": ["Threads must be a number from 1 to 64."]}})
-        self.assertEqual(settings_dcf.read_bytes(), before)
-        self.assertFalse(UserSettings.objects.exists())
-        response = self.client.post("/configuration/settings/", self.settings_values())
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"text": SAVED})
-        values = self.settings_values()
-        self.assertEqual(DcfFile(settings_dcf).read(), {
-            **{name: values[name] for name in LauncherSettings.DEFAULTS},
-            "SecretKey": "k" * 60, "Extra": "kept"})
-        self.assertEqual(UserSettings.objects.get(user=self.owner).default_profile, LAB)
-        self.assertContains(self.client.get("/configuration/"), 'value="Lab Launcher"')
-        self.assertEqual(self.client.get("/configuration/settings/").status_code, 405)
-
-    def test_a_settings_file_that_cannot_be_written_is_said(self):
-        with mock.patch("launcher.forms.LauncherSettings.update",
-                        side_effect=OSError("Read-only file system")):
-            response = self.client.post("/configuration/settings/", self.settings_values())
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json(), {
-            "error": "The settings were not saved: Read-only file system", "errors": {}})
-
-    def test_save_is_refused_without_the_right_and_never_sets_another_s_default_profile(self):
-        settings_dcf = self.data / "settings.dcf"
-        response = self.remote().post("/configuration/settings/", self.settings_values())
-        self.assertEqual((response.status_code, response.json()), (403, {"error": NOT_ALLOWED}))
-        ItemPermission.objects.create(item="launcher.settings", mode=0o744)
-        response = self.remote().post("/configuration/settings/", self.settings_values())
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(settings_dcf.exists())
-        # given the right, alice saves the settings, but her default profile
-        # (which allowed_profile() trusts) stays hers to be given
-        UserPermission.objects.create(user=self.alice, item="launcher.settings", mode=0o777)
-        response = self.remote().post("/configuration/settings/",
-                                      self.settings_values(default_profile=MINE))
-        self.assertEqual(response.json(), {"text": SAVED})
-        self.assertTrue(settings_dcf.exists())
-        self.assertFalse(UserSettings.objects.filter(user=self.alice).exists())
-        # and Restart is hers too
-        with mock.patch("launcher.lifecycle.request_exit") as request_exit:
-            response = self.remote().post("/configuration/restart/")
-        self.assertEqual(response.status_code, 202)
-        request_exit.assert_called_once_with(75)
 
     # ---- the admin pages ------------------------------------------------------------------------
 

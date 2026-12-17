@@ -263,7 +263,9 @@ dialog.launcher-dialog .launcher-dialog-footer {
 }
 
 .launcher-sessions .launcher-fit,
-.launcher-jobs .launcher-fit {
+.launcher-jobs .launcher-fit,
+.launcher-people .launcher-fit,
+.launcher-mode-table .launcher-fit {
   width: 1%;
   white-space: nowrap;
 }
@@ -360,7 +362,7 @@ body.launcher-frame .form-check .form-check-label {
   overflow-wrap: anywhere;
 }
 
-/* A line of help under a field of the start dialog */
+/* A line of help under a field (the dialogs, Launcher settings) */
 .launcher-field-help {
   margin-top: 0.25rem;
 }
@@ -371,8 +373,8 @@ body.launcher-frame .form-check .form-check-label {
   padding: 0.375rem 0;
 }
 
-/* Launcher settings (admin): three columns of fields, two on a middle
-   window, one on a narrow one; a label's help is its tooltip */
+/* Launcher settings (Admin Tools): three columns of fields, two on a middle
+   window, one on a narrow one; a field's help is under it */
 .launcher-settings-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -394,15 +396,6 @@ body.launcher-frame .form-check .form-check-label {
 
 .launcher-settings-field .form-label {
   margin-bottom: 0.25rem;
-}
-
-.launcher-settings-field label[title] {
-  cursor: help;
-}
-
-.launcher-help-icon {
-  font-size: 0.8em;
-  color: var(--bs-secondary-color);
 }
 
 .launcher-settings-buttons {
@@ -427,11 +420,6 @@ body.launcher-frame .form-check .form-check-label {
 /* The header: Sign out is a form, on the line of the links */
 .launcher-signout {
   margin: 0;
-}
-
-/* Other launchers: one link a line, its note under it */
-.launcher-links > li + li {
-  margin-top: 0.5rem;
 }
 
 /* Profile and Configuration: the menu of profiles; Profile's read-only
@@ -714,4 +702,46 @@ dialog.launcher-dialog-wide .launcher-dialog-body {
 .launcher-about-module ol {
   margin-bottom: 0;
   padding-left: 1.25rem;
+}
+
+/* Admin Tools: Users and Groups, their footers (Add, the admin pages) and
+   their dialogs' lists of checkboxes and tables of modes */
+.launcher-scroll-x {
+  overflow-x: auto;
+}
+
+.launcher-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.launcher-people .launcher-person {
+  font-weight: 500;
+}
+
+.launcher-check-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.25rem 1rem;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.launcher-check-list .form-check {
+  margin-bottom: 0;
+}
+
+.launcher-mode-table label {
+  margin: 0;
+}
+
+.launcher-mode-table .launcher-mode-input {
+  width: 5.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+dialog.launcher-dialog .launcher-dialog-form [aria-invalid="true"] {
+  border-color: var(--bs-form-invalid-border-color, #dc3545);
 }

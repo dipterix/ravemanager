@@ -73,12 +73,12 @@ class SignInTests(TestCase):
                 self.assertEqual([getattr(again, name) for name in flags], [True] * 3)
                 again.refresh_from_db()
                 self.assertEqual([getattr(again, name) for name in flags], [True] * 3)
-        # all three unticked in the admin: Admin and the card Launcher
-        # settings still open from this Mac
+        # all three unticked in the admin: Admin and Admin Tools (with
+        # Launcher settings) still open from this Mac
         User.objects.filter(pk=owner.pk).update(is_superuser=False, is_staff=False,
                                                 is_active=False)
         self.assertEqual(self.client.get("/admin/").status_code, 200)
-        self.assertContains(self.client.get("/configuration/"), 'id="launcher_settings"')
+        self.assertContains(self.client.get("/admin-tools/"), 'id="launcher_settings"')
         # nothing to put back: only the read
         with self.assertNumQueries(1):
             owner_user()
@@ -232,7 +232,8 @@ class AdminTests(TestCase):
         self.assertNotContains(response, 'name="_save"')
         self.assertEqual(self.client.post(url + "delete/").status_code, 403)
         self.assertTrue(Job.objects.filter(job="job-261216-150000-AAAA").exists())
-        self.assertEqual(self.client.get("/admin/launcher/otherlauncher/add/").status_code, 200)
+        # Other launchers is gone, with its table
+        self.assertEqual(self.client.get("/admin/launcher/otherlauncher/").status_code, 404)
 
     def test_the_group_profile_is_a_choice_among_the_profiles(self):
         Profile.objects.create(path="/Applications/rave/profiles/rave.dcf", name="default",

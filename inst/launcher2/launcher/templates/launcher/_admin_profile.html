@@ -1,6 +1,4 @@
-{% extends "launcher/base.html" %}
-{% block title %}Profile{% endblock %}
-{% block content %}
+{# The card RAVE Profile of Admin Tools, and its dialogs Save As and Import #}
 <div id="launcher_profile" class="card card-single ravedash-input-card" data-title="RAVE Profile" data-launcher-path="{{ profile.path|default:'' }}" data-launcher-chosen="{{ chosen|default:'' }}">
   <div class="card-header">
     <h5 class="card-title">RAVE Profile</h5>
@@ -37,7 +35,7 @@
         {% endfor %}
       </div>
       {% if readonly_fields %}
-      <details class="launcher-details launcher-profile-readonly" open>
+      <details class="launcher-details launcher-profile-readonly">
         <summary>Read-only fields ({{ readonly_fields|length }})</summary>
         <table class="table table-sm launcher-profile-readonly-table">
           <tbody>
@@ -112,4 +110,3 @@
     </div>
   </form>
 </dialog>
-{% endblock %}

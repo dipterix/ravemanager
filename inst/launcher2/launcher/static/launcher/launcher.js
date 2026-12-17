@@ -23,16 +23,17 @@
  * - Buttons with data-launcher-action: Stop, Delete, Open folder and Restart
  *   POST with the X-CSRFToken header; New session and Start open the start
  *   dialog; Show log opens the terminal panel on that log. A button with
- *   aria-disabled="true" does nothing (on Configuration, its title shows in a
- *   toast). With data-launcher-confirm, the first click shows that text in
+ *   aria-disabled="true" does nothing (on Configuration and Admin Tools, its
+ *   title shows in a toast). With data-launcher-confirm, the first click shows that text in
  *   place of the button's label, and a second click within 4 s does it.
  * - The start dialog (<dialog id="launcher_start">): filled from the button's
  *   data; Start POSTs it; an error is a toast, and the dialog stays open.
  * - The terminal panel: open or closed (kept in localStorage). While open, it
  *   reads its log from /logs/<kind>/<id>/ every 1 s from its offset, follows
  *   the bottom (unless scrolled up), and keeps at most 2,000,000 characters.
- * - The Profile page: the menu at the top right opens another profile (after
- *   asking, when fields changed) or, with [new profile], the import dialog.
+ * - Admin Tools, the card RAVE Profile: the menu at the top right opens
+ *   another profile (after asking, when fields changed) or, with
+ *   [new profile], the import dialog.
  *   Validate and Validate & Save post the changed fields (field:<name>);
  *   Revert puts back the values the page was loaded with; Save As opens its
  *   dialog. A save, a copy or an import that worked opens the saved profile;
@@ -45,8 +46,15 @@
  *   The cards' buttons and forms POST /configuration/run/ (Make default:
  *   /configuration/make-default/), and the job's toasts come through
  *   /state/; toasts from /state/ read the lists again, quietly, skipping a
- *   card that is being typed in. Launcher settings (admin): Save POSTs the
- *   form; refused fields are marked and named in one toast.
+ *   card that is being typed in.
+ * - Admin Tools, the cards Users and Groups: Add and Edit open a dialog
+ *   whose fields come from /admin-tools/user|group/<id or add>/; Save POSTs
+ *   it there. Deactivate (Disable), Activate (Enable) and Delete POST at
+ *   once (Delete asks first). An answer that saved draws both tables again;
+ *   refused fields are marked and named in one toast, and the dialog stays
+ *   open. The card Jobs is drawn again from /state/ (tables=admin); its
+ *   buttons are Apps'. Launcher settings: Save POSTs the form, with the same
+ *   marks.
  * - The About page: the module buttons come from /about/modules/; a
  *   button opens the dialog Module Information with /about/module/<id>/.
  *   Open of Logs POSTs /about/open-logs/. What could not be read is a toast.
@@ -61,9 +69,9 @@
     stop: '/apps/stop/',
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
-    restart: '/configuration/restart/',
+    restart: '/admin-tools/restart/',
     logs: '/logs/',
-    profile: '/profile/',
+    profile: '/admin-tools/',
     profileCheck: '/profile/check/',
     profileSave: '/profile/save/',
     profileSaveAs: '/profile/save-as/',
@@ -72,7 +80,9 @@
     configSection: '/configuration/section/',
     configRun: '/configuration/run/',
     configMakeDefault: '/configuration/make-default/',
-    configSettings: '/configuration/settings/',
+    adminSettings: '/admin-tools/settings/',
+    adminUser: '/admin-tools/user/',
+    adminGroup: '/admin-tools/group/',
     aboutModules: '/about/modules/',
     aboutModule: '/about/module/',
     aboutOpenLogs: '/about/open-logs/'
@@ -380,7 +390,7 @@
     }
   }
 
-  // ---- the tables (Apps) ------------------------------------------------------
+  // ---- the tables (Apps, and Jobs of Admin Tools) ----------------------------------
 
   var tablesDrawn = {};
 
@@ -457,6 +467,7 @@
     }
     showTable('launcher_sessions', data.sessions_html);
     showTable('launcher_jobs', data.jobs_html);
+    showTable('launcher_admin_jobs', data.admin_jobs_html);
   }
 
   function pollState() {
@@ -471,6 +482,8 @@
     }
     if (document.getElementById('launcher_sessions')) {
       query.push('tables=1');
+    } else if (document.getElementById('launcher_admin_jobs')) {
+      query.push('tables=admin');
     }
     request('GET', URLS.state + (query.length ? '?' + query.join('&') : '')).then(function (answer) {
       if (answer.ok) {
@@ -1558,52 +1571,6 @@
     });
   }
 
-  function fieldLabel(form, name) {
-    var input = form.elements.namedItem(name);
-    var label = input && input.id ? form.querySelector('label[for="' + input.id + '"]') : null;
-    return label ? label.textContent.trim() : name;
-  }
-
-  // Launcher settings: Save posts the form; what was refused is one toast,
-  // a line a problem, and its fields are marked
-  function saveSettings(form) {
-    var submit = form.querySelector('button[type="submit"]');
-    if (!submit || submit.disabled) {
-      return;
-    }
-    if (submit.getAttribute('aria-disabled') === 'true') {
-      showToast('warning', submit.title);
-      return;
-    }
-    var marked = form.querySelectorAll('[aria-invalid="true"]');
-    for (var i = 0; i < marked.length; i++) {
-      marked[i].removeAttribute('aria-invalid');
-    }
-    submit.disabled = true;
-    request('POST', URLS.configSettings, new FormData(form)).then(function (answer) {
-      if (answer.ok) {
-        showToast('success', answer.data.text);
-        return;
-      }
-      var lines = [answer.data.error || statusText(answer.status)];
-      var errors = answer.data.errors && typeof answer.data.errors === 'object' ? answer.data.errors : {};
-      Object.keys(errors).forEach(function (name) {
-        var input = form.elements.namedItem(name);
-        if (input && typeof input.setAttribute === 'function') {
-          input.setAttribute('aria-invalid', 'true');
-        }
-        [].concat(errors[name]).forEach(function (text) {
-          lines.push(name === '__all__' ? String(text) : fieldLabel(form, name) + ': ' + text);
-        });
-      });
-      showToast('danger', lines.join('\n'));
-    }, function () {
-      showToast('danger', NO_ANSWER);
-    }).catch(logError).then(function () {
-      submit.disabled = false;
-    });
-  }
-
   // A button that does not apply (aria-disabled) says why in a toast: its
   // title. Restart (data-launcher-action) is done by the page's listener.
   function clickConfig(evt) {
@@ -1653,10 +1620,7 @@
     });
     root.addEventListener('submit', function (evt) {
       var form = evt.target;
-      if (form.id === 'launcher_settings_form') {
-        evt.preventDefault();
-        saveSettings(form);
-      } else if (form.hasAttribute('data-launcher-config-form')) {
+      if (form.hasAttribute('data-launcher-config-form')) {
         evt.preventDefault();
         submitConfigForm(form);
       }
@@ -1664,6 +1628,202 @@
     var bodies = configSections(false);
     for (var i = 0; i < bodies.length; i++) {
       loadSection(bodies[i], false);
+    }
+  }
+
+  // ---- Admin Tools -----------------------------------------------------------------
+
+  var admin = null;
+
+  function fieldLabel(form, name) {
+    var input = form.elements.namedItem(name);
+    var label = input && input.id ? form.querySelector('label[for="' + input.id + '"]') : null;
+    return label ? label.textContent.trim() : name;
+  }
+
+  function clearMarks(form) {
+    var marked = form.querySelectorAll('[aria-invalid="true"]');
+    for (var i = 0; i < marked.length; i++) {
+      marked[i].removeAttribute('aria-invalid');
+    }
+  }
+
+  // What a form's POST refused, as one toast's text: the answer's error,
+  // then a line a problem; the fields it names are marked
+  function refusedText(form, data, status) {
+    var lines = [data.error || statusText(status)];
+    var errors = data.errors && typeof data.errors === 'object' ? data.errors : {};
+    Object.keys(errors).forEach(function (name) {
+      var input = form.elements.namedItem(name);
+      if (input && typeof input.setAttribute === 'function') {
+        input.setAttribute('aria-invalid', 'true');
+      }
+      [].concat(errors[name]).forEach(function (text) {
+        lines.push(name === '__all__' ? String(text) : fieldLabel(form, name) + ': ' + text);
+      });
+    });
+    return lines.join('\n');
+  }
+
+  // Launcher settings: Save posts the form
+  function saveSettings(form) {
+    var submit = form.querySelector('button[type="submit"]');
+    if (!submit || submit.disabled) {
+      return;
+    }
+    clearMarks(form);
+    submit.disabled = true;
+    request('POST', URLS.adminSettings, new FormData(form)).then(function (answer) {
+      if (answer.ok) {
+        showToast('success', answer.data.text);
+      } else {
+        showToast('danger', refusedText(form, answer.data, answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      submit.disabled = false;
+    });
+  }
+
+  // Users and Groups after a change: both tables (a person's groups show in
+  // both)
+  function showPeople(data) {
+    var parts = { launcher_users: data.users_html, launcher_groups: data.groups_html };
+    Object.keys(parts).forEach(function (id) {
+      var box = document.getElementById(id);
+      if (box && typeof parts[id] === 'string') {
+        box.innerHTML = parts[id];
+      }
+    });
+  }
+
+  // The dialog of Add or Edit: it opens once its fields are there; the
+  // answer of an older click is dropped
+  function openAdminDialog(url) {
+    var token = ++admin.token;
+    request('GET', url).then(function (answer) {
+      if (token !== admin.token) {
+        return;
+      }
+      if (!answer.ok || typeof answer.data.html !== 'string') {
+        showToast('danger', answer.data.error || statusText(answer.status));
+        return;
+      }
+      admin.title.textContent = answer.data.title || '';
+      admin.body.innerHTML = answer.data.html;
+      admin.submit.textContent = answer.data.submit || 'Save';
+      admin.url = answer.data.url || url;
+      openDialog(admin.dialog);
+      var first = admin.body.querySelector('input[type="text"], input:not([type]), select');
+      if (first) {
+        first.focus();
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  function submitAdminDialog(evt) {
+    evt.preventDefault();
+    var form = admin.form;
+    if (admin.submit.disabled || !admin.url) {
+      return;
+    }
+    clearMarks(form);
+    admin.submit.disabled = true;
+    request('POST', admin.url, new FormData(form)).then(function (answer) {
+      if (answer.ok) {
+        closeDialog(admin.dialog);
+        showPeople(answer.data);
+        showToast('success', answer.data.text);
+      } else {
+        showToast('danger', refusedText(form, answer.data, answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      admin.submit.disabled = false;
+    });
+  }
+
+  // Deactivate, Activate, Disable, Enable and Delete: at once
+  function changePeople(url, fields) {
+    request('POST', url, fields).then(function (answer) {
+      if (answer.ok) {
+        showPeople(answer.data);
+        showToast('success', answer.data.text);
+      } else {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  function adminButton(button) {
+    var what = button.getAttribute('data-launcher-admin');
+    var id = button.getAttribute('data-launcher-id') || '';
+    var value = { value: button.getAttribute('data-launcher-value') || '' };
+    if (what === 'user-add') {
+      openAdminDialog(URLS.adminUser + 'add/');
+    } else if (what === 'group-add') {
+      openAdminDialog(URLS.adminGroup + 'add/');
+    } else if (what === 'user-edit') {
+      openAdminDialog(URLS.adminUser + id + '/');
+    } else if (what === 'group-edit') {
+      openAdminDialog(URLS.adminGroup + id + '/');
+    } else if (what === 'user-active') {
+      changePeople(URLS.adminUser + id + '/active/', value);
+    } else if (what === 'group-enabled') {
+      changePeople(URLS.adminGroup + id + '/enabled/', value);
+    } else if (what === 'user-delete' && confirmed(button)) {
+      changePeople(URLS.adminUser + id + '/delete/', {});
+    } else if (what === 'group-delete' && confirmed(button)) {
+      changePeople(URLS.adminGroup + id + '/delete/', {});
+    }
+  }
+
+  function initAdminTools() {
+    var root = document.getElementById('launcher_admin_tools');
+    var dialog = document.getElementById('launcher_admin_dialog');
+    if (!root || !dialog) {
+      return;
+    }
+    admin = {
+      dialog: dialog,
+      form: dialog.querySelector('form'),
+      title: document.getElementById('launcher_admin_dialog_title'),
+      body: dialog.querySelector('[data-launcher-admin-body]'),
+      submit: dialog.querySelector('button[type="submit"]'),
+      url: '',
+      token: 0
+    };
+    admin.form.addEventListener('submit', submitAdminDialog);
+    root.addEventListener('click', function (evt) {
+      var target = evt.target;
+      var button = target && typeof target.closest === 'function'
+        ? target.closest('[data-launcher-admin]') : null;
+      if (!button) {
+        return;
+      }
+      evt.preventDefault();
+      if (button.getAttribute('aria-disabled') === 'true') {
+        if (button.title) {
+          showToast('warning', button.title);
+        }
+        return;
+      }
+      if (!button.disabled) {
+        adminButton(button);
+      }
+    });
+    var settingsForm = document.getElementById('launcher_settings_form');
+    if (settingsForm) {
+      settingsForm.addEventListener('submit', function (evt) {
+        evt.preventDefault();
+        saveSettings(settingsForm);
+      });
     }
   }
 
@@ -1841,6 +2001,7 @@
     initProfile();
     initConfiguration();
     initAbout();
+    initAdminTools();
     toastAfter = loadAfter();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {

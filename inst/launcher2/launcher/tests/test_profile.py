@@ -1,5 +1,6 @@
-"""Tests of the Profile page: launcher/profile_views.py, its routes and its
-template.
+"""Tests of the card RAVE Profile of Admin Tools: launcher/profile_views.py,
+its routes and its template (_admin_profile.html). The old address /profile/
+takes the owner to Admin Tools.
 
 `rave` is the fake: `profile list` answers canned("profile-list"), `profile
 show` canned("profile-show") (mine, a profile of the account's own) unless a
@@ -89,19 +90,26 @@ class ProfilePageTests(TestCase):
 
     def test_only_the_owner_has_the_page_and_its_link(self):
         client = self.remote()
-        self.assertEqual(client.get("/profile/").status_code, 403)
+        self.assertEqual(client.get("/admin-tools/").status_code, 403)
         for url in ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/"):
             response = self.post(url, {"path": MINE, "field:paths/data": "/x"}, client)
             self.assertEqual(response.status_code, 403, url)
             self.assertEqual(response.json(), {"error": OWNER_ONLY})
         self.assertEqual(self.fake.calls(), [])
-        self.assertNotContains(client.get("/apps/"), 'href="/profile/"')
-        self.assertContains(self.client.get("/apps/"), 'href="/profile/"')
+        self.assertNotContains(client.get("/apps/"), 'href="/admin-tools/"')
+        self.assertContains(self.client.get("/apps/"), 'href="/admin-tools/"')
+
+    def test_the_old_address_opens_admin_tools_with_its_profile(self):
+        response = self.client.get("/profile/", {"path": MINE})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], page_url(MINE))
+        self.assertTrue(page_url(MINE).startswith("/admin-tools/?path="))
+        self.assertEqual(self.client.get("/profile/")["Location"], "/admin-tools/")
 
     def test_the_posts_take_post_only(self):
         for url in ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/"):
             self.assertEqual(self.client.get(url).status_code, 405, url)
-        self.assertEqual(self.client.post("/profile/").status_code, 405)
+        self.assertEqual(self.client.post("/admin-tools/").status_code, 405)
 
     # ---- the page -----------------------------------------------------------------
 
@@ -210,10 +218,10 @@ class ProfilePageTests(TestCase):
         self.assertNotContains(response, "<none>")
 
     def test_without_a_path_the_default_profile_opens_and_an_unlisted_path_is_reported(self):
-        self.client.get("/profile/")
+        self.client.get("/admin-tools/")
         self.assertEqual(self.last_call(), ["profile", "show", DEFAULT, "--json"])
         UserSettings.objects.create(user=self.owner, default_profile=LAB)
-        self.client.get("/profile/")
+        self.client.get("/admin-tools/")
         self.assertEqual(self.last_call(), ["profile", "show", LAB, "--json"])
         response = self.client.get(page_url("/nowhere/x.dcf"))
         self.assertEqual(self.last_call(), ["profile", "show", LAB, "--json"])
@@ -235,7 +243,7 @@ class ProfilePageTests(TestCase):
     def test_with_no_profile_the_page_offers_an_import(self):
         Profile.objects.all().delete()
         self.fake.set("profile-list", out="[]")
-        response = self.client.get("/profile/")
+        response = self.client.get("/admin-tools/")
         self.assertEqual(page_messages(response), [{"level": "info", "text": NO_PROFILES}])
         self.assertContains(response, 'data-launcher-profile="import"')
         self.assertEqual(self.fake.calls(), [["profile", "list", "--json"]])

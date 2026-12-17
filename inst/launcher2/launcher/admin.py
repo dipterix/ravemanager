@@ -1,6 +1,6 @@
 """The admin pages: people and groups with their launcher settings and
-permissions, the items' permissions, other launchers, and read-only views of
-what `rave` reports."""
+permissions, the items' permissions, and read-only views of what `rave`
+reports."""
 import re
 
 from django import forms
@@ -15,7 +15,6 @@ from .models import (
     GroupSettings,
     ItemPermission,
     Job,
-    OtherLauncher,
     Profile,
     Session,
     Toast,
@@ -184,11 +183,6 @@ class LauncherUserAdmin(UserAdmin):
 @admin.register(Group)
 class LauncherGroupAdmin(GroupAdmin):
     inlines = [GroupSettingsInline, GroupPermissionInline]
-
-
-@admin.register(OtherLauncher)
-class OtherLauncherAdmin(admin.ModelAdmin):
-    list_display = ["name", "url", "note", "order"]
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):

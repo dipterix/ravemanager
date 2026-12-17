@@ -1,6 +1,6 @@
 """The Configuration page: for one profile, Add new subjects, Code snippets,
-Templates, R packages and Python packages, all from `rave`; and the card
-Launcher settings (admin), the launcher's own settings.dcf, with Restart.
+Templates, R packages and Python packages, all from `rave`. (The card
+Launcher settings is Admin Tools', admin_views.py.)
 
 What a person sees and runs follows launcher.permissions: a card shows when
 they may read its item, its buttons work when they may run it. The owner (a
@@ -14,11 +14,10 @@ action runner, as Apps starts sessions: `rave --profile=<p> job start
 --type=<type> ... --owner=<user> --client=<address> --json`; `rave job
 start` checks the words with the old page's rules and messages, so the
 launcher checks only what makes a word safe to pass. Make default is `rave
-profile set` in the request, as the Profile page saves.
+profile set` in the request, as the card RAVE Profile saves.
 """
 import re
 
-from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.template.loader import render_to_string
@@ -26,8 +25,6 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .actions import new_action, get_runner
 from .auth import allowed_profile
-from .dcf import LauncherSettings
-from .forms import SAVED, SettingsForm
 from .models import Profile, UserSettings
 from .net import normal_address
 from .permissions import Rights
@@ -53,7 +50,6 @@ DASH = "{what} cannot start with '-'."
 NO_NAMES = "Type the names of the packages to add."
 NO_TEMPLATE = "Choose a template."
 NOT_SAVED = "Not saved."
-SETTINGS_FAILED = "The settings were not saved: {error}"
 METHODS = ("sample", "archive", "openneuro")
 VIA = {"conda": "py-", "pip": "pip-"}
 INSTALL_NAME = re.compile(r"(r|py|pip)-\S+")
@@ -143,9 +139,6 @@ def configuration_page(request):
         "no_profile": NO_PROFILE,
         "not_allowed": NOT_ALLOWED,
     }
-    if rights.view("launcher.settings"):
-        context.update(form=SettingsForm(user=user),
-                       settings_path=LauncherSettings(settings.DATA_DIR).path)
     return render(request, "launcher/configuration.html", context)
 
 
@@ -375,23 +368,3 @@ def make_default(request):
                              "text": f"{name} is the default template brain of {label} now."})
     problems = [str(text) for text in answer.get("problems") or []]
     return JsonResponse({"saved": False, "text": NOT_SAVED, "problems": problems})
-
-
-# ---- Launcher settings (admin) ----------------------------------------------------------
-
-@require_POST
-def settings_save(request):
-    """Save of the card Launcher settings: {text} when saved; else {error,
-    errors: {field: [texts]}} and nothing is written."""
-    if not Rights(request.user).run("launcher.settings"):
-        return _error(NOT_ALLOWED, 403)
-    form = SettingsForm(request.POST, user=request.user)
-    if form.is_valid():
-        try:
-            form.save()
-        except (ValueError, OSError) as error:
-            return JsonResponse({"error": SETTINGS_FAILED.format(error=error), "errors": {}},
-                                status=400)
-        return JsonResponse({"text": SAVED})
-    errors = {name: [str(text) for text in texts] for name, texts in form.errors.items()}
-    return JsonResponse({"error": NOT_SAVED, "errors": errors}, status=400)

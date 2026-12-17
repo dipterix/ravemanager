@@ -189,21 +189,6 @@ class GroupPermission(models.Model):
         return f"{self.group} {self.item}"
 
 
-class OtherLauncher(models.Model):
-    """A link on the page "Other launchers"."""
-
-    name = models.CharField(max_length=100)
-    url = models.URLField(max_length=500)
-    note = models.CharField(max_length=200, blank=True)
-    order = models.IntegerField(default=0)
-
-    class Meta:
-        ordering = ["order", "name"]
-
-    def __str__(self):
-        return self.name
-
-
 class Toast(models.Model):
     """A message the pages show as a toast, to `user` (superusers see all).
 

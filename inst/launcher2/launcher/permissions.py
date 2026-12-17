@@ -8,8 +8,8 @@ Three tables, edited in the admin pages; no row means the default:
 
 - ItemPermission(item, owner, group, mode): the item's owner (default none:
   only superusers), its group (default none) and its mode (default the
-  item's own in ITEMS: 0755 for a normal item, 0744 for an admin item, 0700
-  for one that is hidden from everyone else).
+  item's own in ITEMS: 0755 for a normal item, 0744 for an admin item; a
+  row of HIDDEN, 0700, hides the card from everyone else).
 - UserPermission(user, item, mode): what the person may have; default 0777.
 - GroupPermission(group, item, umask): what the group takes away; default
   0022. A person in several groups gets every group's umask (OR'ed); one in
@@ -22,9 +22,10 @@ that digit of the item's mode AND that digit of their own mode without the
 umasks; what they need must all be in it. Seeing a card needs READ; running
 a normal item's buttons RUN, an admin item's WRITE and RUN.
 
-So with no rows at all, everyone sees every card but the hidden ones and
-runs the normal items; admin items are the superusers' (and of whoever the
-admin pages give them to).
+So with no rows at all, everyone sees every card and runs the normal items;
+admin items are the superusers' (and of whoever the admin pages give them
+to). Admin Tools and its Launcher settings are the superusers' alone, with
+no item.
 """
 from dataclasses import dataclass
 
@@ -55,7 +56,6 @@ ITEMS = {
     "config.r_packages": Item("Configuration: R packages (add, reinstall)", ADMIN),
     "config.python_packages": Item("Configuration: Python packages (add)", ADMIN),
     "config.update_rave": Item("Configuration: Update RAVE", ADMIN),
-    "launcher.settings": Item("Configuration: Launcher settings and Restart", HIDDEN),
 }
 
 

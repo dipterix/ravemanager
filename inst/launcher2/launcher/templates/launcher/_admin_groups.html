@@ -1,0 +1,36 @@
+{% if group_rows %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-people">
+  <thead>
+    <tr>
+      <th>Group</th>
+      <th>Profile</th>
+      <th>Members</th>
+      <th class="launcher-fit">Status</th>
+      <th class="launcher-fit">Operation</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in group_rows %}
+    <tr data-launcher-group="{{ row.pk }}">
+      <td>{{ row.name }}</td>
+      <td>{% if row.profile %}<span title="{{ row.profile.title }}">{{ row.profile.text }}</span>{% else %}<span class="text-muted">none</span>{% endif %}</td>
+      <td>{% if row.members %}{{ row.members|join:", " }}{% else %}<span class="text-muted">none</span>{% endif %}</td>
+      <td class="launcher-fit"><span class="badge {% if row.enabled %}text-bg-success{% else %}text-bg-secondary{% endif %}">{% if row.enabled %}enabled{% else %}disabled{% endif %}</span></td>
+      <td class="launcher-fit">
+        <div class="launcher-icon-buttons">
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Edit name, profile, members and umasks" aria-label="Edit" data-launcher-admin="group-edit" data-launcher-id="{{ row.pk }}"><i class="fas fa-pen-to-square" aria-hidden="true"></i></button>
+          {% if row.enabled %}
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Disable: its members cannot start RAVE sessions with it" aria-label="Disable" data-launcher-admin="group-enabled" data-launcher-id="{{ row.pk }}" data-launcher-value="0"><i class="fas fa-ban" aria-hidden="true"></i></button>
+          {% else %}
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Enable" aria-label="Enable" data-launcher-admin="group-enabled" data-launcher-id="{{ row.pk }}" data-launcher-value="1"><i class="fas fa-circle-check" aria-hidden="true"></i></button>
+          {% endif %}
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="Delete (its members stay)" aria-label="Delete" data-launcher-admin="group-delete" data-launcher-id="{{ row.pk }}" data-launcher-confirm="Delete?"><i class="fas fa-trash-can" aria-hidden="true"></i></button>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="text-muted mb-0">No groups yet. A person starts RAVE sessions only while in an enabled group.</p>
+{% endif %}

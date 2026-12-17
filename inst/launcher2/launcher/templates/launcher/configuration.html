@@ -64,28 +64,5 @@
     {% endif %}
   </div>
   {% endif %}
-
-  {% if rights.launcher_settings.view %}
-  <div id="launcher_settings" class="card card-single ravedash-input-card" data-title="Launcher settings (admin)">
-    <div class="card-header"><h5 class="card-title">Launcher settings (admin)</h5></div>
-    <div class="card-body">
-      <form id="launcher_settings_form" class="launcher-settings-form" novalidate>
-        <div class="launcher-settings-grid">
-          {% for field in form %}
-          <div class="launcher-settings-field">
-            <label class="form-label" for="{{ field.id_for_label }}" title="{{ field.help_text }}">{{ field.label }} <i class="fas fa-circle-info launcher-help-icon" aria-hidden="true"></i></label>
-            {{ field }}
-          </div>
-          {% endfor %}
-        </div>
-        <div class="launcher-settings-buttons">
-          <button type="submit" class="btn btn-primary"{% if not rights.launcher_settings.run %} aria-disabled="true" title="{{ not_allowed }}"{% endif %}>Save</button>
-          <button type="button" class="btn btn-outline-danger" data-launcher-action="restart" data-launcher-job="" data-launcher-session="" data-launcher-confirm="Restart?"{% if not rights.launcher_settings.run %} aria-disabled="true" title="{{ not_allowed }}"{% else %} title="The launcher stops and starts again, with the saved settings. RAVE sessions keep running."{% endif %}>Restart</button>
-          <span class="small text-muted launcher-settings-path" title="{{ settings_path }}">Kept in <code>{{ settings_path }}</code></span>
-        </div>
-      </form>
-    </div>
-  </div>
-  {% endif %}
 </div>
 {% endblock %}

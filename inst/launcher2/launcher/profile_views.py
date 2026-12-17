@@ -1,5 +1,7 @@
-"""The Profile page: one profile's fields, checked and saved through `rave
-profile`, a copy of it (Save As), and an imported profile file.
+"""The card RAVE Profile of Admin Tools: one profile's fields, checked and
+saved through `rave profile`, a copy of it (Save As), and an imported
+profile file. Admin Tools (admin_views.py) draws it with profile_context();
+the card posts to /profile/check/, save/, save-as/ and import/.
 
 Only the owner (a superuser) uses it: the profiles are this Mac account's
 files, in /Applications/rave/profiles (Application) and in
@@ -16,11 +18,9 @@ import tempfile
 from urllib.parse import urlencode
 
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
-from django.shortcuts import render
 from django.urls import reverse
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST
 
 from .models import Profile, UserSettings
 from .poller import refresh_profiles
@@ -68,8 +68,8 @@ def _error(text: str, status: int = 400) -> JsonResponse:
 
 
 def page_url(path: str) -> str:
-    """The Profile page of the profile file `path`."""
-    return reverse("launcher:profile") + "?" + urlencode({"path": path})
+    """Admin Tools with the profile file `path` in its card RAVE Profile."""
+    return reverse("launcher:admin_tools") + "?" + urlencode({"path": path})
 
 
 def name_from_file(file_name: str) -> str:
@@ -209,17 +209,18 @@ def _default_row(request, profiles: list) -> Profile:
     return profiles[0]
 
 
-@require_GET
-def profile_page(request):
-    if not _owner(request):
-        raise PermissionDenied(OWNER_ONLY)
+def profile_context(request) -> dict:
+    """What the card RAVE Profile shows: the profile `path` of the request,
+    else the owner's default profile, else the first; its problems, and
+    what `rave` could not do, are the page's messages. For the owner only:
+    the caller checks."""
     rave = rave_command()
     _refresh_quietly(request)
     profiles = list(Profile.objects.all())
-    context = {"page": "profile", "profiles": profiles, "profile": None}
+    context = {"profiles": profiles, "profile": None}
     if not profiles:
         messages.info(request, NO_PROFILES)
-        return render(request, "launcher/profile.html", context)
+        return context
     wanted = request.GET.get("path", "")
     row = next((item for item in profiles if item.path == wanted), None)
     if row is None:
@@ -234,7 +235,7 @@ def profile_page(request):
         # the menu still works: another profile, or [new profile]
         messages.error(request, str(error))
         context.update(chosen=row.path)
-        return render(request, "launcher/profile.html", context)
+        return context
     editable, readonly = _fields(shown)
     kind = str(shown.get("kind") or row.kind)
     problems = _problems(shown)
@@ -247,7 +248,7 @@ def profile_page(request):
                  "writable": shown.get("writable") is True},
         editable_fields=editable, readonly_fields=readonly, folders=_folders(shown),
     )
-    return render(request, "launcher/profile.html", context)
+    return context
 
 
 # ---- what the page posts -----------------------------------------------------

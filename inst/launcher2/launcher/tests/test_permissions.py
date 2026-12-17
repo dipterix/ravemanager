@@ -21,7 +21,7 @@ User = get_user_model()
 
 NORMAL_ITEM = "config.subjects"
 ADMIN_ITEM = "config.update_rave"
-HIDDEN_ITEM = "launcher.settings"
+HIDDEN_ITEM = "config.snippets"  # given the mode HIDDEN by a row
 
 
 class PermissionTests(TestCase):
@@ -46,7 +46,6 @@ class PermissionTests(TestCase):
             "config.r_packages": ADMIN,
             "config.python_packages": ADMIN,
             "config.update_rave": ADMIN,
-            "launcher.settings": HIDDEN,
         })
         self.assertEqual((NORMAL, ADMIN, HIDDEN), (0o755, 0o744, 0o700))
         self.assertEqual([mode_text(mode) for mode in (NORMAL, ADMIN, HIDDEN, 0o7)],
@@ -54,7 +53,6 @@ class PermissionTests(TestCase):
         # running a normal item needs x; an admin item w and x
         self.assertEqual(run_need(NORMAL_ITEM), RUN)
         self.assertEqual(run_need(ADMIN_ITEM), WRITE | RUN)
-        self.assertEqual(run_need(HIDDEN_ITEM), WRITE | RUN)
 
     def test_an_unknown_item_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "No permission item config.nothing."):
@@ -68,12 +66,19 @@ class PermissionTests(TestCase):
         for user in (self.alice, self.bob):  # in a group, and in none
             with self.subTest(user=user.username):
                 rights = self.rights(user)
-                # other's digit: 5 of 0755, 4 of 0744, 0 of 0700
+                # other's digit: 5 of 0755, 4 of 0744
                 self.assertEqual(rights.digit(NORMAL_ITEM), 5)
                 self.assertEqual(rights.digit(ADMIN_ITEM), 4)
-                self.assertEqual(rights.digit(HIDDEN_ITEM), 0)
                 self.assertEqual((rights.view(NORMAL_ITEM), rights.run(NORMAL_ITEM)), (True, True))
                 self.assertEqual((rights.view(ADMIN_ITEM), rights.run(ADMIN_ITEM)), (True, False))
+
+    def test_an_item_given_the_hidden_mode_is_neither_seen_nor_run(self):
+        ItemPermission.objects.create(item=HIDDEN_ITEM, mode=HIDDEN)
+        for user in (self.alice, self.bob):
+            with self.subTest(user=user.username):
+                rights = self.rights(user)
+                # other's digit: 0 of 0700
+                self.assertEqual(rights.digit(HIDDEN_ITEM), 0)
                 self.assertEqual((rights.view(HIDDEN_ITEM), rights.run(HIDDEN_ITEM)),
                                  (False, False))
 
@@ -160,7 +165,7 @@ class PermissionTests(TestCase):
             table = rights.table()
         self.assertEqual(set(table), set(ITEMS))
         self.assertEqual(table[NORMAL_ITEM], {"view": True, "run": True})
-        self.assertEqual(table[HIDDEN_ITEM], {"view": False, "run": False})
+        self.assertEqual(table[ADMIN_ITEM], {"view": True, "run": False})
         with self.assertNumQueries(1):
             Rights(self.owner).table()
         self.assertEqual(READ, 4)

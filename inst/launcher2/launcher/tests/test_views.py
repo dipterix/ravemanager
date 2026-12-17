@@ -26,7 +26,7 @@ from launcher import poller as poller_module
 from launcher.actions import ActionRunner, set_runner, start_words
 from launcher.auth import owner_user, owner_username
 from launcher.models import (
-    Action, Fact, GroupSettings, Job, OtherLauncher, Profile, Session, Toast,
+    Action, Fact, GroupSettings, Job, Profile, Session, Toast,
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -199,9 +199,11 @@ class ViewTests(TestCase):
         self.assertContains(response, '<option value="0.0.0.0">All network interfaces (0.0.0.0)'
                                       "</option>", html=True)
         self.assertNotContains(response, "Sign out")
-        for link in ("/apps/", "/profile/", "/configuration/", "/launchers/", "/admin/"):
+        # the owner's pages; the admin pages are reached from Admin Tools
+        for link in ("/apps/", "/admin-tools/", "/configuration/", "/about/"):
             self.assertContains(response, f'href="{link}"')
-        self.assertNotContains(response, 'href="/settings/"')
+        for link in ("/settings/", "/profile/", "/launchers/", "/admin/"):
+            self.assertNotContains(response, f'href="{link}"')
 
     def test_a_remote_user_sees_only_their_own_rows(self):
         client = self.remote()
@@ -220,6 +222,7 @@ class ViewTests(TestCase):
         self.assertContains(response, 'action="/accounts/logout/"')
         self.assertContains(response, 'href="/configuration/"')
         self.assertNotContains(response, 'href="/settings/"')
+        self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
         self.assertNotContains(response, "Open folder in Finder")
         self.assertNotContains(response, f'<option value="{LAB}"')
@@ -640,41 +643,17 @@ class ViewTests(TestCase):
 
     def test_restart_asks_for_exit_status_75(self):
         with mock.patch("launcher.lifecycle.request_exit") as request_exit:
-            response = self.remote().post("/configuration/restart/")
+            response = self.remote().post("/admin-tools/restart/")
             self.assertEqual(response.status_code, 403)
-            self.assertEqual(response.json(), {"error": "Your account may not restart the launcher."})
+            self.assertEqual(response.json(), {"error": "Only the owner restarts the launcher."})
             request_exit.assert_not_called()
-            self.assertEqual(self.client.get("/configuration/restart/").status_code, 405)
-            response = self.client.post("/configuration/restart/")
+            self.assertEqual(self.client.get("/admin-tools/restart/").status_code, 405)
+            response = self.client.post("/admin-tools/restart/")
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {
                 "text": "The launcher restarts; this page reconnects in a few seconds."})
             request_exit.assert_called_once_with(75)
-        self.assertContains(self.client.get("/configuration/"), 'data-launcher-action="restart"')
-
-    def test_other_launchers_page_lists_them(self):
-        OtherLauncher.objects.create(name="Lab Mac", url="http://lab-mac.local:18000/",
-                                     note="Room 3, the iMac", order=1)
-        OtherLauncher.objects.create(name="Server", url="https://rave.example.org/", order=2)
-        for client in (self.client, self.remote()):
-            response = client.get("/launchers/")
-            self.assertEqual(response.status_code, 200)
-            text = response.content.decode()
-            self.assertEqual(len(re.findall(r'<a [^>]*target="_blank"', text)), 2)
-            self.assertInHTML('<a href="http://lab-mac.local:18000/" target="_blank"'
-                              ' rel="noopener">Lab Mac</a>', text)
-            self.assertInHTML('<a href="https://rave.example.org/" target="_blank"'
-                              ' rel="noopener">Server</a>', text)
-            self.assertIn("Room 3, the iMac", text)
-            self.assertNotIn("No other launchers yet.", text)
-        OtherLauncher.objects.all().delete()
-        empty = "No other launchers yet. The owner adds them in the admin pages."
-        response = self.client.get("/launchers/")
-        self.assertContains(response, empty)
-        self.assertContains(response, 'href="/admin/launcher/otherlauncher/add/"')
-        response = self.remote().get("/launchers/")
-        self.assertContains(response, empty)
-        self.assertNotContains(response, 'href="/admin/')
+        self.assertEqual(self.client.post("/configuration/restart/").status_code, 404)
 
     def test_open_folder_runs_open_only_for_the_owner_on_this_mac(self):
         folder = self.home / "RAVE sessions" / S1
@@ -711,8 +690,8 @@ class ViewTests(TestCase):
         Job.objects.all().delete()
         response = self.client.get("/apps/")
         self.assertContains(response, "No sessions yet. New session makes one and starts it.")
-        for url, client in (("/apps/", self.client), ("/launchers/", self.client),
-                            ("/configuration/", self.client),
+        for url, client in (("/apps/", self.client), ("/configuration/", self.client),
+                            ("/admin-tools/", self.client),
                             ("/accounts/login/", Client(REMOTE_ADDR=REMOTE))):
             with self.subTest(url=url):
                 response = client.get(url)

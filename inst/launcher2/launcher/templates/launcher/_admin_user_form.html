@@ -1,0 +1,45 @@
+{% if adding %}
+<div class="mb-3">
+  <label class="form-label" for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
+  {{ form.username }}
+  <p class="small text-muted launcher-field-help mb-0">{{ form.username.help_text }}</p>
+</div>
+<div class="row g-2 mb-3">
+  <div class="col-sm-6">
+    <label class="form-label" for="{{ form.password1.id_for_label }}">{{ form.password1.label }}</label>
+    {{ form.password1 }}
+  </div>
+  <div class="col-sm-6">
+    <label class="form-label" for="{{ form.password2.id_for_label }}">{{ form.password2.label }}</label>
+    {{ form.password2 }}
+  </div>
+  <p class="small text-muted launcher-field-help mb-0">{{ password_help }}</p>
+</div>
+{% endif %}
+<fieldset class="mb-3">
+  <legend class="form-label">{{ form.groups.label }}</legend>
+  <div class="launcher-check-list">
+    {% for choice in form.groups %}<div class="form-check">{{ choice.tag }}<label class="form-check-label" for="{{ choice.id_for_label }}">{{ choice.choice_label }}</label></div>
+    {% empty %}<span class="text-muted">No groups yet.</span>{% endfor %}
+  </div>
+  <p class="small text-muted launcher-field-help mb-0">{{ form.groups.help_text }}</p>
+</fieldset>
+<div class="mb-3">
+  <label class="form-label" for="{{ form.default_profile.id_for_label }}">{{ form.default_profile.label }}</label>
+  {{ form.default_profile }}
+  <p class="small text-muted launcher-field-help mb-0">{{ form.default_profile.help_text }}</p>
+</div>
+{% if not adding %}
+<fieldset>
+  <legend class="form-label">Permissions</legend>
+  <table class="table table-sm align-middle mb-1 launcher-mode-table">
+    <thead><tr><th>Item</th><th class="launcher-fit">Mode</th><th class="launcher-fit" title="What they may do with the permissions as saved">Now</th></tr></thead>
+    <tbody>
+      {% for row in table %}
+      <tr><td><label for="{{ row.field.id_for_label }}">{{ row.field.label }}</label></td><td class="launcher-fit">{{ row.field }}</td><td class="launcher-fit">{{ row.now }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="small text-muted launcher-field-help mb-0">{{ form.table_help }}</p>
+</fieldset>
+{% endif %}

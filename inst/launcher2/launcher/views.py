@@ -1,11 +1,12 @@
 """The pages, and the JSON the pages fetch.
 
 Apps lists the RAVE sessions and the other jobs a person may see (every row
-for a superuser, their own for others). Start, Stop and Delete become Action
+for a superuser, their own for others); the card Jobs of Admin Tools lists
+every job. Start, Stop and Delete become Action
 rows that the runner's worker threads give to `rave` (launcher/actions.py),
 so those requests answer 202 at once; only ids of rows a person may see
 reach `rave`. /state/ is what the pages fetch every 3 s: it keeps the poller
-fast. Whether a request comes from this Mac is request.launcher_local, which
+fast, and gives the tables of the page that asks for them. Whether a request comes from this Mac is request.launcher_local, which
 LocalOwnerMiddleware sets from REMOTE_ADDR alone; the Host header only builds
 links (and the URLs in a remote person's toasts) and picks where a remote
 person's session listens.
@@ -27,9 +28,8 @@ from .actions import delete_words, get_runner, new_action, start_words, stop_wor
 from .auth import allowed_profile, visible_jobs, visible_sessions
 from .context import statusbar
 from .logs import read_log
-from .models import OtherLauncher, Profile, Toast, UserSettings
+from .models import Profile, Toast, UserSettings
 from .net import ipv4_addresses, local_addresses, normal_address
-from .permissions import Rights
 from .poller import get_poller
 
 PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
@@ -236,6 +236,18 @@ def tables(request, jobs: list, can_start: bool) -> dict:
     }
 
 
+def admin_job_rows(jobs: list) -> list[dict]:
+    """The rows of the card Jobs (Admin Tools): every job, a session's job
+    too, named by its session."""
+    rows = []
+    for job in jobs:
+        row = _job_row(job)
+        if job.type == "rave_session" and job.session_id:
+            row["title"] = job.session_id
+        rows.append(row)
+    return rows
+
+
 def log_entries(user, jobs: list) -> list[dict]:
     """The logs the terminal panel offers: `jobs` (the user's visible jobs,
     newest first), label "<job> <session id or title>", then the visible
@@ -295,12 +307,6 @@ def apps(request):
     return render(request, "launcher/apps.html", context)
 
 
-@require_GET
-def launchers(request):
-    return render(request, "launcher/launchers.html",
-                  {"page": "launchers", "launchers": list(OtherLauncher.objects.all())})
-
-
 # ---- what the pages fetch ----------------------------------------------------
 
 @require_GET
@@ -311,10 +317,14 @@ def state(request):
     toasts, after = _toasts(request)
     data = {"toast_after": after, "toasts": toasts, "statusbar": statusbar(user),
             "logs": log_entries(user, jobs)}
-    if request.GET.get("tables") == "1":
+    wanted = request.GET.get("tables", "")
+    if wanted == "1":
         context = tables(request, jobs, _can_start(user))
         data["sessions_html"] = render_to_string("launcher/_sessions.html", context)
         data["jobs_html"] = render_to_string("launcher/_jobs.html", context)
+    elif wanted == "admin" and user.is_superuser:
+        data["admin_jobs_html"] = render_to_string(
+            "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs)})
     return JsonResponse(data)
 
 
@@ -460,9 +470,9 @@ def reveal(request):
 
 @require_POST
 def restart(request):
-    """Restart (the card Launcher settings): the launcher exits with status
-    75, and start_launcher2() runs it again."""
-    if not Rights(request.user).run("launcher.settings"):
-        return _error("Your account may not restart the launcher.", 403)
+    """Restart (the card Launcher settings of Admin Tools, the owner's): the
+    launcher exits with status 75, and start_launcher2() runs it again."""
+    if not request.user.is_superuser:
+        return _error("Only the owner restarts the launcher.", 403)
     lifecycle.request_exit(75)
     return JsonResponse({"text": RESTARTING}, status=202)
