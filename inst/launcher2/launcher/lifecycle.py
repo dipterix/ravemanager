@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 
+from .frontend import get_frontend
 from .poller import get_poller
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ def request_exit(status: int, delay: float = 0.5) -> threading.Thread:
             get_poller().stop()
         except Exception:
             logger.exception("The poller did not stop cleanly.")
+        try:
+            get_frontend().stop()
+        except Exception:
+            logger.exception("HTTPS (Caddy) did not stop cleanly.")
         _flush()
         _exit(status)
 

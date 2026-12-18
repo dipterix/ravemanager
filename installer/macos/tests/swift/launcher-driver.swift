@@ -424,7 +424,8 @@ func checkLauncher() {
         // The app's notes and the launcher's output, in launcher.log
         let logged = String(decoding: launcher.console.read(from: launcher.startOffset), as: UTF8.self)
         expect(launcher.console.path == paths.launcherLog &&
-               logged.contains("# RAVE.app ") && logged.contains(": starting \(rave) launcher --no-browser\n") &&
+               logged.contains("# RAVE.app ") &&
+               logged.contains(": starting \(rave) launcher --no-browser --exit-on-restart\n") &&
                logged.contains("\nURL: http://127.0.0.1:45678/\n"),
                "owned: the notes and the launcher's output are in launcher.log: \(logged)")
         expect(launcher.isLauncherOrigin(URL(string: "http://127.0.0.1:45678/apps?x=1")!), "same origin")

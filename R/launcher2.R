@@ -46,16 +46,22 @@
 #' \file{/Applications/rave/ExternBin/caddy/caddy} when it exists, otherwise
 #' the \code{caddy} on the search path; without one, the launcher serves
 #' \verb{HTTP} only
-#' @returns Invisible \code{0L} when the launcher stopped normally; an error
-#' when it could not start or ended with another exit status.
+#' @param restart whether to run the launcher again inside this call when it
+#' exits with status 75 (Restart); when \code{FALSE}, return \code{75L} so a
+#' supervisor such as \code{RAVE.app} can restart and reload it; default is
+#' true
+#' @returns Invisible \code{0L} when the launcher stopped normally, invisible
+#' \code{75L} when \code{restart} is \code{FALSE} and the launcher asked for a
+#' restart, or an error when it could not start or ended with another exit
+#' status.
 #' @examples
 #' if (interactive()) {
 #'   ravemanager::start_launcher2()
 #' }
 #' @export
 start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
-                            python = NULL, home = launcher2_home(), 
-                            caddy = NULL) {
+                            python = NULL, home = launcher2_home(),
+                            caddy = NULL, restart = TRUE) {
   # 1. Python
   if (is.null(python)) {
     if (!is_installed("rpymat")) {
@@ -113,6 +119,7 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
     RAVE_LAUNCHER2_RAVE = rave,
     RAVE_LAUNCHER2_CADDY = caddy,
     RAVE_LAUNCHER2_ASSETS = paste(sprintf("%s=%s", names(assets), assets), collapse = "\n"),
+    DJANGO_SETTINGS_MODULE = "launcher2.settings",
     PYTHONDONTWRITEBYTECODE = "1"
   )
   old_env <- Sys.getenv(names(new_env), unset = NA_character_)
@@ -142,31 +149,11 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
   }
   
   repeat {
-    if (is.null(processx)) {
-      status <- system2(python, shQuote(c(args, if (restarted) "--restarted")),
-                        stdout = "", stderr = "", wait = TRUE)
-    } else {
-      status <- tryCatch(
-        {
-          results <- processx$run(
-            command = python,
-            args = c(args, if (restarted) "--restarted"),
-            stdin = "|",          # Closes stdin cleanly
-            echo = TRUE, # Prints stdout and stderr live
-            cleanup_tree = TRUE, # Kills the entire process tree on Ctrl+C / Stop
-            error_on_status = TRUE,
-            wd = getwd()
-          )
-          as.integer(results$status %||% NA)
-        },
-        error = function(e) {
-          e$status %||% NA
-        },
-        interrupt = function(e) {
-          NULL
-        }
-      )
-    }
+    status <- launcher2_run_python(
+      python = python,
+      args = c(args, if (restarted) "--restarted"),
+      processx = processx
+    )
 
     if (is.null(status)) {
       message("User interruption triggered.")
@@ -174,9 +161,11 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
     }
 
     status <- as.integer(status)
-    
     if (identical(status, 75L)) {
       message("Launcher 2 restarts.")
+      if (!isTRUE(restart)) {
+        return(invisible(75L))
+      }
       restarted <- TRUE
       Sys.sleep(0.5)
       next
@@ -188,6 +177,111 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
     break
   }
   invisible(0L)
+}
+
+# Runs `python` with stdout/stderr inherited (so output goes straight to
+# RAVE.app's O_APPEND launcher.log without pipe buffering). With processx,
+# cleanup_tree tracks Python and its Caddy child (rave.py strips PROCESSX_*
+# so detached RAVE sessions and jobs survive a restart) and SIGINT triggers a
+# graceful TERM followed by KILL within 5 s, inside RAVE.app's 10 s limit.
+launcher2_run_python <- function(python, args, processx) {
+  if (is.null(processx)) {
+    status <- tryCatch(
+      system2(python, shQuote(args), stdout = "", stderr = "", wait = TRUE),
+      interrupt = function(e) NULL
+    )
+    return(if (is.null(status)) NULL else as.integer(status))
+  }
+  pr <- tryCatch(
+    processx$process$new(
+      command = python,
+      args = args,
+      stdin = "|",
+      stdout = "",
+      stderr = "",
+      cleanup_tree = TRUE,
+      wd = getwd()
+    ),
+    error = function(e) NULL
+  )
+  if (is.null(pr)) {
+    return(NA_integer_)
+  }
+  on.exit({
+    try(pr$kill_tree(), silent = TRUE)
+  }, add = TRUE)
+  tryCatch({
+    while (pr$is_alive()) {
+      pr$wait(200L)
+    }
+    as.integer(pr$get_exit_status() %||% NA_integer_)
+  }, interrupt = function(e) {
+    # Ask Python to stop cleanly first (so Caddy shuts down and removes
+    # caddy.pid and launcher.dcf), then kill_tree() sweeps any survivor.
+    try(pr$signal(15L), silent = TRUE)
+    deadline <- proc.time()[["elapsed"]] + 5
+    while (isTRUE(tryCatch(pr$is_alive(), error = function(e) FALSE)) &&
+           proc.time()[["elapsed"]] < deadline) {
+      try(pr$wait(100L), silent = TRUE)
+    }
+    try(pr$kill_tree(), silent = TRUE)
+    NULL
+  })
+}
+
+# Entry point for the pkg installer's `rave launcher`: records this R process's
+# pid in ~/Library/Logs/RAVE/Launcher/launcher.dcf (written by runlauncher only
+# when it holds the account lock) so RAVE.app recognizes ownership, stops it on
+# quit, adopts it across relaunches, and handles exit status 75.
+pkg_start_launcher <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
+                               python = NULL, home = launcher2_home(), caddy = NULL,
+                               restart = TRUE, build_id = "") {
+  record <- if (nzchar(Sys.getenv("HOME"))) {
+    file.path(rave_paths()$logs, "Launcher", "launcher.dcf")
+  } else {
+    ""
+  }
+  pid <- as.character(Sys.getpid())
+  vars <- c(
+    RAVE_LAUNCHER2_RECORD = record,
+    RAVE_LAUNCHER2_OWNER_PID = pid,
+    RAVE_LAUNCHER2_BUILD = as.character(build_id %||% "")
+  )
+  old <- Sys.getenv(names(vars), unset = NA_character_)
+  on.exit({
+    launcher2_remove_record(record, pid)
+    for (name in names(old)) {
+      if (is.na(old[[name]])) {
+        Sys.unsetenv(name)
+      } else {
+        restore <- list(old[[name]])
+        names(restore) <- name
+        do.call(Sys.setenv, restore)
+      }
+    }
+  }, add = TRUE)
+  do.call(Sys.setenv, as.list(vars))
+  start_launcher2(
+    launch_browser = launch_browser,
+    rave = rave,
+    python = python,
+    home = home,
+    caddy = caddy,
+    restart = restart
+  )
+}
+
+launcher2_remove_record <- function(path, pid) {
+  if (!nzchar(path) || !file.exists(path)) {
+    return(invisible(FALSE))
+  }
+  lines <- tryCatch(readLines(path, warn = FALSE), error = function(e) character())
+  owner <- sub("^Pid:[[:space:]]*", "", grep("^Pid:[[:space:]]*", lines, value = TRUE))
+  if (length(owner) && identical(trimws(owner[[1L]]), as.character(pid))) {
+    unlink(path)
+    return(invisible(TRUE))
+  }
+  invisible(FALSE)
 }
 
 launcher2_default_rave <- function() {

@@ -213,8 +213,8 @@ so none of them change when the build changes.
     launcher.log     RAVE.app's log: what the `rave launcher` and the `rave session stop
                      --all` it runs print, and its own lines, which start with `# RAVE.app`
     launcher.log.1   launcher.log as it was when RAVE.app last rotated it, past 10 MB
-    launcher.dcf     the record an earlier build's launcher wrote (its pid and address);
-                     RAVE.app still reads it, and nothing writes it now
+    launcher.dcf     the running launcher's record (owner pid, port, URL and build id),
+                     written while the account's launcher runs and removed on exit
   Session-<id>/
     server.dcf       the session's record: pid, host, port, status
     console.log      what the session printed
@@ -759,7 +759,7 @@ Around every command:
   problems stops the command instead of falling back to the pkg's profile (see "Choosing
   the profile"). Given twice, the last one counts. `--version` and `--help` take it too,
   and apply no profile.
-- Before any command except `--help`, `rave launcher` and `rave job log` (which run no R),
+- Before any command except `--help` and `rave job log` (which runs no R),
   it checks that R exists, that R's minor equals
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
@@ -811,8 +811,9 @@ Around every command:
   under `sudo` above) refuse `sudo`, check the build, then `exec` `Rscript --no-init-file`
   with `ravemanager:::cli_command(<words>, <root>, <script>)`, the profile, when one was
   given, as `--profile=<absolute path>` last, and standard input from `/dev/null`. They
-  read the profile (`pkg_profile_path()`) and never apply it. `rave launcher` prints its
-  notice before any check; `rave job log` is plain bash.
+  read the profile (`pkg_profile_path()`) and never apply it. `rave launcher` runs
+  `Rscript --vanilla` pinned to the build's library, Python and Caddy (no `--profile`);
+  `rave job log` is plain bash.
 
   ```
   Loaded before RAVE's profile, from outside RAVE's library (a line in ~/.Rprofile?): <pkg> (<library>), ...
@@ -834,7 +835,7 @@ Commands:
 | `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the account's snippet folder becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` A job runs it: `rave job start --type=use_shared_snippets`, titled "Use the shared snippets". |
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
-| `rave launcher [anything]` | Any account. Prints `The RAVE launcher is being rebuilt and is not in this version. Open RAVE with rave start, or run it in the background with rave job start --type=rave_session (rave --help lists the commands).` and exits with status 1, whatever the options are, before the `sudo` check and the R checks. |
+| `rave launcher [--no-browser]` | Any account; refuses `sudo` and `--profile`. Runs launcher 2 (`ravemanager:::pkg_start_launcher()`, via `Rscript --vanilla`) strictly from this installation's bundle: `.libPaths(<build>/library, include.site = FALSE)`, `<root>/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` (failing with the `configure python` message when missing), `<root>/ExternBin/caddy/caddy` when installed (else none, never `PATH`), and this build's `rave`, clearing shell variables (`R_LIBS_USER`, `R_LIBS_SITE`, `RAVE_CLI`, `RAVE_PROFILE_PATH`, `RAVE_PROFILE_STRICT`, `DJANGO_SETTINGS_MODULE`, `R_RPYMAT_*`, `RETICULATE_*`) and pinning `RAVE_PKG_PROFILE` to `<root>/profiles/rave.dcf`. Writes `# rave-pkg-launcher:<BuildId>` on R's command line and `~/Library/Logs/RAVE/Launcher/launcher.dcf` with R's pid while running. `--exit-on-restart` (used by `RAVE.app`) exits with status 75 on Restart instead of looping inside R. |
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: a session job's runner sets it and reads the id there, since the command's output goes to the job's `start.log`, between the header and the footer of `rave --log` and with R's other output. |
 | `rave session list [--all] [--json]` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_profile_sessions()`). `rave session list --all` lists the sessions of every profile, and `--json` gives an array of objects, one per session, with every column. The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
@@ -1004,8 +1005,7 @@ Other messages:
   `subject openneuro` that fail: `rave <command and its names> failed. Check the names and
   your internet connection.` (after R's own error; for `snippets use-shared`, which needs
   no internet, that error is the one that says what is wrong);
-- `rave launcher`, with any options: the notice in the table above, on standard error,
-  exit status 1;
+- `rave launcher` with `--profile`: `rave launcher does not take --profile; choose profiles inside the launcher.` (exit status 1); without the installer's Python: the `Python for RAVE` message (exit status 1);
 - `rave session stop`: `rave session stop: \`<text>\` is not a session id.` (exit status 1),
   `rave session stop: no session <id>` (no record of it; exit status 1),
   `<id> is not running` (the session has ended; exit status 0) and
@@ -1037,7 +1037,7 @@ the running check, and for a profile's own target the writable check and this ac
 running check. `rave run` then reads the
 profile's variables, and only then looks for the program. An unknown command goes to
 `cli_command()`, after the `sudo` check and the R checks, and gets the usage (exit status
-1). `rave launcher` and `rave job log` skip the checks.
+1). `rave launcher` refuses `--profile` and unknown options before `sudo` and the R checks; `rave job log` skips the checks.
 
 `install`, `update` and the content commands (`template add`, `snippets update`, `snippets
 use-shared`, `subject install` and `subject openneuro`) run their R under
@@ -1089,22 +1089,16 @@ Known limits:
   Developer ID Application (hardened runtime); it is notarized with the pkg.
 - It is a Swift app (`installer/macos/app/RAVE.swift` for the window, menus and dialogs,
   `installer/macos/app/Launcher.swift` for starting and stopping the launcher), compiled
-  by `swiftc` in stage `app`. It starts `rave launcher --no-browser`, and shows the
-  launcher's page in a window of its own (a `WKWebView`) instead of in the browser. The
-  launcher is being rebuilt: `rave launcher` prints that the RAVE launcher is being
-  rebuilt and is not in this version, and exits 1 (see the table above).
-  RAVE.app then reports that the launcher stopped before it was ready (the alert below),
-  with the notice in `launcher.log`. RAVE runs from Terminal meanwhile: `rave start`, or
-  `rave job start --type=rave_session` for the background. Links to other sites and to a
-  session open in the default browser.
+  by `swiftc` in stage `app`. It starts `rave launcher --no-browser --exit-on-restart`,
+  and shows launcher 2's page in a window of its own (a `WKWebView`) instead of in the
+  browser. Links to other sites and to a session open in the default browser.
 - When the user opens it, the window says "Starting RAVE" until the launcher's page
   answers (up to 180 s), then shows the page. The launcher's output goes to its log,
   `~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which
   start with `# RAVE.app`. The page's address is the `URL: ` line the launcher prints
   there (or its `launcher.dcf`); as the commands the launcher runs write into that log
   too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).
-- Until the rebuilt launcher is there, none runs, so the app has none to use or to
-  stop when you quit; the sessions are stopped as below.
+- `rave launcher` writes R's pid into `launcher.dcf` with `# rave-pkg-launcher:<BuildId>` on R's command line, so RAVE.app owns the launcher it starts, adopts an already-running one of this build, stops it (with its Python and Caddy children) on quit, and leaves detached RAVE sessions running across a launcher restart.
 - With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while
   sessions run asks: "Shut down RAVE", "Keep RAVE running in the background" or Cancel.
   The sessions counted are those recorded in the account, of any build, and those this
@@ -1140,8 +1134,9 @@ Known limits:
 - The Dock menu lists the recorded sessions that run, of every build (a click opens one in
   the browser; a session without a record has no address to open), then "Open RAVE
   Window".
-- When `rave update` or an install changes the build, the launcher ends with status 75;
-  the app shows "Starting RAVE again", starts the launcher again and reloads the page.
+- When the user clicks Restart in Admin Tools (or after an install or update), the
+  launcher exits with status 75; the app shows "Starting RAVE again", starts the launcher
+  again and reloads the page (including when `Port` changed).
 - When the launcher fails or ends, an alert shows the end of `launcher.log`, with the
   buttons "Try Again", "Start RAVE without the launcher" and "Quit". "Start RAVE without
   the launcher" runs the helper `Contents/Resources/rave-app.sh`

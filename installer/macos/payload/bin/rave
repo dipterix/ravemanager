@@ -39,6 +39,7 @@ RAVE command-line interface (RAVE installer)
 
 Usage:
   rave start [options]          Open RAVE
+  rave launcher [--no-browser]  Open the RAVE launcher
   rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
                                 R, Python, Node.js and pandoc come first
   rave update                   Update RAVE's packages and pipelines in the
@@ -162,6 +163,7 @@ export RAVE_PKG_PROFILE="${RAVE_PKG_PROFILE:-$ROOT_DIR/profiles/rave.dcf}"
 # installed
 PYTHON_PROGRAM="$ROOT_DIR/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python"
 NODE_PROGRAM="$ROOT_DIR/ExternBin/nodejs/bin/node"
+CADDY_PROGRAM="$ROOT_DIR/ExternBin/caddy/caddy"
 
 # A field of <build>/BUILD (DCF, one record), or nothing
 build_field() {
@@ -435,11 +437,58 @@ cli_route() {
 $CODE_CLI" cli "$ROOT_DIR" "$SCRIPT" ${args[@]+"${args[@]}"} </dev/null
 }
 
-# `rave launcher [anything]`: the old launcher is gone, and its replacement is
-# not here yet. The notice goes to standard error before any check of the
-# build, sudo or R, and the exit status is 1, whatever the options are.
-launcher_notice() {
-  fail "The RAVE launcher is being rebuilt and is not in this version. Open RAVE with rave start, or run it in the background with rave job start --type=rave_session (rave --help lists the commands)."
+# `rave launcher [--no-browser] [--exit-on-restart]`: runs launcher 2 strictly
+# from this installation's own bundle (R library, Python, Caddy and `rave`),
+# ignoring user profiles and caller environment variables that would redirect
+# them. --exit-on-restart is used by RAVE.app so an Admin Tools Restart exits
+# with status 75 instead of looping inside R, letting RAVE.app restart and
+# reload (including after a Port change).
+start_launcher() {
+  local arg launch_browser=TRUE restart=TRUE caddy=""
+  while [ $# -gt 0 ]; do
+    arg="$1"
+    shift
+    case "$arg" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --no-browser) launch_browser=FALSE ;;
+      --exit-on-restart) restart=FALSE ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
+  [ -z "$PROFILE_GIVEN" ] ||
+    fail "rave launcher does not take --profile; choose profiles inside the launcher."
+  refuse_sudo
+  check_build
+  [ -f "$PYTHON_PROGRAM" ] && [ -x "$PYTHON_PROGRAM" ] ||
+    fail "Python for RAVE isn't installed. Run the RAVE installer again and keep \"Python for RAVE\" ticked."
+  if [ -f "$CADDY_PROGRAM" ] && [ -x "$CADDY_PROGRAM" ]; then
+    caddy="$CADDY_PROGRAM"
+  fi
+  # Pin the launcher process to this bundle's profile and clear variables that
+  # could redirect R libraries, Python/rpymat, `rave`, Django settings or the
+  # ownership record. Test/debug hooks set above (RAVE_RSCRIPT, RAVE_BUILD_DIR,
+  # RAVE_LAUNCHER2_HOME) remain available when explicitly set.
+  export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"
+  unset R_LIBS_USER R_LIBS_SITE RAVE_CLI RAVE_PROFILE_PATH RAVE_PROFILE_STRICT \
+    DJANGO_SETTINGS_MODULE R_RPYMAT_CONDA_EXE R_RPYMAT_CONDA_PREFIX \
+    R_RPYMAT_CONDA_ENV R_RPYMAT_ROOT RETICULATE_PYTHON RETICULATE_PYTHON_FALLBACK \
+    RAVE_LAUNCHER2_RECORD RAVE_LAUNCHER2_OWNER_PID RAVE_LAUNCHER2_BUILD
+  exec "$RSCRIPT" --vanilla -e ".libPaths($LIBRARY_R, include.site = FALSE)
+# rave-pkg-launcher:$BUILD_ID
+quit(save = 'no', status = ravemanager:::pkg_start_launcher(
+  launch_browser = $launch_browser,
+  rave = $(r_string "$SCRIPT"),
+  python = $(r_string "$PYTHON_PROGRAM"),
+  caddy = $(r_string "$caddy"),
+  restart = $restart,
+  build_id = $(r_string "$BUILD_ID")
+))" </dev/null
 }
 
 # `rave session new | list | stop <id> | stop --all`
@@ -1078,7 +1127,7 @@ case "$command" in
     subject_command "$@"
     ;;
   launcher)
-    launcher_notice
+    start_launcher "$@"
     ;;
   session)
     session_command "$@"

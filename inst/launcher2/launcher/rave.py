@@ -45,6 +45,14 @@ class RaveCommand:
         env.pop("RAVE_PROFILE_PATH", None)
         env.pop("RAVE_PROFILE_STRICT", None)
         env.pop("PYTHONDONTWRITEBYTECODE", None)
+        env.pop("RAVE_LAUNCHER2_RECORD", None)
+        env.pop("RAVE_LAUNCHER2_OWNER_PID", None)
+        env.pop("RAVE_LAUNCHER2_BUILD", None)
+        # Drop processx's cleanup_tree marker so detached RAVE sessions and jobs
+        # survive a launcher restart (only Python and Caddy stay in the tree).
+        for key in list(env):
+            if key.startswith("PROCESSX_"):
+                env.pop(key, None)
         return env
 
     def _call(self, words):

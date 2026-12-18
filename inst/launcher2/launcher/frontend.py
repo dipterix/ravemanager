@@ -32,6 +32,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import tls
 from .dcf import LauncherSettings
@@ -46,8 +47,10 @@ STOP_WAIT = 5.0
 # caddy.log starts again when it is larger than this
 LOG_LIMIT = 1 << 20
 # Seconds between checks that the name still resolves to this Mac, for the
-# redirect to HTTPS
+# redirect to HTTPS (shorter after a failed lookup so DNS propagation is seen
+# promptly).
 RESOLVE_TTL = 600.0
+RESOLVE_FAIL_TTL = 60.0
 
 CONFIG = "caddy.json"
 LOG = "caddy.log"
@@ -180,18 +183,25 @@ class Frontend:
                 return ""
             return f"https://{self.name}:{self.https_port}/"
 
+    def clear_resolved(self) -> None:
+        """Drop the cached DNS check (after start, stop or an address update)."""
+        with self._lock:
+            self._resolved = None
+
     def https_url(self, path: str = "/") -> str:
         """https://<name>:<HttpsPort><path> while Caddy runs and the name
         resolves to this Mac's registered address here (checked again after
-        RESOLVE_TTL seconds), else "": where to send a page asked for over
-        HTTP. A name that does not resolve (DNS rebinding protection) keeps
-        visitors on HTTP rather than sending them nowhere."""
+        RESOLVE_TTL seconds, or RESOLVE_FAIL_TTL after a failed lookup), else
+        "": where to send a page asked for over HTTP. A name that does not
+        resolve (DNS rebinding protection) keeps visitors on HTTP rather than
+        sending them nowhere."""
         with self._lock:
             if not self.running():
                 return ""
             name, port, cached = self.name, self.https_port, self._resolved
         now = time.monotonic()
-        if cached is None or cached[0] != name or now - cached[2] > RESOLVE_TTL:
+        ttl = RESOLVE_TTL if (cached is not None and cached[1]) else RESOLVE_FAIL_TTL
+        if cached is None or cached[0] != name or now - cached[2] > ttl:
             try:
                 address = tls.Identity.load(self.folder).address
             except OSError:
@@ -223,6 +233,7 @@ class Frontend:
             if self.running():
                 return True
             self._close()
+            self._resolved = None
             self.error, self.note = "", ""
             problem = self._start()
             if problem:
@@ -316,6 +327,7 @@ class Frontend:
                     process.kill()
                     process.wait(STOP_WAIT)
             self._close()
+            self._resolved = None
             (self.folder / PID).unlink(missing_ok=True)
             self.error = ""
 
@@ -352,6 +364,17 @@ def set_frontend(frontend) -> None:
 
 # ---- HTTP to HTTPS -----------------------------------------------------------
 
+def _is_navigation(request) -> bool:
+    """Whether `request` is a browser page navigation (GET or HEAD with
+    Sec-Fetch-Mode: navigate, or accepting text/html without that header)."""
+    if request.method not in ("GET", "HEAD"):
+        return False
+    mode = request.META.get("HTTP_SEC_FETCH_MODE", "")
+    if mode:
+        return mode == "navigate"
+    return "text/html" in request.META.get("HTTP_ACCEPT", "")
+
+
 def wants_https(request) -> bool:
     """Whether a request is a page that a browser on another computer opens
     over plain HTTP: a GET or HEAD that did not come through Caddy, from an
@@ -360,23 +383,35 @@ def wants_https(request) -> bool:
     text/html). The pages' own calls (fetch) are left alone: a redirect to
     another origin would fail them, and the page's next navigation moves it
     to HTTPS."""
-    if request.method not in ("GET", "HEAD") or request.is_secure():
+    if request.is_secure() or not _is_navigation(request):
         return False
     try:
         if ipaddress.ip_address(normal_address(request.META.get("REMOTE_ADDR", ""))).is_loopback:
             return False
     except ValueError:
         pass
-    mode = request.META.get("HTTP_SEC_FETCH_MODE", "")
-    if mode:
-        return mode == "navigate"
-    return "text/html" in request.META.get("HTTP_ACCEPT", "")
+    return True
+
+
+def _canonical_https(request, target: str) -> bool:
+    """Whether an HTTPS request already arrived at `target`'s host name."""
+    expected = (urlsplit(target).hostname or "").rstrip(".").lower()
+    if not expected:
+        return True
+    from django.core.exceptions import DisallowedHost
+    from django.http.request import split_domain_port
+    try:
+        host, _ = split_domain_port(request.get_host())
+    except DisallowedHost:
+        return True
+    return host.rstrip(".").lower() == expected
 
 
 class HttpsRedirectMiddleware:
-    """Sends a page asked for over plain HTTP from another computer to the
-    same page over HTTPS (wants_https(), Frontend.https_url()), with a 302:
-    not a permanent redirect, which browsers would keep after HTTPS is
+    """Sends a page asked for over plain HTTP from another computer (or over
+    HTTPS at another host, such as a LAN IP after clicking through the
+    certificate warning) to the same page at the canonical HTTPS name, with a
+    302: not a permanent redirect, which browsers would keep after HTTPS is
     turned off."""
 
     def __init__(self, get_response):
@@ -386,6 +421,11 @@ class HttpsRedirectMiddleware:
         if wants_https(request):
             target = get_frontend().https_url(request.get_full_path())
             if target:
+                from django.http import HttpResponseRedirect
+                return HttpResponseRedirect(target)
+        elif request.is_secure() and _is_navigation(request):
+            target = get_frontend().https_url(request.get_full_path())
+            if target and not _canonical_https(request, target):
                 from django.http import HttpResponseRedirect
                 return HttpResponseRedirect(target)
         return self.get_response(request)
@@ -480,6 +520,7 @@ def https_action(words) -> str:
         return ready_text(frontend, tls.Identity.load(folder).name, address)
     if verb == "update-ip":
         tls.update_address(folder, launcher.cert_broker, address)
+        get_frontend().clear_resolved()
         return f"{tls.Identity.load(folder).name} now points at {address}."
     raise tls.TlsError(f"There is no HTTPS action {verb or 'without a name'}.")
 
@@ -507,6 +548,7 @@ def upkeep(clock=time.time) -> str:
         else:
             try:
                 tls.update_address(folder, launcher.cert_broker, address)
+                frontend.clear_resolved()
                 _toast("info", f"{identity.name} now points at {address}, this Mac's new address.")
             except tls.TlsError as error:
                 problems.append(f"The address of {identity.name} was not updated: {error}")

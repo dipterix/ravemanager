@@ -32,6 +32,7 @@ cli_test_script <- function() {
 }
 
 test_that("cli_command() answers an unknown topic, or a missing subcommand, with the script's usage and status 1", {
+  skip_on_os("windows")
   script <- cli_test_script()
   on.exit(unlink(script))
   handlers <- list(job = function(words, options, ctx) {

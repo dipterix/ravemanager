@@ -191,7 +191,9 @@ ci_test_ignored <- function(dir) {
   ignored <- system2("git", c("-C", shQuote(dir), "ls-files", "--others", "--ignored",
                               "--exclude-standard", "--directory", "--", "installer/"),
                      stdout = TRUE)
-  ignored[!startsWith(ignored, "installer/macos/build/") & !grepl("(^|/)[.]DS_Store$", ignored)]
+  ignored[!startsWith(ignored, "installer/macos/build/") &
+          !grepl("(^|/)[.]DS_Store$", ignored) &
+          ignored != "installer/cert-broker/.env.deploy"]
 }
 
 # A CI script's lines without comments and blank lines, trimmed, as one text
@@ -1157,12 +1159,12 @@ test_that("the installer's pages name rave start and rave job, not the RAVE wind
 test_that("the README describes every command of the rave script", {
   readme <- paste(readLines(file.path(ci_test_installer, "README.md")), collapse = "\n")
   for (text in c(
-    "| `rave launcher [anything]` |", "| `rave session new` |", "| `rave session list [--all] [--json]` |",
+    "| `rave launcher [--no-browser]` |", "| `rave session new` |", "| `rave session list [--all] [--json]` |",
     "| `rave session stop <id>` or `--all` |", "| `rave --log <file> <command> [args]` |",
     "| `rave template add <name>...` |", "| `rave snippets update` |", "| `rave snippets use-shared` |",
     "| `rave subject install ", "| `rave subject openneuro <accession>",
     "`py-<name>` (conda) and `pip-<name>` (pip)", "numpy and scipy never change",
-    "The RAVE launcher is being rebuilt and is not in this version. Open RAVE with rave start, or run it in the background with rave job start --type=rave_session (rave --help lists the commands).",
+    "ravemanager:::pkg_start_launcher()",
     "RAVE_WARNING_FILE"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
@@ -1196,7 +1198,7 @@ test_that("the README describes every command of the rave script", {
     expect_match(readme, text, fixed = TRUE, label = text)
   }
   # The commands that are gone
-  for (text in c("| `rave host ", "| `rave remote ", "start_launcher()", "jobs.dcf",
+  for (text in c("| `rave host ", "| `rave remote ", "`start_launcher()`", "jobs.dcf",
                  "`host` and `remote`")) {
     expect_false(grepl(text, readme, fixed = TRUE), label = text)
   }
@@ -1218,7 +1220,7 @@ test_that("the README describes quitting RAVE.app, the shared snippets and the c
     "too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).",
     "`~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which",
     "`launcher.log` gets a line for each session", "an alert shows the end of `launcher.log`",
-    "RAVE.app then reports that the launcher stopped before it was ready",
+    "starts `rave launcher --no-browser --exit-on-restart`",
     "When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file",
     # Quitting: the Dock menu asks only with the window open
     "With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while",
@@ -1239,7 +1241,7 @@ test_that("the README describes quitting RAVE.app, the shared snippets and the c
     # ~/.Rprofile, as bin/rave's cli_route() has them
     "argument, `--profile=<absolute path>`; no other R process gets it as an argument.",
     "`--all` or `--json`, `session delete`, and any word the script does not know. Of these,",
-    "1). `rave launcher` and `rave job log` skip the checks.",
+    "1). `rave launcher` refuses `--profile` and unknown options before `sudo` and the R checks; `rave job log` skips the checks.",
     "holds for the commands `ravemanager:::cli_command()` runs (`job`, `status`, `profile`,",
     # The job commands make and delete session folders in the runtime folder
     "session job's `rave session new` makes one, and `rave job delete` and `rave session"
@@ -1253,10 +1255,8 @@ test_that("the README describes quitting RAVE.app, the shared snippets and the c
                  "| `rave session delete` |", "| `rave package list` |", "in the same fields")) {
     expect_false(grepl(text, readme, fixed = TRUE), label = text)
   }
-  # The app no longer adopts a launcher
-  for (text in c("is adopted", "A launcher that has no marker", "`rave-pkg-launcher:<BuildId>` on its")) {
-    expect_false(grepl(text, readme, fixed = TRUE), label = text)
-  }
+  # The app owns and adopts launcher 2 via launcher.dcf and its marker
+  expect_match(readme, "# rave-pkg-launcher:<BuildId>", fixed = TRUE)
   # What went with the launcher, the RAVE server and remote use
   for (text in c("### The launcher", "### Jobs, the RAVE server and remote use", "Remote Connection:",
                  "`~/Library/Application Support/RAVE/jobs.dcf`", "`inst/launcher/REMOTE-API.md`",

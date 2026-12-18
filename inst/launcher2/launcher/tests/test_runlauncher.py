@@ -311,8 +311,41 @@ class RunLauncherTests(TestCase):
         self.run_command("--no-browser")
         self.assertEqual(self.poller_calls, ["start", "stop"])
 
+    def test_launcher_record_written_with_owner_pid_and_not_clobbered_when_locked(self):
+        record_path = self.folder / "Launcher" / "launcher.dcf"
+        seen = {}
+        original = runlauncher.serve
+
+        def capture_serve(app, **kwargs):
+            seen["during"] = DcfFile(record_path).read()
+            return original(app, **kwargs)
+
+        env = {"RAVE_LAUNCHER2_RECORD": str(record_path),
+               "RAVE_LAUNCHER2_OWNER_PID": "4242",
+               "RAVE_LAUNCHER2_BUILD": "2026.12.3"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(runlauncher, "serve", capture_serve):
+            self.run_command("--no-browser")
+        self.assertEqual(seen["during"], {
+            "Pid": "4242",
+            "Port": "18765",
+            "URL": "http://127.0.0.1:18765/",
+            "Build": "2026.12.3",
+        })
+        self.assertFalse(record_path.exists())
+
+        # A second launcher that hits the lock neither overwrites nor removes it
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text("Pid: 1111\nPort: 19999\nURL: http://127.0.0.1:19999/\n")
+        lock = self.folder / "launcher.lock"
+        lock.write_text("Pid: 2222\nURL: http://127.0.0.1:19999/\n")
+        with open(lock, "a+") as held, mock.patch.dict(os.environ, env):
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.run_command("--no-browser")
+        self.assertEqual(DcfFile(record_path).read()["Pid"], "1111")
+
     def test_launcher_url_forms(self):
         self.assertEqual(runlauncher.launcher_url("127.0.0.1", 8000), "http://127.0.0.1:8000/")
         self.assertEqual(runlauncher.launcher_url("0.0.0.0", 8000), "http://127.0.0.1:8000/")
+        self.assertEqual(runlauncher.launcher_url("::", 8000), "http://127.0.0.1:8000/")
         self.assertEqual(runlauncher.launcher_url("::1", 8000), "http://[::1]:8000/")
-        self.assertEqual(runlauncher.launcher_url("192.168.1.5", 8000), "http://192.168.1.5:8000/")
+        self.assertEqual(runlauncher.launcher_url("192.168.1.5", 8000), "http://127.0.0.1:8000/")

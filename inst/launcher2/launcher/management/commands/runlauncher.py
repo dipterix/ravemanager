@@ -19,6 +19,7 @@ printed). 1: the address is in use (the message is printed).
 import fcntl
 import logging
 import os
+import signal
 import sys
 import threading
 import webbrowser
@@ -82,12 +83,48 @@ def write_record(stream, record: dict) -> None:
 
 
 def launcher_url(host: str, port: int) -> str:
-    """The URL of a launcher that listens on host:port."""
-    if host in ("127.0.0.1", "0.0.0.0"):
-        return f"http://127.0.0.1:{port}/"
-    if ":" in host:
-        return f"http://[{host}]:{port}/"
-    return f"http://{host}:{port}/"
+    """The loopback URL of a launcher that listens on host:port.
+
+    serve_options() always binds 127.0.0.1:<port> except for ::1, so this stays
+    on loopback even when Host is a LAN address (RAVE.app accepts only loopback
+    URLs).
+    """
+    if host in ("::1", "[::1]"):
+        return f"http://[::1]:{port}/"
+    return f"http://127.0.0.1:{port}/"
+
+
+def write_launcher_record(path: str, pid: str, port: int, url: str, build: str = "") -> None:
+    """Write RAVE.app's launcher.dcf record atomically."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    record = {"Pid": pid, "Port": str(port), "URL": url}
+    if build:
+        record["Build"] = build
+    DcfFile(target).write(record)
+
+
+def remove_launcher_record(path: str, pid: str) -> None:
+    """Remove RAVE.app's launcher.dcf record when it still names `pid`."""
+    if not path:
+        return
+    target = Path(path)
+    try:
+        if DcfFile(target).read().get("Pid") == pid:
+            target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _install_sigterm():
+    """Turn SIGTERM into KeyboardInterrupt on the main thread so Caddy stops."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+
+    def handle(_signum, _frame):
+        raise KeyboardInterrupt()
+
+    return signal.signal(signal.SIGTERM, handle)
 
 
 def serve_options(host: str, port: int, threads: int) -> dict:
@@ -155,6 +192,10 @@ class Command(BaseCommand):
         owner_user()
         Action.objects.filter(status__in=("queued", "running")).update(
             status="failed", output=LEFT_BEHIND, finished=timezone.now())
+        record_path = os.environ.get("RAVE_LAUNCHER2_RECORD", "").strip()
+        owner_pid = os.environ.get("RAVE_LAUNCHER2_OWNER_PID", "").strip() or str(os.getpid())
+        build_id = os.environ.get("RAVE_LAUNCHER2_BUILD", "").strip()
+        prev_sigterm = _install_sigterm()
         poller = get_poller()
         poller.start()
         frontend = get_frontend()
@@ -173,6 +214,8 @@ class Command(BaseCommand):
             if https_url:
                 record["HttpsURL"] = https_url
             write_record(lock, record)
+            if record_path:
+                write_launcher_record(record_path, owner_pid, port, url, build_id)
             self._say(f"RAVE launcher 2 of {owner_username()}")
             self._say(f"URL: {url}")
             opened = url
@@ -210,6 +253,9 @@ class Command(BaseCommand):
         finally:
             get_poller().stop()
             frontend.stop()
+            remove_launcher_record(record_path, owner_pid)
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
 
     def _first_start(self):
         try:

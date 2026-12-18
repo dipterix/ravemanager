@@ -834,10 +834,10 @@ final class LauncherController {
         console.prepare()
         startOffset = console.size()
         scanOffset = startOffset
-        console.note("starting \(rave) launcher --no-browser")
+        console.note("starting \(rave) launcher --no-browser --exit-on-restart")
         let started = Process()
         started.executableURL = URL(fileURLWithPath: rave)
-        started.arguments = ["launcher", "--no-browser"]
+        started.arguments = ["launcher", "--no-browser", "--exit-on-restart"]
         started.standardInput = FileHandle.nullDevice
         started.standardOutput = console.handle ?? FileHandle.nullDevice
         started.standardError = console.handle ?? FileHandle.nullDevice
@@ -1121,7 +1121,7 @@ final class LauncherController {
         }
         owned = false
         if !signaled && status == 75 {
-            console.note("the launcher stopped to load new packages (exit status 75): starting it again")
+            console.note("the launcher asked for a restart (exit status 75): starting it again")
             onEvent?(.restarting(afterUpdate: true))
             start()
             return

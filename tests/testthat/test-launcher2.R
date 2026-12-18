@@ -116,6 +116,52 @@ test_that("start_launcher2() gives --restarted after --no-browser to a run after
   )
 })
 
+test_that("start_launcher2(restart = FALSE) returns invisible 75L instead of looping", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(75, 0))
+  res <- withVisible(suppressMessages(
+    start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python,
+                    home = file.path(fx$home, "d"), restart = FALSE)
+  ))
+  expect_false(res$visible)
+  expect_identical(res$value, 75L)
+  expect_length(fx$runs(), 1L)
+})
+
+test_that("pkg_start_launcher() sets record env vars and removes launcher.dcf only when Pid matches", {
+  fx <- launcher2_fixture()
+  fx$statuses(0)
+  writeLines(c(
+    "#!/bin/bash",
+    "if [ \"$1 $2 $3 $4\" = \"-B -E -s -c\" ]; then exit 0; fi",
+    "mkdir -p \"$(dirname \"$RAVE_LAUNCHER2_RECORD\")\"",
+    "printf 'Pid: %s\\nPort: 18765\\nURL: http://127.0.0.1:18765/\\nBuild: %s\\n' \"$RAVE_LAUNCHER2_OWNER_PID\" \"$RAVE_LAUNCHER2_BUILD\" > \"$RAVE_LAUNCHER2_RECORD\"",
+    "echo \"$DJANGO_SETTINGS_MODULE\" > \"$FAKE_PY_TRACE\"",
+    "exit 0"
+  ), fx$python)
+  Sys.chmod(fx$python, "0755")
+  record <- file.path(fx$home, "Library", "Logs", "RAVE", "Launcher", "launcher.dcf")
+  res <- testthat::with_mocked_bindings(
+    ravemanager:::pkg_start_launcher(
+      launch_browser = FALSE, rave = fx$rave, python = fx$python,
+      home = file.path(fx$home, "d"), caddy = "", restart = FALSE, build_id = "2026.12.3"
+    ),
+    rave_paths = function() list(logs = file.path(fx$home, "Library", "Logs", "RAVE"),
+                                 support = file.path(fx$home, "support")),
+    .package = "ravemanager"
+  )
+  expect_identical(res, 0L)
+  expect_false(file.exists(record))
+  expect_identical(readLines(fx$trace), "launcher2.settings")
+  # A record belonging to another pid is left untouched
+  dir.create(dirname(record), recursive = TRUE, showWarnings = FALSE)
+  writeLines("Pid: 999999\nPort: 18765\nURL: http://127.0.0.1:18765/", record)
+  expect_false(ravemanager:::launcher2_remove_record(record, Sys.getpid()))
+  expect_true(file.exists(record))
+  expect_true(ravemanager:::launcher2_remove_record(record, 999999))
+  expect_false(file.exists(record))
+})
+
 test_that("start_launcher2() passes on absolute paths: ~ expanded, relative ones from the working folder, links kept", {
   fx <- launcher2_fixture()
   fx$statuses(c(0, 0))

@@ -1296,44 +1296,119 @@ test_that("update fails offline before changing anything", {
   expect_identical(readLines(file.path(copy, "RAVE-INSTALLER")), "2026.01.0")
 })
 
-# ---- rave launcher (retired), --log, rave session, the change marker and the records ----
+# ---- rave launcher, --log, rave session, the change marker and the records ----
 
 iso_pattern <- "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}"
 
-test_that("rave launcher says the launcher is being rebuilt and exits 1, with any options", {
+test_that("rave launcher rejects --profile, unknown options, --port, sudo and missing Python before running R", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
-  notice <- paste(
-    "The RAVE launcher is being rebuilt and is not in this version.",
-    "Open RAVE with rave start, or run it in the background with rave job start --type=rave_session",
-    "(rave --help lists the commands)."
-  )
-  res <- run_rave(fx, c("launcher", "--port", "1234"), env = c(RAVE_RSCRIPT = rscript))
-  expect_identical(res$status, 1L)
-  expect_identical(res$output, notice)
-  # With no options, and with sudo: the same, before any check of the build
-  for (args in list("launcher", c("launcher", "--bogus"), c("launcher", "--no-browser"))) {
-    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
-    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
-    expect_identical(res$output, notice, info = paste(args, collapse = " "))
+  # -h / --help prints usage with exit 0 and runs no R
+  for (flag in c("-h", "--help")) {
+    res <- run_rave(fx, c("launcher", flag), env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 0L, info = flag)
+    expect_match(res$output, "rave launcher [--no-browser]", fixed = TRUE, info = flag)
   }
-  # No R ran, not even the probe of R's minor
+  # --port (removed) and unknown flags fail with usage and exit 1, no R
+  for (args in list(c("launcher", "--port", "1234"), c("launcher", "--port=1234"),
+                    c("launcher", "--bogus"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_match(res$output, "Usage:", fixed = TRUE, info = paste(args, collapse = " "))
+  }
+  # --profile is refused
+  personal <- file.path(fx$tmp, "custom.dcf")
+  writeLines("paths/library: /tmp", personal)
+  res <- run_rave(fx, c("--profile", personal, "launcher"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L)
+  expect_match(res$output, "rave launcher does not take --profile", fixed = TRUE)
+  # sudo is refused before any R check
+  res <- run_rave(fx, "launcher", env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
+  expect_identical(res$status, 1L)
+  expect_match(res$output, "doesn't run under sudo", fixed = TRUE)
   expect_length(fake_rscript_calls(rscript), 0)
+  # Missing bundled Python fails with a clear message after the R-minor probe
+  res <- run_rave(fx, "launcher", env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L)
+  expect_match(res$output, "Python for RAVE isn't installed", fixed = TRUE)
+  expect_length(fake_rscript_calls(rscript), 1)
 })
 
-test_that("rave --help names no launcher, host or remote command", {
+test_that("rave launcher pins the bundle paths, passes flags and strips redirecting env vars", {
+  fx <- new_fake_root()
+  env_dir <- fake_root_python(fx)
+  real_root <- normalizePath(fx$root, winslash = "/", mustWork = TRUE)
+  python <- file.path(real_root, "ExternBin", "conda", "envs", "rave-rpymat-conda-env", "bin", "python")
+  env_dump <- file.path(fx$tmp, "launcher-env.txt")
+  rscript <- file.path(fx$tmp, "fake-rscript-env")
+  writeLines(c(
+    "#!/bin/bash",
+    "if echo \"$*\" | grep -q 'R.version'; then",
+    sprintf("  echo '%s'", fx$r_minor),
+    "  exit 0",
+    "fi",
+    sprintf("printf '%%s\\n' \"$@\" > '%s.args'", env_dump),
+    sprintf("env > '%s'", env_dump),
+    "exit 0"
+  ), rscript)
+  Sys.chmod(rscript, "0755")
+
+  res <- run_rave(fx, c("launcher", "--no-browser", "--exit-on-restart"), env = c(
+    RAVE_RSCRIPT = rscript,
+    RAVE_CLI = "/other/rave",
+    RAVE_PKG_PROFILE = "/other/profile.dcf",
+    RAVE_PROFILE_PATH = "/other/user.dcf",
+    RAVE_PROFILE_STRICT = "true",
+    R_LIBS_USER = "/other/rlib",
+    R_LIBS_SITE = "/other/rsite",
+    DJANGO_SETTINGS_MODULE = "other.settings",
+    R_RPYMAT_CONDA_EXE = "/other/conda",
+    R_RPYMAT_CONDA_PREFIX = "/other/prefix",
+    RETICULATE_PYTHON = "/other/python",
+    RAVE_LAUNCHER2_RECORD = "/other/launcher.dcf",
+    RAVE_LAUNCHER2_OWNER_PID = "99999",
+    RAVE_LAUNCHER2_BUILD = "0.0.0"
+  ))
+  expect_identical(res$status, 0L, info = res$output)
+  args_text <- paste(readLines(paste0(env_dump, ".args")), collapse = "\n")
+  expect_match(args_text, "--vanilla", fixed = TRUE)
+  expect_match(args_text, paste0("# rave-pkg-launcher:", fx$build_id), fixed = TRUE)
+  expect_match(args_text, "ravemanager:::pkg_start_launcher(", fixed = TRUE)
+  expect_match(args_text, "launch_browser = FALSE", fixed = TRUE)
+  expect_match(args_text, "restart = FALSE", fixed = TRUE)
+  expect_match(args_text, sprintf('python = "%s"', python), fixed = TRUE)
+  expect_match(args_text, 'caddy = ""', fixed = TRUE)
+
+  seen_env <- readLines(env_dump)
+  expect_true(paste0("RAVE_PKG_PROFILE=", file.path(real_root, "profiles", "rave.dcf")) %in% seen_env)
+  for (var in c("RAVE_CLI", "RAVE_PROFILE_PATH", "RAVE_PROFILE_STRICT", "R_LIBS_USER",
+                "R_LIBS_SITE", "DJANGO_SETTINGS_MODULE", "R_RPYMAT_CONDA_EXE",
+                "R_RPYMAT_CONDA_PREFIX", "RETICULATE_PYTHON", "RAVE_LAUNCHER2_RECORD",
+                "RAVE_LAUNCHER2_OWNER_PID", "RAVE_LAUNCHER2_BUILD")) {
+    expect_false(any(startsWith(seen_env, paste0(var, "="))), info = var)
+  }
+
+  # With bundled Caddy present and no flags, launch_browser/restart are TRUE and Caddy is passed
+  caddy <- file.path(fx$root, "ExternBin", "caddy", "caddy")
+  dir.create(dirname(caddy), recursive = TRUE)
+  writeLines(c("#!/bin/bash", "exit 0"), caddy)
+  Sys.chmod(caddy, "0755")
+  res2 <- run_rave(fx, "launcher", env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res2$status, 0L, info = res2$output)
+  args_text2 <- paste(readLines(paste0(env_dump, ".args")), collapse = "\n")
+  expect_match(args_text2, "launch_browser = TRUE", fixed = TRUE)
+  expect_match(args_text2, "restart = TRUE", fixed = TRUE)
+  expect_match(args_text2, sprintf('caddy = "%s"', file.path(real_root, "ExternBin", "caddy", "caddy")), fixed = TRUE)
+})
+
+test_that("rave --help names rave launcher, and no host or remote command", {
   fx <- new_fake_root()
   res <- run_rave(fx, "--help")
   expect_identical(res$status, 0L)
-  for (word in c("rave launcher", "rave host", "rave remote")) {
+  expect_match(res$output, "rave launcher [--no-browser]", fixed = TRUE)
+  for (word in c("rave host", "rave remote")) {
     expect_false(grepl(word, res$output, fixed = TRUE), info = word)
   }
-})
-
-test_that("bin/rave no longer looks for RAVE.app in other accounts", {
-  fx <- new_fake_root()
-  script <- readLines(fx$script)
-  expect_false(any(grepl("rave-pkg-launcher", script, fixed = TRUE)))
 })
 
 test_that("--log writes header, output and footer to a file whose path has spaces", {

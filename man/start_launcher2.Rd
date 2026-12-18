@@ -9,7 +9,8 @@ start_launcher2(
   rave = launcher2_default_rave(),
   python = NULL,
   home = launcher2_home(),
-  caddy = NULL
+  caddy = NULL,
+  restart = TRUE
 )
 }
 \arguments{
@@ -34,10 +35,17 @@ over \verb{HTTPS}; the default \code{NULL} is
 \file{/Applications/rave/ExternBin/caddy/caddy} when it exists, otherwise
 the \code{caddy} on the search path; without one, the launcher serves
 \verb{HTTP} only}
+
+\item{restart}{whether to run the launcher again inside this call when it
+exits with status 75 (Restart); when \code{FALSE}, return \code{75L} so a
+supervisor such as \code{RAVE.app} can restart and reload it; default is
+true}
 }
 \value{
-Invisible \code{0L} when the launcher stopped normally; an error
-when it could not start or ended with another exit status.
+Invisible \code{0L} when the launcher stopped normally, invisible
+\code{75L} when \code{restart} is \code{FALSE} and the launcher asked for a
+restart, or an error when it could not start or ended with another exit
+status.
 }
 \description{
 Starts launcher 2, a web page (a \pkg{Django} application

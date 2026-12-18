@@ -130,6 +130,19 @@ class RaveCommandTests(unittest.TestCase):
         self.assertIsNone(env.get("PYTHONDONTWRITEBYTECODE"))
         self.assertEqual(env["RAVE_RSCRIPT"], "/z")
 
+    def test_the_child_environment_drops_processx_and_record_variables(self):
+        extra = {
+            "PROCESSX_PS12345_67890": "YES",
+            "PROCESSX_RM_PATH": "/bin/rm",
+            "RAVE_LAUNCHER2_RECORD": "/tmp/launcher.dcf",
+            "RAVE_LAUNCHER2_OWNER_PID": "123",
+            "RAVE_LAUNCHER2_BUILD": "2026.12.3",
+        }
+        with mock.patch.dict(os.environ, extra):
+            env = self.rave.environment()
+        for key in extra:
+            self.assertIsNone(env.get(key), key)
+
 
 class CannedOutputTests(unittest.TestCase):
     def test_the_canned_outputs_have_the_phase0_keys_in_order(self):

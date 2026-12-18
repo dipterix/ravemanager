@@ -605,17 +605,24 @@ class PollerThreadTests(unittest.TestCase):
         self.assertIs(get_poller(), other)
 
     def test_request_exit_stops_the_poller_then_exits_with_the_status(self):
+        from launcher.frontend import set_frontend
         order = []
 
         class FakePoller:
             def stop(self, timeout=5.0):
                 order.append("stop")
 
+        class FakeFrontend:
+            def stop(self):
+                order.append("frontend")
+
         self.addCleanup(set_poller, None)
+        self.addCleanup(set_frontend, None)
         set_poller(FakePoller())
+        set_frontend(FakeFrontend())
         with mock.patch.object(lifecycle, "_exit", order.append):
             thread = lifecycle.request_exit(75, delay=0)
             thread.join(5.0)
         self.assertFalse(thread.is_alive())
         self.assertTrue(thread.daemon)
-        self.assertEqual(order, ["stop", 75])
+        self.assertEqual(order, ["stop", "frontend", 75])

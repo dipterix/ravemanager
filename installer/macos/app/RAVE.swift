@@ -539,7 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case .restarting(let afterUpdate):
             if window != nil {
                 showStatus("Starting RAVE again", afterUpdate
-                    ? "RAVE was updated: the launcher starts again with the new packages."
+                    ? "The RAVE launcher is starting again."
                     : "The RAVE launcher has stopped: RAVE starts it again.")
             }
         case .failed(let why):
