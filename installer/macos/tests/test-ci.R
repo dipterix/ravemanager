@@ -32,7 +32,7 @@ ci_test_tests_workflow <- file.path(ci_test_checkout, ".github", "workflows",
                                     "macos-installer-tests.yaml")
 ci_test_workflows <- list.files(file.path(ci_test_checkout, ".github", "workflows"),
                                 pattern = "[.]ya?ml$", full.names = TRUE)
-ci_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "info", "check",
+ci_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "caddy", "info", "check",
                     "app", "buildtools", "sign", "pkg", "notarize")
 # The build job's secrets (the certificates), then job notarize's (the
 # notary key)
@@ -216,8 +216,9 @@ ci_test_session_id_pattern <- function() {
 # (installer/macos/README.md, "CI cache")
 ci_test_cache_paths <- paste0("${{ runner.temp }}/rave-installer/", c(
   "cran/*.pkg", "downloads/pandoc-*.zip", "downloads/node-v*-darwin-arm64.tar.gz",
-  "downloads/Miniforge3-*-MacOSX-arm64.sh", "downloads/templates", "downloads/macos-libs",
-  "downloads/tools", "roots/build/library", "roots/conda", "state/python.dcf"
+  "downloads/caddy_*_mac_arm64.tar.gz", "downloads/Miniforge3-*-MacOSX-arm64.sh",
+  "downloads/templates", "downloads/macos-libs", "downloads/tools", "roots/build/library",
+  "roots/conda", "state/python.dcf"
 ))
 
 # ---- The checkout ----------------------------------------------------------------
@@ -472,18 +473,20 @@ test_that("test-install checks Python, Node.js, rave run and RAVE's bin folder, 
   expect_lt(at('/usr/bin/touch "$items_stamp"'), at("check_items as_standard"))
   expect_lt(at("check_items as_standard"), at('-newer "$items_stamp"'))
   # Every RAVE install script in this install's log, each under 5 minutes
-  expect_match(code, 'ci_check_durations "$this_install" 7 300', fixed = TRUE)
+  expect_match(code, 'ci_check_durations "$this_install" 9 300', fixed = TRUE)
   # After the uninstall: no ExternBin, no bin folder
   expect_match(code, 'ci_check "ExternBin is gone" test ! -e "$RAVE_ROOT/ExternBin"', fixed = TRUE)
   expect_match(code, 'ci_check "bin/ is gone" test ! -e "$RAVE_ROOT/bin"', fixed = TRUE)
 })
 
-test_that("test-other-r installs without Python and Node.js, and RAVE works without them", {
+test_that("test-other-r installs without Python, Node.js and Caddy, and RAVE works without them", {
   code <- ci_test_code("test-other-r.sh")
-  expect_match(code, 'ci_untick "$choices" org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs', fixed = TRUE)
+  expect_match(code, paste('ci_untick "$choices" org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs',
+                           "org.rave-ieeg.rave.caddy\n"), fixed = TRUE)
   expect_match(code, 'ci_install "$PKG" "$choices"', fixed = TRUE)
   expect_match(code, 'ci_check "no Python" test ! -e "$RAVE_ROOT/ExternBin/conda"', fixed = TRUE)
   expect_match(code, 'ci_check "no Node.js" test ! -e "$RAVE_ROOT/ExternBin/nodejs"', fixed = TRUE)
+  expect_match(code, 'ci_check "no Caddy" test ! -e "$RAVE_ROOT/ExternBin/caddy"', fixed = TRUE)
   expect_match(code, 'ci_bin_links "R Rscript pandoc rave"', fixed = TRUE)
   # rave run node finds the runner's own node, outside RAVE's root
   expect_match(code, '"$RAVE_LINK" run node -p process.execPath', fixed = TRUE)
@@ -503,17 +506,17 @@ test_that("test-replace adds files to the installed Python and Node.js, and the 
   expect_match(code, 'test ! -e "$RAVE_ROOT/ExternBin/nodejs/added-by-test-replace.txt"', fixed = TRUE)
   expect_match(code, "-name '.replaced-*'", fixed = TRUE)
   # B+1's install is the heaviest (it moves the old Python and Node.js aside and
-  # deletes them): each of its seven RAVE scripts, from its part of the install
+  # deletes them): each of its nine RAVE scripts, from its part of the install
   # log, took under 5 minutes
   at <- function(text) {
     where <- regexpr(text, code, fixed = TRUE)[[1]]
     expect_gt(where, 0L, label = text)
     where
   }
-  expect_match(code, 'ci_check_durations "$replace_install" 7 300', fixed = TRUE)
+  expect_match(code, 'ci_check_durations "$replace_install" 9 300', fixed = TRUE)
   expect_lt(at('ci_install "$PKG_B"'), at("/usr/bin/wc -l /var/log/install.log"))
   expect_lt(at("/usr/bin/wc -l /var/log/install.log"), at('ci_install "$PKG_NEXT"'))
-  expect_lt(at('ci_install "$PKG_NEXT"'), at('ci_check_durations "$replace_install" 7 300'))
+  expect_lt(at('ci_install "$PKG_NEXT"'), at('ci_check_durations "$replace_install" 9 300'))
 })
 
 test_that("ci_bin_links wants exactly the named links in RAVE's bin folder, each resolving; ci_list lists a folder", {

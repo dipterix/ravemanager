@@ -2320,7 +2320,8 @@ write_python_lock <- function(conda_root, path) {
   if (!length(entries)) {
     return(NULL)
   }
-  fields <- c("Package", "Depends", "Imports", "LinkingTo", "Built")
+  fields <- c("Package", "Depends", "Imports", "LinkingTo", "Built", "NeedsCompilation",
+              "RemotePkgPlatform")
   db <- do.call(rbind, lapply(entries, function(e) {
     read.dcf(file.path(lib, e, "DESCRIPTION"), fields = fields)[1, ]
   }))
@@ -2352,6 +2353,19 @@ library_stale <- function(lib, r_minor) {
   ok <- !is.na(built) & grepl("^R [0-9]+[.][0-9]+[.]", built) &
     sub("^R ([0-9]+[.][0-9]+)[.].*$", "\\1", built) == r_minor
   sort(unname(db[!ok, "Package"]), method = "radix")
+}
+
+# The packages in `lib` with compiled code that pak built from source on this
+# Mac (RemotePkgPlatform "source"; a binary names its platform), sorted. Their
+# code may link this Mac's own tools, such as CRAN's gfortran in
+# /opt/gfortran, which users' Macs lack.
+library_source_builds <- function(lib) {
+  db <- .library_descriptions(lib)
+  if (is.null(db)) {
+    return(character())
+  }
+  built <- db[, "RemotePkgPlatform"] %in% "source" & db[, "NeedsCompilation"] %in% "yes"
+  sort(unname(db[built, "Package"]), method = "radix")
 }
 
 # Where a template's zip is downloaded: named by its URL too, so a new

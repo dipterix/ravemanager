@@ -1677,7 +1677,14 @@ already there is used again. The log has every downloaded file's SHA-256.
    include `docopt`; not `rave_devops`), plus `pak` and `docopt`, with their hard
    dependencies, binaries when there are, as `install()` does (`upgrade = FALSE`,
    `dependencies = NA`): the packages named get their newest versions, and other packages
-   are upgraded only when a package needs a newer one. Then ravemanager from this
+   are upgraded only when a package needs a newer one. When the newest version of a
+   package named has no binary yet (CRAN builds them days after a release), pak builds
+   it from source. If it has compiled code, it then links this Mac's own tools, such
+   as CRAN's gfortran in `/opt/gfortran`, which users' Macs lack and stage `check`
+   refuses: the stage replaces each such package (`library_source_builds()`: pak's
+   `RemotePkgPlatform: source` and `NeedsCompilation: yes`) by its newest binary,
+   through `install.packages(type = "binary")`, and names any without one. Then
+   ravemanager from this
    checkout: `R CMD build --no-build-vignettes --no-manual` in `$BUILD/tmp`, and
    `R CMD INSTALL` of that tarball into the library. Then it removes the packages outside
    the hard-dependency closure (`Depends`, `Imports`, `LinkingTo`) of what ships

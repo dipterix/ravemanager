@@ -10,7 +10,10 @@
 #    rave_suggests of the checkout's R/aaa.R (not rave_devops), plus pak and
 #    docopt, with their hard dependencies, as install() does (upgrade = FALSE,
 #    dependencies = NA): the packages named get their newest versions, others
-#    are upgraded only when a package needs a newer one.
+#    are upgraded only when a package needs a newer one. pak builds a package
+#    named from source when its newest version has no binary yet (CRAN builds
+#    them days after a release): one with compiled code links this Mac's own
+#    tools then, which stage check refuses, and its newest binary replaces it.
 # 3. ravemanager from this checkout: R CMD build (no vignettes, no manual) in
 #    $BUILD/tmp, then R CMD INSTALL of the tarball into the library. Then the
 #    packages outside the hard-dependency closure of what ships are removed,
@@ -74,6 +77,28 @@ local({
   build_say(paste(pkgs, collapse = ", "))
   options(repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = cran))
   pak::pkg_install(pkgs, lib = ctx$library, upgrade = FALSE, ask = FALSE, dependencies = NA)
+  # pak gives the packages named their newest versions, from source when there
+  # is no binary of it yet. Compiled here, a package links this Mac's own tools
+  # (CRAN's gfortran in /opt/gfortran, say), which users' Macs lack: its newest
+  # binary, one version older, replaces it.
+  built <- library_source_builds(ctx$library)
+  if (length(built)) {
+    build_say("== Built from source here, replaced by their newest binaries: ",
+              paste(built, collapse = ", "))
+    destdir <- file.path(ctx$tmp, "binaries")
+    remove_tree(destdir)
+    dir.create(destdir, recursive = TRUE)
+    utils::install.packages(built, lib = ctx$library, type = "binary", dependencies = FALSE,
+                            destdir = destdir)
+    for (f in list.files(destdir, full.names = TRUE)) {
+      build_say("SHA-256 ", file_sha256(f), "  ", basename(f))
+    }
+    left <- library_source_builds(ctx$library)
+    if (length(left)) {
+      build_say("No binary of ", paste(left, collapse = ", "),
+                ": they stay as built here, and stage check tells whether they can ship.")
+    }
+  }
 
   # 3. ravemanager from this checkout
   build_say("== ravemanager from ", ctx$checkout)

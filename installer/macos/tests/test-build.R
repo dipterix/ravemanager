@@ -3476,6 +3476,20 @@ test_that("library_stale() names the packages built for another R minor, or neve
   expect_identical(library_stale(file.path(tmp, "no library"), "4.6"), character())
 })
 
+test_that("library_source_builds() names the packages with compiled code that pak built from source", {
+  tmp <- build_test_scratch()
+  lib <- file.path(tmp, "lib")
+  build_test_description(lib, "zcompiled", NeedsCompilation = "yes", RemotePkgPlatform = "source")
+  build_test_description(lib, "acompiled", NeedsCompilation = "yes", RemotePkgPlatform = "source")
+  build_test_description(lib, "binary", NeedsCompilation = "yes",
+                         RemotePkgPlatform = "aarch64-apple-darwin20")
+  build_test_description(lib, "pureR", NeedsCompilation = "no", RemotePkgPlatform = "source")
+  build_test_description(lib, "notpak", NeedsCompilation = "yes")
+  build_test_description(lib, "nofield", RemotePkgPlatform = "source")
+  expect_identical(library_source_builds(lib), c("acompiled", "zcompiled"))
+  expect_identical(library_source_builds(file.path(tmp, "no library")), character())
+})
+
 test_that("template zips are named by their URL, so a new release downloads again", {
   url <- "https://github.com/dipterix/threeBrain-sample/releases/download/%s/N27_fs.zip"
   a <- template_zip_path("/b/downloads", "N27", sprintf(url, "1.0.0"))
