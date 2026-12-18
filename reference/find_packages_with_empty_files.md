@@ -27,8 +27,13 @@ A list of packages (and files) containing empty files.
 
 find_packages_with_empty_files()
 #> The following packages have empty files: 
+#> ravemanager     - [5%] 5 empty of 102 files
+#> rpyANTs         - [2%] 1 empty of 45 files
+#> reticulate      - [2%] 1 empty of 62 files
+#> ravecore        - [1%] 1 empty of 74 files
 #> renv            - [1%] 1 empty of 77 files
 #> pkgdown         - [1%] 2 empty of 165 files
+#> plotly          - [0%] 1 empty of 212 files
 #> Rcpp            - [0%] 1 empty of 646 files
 #> 
 #> If you suspect that any package was installed incorrectly, please use
