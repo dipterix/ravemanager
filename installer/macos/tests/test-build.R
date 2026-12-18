@@ -3625,6 +3625,74 @@ test_that("the completeness check names what a second configure_python() changed
                "offline install failed", fixed = TRUE)
 })
 
+test_that("stage python keeps a cached roots/conda untouched when its input fingerprint matches", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  pins_vec <- c(MiniforgeVersion = "26.9.4-2", MiniforgeSHA256 = strrep("a", 64), PythonVersion = "3.11")
+  pins_file <- build_test_pins(tmp, pins_vec)
+  py_r <- file.path(build_test_checkout, "R", "python.R")
+  step_r <- file.path(build_test_installer, "steps", "python.R")
+  sha <- python_inputs_sha256(pins_vec, py_r, step_r, "0.2.0@abc123", "1.3.2")
+  expect_match(sha, "^[0-9a-f]{64}$")
+  # Changing any tracked input changes the fingerprint
+  expect_false(identical(sha, python_inputs_sha256(pins_vec, py_r, step_r, "0.2.1@abc123", "1.3.2")))
+  expect_false(identical(sha, python_inputs_sha256(pins_vec, py_r, step_r, "0.2.0@def456", "1.3.2")))
+  expect_false(identical(sha, python_inputs_sha256(pins_vec, py_r, step_r, "0.2.0@abc123", "1.3.3")))
+  alt_pins <- pins_vec
+  alt_pins[["PythonVersion"]] <- "3.12"
+  expect_false(identical(sha, python_inputs_sha256(alt_pins, py_r, step_r, "0.2.0@abc123", "1.3.2")))
+  alt_file <- file.path(tmp, "alt.R")
+  writeLines("# changed", alt_file)
+  expect_false(identical(sha, python_inputs_sha256(pins_vec, alt_file, step_r, "0.2.0@abc123", "1.3.2")))
+
+  b <- file.path(tmp, "b")
+  lib <- file.path(b, "roots", "build", "library")
+  build_test_description(lib, "ravemanager", Version = "1.0.0")
+  build_test_description(lib, "rpymat", Version = "0.2.0", RemoteSha = "abc123")
+  build_test_description(lib, "jsonlite", Version = "2.0.0")
+  build_test_description(lib, "IRkernel", Version = "1.3.2")
+  conda <- file.path(b, "roots", "conda")
+  env <- file.path(conda, "envs", "rave-rpymat-conda-env")
+  marker <- build_test_bytes(file.path(env, "bin", "python"),
+                             charToRaw(paste0("#!", build_test_conda_final, "/bin/sh\n")), mode = "755")
+  build_test_bytes(file.path(conda, "condabin", "conda"), charToRaw("#!/bin/sh\n"), mode = "755")
+  build_test_bytes(file.path(env, "share", "jupyter", "kernels", "ir", "kernel.json"), charToRaw("{}"))
+  build_test_bytes(file.path(conda, "LOCK"), charToRaw("Package: python\n"))
+  dir.create(file.path(b, "state"), recursive = TRUE)
+  build_state_write(b, "python", list(
+    PythonVersion = "3.11.18",
+    MiniforgeVersion = pins_vec[["MiniforgeVersion"]],
+    MiniforgeSHA256 = pins_vec[["MiniforgeSHA256"]],
+    PythonInputsSHA256 = sha
+  ))
+  before_bytes <- build_test_read_bytes(marker)
+  before_ino <- system2("/usr/bin/stat", c("-f", "%i", shQuote(marker)), stdout = TRUE)
+
+  res <- run_build(tmp, c("--stages", "python", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+                   env = c(RAVE_BUILD_PINS = pins_file))
+  log <- readLines(file.path(b, "logs", "python.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  expect_true(any(grepl("Keeping roots/conda unchanged", log, fixed = TRUE)))
+  expect_identical(build_test_read_bytes(marker), before_bytes)
+  expect_identical(system2("/usr/bin/stat", c("-f", "%i", shQuote(marker)), stdout = TRUE), before_ino)
+  st <- read.dcf(file.path(b, "state", "python.dcf"))
+  expect_identical(unname(st[1, c("PythonVersion", "PythonInputsSHA256")]), c("3.11.18", sha))
+
+  # Missing LOCK or stale fingerprint does not fast-skip (attempts rewrite + configure_python and fails offline)
+  build_state_write(b, "python", list(
+    PythonVersion = "3.11.18",
+    MiniforgeVersion = pins_vec[["MiniforgeVersion"]],
+    MiniforgeSHA256 = pins_vec[["MiniforgeSHA256"]],
+    PythonInputsSHA256 = strrep("0", 64)
+  ))
+  res2 <- run_build(tmp, c("--stages", "python", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+                    env = c(RAVE_BUILD_PINS = pins_file))
+  expect_identical(res2$status, 1L)
+  log2 <- readLines(file.path(b, "logs", "python.log"))
+  expect_false(any(grepl("Keeping roots/conda unchanged", log2, fixed = TRUE)))
+  expect_true(any(grepl("Keeping the conda folder of an earlier run", log2, fixed = TRUE)))
+})
+
 # A stand-in Node.js release tarball: node-v<version>-darwin-arm64/ with a
 # bin/node that prints v<reported>, npm's link, and the license
 build_test_node_tarball <- function(dir, version, reported = version) {

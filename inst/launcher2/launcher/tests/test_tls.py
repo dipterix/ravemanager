@@ -231,14 +231,21 @@ class RequestTests(TlsCase):
         self.broker.stop()
         self.assert_failure_keeps_the_pair("Could not reach the certificate broker")
 
-    def test_not_a_private_address(self):
+    def test_unusable_address_rejected_locally(self):
         self.request()
         count = len(self.broker.requests)
-        for address in ("8.8.8.8", "127.0.0.1", "169.254.1.1", "fe80::1", "", "192.168.1"):
+        for address in ("169.254.1.1", "0.0.0.0", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+                        "fe80::1", "", "192.168.1"):
             with self.subTest(address=address):
-                with self.assertRaisesMessage(tls.TlsError, "is not a private IPv4 address"):
+                with self.assertRaisesMessage(tls.TlsError, "is not a usable IPv4 address"):
                     self.request(address)
         self.assertEqual(len(self.broker.requests), count)
+
+    def test_public_and_loopback_addresses_reach_broker(self):
+        for address in ("203.0.113.10", "127.0.0.1"):
+            with self.subTest(address=address):
+                self.request(address)
+                self.assertEqual(self.broker.requests[-1][1]["lan_ip"], address)
 
     def test_a_real_broker_is_refused_under_test(self):
         for broker in ("https://cert.dipterix.org", "https://localhost:1", "https://10.0.0.1"):
@@ -304,8 +311,8 @@ class UpdateAddressTests(TlsCase):
         with self.assertRaisesMessage(tls.TlsError, "refused (403)"):
             tls.update_address(self.folder, self.broker.url, "10.9.9.9")
         self.assertEqual(self.identity().address, "10.1.2.3")
-        with self.assertRaisesMessage(tls.TlsError, "is not a private IPv4 address"):
-            tls.update_address(self.folder, self.broker.url, "1.1.1.1")
+        with self.assertRaisesMessage(tls.TlsError, "is not a usable IPv4 address"):
+            tls.update_address(self.folder, self.broker.url, "169.254.1.1")
 
 
 class RetryTests(TlsCase):
@@ -328,6 +335,16 @@ class AddressTests(SimpleTestCase):
                         "", None, "10.0.0"):
             self.assertFalse(tls.is_private(address), address)
 
+    def test_is_network_address(self):
+        for address in ("10.0.0.1", "172.16.0.1", "192.168.0.1", "203.0.113.10", "100.64.0.1",
+                        " 172.32.0.1 "):
+            self.assertTrue(tls.is_network_address(address), address)
+        for address in ("127.0.0.1", "0.0.0.0", "169.254.0.1", "224.0.0.1", "240.0.0.1",
+                        "255.255.255.255", "::1", "fd00::1", "", None, "10.0.0"):
+            self.assertFalse(tls.is_network_address(address), address)
+        self.assertTrue(tls.is_network_address("127.0.0.1", allow_loopback=True))
+        self.assertFalse(tls.is_network_address("169.254.0.1", allow_loopback=True))
+
     def fake_route(self, text, status=0):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -348,7 +365,9 @@ class AddressTests(SimpleTestCase):
         with self.fake_route(route), self.interfaces(
                 {"en0": ["192.168.7.7"], "en9": ["fe80::1", "10.20.30.40"]}):
             self.assertEqual(tls.default_route_address(), "10.20.30.40")
-        with self.fake_route(route), self.interfaces({"en9": ["8.8.4.4"]}):
+        with self.fake_route(route), self.interfaces({"en9": ["203.0.113.4"]}):
+            self.assertEqual(tls.default_route_address(), "203.0.113.4")
+        with self.fake_route(route), self.interfaces({"en9": ["169.254.1.2"]}):
             self.assertIsNone(tls.default_route_address())
         with self.fake_route("route: writing to routing socket: not in table", 1), \
                 self.interfaces({"en9": ["10.20.30.40"]}):
@@ -356,14 +375,18 @@ class AddressTests(SimpleTestCase):
         with mock.patch.object(tls, "ROUTE", "/nonexistent/route"):
             self.assertIsNone(tls.default_route_address())
 
-    def test_private_addresses_default_first(self):
+    def test_network_addresses_default_first(self):
         with mock.patch("launcher.net.ipv4_addresses",
-                        return_value=["8.8.4.4", "10.0.0.5", "169.254.3.3", "192.168.1.9"]), \
+                        return_value=["10.0.0.5", "169.254.3.3", "192.168.1.9", "203.0.113.4"]), \
                 mock.patch.object(tls, "default_route_address", return_value="192.168.1.9"):
-            self.assertEqual(tls.private_addresses(), ["192.168.1.9", "10.0.0.5"])
+            self.assertEqual(tls.network_addresses(),
+                             ["192.168.1.9", "10.0.0.5", "203.0.113.4"])
+        with mock.patch("launcher.net.ipv4_addresses", return_value=["203.0.113.4"]), \
+                mock.patch.object(tls, "default_route_address", return_value="203.0.113.4"):
+            self.assertEqual(tls.network_addresses(), ["203.0.113.4"])
         with mock.patch("launcher.net.ipv4_addresses", return_value=["10.0.0.5"]), \
                 mock.patch.object(tls, "default_route_address", return_value=None):
-            self.assertEqual(tls.private_addresses(), ["10.0.0.5"])
+            self.assertEqual(tls.network_addresses(), ["10.0.0.5"])
 
     def test_resolves_to(self):
         answer = [(2, 1, 6, "", ("10.0.0.5", 0))]

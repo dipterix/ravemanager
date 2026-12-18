@@ -2389,3 +2389,25 @@ remove_stale_template_zips <- function(downloads, keep) {
   unlink(stale, recursive = TRUE)
   stale
 }
+
+# SHA-256 of the inputs that determine roots/conda: pins, R/python.R,
+# steps/python.R, rpymat and IRkernel versions, and the final install path.
+# When a cached roots/conda matches this fingerprint and holds its key files,
+# stage python keeps it untouched so its Developer ID signatures stay intact.
+python_inputs_sha256 <- function(pins, python_r, step_r, rpymat_version,
+                                 irkernel_version = "", final = rave_conda_path) {
+  lines <- c(
+    paste0("MiniforgeVersion=", pins[["MiniforgeVersion"]]),
+    paste0("MiniforgeSHA256=", pins[["MiniforgeSHA256"]]),
+    paste0("PythonVersion=", pins[["PythonVersion"]]),
+    paste0("Final=", final),
+    paste0("rpymat=", rpymat_version),
+    paste0("IRkernel=", irkernel_version),
+    paste0("R/python.R=", file_sha256(python_r)),
+    paste0("steps/python.R=", file_sha256(step_r))
+  )
+  tf <- tempfile("python-inputs-")
+  on.exit(unlink(tf), add = TRUE)
+  writeBin(charToRaw(paste0(paste(lines, collapse = "\n"), "\n")), tf)
+  file_sha256(tf)
+}

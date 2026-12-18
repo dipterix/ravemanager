@@ -16,6 +16,7 @@ zone (the Cloudflare token answers DNS challenges for all of it).
 import hashlib
 import hmac
 import ipaddress
+from pathlib import Path
 import re
 
 from cryptography import x509
@@ -25,11 +26,8 @@ from cryptography.x509.oid import NameOID
 BASE_DOMAIN = "local.dipterix.org"
 INSTALL_ID_RE = re.compile(r"^[a-z0-9]{12,32}$")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
-PRIVATE_NETWORKS = (
-    ipaddress.IPv4Network("10.0.0.0/8"),
-    ipaddress.IPv4Network("172.16.0.0/12"),
-    ipaddress.IPv4Network("192.168.0.0/16"),
-)
+ALLOWED_IPS_PATH = Path(__file__).resolve().with_name("allowed_ips.txt")
+NOT_ALLOWED = "IP address is not in the certificate broker's allowlist"
 MIN_RSA_BITS = 2048
 CURVES = (ec.SECP256R1, ec.SECP384R1)
 
@@ -62,14 +60,43 @@ def check_install(install_id: str, secret: str) -> None:
         raise Refused(403, "install_secret does not belong to this install_id")
 
 
-def check_lan_ip(lan_ip: str) -> None:
-    """An IPv4 address of a private network (RFC 1918)."""
+def load_allowed_networks(path=ALLOWED_IPS_PATH) -> tuple[ipaddress.IPv4Network, ...]:
+    """Read allowed IPv4 addresses and masks from `path`.
+
+    Blank lines and `#` comments (full-line or inline) are ignored. Each
+    remaining line is an IPv4 address (treated as /32) or an IPv4 subnet mask
+    (e.g. 10.0.0.0/8 or 192.168.0.0/255.255.0.0). Invalid entries raise
+    ValueError so typos fail at startup instead of being skipped.
+    """
+    source = Path(path)
+    networks = []
+    with source.open("r", encoding="utf-8") as handle:
+        for lineno, raw in enumerate(handle, start=1):
+            entry = raw.split("#", 1)[0].strip()
+            if not entry:
+                continue
+            try:
+                networks.append(ipaddress.IPv4Network(entry, strict=False))
+            except ValueError as error:
+                raise ValueError(
+                    f"{source}:{lineno}: invalid IPv4 entry {entry!r}: {error}"
+                ) from None
+    return tuple(networks)
+
+
+ALLOWED_NETWORKS = load_allowed_networks()
+
+
+def check_lan_ip(lan_ip: str, allowed=None) -> None:
+    """An IPv4 address matching one of the broker's allowed networks."""
+    if allowed is None:
+        allowed = ALLOWED_NETWORKS
     try:
         address = ipaddress.IPv4Address(lan_ip)
     except ValueError:
-        raise Refused(400, "Only private RFC1918 intranet IPs allowed") from None
-    if not any(address in network for network in PRIVATE_NETWORKS):
-        raise Refused(400, "Only private RFC1918 intranet IPs allowed")
+        raise Refused(400, NOT_ALLOWED) from None
+    if not any(address in network for network in allowed):
+        raise Refused(400, NOT_ALLOWED)
 
 
 def check_csr(csr_pem: str, fqdn: str) -> None:

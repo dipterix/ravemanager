@@ -1767,9 +1767,15 @@ already there is used again. The log has every downloaded file's SHA-256.
    1. Before anything is made or downloaded, it checks the pins `MiniforgeVersion`,
       `MiniforgeSHA256` and `PythonVersion`, and that the build library has ravemanager,
       rpymat and jsonlite.
-   2. The base: the `roots/conda` an earlier run left, when its Miniforge and Python minor
-      are the pinned ones (`state/python.dcf`; the CI cache restores both), moved back to a
-      stage folder with that folder's path in place of the final one; otherwise
+   2. The base: when `roots/conda` from an earlier run (the CI cache) matches the pinned
+      Miniforge and Python minor, its `PythonInputsSHA256` fingerprint in `state/python.dcf`
+      (pins, `R/python.R`, `steps/python.R`, `rpymat` and `IRkernel` versions, and the final
+      install path) matches, and its `conda`, environment `python`, Jupyter R kernel and
+      `LOCK` are present, the stage keeps `roots/conda` completely untouched (skipping both
+      prefix rewrites and `configure_python()` so cached Developer ID signatures stay intact;
+      stage `check` still validates it offline). Otherwise, if its Miniforge and Python minor
+      are the pinned ones, it moves `roots/conda` back to a stage folder with that folder's
+      path in place of the final one; else it runs
       `Miniforge3-<MiniforgeVersion>-MacOSX-arm64.sh` from github.com/conda-forge/miniforge,
       checked against `MiniforgeSHA256` and installed into the stage folder.
    3. In a new R, online: `ravemanager::configure_python(python_ver = <PythonVersion>)`,
@@ -1795,7 +1801,8 @@ already there is used again. The log has every downloaded file's SHA-256.
    8. The final path in place of the stage folder's; then no file or link may hold the
       stage folder's name, the build folder or the scratch `HOME` (`prefix_leftovers()`).
 
-   It records `PythonVersion` (`x.y.z`), `MiniforgeVersion` and `MiniforgeSHA256`.
+   It records `PythonVersion` (`x.y.z`), `MiniforgeVersion`, `MiniforgeSHA256` and
+   `PythonInputsSHA256`.
 6. `nodejs`: downloads the Node.js project's release for Apple silicon,
    `https://nodejs.org/dist/v<NodeVersion>/node-v<NodeVersion>-darwin-arm64.tar.gz`,
    checks its SHA-256 against `NodeSHA256`, unpacks it, and checks that its `bin/node`
@@ -2504,18 +2511,23 @@ seconds.
     (`cran/*.pkg`), pandoc's zip, Node.js's and Caddy's tarballs, Miniforge's installer, the template
     zips (`downloads/templates`, named by URL), and `downloads/macos-libs` and
     `downloads/tools` (the libraries for compiling, and gfortran's pkg);
-  - the R library, `roots/build/library`;
+  - the build tool library (`tools-lib/`, holding `pak`) and the R library (`roots/build/library`);
   - the Python base and environment, `roots/conda`, with `state/python.dcf`, whose facts
-    stage `python` checks before it uses them again.
+    and `PythonInputsSHA256` fingerprint stage `python` checks before it reuses or rebuilds
+    them.
 
-  Not the pipelines' and snippets' archives (named by commit, they would pile up), pak's
-  cache or `tools-lib/`.
-- How the stages use it: stage `library` keeps the library and makes the call
+  Not the pipelines' and snippets' archives (named by commit, they would pile up) or pak's
+  cache.
+- How the stages use it: stage `library` keeps `pak` in `tools-lib/` and the R library and
+  makes the call
   `ravemanager::install()` makes, so RAVE's packages update from r-universe, other
   packages are upgraded only when a package needs a newer version, and packages nothing
-  shipped needs are removed. Stage `python` uses the base again when its Miniforge and
-  Python minor are the pinned ones, `configure_python()` installs only what is missing,
-  and its gates and the offline completeness check run as in a fresh build. A template
+  shipped needs are removed. Stage `python` skips rebuilding and prefix rewriting completely
+  when `PythonInputsSHA256` matches and the cached `roots/conda` is intact (keeping its
+  Developer ID signatures; stage `check` still tests it offline, and `rebuild` skips the
+  cache). When only the inputs changed (not the Miniforge or Python minor pins), it uses the
+  base again, `configure_python()` installs only what is missing, and its gates and the
+  offline completeness check run as in a fresh build. A template
   zip is used again only for the same URL, and stage `assets` removes the zips the pins
   no longer name, so an entry doesn't carry them.
 - The cached roots were saved after stage `sign`, so with `sign` their files carry the

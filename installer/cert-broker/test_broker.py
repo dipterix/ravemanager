@@ -65,17 +65,46 @@ def test_a_secret_that_does_not_give_the_id_is_refused(install_id, secret, statu
     assert caught.value.status == status
 
 
-@pytest.mark.parametrize("address", ["10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.0.9"])
-def test_private_addresses_pass(address):
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.1.2.3", "172.16.0.1",
+                                     "172.31.255.254", "192.168.0.9"])
+def test_default_allowed_addresses_pass(address):
     checks.check_lan_ip(address)
 
 
-@pytest.mark.parametrize("address", ["8.8.8.8", "172.32.0.1", "127.0.0.1", "192.168.999.1",
-                                     "169.254.1.1", "fd00::1", "", "10.0.0.1/8"])
+@pytest.mark.parametrize("address", ["8.8.8.8", "172.32.0.1", "127.0.0.2", "192.167.0.1",
+                                     "192.168.999.1", "169.254.1.1", "fd00::1", "", "10.0.0.1/8"])
 def test_other_addresses_are_refused(address):
     with pytest.raises(Refused) as caught:
         checks.check_lan_ip(address)
     assert caught.value.status == 400
+    assert caught.value.detail == checks.NOT_ALLOWED
+
+
+def test_load_allowed_networks_parses_ips_masks_and_comments(tmp_path):
+    path = tmp_path / "allowed_ips.txt"
+    path.write_text(
+        "# single host and CIDR masks\n"
+        "\n"
+        "  203.0.113.10  # lab server\n"
+        "198.51.100.7/24\n"
+        "192.0.2.0/255.255.255.240\n",
+        encoding="utf-8",
+    )
+    allowed = checks.load_allowed_networks(path)
+    for address in ("203.0.113.10", "198.51.100.1", "198.51.100.254", "192.0.2.15"):
+        checks.check_lan_ip(address, allowed=allowed)
+    for address in ("203.0.113.11", "198.51.101.1", "192.0.2.16", "10.0.0.1"):
+        with pytest.raises(Refused) as caught:
+            checks.check_lan_ip(address, allowed=allowed)
+        assert caught.value.status == 400
+
+
+@pytest.mark.parametrize("bad_line", ["not-an-ip", "10.0.0.1/33", "2001:db8::/32", "10.x"])
+def test_load_allowed_networks_rejects_invalid_entries(tmp_path, bad_line):
+    path = tmp_path / "allowed_ips.txt"
+    path.write_text(f"127.0.0.1\n{bad_line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r":2:"):
+        checks.load_allowed_networks(path)
 
 
 def test_a_csr_for_the_installs_name_passes_with_ec_or_rsa_keys():
@@ -224,6 +253,17 @@ def test_update_ip_needs_the_secret(client):
     body["install_secret"] = secrets.token_hex(32)
     assert client.post("/update-ip", json=body).status_code == 403
     assert len(client.calls["dns"]) == 1
+
+
+def test_provision_and_update_accept_whitelisted_public_ip(client, monkeypatch, tmp_path):
+    path = tmp_path / "allowed_ips.txt"
+    path.write_text("203.0.113.0/24\n", encoding="utf-8")
+    monkeypatch.setattr(checks, "ALLOWED_NETWORKS", checks.load_allowed_networks(path))
+    assert client.post("/provision", json=provision_body(lan_ip="203.0.113.42")).status_code == 200
+    assert client.calls["dns"][-1][:2] == (FQDN, "203.0.113.42")
+    body = {"install_id": INSTALL_ID, "install_secret": SECRET, "lan_ip": "203.0.113.99"}
+    assert client.post("/update-ip", json=body).status_code == 200
+    assert client.post("/provision", json=provision_body(lan_ip="198.51.100.1")).status_code == 400
 
 
 def test_upsert_keeps_or_sets_the_comment(monkeypatch):

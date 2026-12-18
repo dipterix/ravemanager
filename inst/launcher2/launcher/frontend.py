@@ -62,8 +62,8 @@ LOCAL_ONLY = ("HTTPS starts when Host lets other computers in (0.0.0.0, or this 
 SAME_PORT = "HttpsPort ({port}) is the same as Port: HTTPS is off. Choose another HttpsPort."
 NO_CADDY = ("Caddy is not installed, so HTTPS is off. It comes with the RAVE installer "
             "(its Caddy component).")
-NO_ADDRESS = ("This Mac has no private network address (10.x, 172.16-31.x or 192.168.x) on "
-              "its default route, so no certificate was requested.")
+NO_ADDRESS = ("This Mac has no network IPv4 address on its default route, "
+              "so no certificate was requested.")
 LATER = "Admin Tools, Launcher settings can request a certificate later."
 
 
@@ -506,10 +506,10 @@ def _toast(level: str, text: str) -> None:
 
 
 def choose_address(host: str):
-    """The address the name should point at: Host when it is a private
-    IPv4 address (the launcher listens there), else the default route's
-    private address; None when there is none."""
-    if tls.is_private(host):
+    """The address the name should point at: Host when it is a usable
+    network IPv4 address (the launcher listens there), else the default
+    route's IPv4 address; None when there is none."""
+    if tls.is_network_address(host):
         return host.strip()
     return tls.default_route_address()
 
@@ -523,9 +523,12 @@ def ready_text(frontend: Frontend, name: str, address: str) -> str:
     else:
         text = f"The certificate for {name} is ready. {state['error'] or state['note']}".rstrip()
     if not tls.resolves_to(name, address):
-        text += (f" {name} does not resolve to {address} here yet: a router that blocks DNS "
-                 "answers with private addresses (DNS rebinding protection) keeps browsers "
-                 "on this network from reaching it.")
+        if tls.is_private(address):
+            text += (f" {name} does not resolve to {address} here yet: a router that blocks DNS "
+                     "answers with private addresses (DNS rebinding protection) keeps browsers "
+                     "on this network from reaching it.")
+        else:
+            text += f" {name} does not resolve to {address} here yet (DNS may still be updating)."
     return text
 
 
@@ -653,7 +656,7 @@ def https_status(home=None, frontend=None, now=None) -> dict:
         valid_until = datetime.fromtimestamp(certificate.not_after, timezone.utc)
     except tls.TlsError as error:
         problem = str(error)
-    addresses = tls.private_addresses()
+    addresses = tls.network_addresses()
     suggested = launcher.host if launcher.host in addresses else (addresses[0] if addresses else "")
     last_try = identity.last_try
     return {

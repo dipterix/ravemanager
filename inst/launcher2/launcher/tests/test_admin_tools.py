@@ -84,7 +84,7 @@ class AdminToolsTests(TestCase):
         set_poller(FakePoller())
         self.executor = RecordingExecutor()
         set_runner(ActionRunner(executor=self.executor, on_done=lambda action: None))
-        self.enterContext(mock.patch("launcher.tls.private_addresses",
+        self.enterContext(mock.patch("launcher.tls.network_addresses",
                                      return_value=["192.168.1.20", "10.0.0.3"]))
         self.alice = User.objects.create_user("alice", password="pw", first_name="Alice",
                                               last_name="Liddell")
@@ -707,7 +707,7 @@ class AdminToolsTests(TestCase):
         self.assertEqual(options, [("192.168.1.20", " selected"), ("10.0.0.3", "")])
         self.assertIn("A private key is made on this Mac and never leaves it.", data["dialog"])
         self.assertIn("https://cert.dipterix.org", data["dialog"])
-        with mock.patch("launcher.tls.private_addresses", return_value=[]):
+        with mock.patch("launcher.tls.network_addresses", return_value=[]):
             dialog = self.client.get("/admin-tools/https/").json()["dialog"]
         self.assertIn("data-launcher-https-none", dialog)
         self.assertNotIn("<select", dialog)
@@ -727,13 +727,16 @@ class AdminToolsTests(TestCase):
         name = Identity.load(tls_dir(self.data)).name
         self.assertEqual(response.json()["text"], f"Pointing {name} at 192.168.1.20.")
 
-    def test_https_requests_take_only_this_macs_private_addresses(self):
+    def test_https_requests_take_only_this_macs_network_addresses(self):
         for address in ("8.8.8.8", "10.0.0.4", ""):
             response = self.client.post("/admin-tools/https/request/", {"address": address})
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response.json(), {"error": NOT_AN_ADDRESS.format(
                 address=address or "No address")})
         self.assertFalse(Action.objects.filter(kind="https").exists())
+        with mock.patch("launcher.tls.network_addresses", return_value=["203.0.113.10"]):
+            response = self.client.post("/admin-tools/https/request/", {"address": "203.0.113.10"})
+        self.assertEqual(response.status_code, 202, response.content)
 
     def test_https_is_the_owners(self):
         for method, url in (("get", "/admin-tools/https/"),

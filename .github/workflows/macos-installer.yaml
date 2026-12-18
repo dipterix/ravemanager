@@ -124,6 +124,7 @@ jobs:
             ${{ runner.temp }}/rave-installer/downloads/templates
             ${{ runner.temp }}/rave-installer/downloads/macos-libs
             ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/tools-lib
             ${{ runner.temp }}/rave-installer/roots/build/library
             ${{ runner.temp }}/rave-installer/roots/conda
             ${{ runner.temp }}/rave-installer/state/python.dcf
@@ -173,6 +174,7 @@ jobs:
             ${{ runner.temp }}/rave-installer/downloads/templates
             ${{ runner.temp }}/rave-installer/downloads/macos-libs
             ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/tools-lib
             ${{ runner.temp }}/rave-installer/roots/build/library
             ${{ runner.temp }}/rave-installer/roots/conda
             ${{ runner.temp }}/rave-installer/state/python.dcf

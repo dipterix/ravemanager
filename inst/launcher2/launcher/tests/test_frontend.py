@@ -275,6 +275,14 @@ class HttpsWorkTests(CaCase, TestCase):
         first_start()
         self.assertEqual(self.broker.requests[0][1]["lan_ip"], "10.0.0.7")
 
+    def test_first_start_uses_a_public_host(self):
+        self.write_settings("Host: 203.0.113.10\n")
+        self.mocks["resolves_to"].return_value = False
+        text = first_start()
+        self.assertEqual(self.broker.requests[0][1]["lan_ip"], "203.0.113.10")
+        self.assertIn("DNS may still be updating", text)
+        self.assertNotIn("DNS rebinding protection", text)
+
     def test_first_start_fails_once(self):
         self.broker.reply = (403, {"detail": "Invalid install secret"})
         text = first_start()
@@ -381,7 +389,7 @@ class HttpsWorkTests(CaCase, TestCase):
         self.assertEqual(self.caddy.calls(), [])
 
     def test_status(self):
-        with mock.patch.object(tls, "private_addresses", return_value=["192.168.1.20", "10.0.0.3"]):
+        with mock.patch.object(tls, "network_addresses", return_value=["192.168.1.20", "10.0.0.3"]):
             status = https_status()
             self.assertEqual(status["setting"], "no")
             self.assertEqual(status["problem"], "There is no certificate yet.")

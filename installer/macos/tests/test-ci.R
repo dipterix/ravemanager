@@ -219,8 +219,8 @@ ci_test_session_id_pattern <- function() {
 ci_test_cache_paths <- paste0("${{ runner.temp }}/rave-installer/", c(
   "cran/*.pkg", "downloads/pandoc-*.zip", "downloads/node-v*-darwin-arm64.tar.gz",
   "downloads/caddy_*_mac_arm64.tar.gz", "downloads/Miniforge3-*-MacOSX-arm64.sh",
-  "downloads/templates", "downloads/macos-libs", "downloads/tools", "roots/build/library",
-  "roots/conda", "state/python.dcf"
+  "downloads/templates", "downloads/macos-libs", "downloads/tools", "tools-lib",
+  "roots/build/library", "roots/conda", "state/python.dcf"
 ))
 
 # ---- The checkout ----------------------------------------------------------------

@@ -7,3 +7,4 @@ output.mat
 docs
 .positai
 *.pyc
+installer/cert-broker/allowed_ips.txt

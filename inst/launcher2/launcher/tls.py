@@ -268,8 +268,7 @@ def check_pair(folder, name: str, now: float | None = None) -> Certificate:
 # ---- addresses -------------------------------------------------------------
 
 def is_private(address: str) -> bool:
-    """An IPv4 address of 10/8, 172.16/12 or 192.168/16, as the broker
-    takes."""
+    """An IPv4 address of 10/8, 172.16/12 or 192.168/16 (RFC 1918)."""
     try:
         ip = ipaddress.IPv4Address((address or "").strip())
     except ValueError:
@@ -277,8 +276,23 @@ def is_private(address: str) -> bool:
     return any(ip in network for network in _PRIVATE)
 
 
+def is_network_address(address: str, *, allow_loopback: bool = False) -> bool:
+    """An IPv4 address suitable for the certificate broker: any IPv4 except
+    unspecified (0.0.0.0), link-local (169.254/16), multicast (224/4),
+    reserved (240/4), and (unless `allow_loopback` is true) loopback (127/8).
+    Whether a public address is accepted is decided by the broker's allowlist.
+    """
+    try:
+        ip = ipaddress.IPv4Address((address or "").strip())
+    except ValueError:
+        return False
+    if ip.is_unspecified or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+        return False
+    return allow_loopback or not ip.is_loopback
+
+
 def default_route_address():
-    """The private IPv4 address of the interface of the default route
+    """The first usable IPv4 address of the interface of the default route
     (`route -n get default`); None when there is none."""
     try:
         done = subprocess.run([ROUTE, "-n", "get", "default"], capture_output=True,
@@ -294,15 +308,15 @@ def default_route_address():
     except (OSError, psutil.Error):
         return None
     for item in items:
-        if item.family == socket.AF_INET and is_private(item.address):
+        if item.family == socket.AF_INET and is_network_address(item.address):
             return item.address
     return None
 
 
-def private_addresses() -> list[str]:
-    """This Mac's private IPv4 addresses, the default route's first."""
+def network_addresses() -> list[str]:
+    """This Mac's usable network IPv4 addresses, the default route's first."""
     from .net import ipv4_addresses
-    found = [address for address in ipv4_addresses() if is_private(address)]
+    found = [address for address in ipv4_addresses() if is_network_address(address)]
     first = default_route_address()
     if first in found:
         found.remove(first)
@@ -387,9 +401,8 @@ def post(broker: str, path: str, payload: dict, timeout: float | None = None) ->
 
 
 def _check_address(address: str) -> None:
-    if not is_private(address):
-        raise TlsError(f"{address or 'No address'} is not a private IPv4 address "
-                       "(10.x, 172.16-31.x or 192.168.x).")
+    if not is_network_address(address, allow_loopback=True):
+        raise TlsError(f"{address or 'No address'} is not a usable IPv4 address.")
 
 
 def request_certificate(folder, broker: str, address: str, clock=time.time) -> Certificate:

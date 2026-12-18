@@ -17,9 +17,14 @@
 # 1. Before anything is made or downloaded: the pins MiniforgeVersion,
 #    MiniforgeSHA256 and PythonVersion, and ravemanager, rpymat and jsonlite
 #    (for the LOCK) in the build library.
-# 2. The base, in the stage folder: roots/conda of an earlier run when its
-#    Miniforge and Python minor are the pinned ones (the CI cache), with the
-#    stage folder's path in place of the final one; else
+# 2. If roots/conda already exists from an earlier run (the CI cache), its
+#    pins match, its PythonInputsSHA256 fingerprint (pins, R/python.R,
+#    steps/python.R, rpymat/IRkernel versions, final path) matches, and its
+#    conda binary, env python, Jupyter R kernel and LOCK are present, keep
+#    roots/conda completely untouched (no prefix rewrite, no ad-hoc resign,
+#    so Developer ID signatures stay intact). Otherwise move roots/conda to a
+#    stage folder when its Miniforge and Python minor are the pinned ones,
+#    replacing the final path with the stage folder's path; else run
 #    Miniforge3-<MiniforgeVersion>-MacOSX-arm64.sh from
 #    github.com/conda-forge/miniforge, checked against MiniforgeSHA256.
 # 3. In a new R, online: ravemanager::configure_python(python_ver =
@@ -43,8 +48,8 @@
 # 8. The final path in place of the stage folder's; then no file or link may
 #    hold the stage folder's name, the build folder or the scratch HOME.
 # The stage folder then becomes roots/conda; when the stage fails, it is
-# removed. Records PythonVersion (x.y.z), MiniforgeVersion and
-# MiniforgeSHA256 in $BUILD/state/python.dcf.
+# removed. Records PythonVersion (x.y.z), MiniforgeVersion, MiniforgeSHA256
+# and PythonInputsSHA256 in $BUILD/state/python.dcf.
 
 source(Sys.getenv("RAVE_BUILD_HELPERS"))
 
@@ -84,6 +89,52 @@ local({
 
   root <- ctx$roots$conda
   conda_of <- function(dir) file.path(dir, "condabin", "conda")
+  pkg_stamp <- function(pkg) {
+    desc <- file.path(ctx$library, pkg, "DESCRIPTION")
+    if (!file.exists(desc)) {
+      return("")
+    }
+    d <- read.dcf(desc, fields = c("Version", "RemoteSha"))[1, ]
+    ver <- if (is.na(d[["Version"]])) "" else d[["Version"]]
+    sha <- if (is.na(d[["RemoteSha"]])) "" else d[["RemoteSha"]]
+    if (nzchar(sha)) paste0(ver, "@", sha) else ver
+  }
+  inputs_sha <- python_inputs_sha256(
+    pins = pins,
+    python_r = file.path(ctx$checkout, "R", "python.R"),
+    step_r = file.path(ctx$installer, "steps", "python.R"),
+    rpymat_version = pkg_stamp("rpymat"),
+    irkernel_version = pkg_stamp("IRkernel"),
+    final = final
+  )
+  state <- build_state_read(ctx$dir)
+  recorded <- function(field) unname(state[field])
+  rec_python <- recorded("PythonVersion")
+  reuse <- file.exists(conda_of(root)) &&
+    identical(recorded("MiniforgeVersion"), pins$MiniforgeVersion) &&
+    identical(recorded("MiniforgeSHA256"), pins$MiniforgeSHA256) &&
+    !is.na(rec_python) &&
+    identical(sub("^([0-9]+[.][0-9]+)[.].*$", "\\1", rec_python), pins$PythonVersion)
+  env_root <- file.path(root, "envs", env_name)
+  unchanged <- reuse &&
+    identical(recorded("PythonInputsSHA256"), inputs_sha) &&
+    grepl("^[0-9]+[.][0-9]+[.][0-9]+$", rec_python) &&
+    file.exists(file.path(env_root, "bin", "python")) &&
+    file.exists(file.path(env_root, "share", "jupyter", "kernels", "ir", "kernel.json")) &&
+    file.exists(file.path(root, "LOCK"))
+  if (unchanged) {
+    build_say("== Keeping roots/conda unchanged: Miniforge ", pins$MiniforgeVersion,
+              ", Python ", rec_python, " (inputs ", substr(inputs_sha, 1L, 12L),
+              "); skipping rebuild and prefix rewrite so signatures stay intact.")
+    build_state_write(ctx$dir, "python", list(
+      PythonVersion = rec_python,
+      MiniforgeVersion = pins$MiniforgeVersion,
+      MiniforgeSHA256 = pins$MiniforgeSHA256,
+      PythonInputsSHA256 = inputs_sha
+    ))
+    build_say(took())
+    return(invisible())
+  }
   move <- function(from, to) {
     if (!identical(as.integer(system2("/bin/mv", shQuote(c(from, to)))), 0L)) {
       stop(sprintf("Cannot move %s to %s", from, to), call. = FALSE)
@@ -125,12 +176,6 @@ local({
   }
 
   # 2. The base
-  state <- build_state_read(ctx$dir)
-  recorded <- function(field) unname(state[field])
-  reuse <- file.exists(conda_of(root)) &&
-    identical(recorded("MiniforgeVersion"), pins$MiniforgeVersion) &&
-    identical(recorded("MiniforgeSHA256"), pins$MiniforgeSHA256) &&
-    identical(sub("^([0-9]+[.][0-9]+)[.].*$", "\\1", recorded("PythonVersion")), pins$PythonVersion)
   if (reuse) {
     build_say("== Keeping the conda folder of an earlier run: Miniforge ", pins$MiniforgeVersion,
               ", Python ", recorded("PythonVersion"))
@@ -287,6 +332,7 @@ local({
   build_state_write(ctx$dir, "python", list(
     PythonVersion = python,
     MiniforgeVersion = pins$MiniforgeVersion,
-    MiniforgeSHA256 = pins$MiniforgeSHA256
+    MiniforgeSHA256 = pins$MiniforgeSHA256,
+    PythonInputsSHA256 = inputs_sha
   ))
 })

@@ -51,7 +51,7 @@ NO_GROUP = "There is no group {pk}."
 YOURSELF = "You cannot deactivate or delete your own account."
 THE_OWNER = "The owner's account is always active, and stays."
 VALUE_TEXT = "The value must be 0 or 1."
-NOT_AN_ADDRESS = "{address} is not one of this Mac's private network addresses."
+NOT_AN_ADDRESS = "{address} is not one of this Mac's network IPv4 addresses."
 HTTPS_REQUESTING = ("Requesting a certificate for {name} from {broker}; this takes up to two "
                     "minutes.")
 HTTPS_UPDATING = "Pointing {name} at {address}."
@@ -374,7 +374,7 @@ def https_view(request):
 
 def _https_action(request, verb: str, text: str) -> JsonResponse:
     address = request.POST.get("address", "").strip()
-    if address not in tls.private_addresses():
+    if address not in tls.network_addresses():
         return _error(NOT_AN_ADDRESS.format(address=address or "No address"))
     action = new_action(request.user, "https", "https", [verb, address])
     get_runner().submit(action)
@@ -385,7 +385,7 @@ def _https_action(request, verb: str, text: str) -> JsonResponse:
 @owner_json
 def https_request(request):
     """Request of the HTTPS dialog: a new key and certificate for the
-    address (one of this Mac's private addresses)."""
+    address (one of this Mac's network IPv4 addresses)."""
     status = https_status()
     return _https_action(request, "request",
                          HTTPS_REQUESTING.format(name=status["name"], broker=status["broker"]))
