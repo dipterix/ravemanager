@@ -7,10 +7,10 @@
 #   1. (signed pkgs) the pkg is signed with a Developer ID Installer identity
 #   2. a new standard account; no network for it or for root, which runs the
 #      installer
-#   3. the silent install, offline, with every item (Python and Node.js
-#      included): it adds nothing but rave to /usr/local/bin, and each of
-#      RAVE's 7 install scripts took under 5 minutes (Installer stops a script
-#      at 10)
+#   3. the silent install, offline, with every item (Python, Node.js and
+#      Caddy included): it adds nothing but rave to /usr/local/bin, and each
+#      of RAVE's 9 install scripts took under 5 minutes (Installer stops a
+#      script at 10)
 #   4. rave --version (with Python's and Node.js's versions), the profile, the
 #      app, and RAVE's bin folder: exactly its links, each resolving
 #   5. Python, Node.js and rave run, for the runner's administrator account
@@ -286,7 +286,7 @@ ci_install "$PKG"
 # This install's part of the install log
 this_install="$RUNNER_TEMP/install-this.log"
 sudo /usr/bin/tail -n +"$((log_lines + 1))" /var/log/install.log >"$this_install"
-ci_check_durations "$this_install" 7 300
+ci_check_durations "$this_install" 9 300
 # The pkg adds only rave to /usr/local/bin; CRAN's R inside it links R and
 # Rscript there too, when the runner has no R yet (its postflight; README.md,
 # "CRAN's R components")

@@ -5,8 +5,8 @@ state in the last PAGE_WINDOW seconds (touch()), else every SLOW seconds,
 and writes only the rows that changed. A job's new status becomes a toast
 only when two polls in a row agree on it: a poll during a job's handover can
 read a wrong status once. Right after the first poll, and then every EVERY
-seconds, it copies the profiles and `rave info`, runs `rave job sweep`, and
-deletes old toasts.
+seconds, it copies the profiles and `rave info`, runs `rave job sweep`,
+deletes old toasts, and keeps HTTPS going (frontend.upkeep()).
 
 One thread runs every poll, so polls never overlap. A `rave` call that hangs
 is never killed: polling pauses until it ends, and state() says since when.
@@ -362,15 +362,17 @@ class Poller:
     """The thread that polls `rave status --json` (start(), stop()).
 
     `rave_factory()` gives the RaveCommand of each call, `clock()` the
-    seconds touch() and interval() count, and `settings_factory()` the
-    LauncherSettings of each sweep.
+    seconds touch() and interval() count, `settings_factory()` the
+    LauncherSettings of each sweep, and `upkeep()` does the HTTPS chore
+    (frontend.upkeep() when None).
     """
 
     def __init__(self, rave_factory=rave_command, clock=time.monotonic,
-                 settings_factory=launcher_settings):
+                 settings_factory=launcher_settings, upkeep=None):
         self.rave_factory = rave_factory
         self.clock = clock
         self.settings_factory = settings_factory
+        self.upkeep = upkeep
         self.confirmer = ChangeConfirmer()
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -386,6 +388,7 @@ class Poller:
             "sweep_lines": [],
             "refresh_error": "",
             "sweep_error": "",
+            "https_error": "",
         }
 
     # -- pace
@@ -469,6 +472,23 @@ class Poller:
             logger.info("rave job sweep: %s", line)
         return True
 
+    def https_once(self) -> bool:
+        """The HTTPS chore; what it reports, or its error, is kept as
+        state()["https_error"]."""
+        try:
+            if self.upkeep is None:
+                from .frontend import upkeep
+                text = upkeep()
+            else:
+                text = self.upkeep()
+        except Exception as caught:
+            return self._failed("https_error", caught, "The HTTPS upkeep")
+        with self._lock:
+            self._state["https_error"] = text or ""
+        if text:
+            logger.warning("%s", text)
+        return not text
+
     def _failed(self, key: str, caught: Exception, what: str) -> bool:
         message = _failure(caught, what)
         logger.warning("%s", message, exc_info=None if isinstance(caught, RaveError) else caught)
@@ -480,8 +500,8 @@ class Poller:
         """ok (the last poll worked), error ("" or "rave status failed:
         <message>"), finished (time.time() at the end of the last poll, or
         None), running_since (time.time() at the start of the poll that
-        runs, else None), sweep_lines (of the last sweep), refresh_error
-        and sweep_error ("" or what failed)."""
+        runs, else None), sweep_lines (of the last sweep), refresh_error,
+        sweep_error and https_error ("" or what failed)."""
         with self._lock:
             state = dict(self._state)
         state["sweep_lines"] = list(state["sweep_lines"])
@@ -496,8 +516,9 @@ class Poller:
             logger.exception("The poller's %s failed.", work.__name__)
 
     def run_forever(self) -> None:
-        """Poll until stop(): each round polls, runs refresh_once() and
-        sweep_once() after the first poll and then every EVERY seconds, and
+        """Poll until stop(): each round polls, runs refresh_once(),
+        sweep_once() and https_once() after the first poll and then every
+        EVERY seconds, and
         waits max(0, interval() - <the poll's time>) for a wake. The wake
         event is cleared just before each poll, so a wake during a poll
         gives one more poll after it."""
@@ -514,6 +535,7 @@ class Poller:
                     chores_due = now + EVERY
                     self._guarded(self.refresh_once)
                     self._guarded(self.sweep_once)
+                    self._guarded(self.https_once)
             _close_connections()
             if self._stopping.is_set():
                 break

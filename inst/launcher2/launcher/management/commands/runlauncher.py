@@ -2,17 +2,25 @@
 this account.
 
 In order: take the account's lock, migrate, fail the actions an earlier
-launcher left, start the poller, print the URL, serve with waitress.
-The browser opens the URL (OpenBrowser yes and no --no-browser) at a start;
-after a Restart (--restarted: start_launcher2() gives it to each run after
-exit status 75) only when the URL is not the last run's, which the lock
-file still holds, as the page that asked for the restart reconnects to it.
+launcher left, start the poller, start Caddy (HTTPS yes; launcher/frontend.py),
+print the URLs, serve with waitress. With HTTPS auto (a first start) and
+Caddy installed, a thread requests a certificate meanwhile
+(frontend.first_start()); without Caddy, HTTPS stays auto until a start
+that has it.
+The browser opens the URL (OpenBrowser yes and no --no-browser): the HTTPS
+one when Caddy runs and the name resolves to this Mac, else the HTTP one.
+After a Restart (--restarted: start_launcher2() gives it to each run after
+exit status 75) it opens only when that URL is not the last run's, which
+the lock file still holds, as the page that asked for the restart
+reconnects to it.
 Exit status 0: stopped, or another launcher of the account runs (its URL is
 printed). 1: the address is in use (the message is printed).
 """
 import fcntl
+import logging
 import os
 import sys
+import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -21,16 +29,22 @@ import waitress
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
+from django.db import connections
 from django.utils import timezone
 
 from launcher.auth import owner_user, owner_username
 from launcher.dcf import DcfFile, LauncherSettings, free_port
+from launcher.frontend import first_start, get_frontend
 from launcher.models import Action
 from launcher.poller import get_poller
+from launcher.tls import Identity, resolves_to
 
 # Replaced by the tests.
 serve = waitress.serve
 open_browser = webbrowser.open
+start_https = first_start
+
+logger = logging.getLogger("launcher")
 
 LEFT_BEHIND = "The launcher stopped before this action ended."
 
@@ -76,6 +90,27 @@ def launcher_url(host: str, port: int) -> str:
     return f"http://{host}:{port}/"
 
 
+def serve_options(host: str, port: int, threads: int) -> dict:
+    """waitress.serve()'s options.
+
+    Host:Port, and also 127.0.0.1:Port when Host does not cover it: Caddy
+    passes HTTPS requests there. X-Forwarded-For and X-Forwarded-Proto are
+    taken from 127.0.0.1 only (Caddy) and dropped from anyone else, so a
+    visitor through Caddy is seen at their own address and as https, and
+    nobody else can claim another address.
+    """
+    options = {"threads": threads, "ident": "RAVE launcher",
+               "trusted_proxy": "127.0.0.1", "trusted_proxy_count": 1,
+               "trusted_proxy_headers": "x-forwarded-for x-forwarded-proto",
+               "clear_untrusted_proxy_headers": True}
+    if host in ("0.0.0.0", "127.0.0.1"):
+        options.update(host=host, port=port)
+    else:
+        first = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        options["listen"] = f"{first} 127.0.0.1:{port}"
+    return options
+
+
 class Command(BaseCommand):
     help = "Run RAVE launcher 2 for this account."
 
@@ -108,7 +143,8 @@ class Command(BaseCommand):
         # until write_record() empties it); None when not a restart
         last_url = None
         if options["restarted"]:
-            last_url = DcfFile(folder / "launcher.lock").read().get("URL")
+            last = DcfFile(folder / "launcher.lock").read()
+            last_url = last.get("HttpsURL") or last.get("URL")
         try:
             self._run(config, lock, browser, last_url)
         finally:
@@ -121,22 +157,47 @@ class Command(BaseCommand):
             status="failed", output=LEFT_BEHIND, finished=timezone.now())
         poller = get_poller()
         poller.start()
+        frontend = get_frontend()
         try:
             port = config.port if config.port is not None else free_port(config.host)
             url = launcher_url(config.host, port)
-            write_record(lock, {
+            frontend.configure(config.host, port, config.https_port)
+            https_url = ""
+            if config.https == "yes" and frontend.start():
+                https_url = frontend.url()
+            record = {
                 "Pid": str(os.getpid()),
                 "URL": url,
                 "Started": datetime.now().astimezone().isoformat(timespec="seconds"),
-            })
+            }
+            if https_url:
+                record["HttpsURL"] = https_url
+            write_record(lock, record)
             self._say(f"RAVE launcher 2 of {owner_username()}")
             self._say(f"URL: {url}")
-            if browser and url != last_url:
-                open_browser(url)
+            opened = url
+            if https_url:
+                self._say(f"HTTPS: {https_url}")
+                identity = Identity.load(frontend.folder)
+                if resolves_to(identity.name, identity.address):
+                    opened = https_url
+            elif config.https == "yes":
+                state = frontend.state()
+                self._say(f"HTTPS: {state['error'] or state['note']}")
+            if browser and opened != last_url:
+                open_browser(opened)
+            if config.https == "auto" and not frontend.program:
+                self._say("HTTPS: Caddy is not installed, so no certificate is requested; "
+                          "the first start with Caddy requests one "
+                          f"(HTTPS: no in {config.path} prevents it)")
+            elif config.https == "auto":
+                self._say("HTTPS: requesting a certificate from "
+                          f"{config.cert_broker} (HTTPS: no in {config.path} prevents it)")
+                threading.Thread(target=self._first_start, name="launcher-https",
+                                 daemon=True).start()
             from launcher2.wsgi import application
             try:
-                serve(application, host=config.host, port=port, threads=config.threads,
-                      ident="RAVE launcher")
+                serve(application, **serve_options(config.host, port, config.threads))
             except OSError:
                 self.stderr.write(
                     f"Port {port} of {config.host} is in use, or that address is not this "
@@ -148,3 +209,12 @@ class Command(BaseCommand):
             pass
         finally:
             get_poller().stop()
+            frontend.stop()
+
+    def _first_start(self):
+        try:
+            self._say(f"HTTPS: {start_https()}")
+        except Exception:
+            logger.exception("The first start's HTTPS request failed.")
+        finally:
+            connections.close_all()

@@ -52,6 +52,7 @@
           <span class="small text-muted launcher-settings-path" title="{{ settings_path }}">Kept in <code>{{ settings_path }}</code></span>
         </div>
       </form>
+      <div id="launcher_https">{% include "launcher/_https_status.html" %}</div>
     </div>
   </div>
 </div>
@@ -66,6 +67,20 @@
     <div class="launcher-dialog-footer">
       <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
       <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="launcher_https_dialog" class="launcher-dialog" aria-labelledby="launcher_https_dialog_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_https_dialog_title" class="launcher-dialog-title">Request an HTTPS certificate</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body" data-launcher-https-body></div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Request</button>
     </div>
   </form>
 </dialog>

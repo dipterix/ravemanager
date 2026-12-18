@@ -20,9 +20,9 @@ li { margin: 2px 0; }
 <li>RAVE's @PACKAGE_COUNT@ R packages, already installed, with RAVE's pipelines and the brain templates @TEMPLATES@</li>
 <li>pandoc @PANDOC_VERSION@, which RAVE uses to write reports</li>
 <li>the RAVE app, in Applications, and the <code>rave</code> command for Terminal</li>
-<li>optional, ticked unless you untick them under Customize: Python @PYTHON_VERSION@ for RAVE, with the Python packages RAVE uses, and Node.js @NODE_VERSION@, for RAVE's AI agent tools and 3D viewer</li>
+<li>optional, ticked unless you untick them under Customize: Python @PYTHON_VERSION@ for RAVE, with the Python packages RAVE uses; Node.js @NODE_VERSION@, for RAVE's AI agent tools and 3D viewer; and Caddy @CADDY_VERSION@, which serves RAVE's launcher over HTTPS</li>
 </ul>
-<p>Nothing is downloaded while it installs, or when RAVE first starts: it works without the internet.</p>
+<p>Nothing is downloaded while it installs, or when RAVE first starts: it works without the internet. Only the launcher, with Caddy, asks cert.dipterix.org for an HTTPS certificate at its first start (see Read Me).</p>
 <p><b>Quit RAVE before you go on</b>, in every account on this Mac. A RAVE for R @R_MINOR@ that is already installed is replaced. Subject data in <code>/Applications/rave/data</code> and RAVE's settings in <code>/Applications/rave/profiles</code> stay as they are.</p>
 <p><b>R @R_MINOR@ becomes this Mac's R.</b> If this Mac has another version of R, the R packages installed for it must be installed again for R @R_MINOR@.</p>
 </body>

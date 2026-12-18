@@ -30,6 +30,16 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/storage.objectAdmin"
 
+# Run once, before the first deploy with --set-secrets below: the broker's one ACME
+# (Let's Encrypt) account key, in Secret Manager. Without it lego makes a new account at
+# each request, and Let's Encrypt allows 10 new accounts per IP address per 3 hours.
+# gcloud services enable "secretmanager.${SUFFIX}"
+# openssl ecparam -name prime256v1 -genkey -noout |
+#   gcloud secrets create rave-acme-account-key --data-file=-
+# gcloud secrets add-iam-policy-binding rave-acme-account-key \
+#   --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+#   --role="roles/secretmanager.secretAccessor"
+
 # Deploy!
 # Token lives in .env.deploy (git-ignored, not uploaded to Cloud Build). Paste a new token there, never into this file.
 source ./.env.deploy
@@ -44,7 +54,11 @@ gcloud run deploy rave-cert-broker \
   --max-instances 3 \
   --memory 256Mi \
   --timeout 120s \
-  --set-env-vars "CLOUDFLARE_API_TOKEN=$CLOUDFLARE_API_TOKEN,CLOUDFLARE_ZONE_ID=$CLOUDFLARE_ZONE_ID,ACME_EMAIL=contacts@dipterix.org"
+  --set-env-vars "CLOUDFLARE_API_TOKEN=$CLOUDFLARE_API_TOKEN,CLOUDFLARE_ZONE_ID=$CLOUDFLARE_ZONE_ID,ACME_EMAIL=contacts@dipterix.org" \
+  --set-secrets "ACME_ACCOUNT_KEY=rave-acme-account-key:latest"
+# To test against Let's Encrypt's staging server (certificates no browser trusts, and no
+# use of the production limits), add to --set-env-vars:
+#   ACME_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
 
 # DONE 2026-12-17 (domain mapping for cert.dipterix.org). Do NOT run again: deleting the mapping throws away its
 # Google-managed certificate and HTTPS is down for 10-15 min while a new one is issued. Only needed if the domain changes.
@@ -94,7 +108,9 @@ gcloud builds log --region=us-east1 "$BUILD_ID" | tail -n 30
 SUB="cert"
 DOMAIN="dipterix.org"
 BROKER_URL="https://${SUB}.${DOMAIN}"
-TEST_ID="test1234567890ab"
+# A launcher proves its name with a secret: its id is the first 32 hex of SHA-256 of it
+TEST_SECRET=$(openssl rand -hex 32)
+TEST_ID=$(printf '%s' "$TEST_SECRET" | shasum -a 256 | cut -c 1-32)
 TEST_FQDN="${TEST_ID}.local.${DOMAIN}"
 
 openssl genrsa -out /tmp/test.key 2048 2>/dev/null
@@ -102,10 +118,11 @@ CSR_PEM=$(openssl req -new -key /tmp/test.key \
   -subj "/CN=${TEST_FQDN}" \
   -addext "subjectAltName=DNS:${TEST_FQDN}")
 
-JSON_BODY=$(TEST_ID="$TEST_ID" CSR_PEM="$CSR_PEM" python3 -c '
+JSON_BODY=$(TEST_ID="$TEST_ID" TEST_SECRET="$TEST_SECRET" CSR_PEM="$CSR_PEM" python3 -c '
 import json, os
 print(json.dumps({
     "install_id": os.environ["TEST_ID"],
+    "install_secret": os.environ["TEST_SECRET"],
     "lan_ip": "192.168.1.99",
     "csr_pem": os.environ["CSR_PEM"]
 }))

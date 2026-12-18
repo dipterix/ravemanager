@@ -18,7 +18,9 @@ from .dcf import LauncherSettings
 from .models import GroupPermission, GroupSettings, UserPermission, UserSettings
 from .permissions import GROUP_UMASK, ITEMS, USER_MODE, mode_text
 
-SAVED = "Saved. Host, Port, AllowedHosts, Threads and Debug take effect after a restart."
+SAVED = ("Saved. Host, Port, AllowedHosts, Threads, Debug, HTTPS: no and HttpsPort take "
+         "effect after a restart.")
+SAME_PORTS = "HttpsPort must not be the same as Port."
 
 HELP = {
     "Name": "The title of the pages.",
@@ -36,9 +38,14 @@ HELP = {
                     "at the sweep; 0 for never."),
     "OpenBrowser": "Open this page in the browser when the launcher starts.",
     "Debug": "Django's error pages with details. Keep it no unless you are fixing the launcher.",
+    "HTTPS": ("Also serve the launcher at https://<its name>:<HttpsPort>/ with a certificate "
+              "from CertBroker (see HTTPS below). auto: request one at the next start."),
+    "HttpsPort": "The port of HTTPS, from 1024 to 65535; not Port.",
+    "CertBroker": ("Where certificates are requested. The private key never leaves this Mac; "
+                   "the name and this Mac's address become public in DNS."),
 }
 
-YES_NO = ("OpenBrowser", "Debug")
+YES_NO = ("OpenBrowser", "Debug", "HTTPS")
 
 
 class SettingsForm(forms.Form):
@@ -85,6 +92,9 @@ class SettingsForm(forms.Form):
             if name in cleaned:
                 for text in checker.problems({name: cleaned[name]}):
                     self.add_error(name, text)
+        port, https_port = cleaned.get("Port", "").strip(), cleaned.get("HttpsPort", "").strip()
+        if port and port == https_port and "HttpsPort" not in self.errors:
+            self.add_error("HttpsPort", SAME_PORTS)
         return cleaned
 
     def changes(self) -> dict[str, str]:

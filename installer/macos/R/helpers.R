@@ -203,6 +203,7 @@ build_context <- function() {
       pandoc = file.path(roots, "pandoc"),
       conda = file.path(roots, "conda"),
       nodejs = file.path(roots, "nodejs"),
+      caddy = file.path(roots, "caddy"),
       app = file.path(roots, "app"),
       buildtools = file.path(roots, "buildtools")
     ),
@@ -220,7 +221,7 @@ build_context <- function() {
   RPkgSHA256 = "r", RPkgSigner = "r", RavemanagerCommit = "library",
   PipelinesCommit = "assets", GistsCommit = "assets", Templates = "assets",
   PandocVersion = "pandoc", PythonVersion = "python", MiniforgeVersion = "python",
-  NodeVersion = "nodejs", BuildtoolsRepo = "buildtools", BuildtoolsLibraries = "buildtools",
+  NodeVersion = "nodejs", CaddyVersion = "caddy", BuildtoolsRepo = "buildtools", BuildtoolsLibraries = "buildtools",
   Gfortran = "buildtools", GfortranFile = "buildtools", GfortranSigner = "buildtools"
 )
 
@@ -1493,7 +1494,7 @@ debug_symbol_folders <- function(dirs) {
 
 # The roots whose Mach-O files stage sign signs one by one (RAVE.app, in
 # roots/app, is signed as a bundle)
-.signed_file_roots <- c("build", "shared", "pandoc", "buildtools", "conda", "nodejs")
+.signed_file_roots <- c("build", "shared", "pandoc", "buildtools", "conda", "nodejs", "caddy")
 
 # The entitlements stage sign signs the programs (Mach-O type 2) of a root
 # with, files in installer/macos/entitlements: conda's programs get
@@ -1507,7 +1508,7 @@ debug_symbol_folders <- function(dirs) {
 }
 
 # What stage sign signs, under a build's `roots`: every Mach-O file of the
-# roots build, shared, pandoc, buildtools, conda and nodejs except object
+# roots build, shared, pandoc, buildtools, conda, nodejs and caddy except object
 # files (codesign cannot sign them, and Apple does not ask for them to be
 # signed), and roots/app/RAVE.app as a bundle (last)
 signing_targets <- function(roots) {
@@ -1962,13 +1963,15 @@ build_resources <- function(template_dir, out_dir, values, fragments = character
 # Writes the product's Distribution (out_dir/Distribution) and screens
 # (out_dir/resources) for build `build_id`, from the build's state and
 # library, the Python LOCK (roots/conda/LOCK), Node.js's LICENSE
-# (roots/nodejs/LICENSE), the checkout's LICENSE.md, CRAN's expanded R pkg
+# (roots/nodejs/LICENSE), Caddy's (roots/caddy/LICENSE), the checkout's
+# LICENSE.md, CRAN's expanded R pkg
 # (`cran_dir`) and gfortran's expanded pkg (`gfortran_dir`, NA when stage
 # buildtools left it out). Returns cran_components(cran_dir), for the log.
 write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_dir, gfortran_dir, out_dir) {
   facts <- build_state_need(build_state_read(build_dir), c(
     "RVersion", "RMinor", "MinMacOS", "PandocVersion", "PipelinesCommit", "GistsCommit", "Templates",
-    "BuildtoolsRepo", "BuildtoolsLibraries", "Gfortran", "PythonVersion", "MiniforgeVersion", "NodeVersion"
+    "BuildtoolsRepo", "BuildtoolsLibraries", "Gfortran", "PythonVersion", "MiniforgeVersion", "NodeVersion",
+    "CaddyVersion"
   ))
   split <- function(x) {
     items <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
@@ -1988,6 +1991,7 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
     MIN_MACOS = facts[["MinMacOS"]], TEMPLATES = split(facts[["Templates"]]),
     PANDOC_VERSION = facts[["PandocVersion"]], PACKAGE_COUNT = nrow(licenses),
     PYTHON_VERSION = facts[["PythonVersion"]], NODE_VERSION = facts[["NodeVersion"]],
+    CADDY_VERSION = facts[["CaddyVersion"]],
     BUILDTOOLS_DESCRIPTION = buildtools_description(libraries, gfortran)
   )
   components <- cran_components(cran_dir)
@@ -2005,7 +2009,7 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   writeLines(distribution, file.path(out_dir, "Distribution"))
   screens <- c(values[c("BUILD_ID", "R_VERSION", "R_MINOR", "TEMPLATES", "PANDOC_VERSION", "PACKAGE_COUNT",
-                        "PYTHON_VERSION", "NODE_VERSION")], list(
+                        "PYTHON_VERSION", "NODE_VERSION", "CADDY_VERSION")], list(
     RAVEMANAGER_VERSION = read.dcf(file.path(lib, "ravemanager", "DESCRIPTION"), fields = "Version")[1, 1],
     PIPELINES_COMMIT = facts[["PipelinesCommit"]], GISTS_COMMIT = facts[["GistsCommit"]],
     BUILDTOOLS_REPO = facts[["BuildtoolsRepo"]], BUILDTOOLS_LIBRARIES = libraries,
@@ -2018,7 +2022,9 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
     GFORTRAN_HTML = gfortran_license_html(gfortran),
     PYTHON_PACKAGE_ROWS = paste(python_license_rows_html(python_lock), collapse = "\n"),
     NODE_LICENSE = html_escape(paste(readLines(file.path(build_dir, "roots", "nodejs", "LICENSE"), warn = FALSE),
-                                     collapse = "\n"))
+                                     collapse = "\n")),
+    CADDY_LICENSE = html_escape(paste(readLines(file.path(build_dir, "roots", "caddy", "LICENSE"), warn = FALSE),
+                                      collapse = "\n"))
   ))
   invisible(components)
 }

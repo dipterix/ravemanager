@@ -1,0 +1,24 @@
+{% comment %}HTTPS's part of the card Launcher settings: the certificate's state, Request and Update address (launcher.js opens the dialog launcher_https_dialog).{% endcomment %}
+<div class="launcher-https" data-launcher-https-valid="{% if https.valid_until %}1{% else %}0{% endif %}">
+  <h6 class="launcher-https-title">HTTPS</h6>
+  <dl class="launcher-https-list">
+    <dt>Name</dt>
+    <dd><code>{{ https.name }}</code></dd>
+    <dt>Address</dt>
+    <dd>{% if https.address %}{{ https.address }}{% if not https.address_is_mine %} <span class="text-warning">(no longer this Mac's)</span>{% endif %}{% else %}none yet{% endif %}</dd>
+    <dt>Certificate</dt>
+    <dd>{% if https.valid_until %}valid until {{ https.valid_until|date:"Y-m-d H:i" }}{% else %}{{ https.problem }}{% endif %}</dd>
+    <dt>Now</dt>
+    <dd>{% if https.running %}serves <a href="{{ https.url }}">{{ https.url }}</a>{% elif https.error %}<span class="text-danger">{{ https.error }}</span>{% elif https.note %}{{ https.note }}{% elif https.setting == "auto" %}A certificate is requested at the next start.{% elif https.setting == "no" %}Off (HTTPS: no).{% else %}Off until the next start.{% endif %}</dd>
+    {% if https.last_error %}
+    <dt>Last request</dt>
+    <dd><span class="text-danger">{{ https.last_error }}</span>{% if https.last_try %} ({{ https.last_try|date:"Y-m-d H:i" }}){% endif %}</dd>
+    {% endif %}
+  </dl>
+  <div class="launcher-https-buttons">
+    <button type="button" class="btn btn-sm btn-outline-primary" data-launcher-https="request" title="A new key and certificate for this launcher's name">{% if https.valid_until %}Request again{% else %}Request a certificate{% endif %}</button>
+    {% if https.address and not https.address_is_mine %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-https="update-ip" title="Point the name at one of this Mac's addresses">Update address</button>
+    {% endif %}
+  </div>
+</div>

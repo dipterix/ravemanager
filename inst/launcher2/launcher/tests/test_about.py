@@ -76,7 +76,7 @@ class AboutTests(TestCase):
     def test_the_owner_sees_rave_its_papers_the_build_logs_and_uninstall(self):
         text = self.text(self.client.get("/about/"))
         self.assertIn("About RAVE - Reproducible Analysis and Visualization of iEEG", text)
-        self.assertRegex(text, r'<img src="/static/ravemanager/img/rave-neuroimage[^"]*\.webp"')
+        self.assertRegex(text, r'<img src="/static/ravemanager/img/attribution\.png"')
         self.assertIn('href="https://rave.wiki"', text)
         self.assertIn('href="mailto:help@rave.wiki"', text)
         self.assertIn('href="https://github.com/orgs/rave-ieeg/discussions"', text)

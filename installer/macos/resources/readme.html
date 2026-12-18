@@ -29,6 +29,7 @@ td { padding: 2px 10px 2px 0; vertical-align: top; }
 <tr><td><code>/Applications/rave/ExternBin/pandoc</code></td><td>pandoc</td></tr>
 <tr><td><code>/Applications/rave/ExternBin/conda</code></td><td>Python for RAVE (optional): conda and RAVE's Python environment</td></tr>
 <tr><td><code>/Applications/rave/ExternBin/nodejs</code></td><td>Node.js (optional)</td></tr>
+<tr><td><code>/Applications/rave/ExternBin/caddy</code></td><td>Caddy (optional): serves RAVE's launcher over HTTPS</td></tr>
 <tr><td><code>/Applications/rave/bin</code></td><td>links to RAVE's programs: <code>rave</code>, R, pandoc, and those of Python and Node.js when they are installed</td></tr>
 <tr><td><code>/Applications/RAVE.app</code></td><td>the RAVE app</td></tr>
 <tr><td><code>/usr/local/bin/rave</code></td><td>the <code>rave</code> command</td></tr>
@@ -37,6 +38,9 @@ td { padding: 2px 10px 2px 0; vertical-align: top; }
 <h2>Python and Node.js</h2>
 <p>RAVE uses its own Python and Node.js, without the internet. In Terminal, <code>rave run &lt;program&gt;</code> runs a program with RAVE's setup, for example <code>rave run python</code>, <code>rave run jupyter lab</code> or <code>rave run node</code>: <code>/Applications/rave/bin</code> comes first on its <code>PATH</code>. Nothing named python or node is added to <code>/usr/local/bin</code>. <code>rave configure python</code> checks RAVE's Python.</p>
 <p>To remove only Python for RAVE, an administrator runs <code>sudo rm -rf /Applications/rave/ExternBin/conda /Applications/rave/bin/{conda,python,python3,pip,jupyter,dcm2niix}</code>; RAVE then uses each account's own Python. To remove only Node.js: <code>sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}</code>. Installing RAVE again with them unticked keeps the copies already there.</p>
+
+<h2>HTTPS for the launcher</h2>
+<p>With Caddy installed, each account's launcher asks <code>https://cert.dipterix.org</code> for a certificate at its first start. The private key is made on this Mac and never leaves it. The launcher's name (<code>&lt;id&gt;.local.dipterix.org</code>) and this Mac's private network address become public in DNS, and the name in Certificate Transparency logs. When that works, the launcher serves its pages over HTTPS too; without internet, over HTTP only, and its Admin Tools can request a certificate later. To prevent the request, write the line <code>HTTPS: no</code> into the launcher's <code>settings.dcf</code> before its first start. To remove only Caddy: <code>sudo rm -rf /Applications/rave/ExternBin/caddy</code>.</p>
 
 <h2>Using other folders for subject data</h2>
 <p>For every account: an administrator edits <code>paths/data</code>, <code>paths/raw</code> and <code>paths/bids</code> in <code>/Applications/rave/profiles/rave.dcf</code>. RAVE reads the file each time it starts.</p>

@@ -16,6 +16,19 @@
 #' change the limit, and work not saved in them is lost. To keep them, write
 #' the line \code{SessionMaxDays: 0} into the file \file{settings.dcf} in
 #' \code{home} before the first start.
+#'
+#' At its first start with \verb{Caddy} (see \code{caddy}), the launcher
+#' also asks the certificate service in
+#' \code{CertBroker} (\url{https://cert.dipterix.org} by default) for an
+#' \verb{HTTPS} certificate, made for this launcher's own name under
+#' \verb{local.dipterix.org}. The private key is made on this computer and
+#' never leaves it, but the name and this computer's private network address
+#' become public in \verb{DNS}, and the name in Certificate Transparency
+#' logs. When that works, the launcher serves its pages over \verb{HTTPS}
+#' too, through \verb{Caddy}; without internet, it serves them over
+#' \verb{HTTP} only, and its settings page can request a certificate later.
+#' To prevent the request, write the line \code{HTTPS: no} into
+#' \file{settings.dcf} before the first start.
 #' @param launch_browser whether the launcher opens the page in the default
 #' web browser when it starts; after a restart, it opens the page only when
 #' the address of the launcher changed; default is true
@@ -28,6 +41,11 @@
 #' environment variable \verb{RAVE_LAUNCHER2_HOME} when it is not empty,
 #' otherwise the \code{launcher2} folder in the 'RAVE' folder of the
 #' account's application support
+#' @param caddy path of the \verb{Caddy} program, which serves the launcher
+#' over \verb{HTTPS}; the default \code{NULL} is
+#' \file{/Applications/rave/ExternBin/caddy/caddy} when it exists, otherwise
+#' the \code{caddy} on the search path; without one, the launcher serves
+#' \verb{HTTP} only
 #' @returns Invisible \code{0L} when the launcher stopped normally; an error
 #' when it could not start or ended with another exit status.
 #' @examples
@@ -36,7 +54,8 @@
 #' }
 #' @export
 start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
-                            python = NULL, home = launcher2_home(), wait = TRUE) {
+                            python = NULL, home = launcher2_home(), wait = TRUE,
+                            caddy = NULL) {
   # 1. Python
   if (is.null(python)) {
     if (!is_installed("rpymat")) {
@@ -50,6 +69,10 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
   python <- launcher2_path(python)
   rave <- launcher2_path(rave)
   home <- launcher2_path(home)
+  if (is.null(caddy)) {
+    caddy <- launcher2_default_caddy()
+  }
+  caddy <- if (nzchar(caddy)) launcher2_path(caddy) else ""
   if (!file.exists(python)) {
     stop(sprintf("Launcher 2 needs rpymat's Python, which is not at %s.", python), call. = FALSE)
   }
@@ -88,6 +111,7 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
   new_env <- c(
     RAVE_LAUNCHER2_HOME = home,
     RAVE_LAUNCHER2_RAVE = rave,
+    RAVE_LAUNCHER2_CADDY = caddy,
     RAVE_LAUNCHER2_ASSETS = paste(sprintf("%s=%s", names(assets), assets), collapse = "\n"),
     PYTHONDONTWRITEBYTECODE = "1"
   )
@@ -172,6 +196,15 @@ launcher2_default_rave <- function() {
     return(path)
   }
   "/Applications/rave/current/bin/rave"
+}
+
+# Caddy of the pkg installer, else the one on PATH; "" when there is none
+launcher2_default_caddy <- function() {
+  path <- "/Applications/rave/ExternBin/caddy/caddy"
+  if (file.exists(path)) {
+    return(path)
+  }
+  unname(Sys.which("caddy"))
 }
 
 launcher2_home <- function() {

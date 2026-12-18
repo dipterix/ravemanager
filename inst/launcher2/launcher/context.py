@@ -12,6 +12,7 @@ from django.utils.functional import SimpleLazyObject
 from .auth import owner_username, visible_jobs, visible_sessions
 from .dcf import LauncherSettings
 from .models import JOB_ACTIVE, Fact
+from .frontend import get_frontend
 from .poller import get_poller
 
 # a `rave status` that has run longer than this is named in the status bar
@@ -48,7 +49,9 @@ def statusbar(user) -> dict:
     that runs started more than HUNG_SECONDS ago, else the poller's last
     error, then the error of the last refresh (`rave profile list`, `rave
     info`) and of the last sweep (`rave job sweep`), each until its next
-    call works; joined by ERROR_SEPARATOR ("" when none).
+    call works; then the HTTPS errors: the poller's HTTPS chore's, and why
+    Caddy failed to start or stopped; joined by ERROR_SEPARATOR ("" when
+    none).
     """
     info = Fact.read("info")
     items = []
@@ -72,7 +75,8 @@ def statusbar(user) -> dict:
     since = state.get("running_since")
     if since is not None and time.time() - since > HUNG_SECONDS:
         error = f"rave status has run for {int(time.time() - since)} s"
-    errors = [error, state.get("refresh_error") or "", state.get("sweep_error") or ""]
+    errors = [error, state.get("refresh_error") or "", state.get("sweep_error") or "",
+              state.get("https_error") or "", get_frontend().state()["error"]]
     return {
         "items": items,
         "age": age_color(info.get("age_days")),

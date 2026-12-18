@@ -63,7 +63,10 @@
  *   refused fields are marked and named in one toast, and the dialog stays
  *   open. The card Jobs is drawn again from /state/ (tables=admin); its
  *   buttons are Apps'. Launcher settings: Save POSTs the form, with the same
- *   marks.
+ *   marks. Its HTTPS part: Request and Update address open a dialog whose
+ *   body comes from /admin-tools/https/; it POSTs the address chosen, and
+ *   the toast of that action draws the HTTPS part again. Choosing HTTPS
+ *   yes without a certificate opens the dialog too.
  * - The About page: the module buttons come from /about/modules/; a
  *   button opens the dialog Module Information with /about/module/<id>/.
  *   Open of Logs POSTs /about/open-logs/. What could not be read is a toast.
@@ -92,6 +95,9 @@
     configRun: '/configuration/run/',
     configMakeDefault: '/configuration/make-default/',
     adminSettings: '/admin-tools/settings/',
+    httpsStatus: '/admin-tools/https/',
+    httpsRequest: '/admin-tools/https/request/',
+    httpsUpdate: '/admin-tools/https/update-ip/',
     adminUser: '/admin-tools/user/',
     adminGroup: '/admin-tools/group/',
     aboutModules: '/about/modules/',
@@ -425,6 +431,8 @@
   var stateTimer = null;
   var stateBusy = false;
   var toastAfter = null;
+  // action key -> what to do when the action's toast comes
+  var actionDone = {};
 
   // The tab's last toast id, when its last /state/ was less than a minute ago
   function loadAfter() {
@@ -456,6 +464,11 @@
       data.toasts.forEach(function (toast) {
         var action = actionKey(toast);
         showToast(toast.level, toast.text, toast.job || action, [action]);
+        if (action && actionDone[action]) {
+          var done = actionDone[action];
+          delete actionDone[action];
+          done();
+        }
       });
       // A job that started or ended may change Configuration's lists
       if (data.toasts.length) {
@@ -2002,6 +2015,117 @@
     }
   }
 
+  // ---- HTTPS (Admin Tools, Launcher settings) ----------------------------------
+
+  var httpsUi = null;
+  var HTTPS_MODES = {
+    request: { title: 'Request an HTTPS certificate', submit: 'Request',
+      url: URLS.httpsRequest },
+    'update-ip': { title: 'Point the name at another address', submit: 'Update',
+      url: URLS.httpsUpdate }
+  };
+
+  function showHttps(data) {
+    var box = document.getElementById('launcher_https');
+    if (box && typeof data.html === 'string') {
+      box.innerHTML = data.html;
+    }
+  }
+
+  function refreshHttps() {
+    request('GET', URLS.httpsStatus).then(function (answer) {
+      if (answer.ok) {
+        showHttps(answer.data);
+      }
+    }, function () {}).catch(logError);
+  }
+
+  // The dialog opens once its body is there; the answer of an older click
+  // is dropped
+  function openHttps(mode) {
+    var token = ++httpsUi.token;
+    request('GET', URLS.httpsStatus).then(function (answer) {
+      if (token !== httpsUi.token) {
+        return;
+      }
+      if (!answer.ok || typeof answer.data.dialog !== 'string') {
+        showToast('danger', answer.data.error || statusText(answer.status));
+        return;
+      }
+      showHttps(answer.data);
+      httpsUi.mode = HTTPS_MODES[mode] ? mode : 'request';
+      httpsUi.title.textContent = HTTPS_MODES[httpsUi.mode].title;
+      httpsUi.submit.textContent = HTTPS_MODES[httpsUi.mode].submit;
+      httpsUi.body.innerHTML = answer.data.dialog;
+      httpsUi.submit.disabled = !httpsUi.body.querySelector('select[name="address"]');
+      openDialog(httpsUi.dialog);
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  function submitHttps(evt) {
+    evt.preventDefault();
+    if (httpsUi.submit.disabled) {
+      return;
+    }
+    httpsUi.submit.disabled = true;
+    request('POST', HTTPS_MODES[httpsUi.mode].url, new FormData(httpsUi.form)).then(function (answer) {
+      if (answer.ok) {
+        closeDialog(httpsUi.dialog);
+        var key = actionKey(answer.data);
+        showToast('info', answer.data.text, key);
+        if (key) {
+          actionDone[key] = refreshHttps;
+        }
+        pollSoon();
+      } else {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      httpsUi.submit.disabled = false;
+    });
+  }
+
+  function initHttps() {
+    var dialog = document.getElementById('launcher_https_dialog');
+    var box = document.getElementById('launcher_https');
+    if (!dialog || !box) {
+      return;
+    }
+    httpsUi = {
+      dialog: dialog,
+      form: dialog.querySelector('form'),
+      title: document.getElementById('launcher_https_dialog_title'),
+      body: dialog.querySelector('[data-launcher-https-body]'),
+      submit: dialog.querySelector('button[type="submit"]'),
+      mode: 'request',
+      token: 0
+    };
+    httpsUi.form.addEventListener('submit', submitHttps);
+    box.addEventListener('click', function (evt) {
+      var target = evt.target;
+      var button = target && typeof target.closest === 'function'
+        ? target.closest('[data-launcher-https]') : null;
+      if (button) {
+        evt.preventDefault();
+        openHttps(button.getAttribute('data-launcher-https'));
+      }
+    });
+    var select = document.querySelector('#launcher_settings_form select[name="HTTPS"]');
+    if (select) {
+      select.addEventListener('change', function () {
+        var state = box.querySelector('[data-launcher-https-valid]');
+        if (select.value === 'yes' && state &&
+            state.getAttribute('data-launcher-https-valid') !== '1') {
+          openHttps('request');
+        }
+      });
+    }
+  }
+
   // ---- the About page ----------------------------------------------------------
 
   // The module buttons come from /about/modules/; a button's dialog from
@@ -2192,6 +2316,7 @@
     initConfiguration();
     initAbout();
     initAdminTools();
+    initHttps();
     toastAfter = loadAfter();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {

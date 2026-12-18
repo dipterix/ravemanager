@@ -8,6 +8,7 @@ rows of canned("profile-list"). The test client's requests come from
 group lab (profile lab); bob is in no group; carol is an admin (a superuser)
 who signs in from another computer.
 """
+import json
 import os
 import re
 import tempfile
@@ -23,16 +24,18 @@ from launcher import actions
 from launcher import poller as poller_module
 from launcher.actions import ActionRunner, set_runner
 from launcher.admin_views import (
-    NO_GROUP, NO_USER, NOT_SAVED, OWNER_ONLY, THE_OWNER, VALUE_TEXT, YOURSELF,
+    NO_GROUP, NO_USER, NOT_AN_ADDRESS, NOT_SAVED, OWNER_ONLY, THE_OWNER, VALUE_TEXT, YOURSELF,
 )
 from launcher.auth import owner_user
 from launcher.dcf import DcfFile, LauncherSettings
 from launcher.forms import (
-    ADMIN_MODES, DEFAULT_PROFILE_HELP, GROUPS_HELP, PASSWORD_HELP, SAVED, UMASKS_HELP,
+    ADMIN_MODES, DEFAULT_PROFILE_HELP, GROUPS_HELP, PASSWORD_HELP, SAME_PORTS, SAVED,
+    UMASKS_HELP,
 )
 from launcher.models import (
-    Fact, GroupPermission, GroupSettings, Job, Profile, UserPermission, UserSettings,
+    Action, Fact, GroupPermission, GroupSettings, Job, Profile, UserPermission, UserSettings,
 )
+from launcher.tls import Identity, tls_dir
 from launcher.permissions import ITEMS
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -79,7 +82,10 @@ class AdminToolsTests(TestCase):
         self.addCleanup(set_poller, poller_module._poller)
         self.addCleanup(set_runner, actions._runner)
         set_poller(FakePoller())
-        set_runner(ActionRunner(executor=RecordingExecutor(), on_done=lambda action: None))
+        self.executor = RecordingExecutor()
+        set_runner(ActionRunner(executor=self.executor, on_done=lambda action: None))
+        self.enterContext(mock.patch("launcher.tls.private_addresses",
+                                     return_value=["192.168.1.20", "10.0.0.3"]))
         self.alice = User.objects.create_user("alice", password="pw", first_name="Alice",
                                               last_name="Liddell")
         self.bob = User.objects.create_user("bob", password="pw")
@@ -552,7 +558,8 @@ class AdminToolsTests(TestCase):
         values = {"Name": "Lab Launcher", "Host": "0.0.0.0", "Port": "18765",
                   "AllowedHosts": "lab.example.org, 10.0.0.5", "Threads": "4",
                   "SessionMaxDays": "3", "LogKeepDays": "10", "OpenBrowser": "no",
-                  "Debug": "no", "default_profile": LAB}
+                  "Debug": "no", "HTTPS": "no", "HttpsPort": "8443",
+                  "CertBroker": "https://cert.dipterix.org", "default_profile": LAB}
         values.update(changes)
         return values
 
@@ -629,3 +636,85 @@ class AdminToolsTests(TestCase):
         self.assertEqual(dict(UserSettings.objects.values_list("user__username",
                                                                "default_profile")),
                          {"carol": MINE})
+
+    def test_https_port_must_differ_from_port(self):
+        response = self.client.post("/admin-tools/settings/",
+                                    self.settings_values(Port="18443", HttpsPort="18443"))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["errors"], {"HttpsPort": [SAME_PORTS]})
+
+    def test_https_auto_shows_as_the_current_value(self):
+        text = card(self.page(), "launcher_settings")
+        select = re.search(r'<select name="HTTPS".*?</select>', text, re.S).group(0)
+        self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ["yes", "no", "auto"])
+        self.assertIn('value="auto" selected', select)
+
+    # ---- HTTPS ----------------------------------------------------------------------------
+
+    def test_the_https_part_of_the_card(self):
+        name = Identity.load(tls_dir(self.data)).name
+        text = card(self.page(), "launcher_settings")
+        https = re.search(r'<div id="launcher_https">.*', text, re.S).group(0)
+        self.assertIn(f"<code>{name}</code>", https)
+        self.assertIn('data-launcher-https-valid="0"', https)
+        self.assertIn("There is no certificate yet.", https)
+        self.assertIn("A certificate is requested at the next start.", https)
+        self.assertIn('data-launcher-https="request"', https)
+        self.assertIn(">Request a certificate</button>", https)
+        self.assertNotIn('data-launcher-https="update-ip"', https)
+        # an address that is no longer this Mac's: Update address
+        Identity.load(tls_dir(self.data)).save(Address="10.9.9.9", LastError="it failed")
+        https = card(self.page(), "launcher_settings")
+        self.assertIn("10.9.9.9 <span class=\"text-warning\">(no longer this Mac's)</span>",
+                      https)
+        self.assertIn('data-launcher-https="update-ip"', https)
+        self.assertIn("it failed", https)
+        self.assertIn('<dialog id="launcher_https_dialog"', self.page())
+
+    def test_the_https_dialog(self):
+        response = self.client.get("/admin-tools/https/")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(sorted(data), ["dialog", "html", "valid"])
+        self.assertIs(data["valid"], False)
+        self.assertIn('data-launcher-https-valid="0"', data["html"])
+        options = re.findall(r'<option value="([^"]+)"( selected)?>', data["dialog"])
+        self.assertEqual(options, [("192.168.1.20", " selected"), ("10.0.0.3", "")])
+        self.assertIn("A private key is made on this Mac and never leaves it.", data["dialog"])
+        self.assertIn("https://cert.dipterix.org", data["dialog"])
+        with mock.patch("launcher.tls.private_addresses", return_value=[]):
+            dialog = self.client.get("/admin-tools/https/").json()["dialog"]
+        self.assertIn("data-launcher-https-none", dialog)
+        self.assertNotIn("<select", dialog)
+
+    def test_https_request_and_update_ip_make_https_actions(self):
+        response = self.client.post("/admin-tools/https/request/", {"address": "10.0.0.3"})
+        self.assertEqual(response.status_code, 202, response.content)
+        action = Action.objects.get(pk=response.json()["action"])
+        self.assertEqual((action.kind, action.target, json.loads(action.words), action.user),
+                         ("https", "https", ["request", "10.0.0.3"], self.owner))
+        self.assertIn("Requesting a certificate for", response.json()["text"])
+        self.assertEqual(len(self.executor.calls), 1)
+        response = self.client.post("/admin-tools/https/update-ip/", {"address": "192.168.1.20"})
+        self.assertEqual(response.status_code, 202, response.content)
+        action = Action.objects.get(pk=response.json()["action"])
+        self.assertEqual(json.loads(action.words), ["update-ip", "192.168.1.20"])
+        name = Identity.load(tls_dir(self.data)).name
+        self.assertEqual(response.json()["text"], f"Pointing {name} at 192.168.1.20.")
+
+    def test_https_requests_take_only_this_macs_private_addresses(self):
+        for address in ("8.8.8.8", "10.0.0.4", ""):
+            response = self.client.post("/admin-tools/https/request/", {"address": address})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json(), {"error": NOT_AN_ADDRESS.format(
+                address=address or "No address")})
+        self.assertFalse(Action.objects.filter(kind="https").exists())
+
+    def test_https_is_the_owners(self):
+        for method, url in (("get", "/admin-tools/https/"),
+                            ("post", "/admin-tools/https/request/"),
+                            ("post", "/admin-tools/https/update-ip/")):
+            response = getattr(self.remote(), method)(url, {"address": "10.0.0.3"})
+            self.assertEqual((response.status_code, response.json()), (403, {"error": OWNER_ONLY}))
+        self.assertEqual(self.client.get("/admin-tools/https/request/").status_code, 405)
+        self.assertFalse(Action.objects.filter(kind="https").exists())

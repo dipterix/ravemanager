@@ -8,7 +8,7 @@
 #     files that codesign signs only as plain files, with the signature in
 #     extended attributes, which the pkg's payload leaves out
 #   - signs every Mach-O file of roots/build, shared, pandoc, buildtools,
-#     conda and nodejs that is not signed so yet, with RAVE_SIGN_APP (the
+#     conda, nodejs and caddy that is not signed so yet, with RAVE_SIGN_APP (the
 #     Developer ID Application identity), the hardened runtime and a
 #     timestamp from timestamp.apple.com; files already signed so (pandoc's
 #     and Node.js's own releases) are kept. Object files (Mach-O type 1, such

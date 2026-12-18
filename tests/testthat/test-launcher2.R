@@ -18,6 +18,7 @@ launcher2_fixture <- function(env = parent.frame()) {
     "  echo \"args: $*\"",
     "  echo \"home: $RAVE_LAUNCHER2_HOME\"",
     "  echo \"rave: $RAVE_LAUNCHER2_RAVE\"",
+    "  echo \"caddy: $RAVE_LAUNCHER2_CADDY\"",
     "  echo \"assets: $RAVE_LAUNCHER2_ASSETS\"",
     "  echo \"nobytecode: $PYTHONDONTWRITEBYTECODE\"",
     "  echo \"#end\"",
@@ -163,6 +164,21 @@ test_that("start_launcher2() gives the launcher its data folder, the rave comman
   expect_true(paste0("bootstrap=", fx$assets[["bootstrap"]]) %in% strsplit(r[["assets"]], "\\\\n|\n")[[1]] ||
               grepl(paste0("bootstrap=", fx$assets[["bootstrap"]]), r[["assets"]], fixed = TRUE))
   expect_match(r[["args"]], " --no-browser$")
+})
+
+test_that("start_launcher2() gives the launcher Caddy: the one given, else the installer's, else none", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(0, 0, 0))
+  data_home <- file.path(fx$home, "d")
+  caddy <- file.path(fx$home, "tools", "caddy")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home,
+                  caddy = caddy)
+  testthat::local_mocked_bindings(launcher2_default_caddy = function() "")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
+  runs <- fx$runs()
+  expect_identical(unname(runs[[1]][["caddy"]]), caddy)
+  expect_identical(unname(runs[[2]][["caddy"]]), "")
+  expect_identical(Sys.getenv("RAVE_LAUNCHER2_CADDY", unset = NA), NA_character_)
 })
 
 test_that("start_launcher2() names the Python packages that do not import", {

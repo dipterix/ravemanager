@@ -1,15 +1,16 @@
 #!/bin/bash
 
-# The preinstall of the RAVE installer's Python and Node.js components
-# (org.rave-ieeg.rave.python and org.rave-ieeg.rave.nodejs, which share it).
+# The preinstall of the RAVE installer's Python, Node.js and Caddy components
+# (org.rave-ieeg.rave.python, org.rave-ieeg.rave.nodejs and
+# org.rave-ieeg.rave.caddy, which share it).
 # Installer runs it as root before it puts the component's payload in
-# /Applications/rave/ExternBin/conda or /Applications/rave/ExternBin/nodejs:
+# /Applications/rave/ExternBin/conda, nodejs or caddy:
 #   preinstall <package path> <install location> <target volume> <startup volume>
 # The install location ($2) is that folder.
 #
 # A folder already there (an earlier install's, maybe with packages an
 # administrator added since) is moved aside to
-# /Applications/rave/ExternBin/.replaced-<conda or nodejs>, so the payload
+# /Applications/rave/ExternBin/.replaced-<conda, nodejs or caddy>, so the payload
 # lands in an empty folder and never mixes with what was there. The
 # postinstall removes the folder moved aside. A .replaced-<name> left by an
 # earlier install that failed is removed first. installer/macos/README.md
@@ -44,11 +45,11 @@ ITEM="${ITEM%/}"
 NAME=$(basename "$ITEM" 2>/dev/null)
 
 case "$NAME" in
-  conda | nodejs) ;;
+  conda | nodejs | caddy) ;;
   *) NAME="" ;;
 esac
 if [ -z "$NAME" ] || [ "$(dirname "$ITEM")" != "$ROOT/ExternBin" ]; then
-  fail "The install location must be $ROOT/ExternBin/conda or $ROOT/ExternBin/nodejs, but it is: ${ITEM:-(none)}"
+  fail "The install location must be $ROOT/ExternBin/conda, $ROOT/ExternBin/nodejs or $ROOT/ExternBin/caddy, but it is: ${ITEM:-(none)}"
 fi
 
 ASIDE="$ROOT/ExternBin/.replaced-$NAME"

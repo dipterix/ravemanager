@@ -98,6 +98,9 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(settings.log_keep_days, 30)
         self.assertIs(settings.open_browser, True)
         self.assertIs(settings.debug, False)
+        self.assertEqual(settings.https, "auto")
+        self.assertEqual(settings.https_port, 8443)
+        self.assertEqual(settings.cert_broker, "https://cert.dipterix.org")
         self.assertEqual(settings.secret_key, "")
         self.assertEqual(
             LauncherSettings.DEFAULTS,
@@ -111,6 +114,9 @@ class DcfTests(unittest.TestCase):
                 "LogKeepDays": "30",
                 "OpenBrowser": "yes",
                 "Debug": "no",
+                "HTTPS": "auto",
+                "HttpsPort": "8443",
+                "CertBroker": "https://cert.dipterix.org",
             },
         )
         # load() reads and never writes
@@ -163,6 +169,11 @@ class DcfTests(unittest.TestCase):
             "LogKeepDays": ("1.5", "LogKeepDays must be a whole number of days, 0 for never."),
             "OpenBrowser": ("maybe", "OpenBrowser must be yes or no."),
             "Debug": ("maybe", "Debug must be yes or no."),
+            "HTTPS": ("on", "HTTPS must be yes or no (auto: request a certificate at the next "
+                            "start)."),
+            "HttpsPort": ("443", "HttpsPort must be a number from 1024 to 65535."),
+            "CertBroker": ("http://cert.dipterix.org",
+                           "CertBroker must be an https address, such as https://cert.dipterix.org."),
             "Colour": ("blue", "Colour is not a launcher setting."),
             "SecretKey": ("s" * 60, "SecretKey cannot be changed here."),
         }
@@ -184,14 +195,22 @@ class DcfTests(unittest.TestCase):
             "LogKeepDays": "30",
             "OpenBrowser": "no",
             "Debug": "yes",
+            "HTTPS": "No",
+            "HttpsPort": "9443",
+            "CertBroker": "https://cert.example.org/",
         }
         self.assertEqual(settings.problems(good), [])
         for field, value in (("Port", "1024"), ("Port", "65535"), ("Host", "::"),
-                             ("AllowedHosts", "*"), ("Threads", "1")):
+                             ("AllowedHosts", "*"), ("Threads", "1"), ("HTTPS", "auto"),
+                             ("HTTPS", "YES"), ("CertBroker", "http://127.0.0.1:8000"),
+                             ("CertBroker", "https://10.0.0.1:8443")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(settings.problems({field: value}), [])
         for field, value in (("Port", "65536"), ("Port", "1023"), ("Port", "abc"), ("Port", "0"),
-                             ("Name", "two\nlines"), ("Threads", "65"), ("Host", "")):
+                             ("Name", "two\nlines"), ("Threads", "65"), ("Host", ""),
+                             ("HttpsPort", ""), ("HTTPS", ""), ("CertBroker", ""),
+                             ("CertBroker", "http://localhost:8000"),
+                             ("CertBroker", "https://a b"), ("CertBroker", "cert.dipterix.org")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(len(settings.problems({field: value})), 1)
 

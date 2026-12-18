@@ -28,6 +28,10 @@ urlpatterns = [
     path("admin-tools/group/<int:pk>/delete/", admin_views.group_delete,
          name="admin_group_delete"),
     path("admin-tools/settings/", admin_views.settings_save, name="admin_settings"),
+    path("admin-tools/https/", admin_views.https_view, name="admin_https"),
+    path("admin-tools/https/request/", admin_views.https_request, name="admin_https_request"),
+    path("admin-tools/https/update-ip/", admin_views.https_update_ip,
+         name="admin_https_update_ip"),
     path("admin-tools/restart/", views.restart, name="restart"),
     # the card RAVE Profile of Admin Tools posts here
     path("profile/check/", profile_views.profile_check, name="profile_check"),

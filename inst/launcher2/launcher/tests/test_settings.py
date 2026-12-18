@@ -20,6 +20,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from launcher import net
 from launcher.dcf import DcfFile, default_data_dir
+from launcher.tls import Identity, tls_dir
 
 LAUNCHER2_DIR = Path(__file__).resolve().parents[2]
 SETTINGS_FILE = LAUNCHER2_DIR / "launcher2" / "settings.py"
@@ -62,8 +63,9 @@ class SettingsTests(SimpleTestCase):
             self.assertEqual(database["ENGINE"], "django.db.backends.sqlite3")
             self.assertEqual(Path(database["NAME"]), home / "db.sqlite3")
             self.assertEqual(database["OPTIONS"], options)
-            # a connection made with these options uses them
-            home.mkdir()
+            # a connection made with these options uses them (settings.py
+            # made the folder: the HTTPS identity is in it)
+            home.mkdir(exist_ok=True)
             wrapper = DatabaseWrapper(
                 {**connection.settings_dict, "NAME": str(home / "check.sqlite3"),
                  "OPTIONS": dict(options)},
@@ -92,6 +94,19 @@ class SettingsTests(SimpleTestCase):
                     "/Applications/rave/current/bin/rave",
                 )
 
+    def test_caddy_and_a_real_broker_are_off_under_test(self):
+        self.assertEqual(settings.CADDY_COMMAND, "")
+        self.assertIs(settings.TLS_LOCAL_BROKER_ONLY, True)
+        with tempfile.TemporaryDirectory() as home:
+            caddy = {"RAVE_LAUNCHER2_CADDY": "/Applications/rave/ExternBin/caddy/caddy"}
+            values = evaluate_settings(home, **caddy)
+            self.assertEqual((values["CADDY_COMMAND"], values["TLS_LOCAL_BROKER_ONLY"]),
+                             ("", True))
+            with mock.patch.object(sys, "argv", ["manage.py", "runlauncher"]):
+                values = evaluate_settings(home, **caddy)
+            self.assertEqual((values["CADDY_COMMAND"], values["TLS_LOCAL_BROKER_ONLY"]),
+                             ("/Applications/rave/ExternBin/caddy/caddy", False))
+
     def test_the_cookie_names_carry_the_port(self):
         port = settings.LAUNCHER.port or 0
         self.assertEqual(settings.SESSION_COOKIE_NAME, f"rave_launcher2_{port}_session")
@@ -113,12 +128,19 @@ class SettingsTests(SimpleTestCase):
                 {"AllowedHosts": "lab.example.org, 10.0.0.5", "Debug": "yes", "SecretKey": "k" * 60}
             )
             values = evaluate_settings(home)
+            # the launcher's own HTTPS name, its identity made now (no network)
+            name = Identity.load(tls_dir(home)).name
+            self.assertTrue((Path(home) / "tls" / "identity.dcf").exists())
+            self.assertEqual(evaluate_settings(home)["ALLOWED_HOSTS"][-1], name)
         self.assertEqual(
             values["ALLOWED_HOSTS"],
             ["127.0.0.1", "localhost", "::1", "[::1]", *host_names(),
              *(f"[{a}]" if ":" in a else a for a in sorted(local_addresses())),
-             "lab.example.org", "10.0.0.5"],
+             "lab.example.org", "10.0.0.5", name],
         )
+        # no other name under local.dipterix.org: whoever holds one can point
+        # it at this Mac
+        self.assertNotIn(".local.dipterix.org", values["ALLOWED_HOSTS"])
         self.assertIs(values["DEBUG"], True)
         self.assertEqual(values["SECRET_KEY"], "k" * 60)
         # without a SecretKey in the file, a random one

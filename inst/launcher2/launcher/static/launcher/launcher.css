@@ -509,6 +509,40 @@ body.launcher-frame .form-check .form-check-label {
   overflow-wrap: anywhere;
 }
 
+/* Launcher settings: HTTPS's part, under the form: label and value side
+   by side, the value wrapping (names and paths are long) */
+.launcher-https {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+.launcher-https-title {
+  margin-bottom: 0.5rem;
+}
+
+.launcher-https-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.launcher-https-list dt {
+  font-weight: 600;
+}
+
+.launcher-https-list dd {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.launcher-https-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 /* A field whose value was refused */
 .launcher-settings-form .form-control[aria-invalid="true"],
 .launcher-settings-form .form-select[aria-invalid="true"] {

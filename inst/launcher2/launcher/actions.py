@@ -1,5 +1,6 @@
 """Start, Stop and Delete (Apps) and the jobs of Configuration as Action rows,
-run by worker threads through `rave`."""
+run by worker threads through `rave`; the HTTPS requests of Admin Tools
+(kind "https") through frontend.https_action()."""
 import json
 import logging
 import threading
@@ -9,6 +10,7 @@ from django.utils import timezone
 
 from .models import Action, Toast
 from .rave import RaveError, rave_command
+from .tls import TlsError
 
 logger = logging.getLogger("launcher")
 
@@ -97,11 +99,18 @@ def run_action(action_id, rave=None):
     action.status = "running"
     action.save(update_fields=["status"])
     try:
-        rave = rave or rave_command()
-        action.output = rave.run(json.loads(action.words))
+        if action.kind == "https":
+            from .frontend import https_action
+            action.output = https_action(json.loads(action.words))
+        else:
+            rave = rave or rave_command()
+            action.output = rave.run(json.loads(action.words))
         action.status = "done"
     except RaveError as error:
         action.output = error.message
+        action.status = "failed"
+    except TlsError as error:
+        action.output = str(error)
         action.status = "failed"
     except Exception as error:
         _unexpected(action, error)

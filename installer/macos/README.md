@@ -128,6 +128,7 @@ whichever R 4.6.x build is installed.
 | `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
 | `.../conda/LOCK` | every package in it, conda's and pip's: version, source, license | admins | python component |
 | `/Applications/rave/ExternBin/nodejs/` | Node.js: `bin/node`, `npm`, `npx` | admins | nodejs component (optional) |
+| `/Applications/rave/ExternBin/caddy/` | Caddy: `caddy`, which serves the launcher's pages over HTTPS (see "HTTPS for the launcher") | admins | caddy component (optional) |
 | `/Applications/rave/bin/` | links to RAVE's programs; the one folder `rave run` puts on `PATH` | admins | postinstall, at every install |
 | `/Applications/rave/data/{data_dir,raw_dir,bids_dir}` | default subject folders | every account | postinstall, if missing |
 | `/Applications/rave/profiles/rave.dcf` | the pkg's profile | admins | postinstall (made if missing, else missing fields added) |
@@ -259,17 +260,18 @@ choices, in `choices-outline` order:
 | 3 | pandoc | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` | yes |
 | 4 | "Python for RAVE (Python `<x.y.z>`)" | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` | no; ticked (`start_selected="true"`) |
 | 5 | "Node.js `<version>`" | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` | no; ticked |
-| 6 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
-| 7 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
-| 8 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
+| 6 | "Caddy `<version>`" | `org.rave-ieeg.rave.caddy` | `/Applications/rave/ExternBin/caddy` | no; ticked |
+| 7 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
+| 8 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
+| 9 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
 
 - Of RAVE's components, the build has a `preinstall` and a `postinstall`, the app a
-  `preinstall`, and Python and Node.js a `preinstall` and a `postinstall` each (see
+  `preinstall`, and Python, Node.js and Caddy a `preinstall` and a `postinstall` each (see
   Install, replace and uninstall). CRAN's `R-fw` keeps its own `postflight`.
-- Python for RAVE and Node.js are optional and ticked by default, so a silent `installer
-  -pkg` installs both. Either can be unticked under Customize, or in a silent install with
-  a choice changes file (`installer -applyChoiceChangesXML <file>`; `man installer`,
-  CHOICE CHANGES FILE), which test-other-r uses:
+- Python for RAVE, Node.js and Caddy are optional and ticked by default, so a silent
+  `installer -pkg` installs all three. Each can be unticked under Customize, or in a silent
+  install with a choice changes file (`installer -applyChoiceChangesXML <file>`; `man
+  installer`, CHOICE CHANGES FILE), which test-other-r uses:
 
   ```xml
   <array>
@@ -332,14 +334,16 @@ As read from CRAN's R 4.6.2 arm64 installer:
 
 - Title: `RAVE <BuildId> (R <x.y.z>)`.
 - Welcome: what gets installed (R, the number of RAVE's packages, the pipelines and the
-  templates by name, pandoc, the app and the `rave` command; the two optional items,
-  Python for RAVE and Node.js, with their versions, ticked unless unticked under
-  Customize); it works offline; quit RAVE
+  templates by name, pandoc, the app and the `rave` command; the three optional items,
+  Python for RAVE, Node.js and Caddy, with their versions, ticked unless unticked under
+  Customize); it works offline, and only the launcher, with Caddy, asks
+  `cert.dipterix.org` for a certificate at its first start; quit RAVE
   in every account first, since a build for the same R minor is replaced, while `data/`
   and `profiles/` stay; R `<x.y>` becomes the Mac's R.
-- ReadMe: starting RAVE; where things are (Python's, Node.js's and the bin folder
-  included); Python and Node.js (`rave run <program>`, `rave configure python`, and how to
-  remove either); using other folders for subject data (admins
+- ReadMe: starting RAVE; where things are (Python's, Node.js's, Caddy's and the bin
+  folder included); Python and Node.js (`rave run <program>`, `rave configure python`, and
+  how to remove either); HTTPS for the launcher (the first-start request, what becomes
+  public, `HTTPS: no` to prevent it, and how to remove Caddy); using other folders for subject data (admins
   edit `paths/data`, `paths/raw` and `paths/bids` in `rave.dcf`; one account copies the
   file and sets `RAVE_PROFILE_PATH`, for example in `~/.Renviron`); who can change what;
   updating RAVE (`rave update`, `rave install r-<name>`); other RAVEs on this Mac (don't
@@ -352,7 +356,8 @@ As read from CRAN's R 4.6.2 arm64 installer:
   pipelines' and snippets' commits and the templates, pandoc (GPL-2.0-or-later, GitHub),
   Python for RAVE (Miniforge, BSD-3-Clause; Python, PSF License; then a table of every
   package in its `LOCK`, conda's and pip's, with version, license and source), Node.js
-  (MIT, followed by its whole `LICENSE` file, which lists the code it includes), the
+  (MIT, followed by its whole `LICENSE` file, which lists the code it includes), Caddy
+  (Apache-2.0, followed by its `LICENSE` file; source on GitHub), the
   compile libraries (mac.r-project.org and `R-macos/recipes`) and GNU Fortran (included or
   not).
 - Conclusion: RAVE is installed; `rave start` in Terminal opens RAVE in the web browser,
@@ -366,10 +371,11 @@ Their `@NAME@` placeholders are filled by `build_resources()` in stage `pkg`: th
 facts, escaped as HTML (`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@`, `@TEMPLATES@`,
 `@PANDOC_VERSION@`, `@PACKAGE_COUNT@`, `@RAVEMANAGER_VERSION@`, `@PIPELINES_COMMIT@`,
 `@GISTS_COMMIT@`, `@BUILDTOOLS_REPO@`, `@BUILDTOOLS_LIBRARIES@`, `@PYTHON_VERSION@`,
-`@MINIFORGE_VERSION@`, `@NODE_VERSION@`, `@PYTHON_PACKAGE_COUNT@`), and HTML made by the
+`@MINIFORGE_VERSION@`, `@NODE_VERSION@`, `@CADDY_VERSION@`, `@PYTHON_PACKAGE_COUNT@`), and
+HTML made by the
 build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`,
 `@PYTHON_PACKAGE_ROWS@` from the Python `LOCK`, `@NODE_LICENSE@` from Node.js's
-`LICENSE`). A placeholder without a value stops the stage. They use the system font and
+`LICENSE`, `@CADDY_LICENSE@` from Caddy's). A placeholder without a value stops the stage. They use the system font and
 follow the Mac's light or dark appearance.
 
 ### Checks before installing
@@ -1160,23 +1166,72 @@ Known limits:
   tests, `RAVE_APP_RAVE` replaces the `rave` command and `RAVE_APP_PORT` the first port
   tried by the helper.
 
+### HTTPS for the launcher
+
+Caddy (the optional component `org.rave-ieeg.rave.caddy`, ticked by default) lets each
+account's launcher (launcher 2, `inst/launcher2/`) serve its pages over HTTPS beside HTTP.
+Caddy, a child of the launcher, ends TLS on `HttpsPort` (8443 by default) and passes the
+requests to the launcher's own port on `127.0.0.1`; the launcher trusts the forwarded
+headers only from `127.0.0.1`. RAVE sessions keep their HTTP addresses for now.
+
+- The first start of a launcher with Caddy, when its `settings.dcf` has no `HTTPS` field
+  (`auto`), asks `https://cert.dipterix.org` for a certificate in the background, while
+  the launcher already serves HTTP. The launcher makes an ECDSA P-256 key with macOS's
+  `/usr/bin/openssl`, and the key never leaves the Mac. It sends a certificate request,
+  its install id and secret (from `<launcher home>/tls/identity.dcf`), and the private IPv4
+  address of the default route's interface (or `Host`, when that is a private address).
+  The service points `<id>.local.dipterix.org` at that address (Cloudflare DNS) and gets a
+  Let's Encrypt certificate for the name, through a DNS-01 challenge.
+- When it works, the launcher writes `HTTPS: yes`, starts Caddy, and gives the HTTPS
+  address on its console and in a notification. When it fails (no internet, no private
+  address, a refusal), it writes `HTTPS: no` and keeps the reason in `identity.dcf`;
+  Admin Tools, Launcher settings, shows the reason and can request a certificate again.
+  The launcher never retries by itself. Without Caddy, it asks nothing, and `HTTPS` stays
+  `auto` until a start that has Caddy.
+- What becomes public: the name `<id>.local.dipterix.org` and the Mac's private network
+  address, in public DNS, and the name in Certificate Transparency logs. To prevent it,
+  write `HTTPS: no` into the launcher's `settings.dcf` before its first start, or leave
+  Caddy out of the install.
+- Caddy follows the launcher's `Host`: with `127.0.0.1` (the default) the launcher serves
+  only this Mac, Caddy does not start, and Admin Tools says so; with `0.0.0.0` or one of
+  the Mac's addresses, Caddy listens there on `HttpsPort`.
+- Renewal: the launcher's 10-minute sweep renews a certificate with less than a third of
+  its lifetime left, with a new key and the same name. A failure keeps the working
+  certificate, and the next try is 6 hours later. When the Mac's address changes, the
+  sweep points the name at the new one (`/update-ip`).
+- Limits: Let's Encrypt issues at most 50 new certificates a week for all of
+  `dipterix.org` (renewals of the same name don't count), and at most 5 a week for one
+  name. Past them, new launchers serve HTTP only until someone requests again from Admin
+  Tools.
+- DNS rebinding protection: some routers and DNS resolvers drop answers that point at a
+  private address. There the name doesn't resolve; the launcher's console and Admin
+  Tools say so, and the HTTP address keeps working.
+- Files, in `<launcher home>/tls/`: `identity.dcf` (`Secret`, `InstallId`, `Name`,
+  `Address`, `LastError`, `LastTry`), `key.pem`, `cert.pem`, `caddy.json`, `caddy.log`,
+  `caddy.pid`, and Caddy's own folders under `caddy/`.
+- The launcher runs the Caddy that `RAVE_LAUNCHER2_CADDY` names, which
+  `ravemanager::start_launcher2()` sets to `/Applications/rave/ExternBin/caddy/caddy` when
+  it exists, else to the `caddy` on `PATH`.
+
 ## Install, replace and uninstall
 
 ### Preinstall and postinstall
 
 The build component (`org.rave-ieeg.rave.r<x.y>`) carries a preinstall and a postinstall
 (`installer/macos/scripts/build/`), the app component (`org.rave-ieeg.rave.app`) a
-preinstall (`installer/macos/scripts/app/preinstall`), and the Python and Node.js
-components (`org.rave-ieeg.rave.python`, `org.rave-ieeg.rave.nodejs`) share a preinstall
+preinstall (`installer/macos/scripts/app/preinstall`), and the Python, Node.js and Caddy
+components (`org.rave-ieeg.rave.python`, `org.rave-ieeg.rave.nodejs`,
+`org.rave-ieeg.rave.caddy`) share a preinstall
 and a postinstall (`installer/macos/scripts/externbin/`). Installer runs them as root with
 the install location as `$2`, and logs their output to `/var/log/install.log`, one line per
 line, as `package_script_service[<pid>]: ./postinstall: RAVE postinstall: ...`. They are
 bash 3.2 scripts (the bash macOS ships), with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. A
-full install runs seven of them; the shared data, pandoc and the libraries for compiling
+full install runs nine of them; the shared data, pandoc and the libraries for compiling
 have none.
 
-The components install in `choices-outline` order, so the shared data, pandoc, Python and
-Node.js are in place before the build's postinstall runs, and the app comes after it.
+The components install in `choices-outline` order, so the shared data, pandoc, Python,
+Node.js and Caddy are in place before the build's postinstall runs, and the app comes after
+it.
 
 Each script ends by logging how long it took (`RAVE postinstall: took 12 s`, `RAVE conda
 preinstall: took 0 s`, and so on), from an `EXIT` trap, so the line is there however the
@@ -1185,16 +1240,18 @@ package script that runs longer than its limit (`SIGKILL`; pkgbuild(1),
 `BundleInstallScriptTimeout`), 10 minutes unless the package sets another, and the whole
 install then fails. RAVE's scripts only move, link and delete files, and set access. The
 longest is the build's postinstall, whose access step now also walks `ExternBin/conda`
-(1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the seven
+(1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the nine
 took 5 minutes or more, and so does test-replace for a newer build installed over an older
 one, which moves the old Python and Node.js aside and deletes them (see "CI").
 
-Python and Node.js preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`) exists, it is
-moved to `ExternBin/.replaced-conda` (or `.replaced-nodejs`); a leftover from an earlier
+Python, Node.js and Caddy preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`, or
+`ExternBin/caddy`) exists, it is moved to `ExternBin/.replaced-conda` (or
+`.replaced-nodejs`, or `.replaced-caddy`); a leftover from an earlier
 failed install is removed first. So the payload lands in an empty folder, as the build's
 does: packages an admin added by hand are gone after a newer pkg installs (P13). It stops
-the install when the install location isn't `<root>/ExternBin/conda` or
-`<root>/ExternBin/nodejs`, or when it can't remove the leftover or move the folder aside.
+the install when the install location isn't `<root>/ExternBin/conda`,
+`<root>/ExternBin/nodejs` or `<root>/ExternBin/caddy`, or when it can't remove the leftover
+or move the folder aside.
 Their postinstall removes the folder moved aside; a failure is logged, and the install
 goes on.
 
@@ -1296,15 +1353,16 @@ of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the p
 | a build of the same R minor | The old `r<x.y>` is moved aside and deleted once the new one is in place, so packages that `rave install` or `rave update` changed are gone. `rave.dcf` keeps its edits and gains only missing fields. `data/` is untouched. |
 | a build of another R minor | Installer warns first (decision 2). CRAN's R of the new minor becomes the Mac's R. `current` points at the new build; the old `r<a.b>` (it holds a `BUILD` file) is deleted and its receipt forgotten. `data/` and `profiles/` stay. |
 
-- Python for RAVE and Node.js, when ticked, are replaced whole, whatever the R minor: the
+- Python for RAVE, Node.js and Caddy, when ticked, are replaced whole, whatever the R minor: the
   old folder is moved aside and deleted, so packages an admin added to them by hand are
   gone (P13).
 - An item unticked in a later install keeps its earlier folder: Installer never removes
   what an unticked choice installed before. To remove Python for RAVE, as the ReadMe
   screen says: `sudo rm -rf /Applications/rave/ExternBin/conda
   /Applications/rave/bin/{conda,python,python3,pip,jupyter,dcm2niix}`; for Node.js,
-  `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`.
-  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`) then forgets its
+  `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`;
+  for Caddy, `sudo rm -rf /Applications/rave/ExternBin/caddy` (it has no link in `bin`).
+  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`, or `.caddy`) then forgets its
   receipt. Links left behind lead nowhere, so `rave run` looks further along `PATH`, and
   the next install removes them.
 - Only one build is installed at a time. A folder `r<a.b>` without a `BUILD` file is left
@@ -1328,16 +1386,16 @@ It removes:
 
 - everything in `/Applications/rave` except `data/` and `profiles/`, hidden entries
   included: the build folders, `current`, `bin`, `UserPreferences` and `ExternBin` (pandoc,
-  and Python for RAVE and Node.js when installed);
+  and Python for RAVE, Node.js and Caddy when installed);
 - `/Applications/RAVE.app`, if its bundle id is `org.rave-ieeg.RAVE`;
 - `/usr/local/bin/rave`, if it links into `/Applications/rave/`;
 - ravemanager in the library of every installed R
   (`/Library/Frameworks/R.framework/Versions/*/Resources/library`), where it still has its
   marker file `RAVE-INSTALLER`;
-- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`), Python's and Node.js's
-  included: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing. That includes the
-  receipt of the libraries for compiling, although their files stay. (`RAVE_PKGUTIL`
-  replaces `pkgutil` in tests.)
+- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`), Python's, Node.js's and
+  Caddy's included: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing. That
+  includes the receipt of the libraries for compiling, although their files stay.
+  (`RAVE_PKGUTIL` replaces `pkgutil` in tests.)
 
 It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and each
 account's R settings, caches and logs. What it keeps is an implementation choice (open to
@@ -1443,7 +1501,7 @@ passes:
    option without its value prints `Option <option> needs a value.` and then the usage.
 2. The build id: `--build-id must be YYYY.MM.N, for example 2026.12.0 (got: <id>).`
 3. The stages: `Unknown stage: <name>. Valid stages: r, library, assets, pandoc, python,
-   nodejs, info, check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at
+   nodejs, caddy, info, check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at
    least one stage.`
 4. The build folder, compared without regard to case after resolving links: `The build
    folder must be outside the ravemanager checkout, because R CMD build copies the
@@ -1472,6 +1530,8 @@ R too):
 | `MiniforgeSHA256` | that installer's SHA-256 |
 | `NodeVersion` | `26.15.0`, the newest Node.js LTS when it was pinned (2026-12-14): `https://nodejs.org/dist/v<v>/node-v<v>-darwin-arm64.tar.gz` |
 | `NodeSHA256` | that tarball's SHA-256, from the release's `SHASUMS256.txt` |
+| `CaddyVersion` | `2.11.9`, pinned 2026-12-17: the asset `caddy_<v>_mac_arm64.tar.gz` of `https://github.com/caddyserver/caddy/releases/download/v<v>/` |
+| `CaddySHA256` | that tarball's SHA-256, GitHub's digest of the asset |
 | `PipelinesRepo` | `rave-ieeg/rave-pipelines` |
 | `GistsRepo` | `rave-ieeg/rave-gists` |
 | `Templates` | `cvs_avg35_inMNI152`, the template brain the profile makes RAVE's default (`threeBrain/template_subject`). `fsaverage` and `N27` (431M unpacked, build 2026.12.0) are left out to save space, the maintainer's call (2026-12-14). Online, an account can add one with `threeBrain::download_template_subject("fsaverage")`: the template folder is writable by every account. |
@@ -1488,7 +1548,7 @@ and recorded in the state and in `BUILD`.
 | `logs/<stage>.log` | each stage's output; `logs/check-smoke.log` is the smoke start's |
 | `state/<stage>.dcf` | the facts each stage records for later stages (below) |
 | `cran/` | CRAN's R pkg, expanded, and its R-fw `Bom` listing |
-| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips (`templates/`), pandoc's zip, Miniforge's installer, Node.js's tarball; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
+| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips (`templates/`), pandoc's zip, Miniforge's installer, Node.js's and Caddy's tarballs; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
 | `cache/` | pak's cache (`R_PKG_CACHE_DIR`), so a rerun downloads nothing again |
 | `tools-lib/` | pak, for the build only |
 | `roots/` | the components (below) |
@@ -1504,6 +1564,7 @@ and recorded in the state and in `BUILD`.
 | `roots/pandoc` | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` |
 | `roots/conda` | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` |
 | `roots/nodejs` | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` |
+| `roots/caddy` | `org.rave-ieeg.rave.caddy` | `/Applications/rave/ExternBin/caddy` |
 | `roots/app` | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` (the payload is rooted at the bundle) |
 | `roots/buildtools` | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` (gfortran, when kept, is its own pkg's component, not a root) |
 
@@ -1730,7 +1791,15 @@ already there is used again. The log has every downloaded file's SHA-256.
    `LICENSE`, ...). It records `NodeVersion`, `NodeSHA256` (of the tarball) and
    `NodeSigner` (the first `Authority` of `bin/node`'s signature, or `none`); whether that
    signature is kept is stage `sign`'s call.
-7. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
+7. `caddy`: downloads the Caddy project's release for Apple silicon,
+   `https://github.com/caddyserver/caddy/releases/download/v<CaddyVersion>/caddy_<CaddyVersion>_mac_arm64.tar.gz`,
+   checks its SHA-256 against `CaddySHA256`, unpacks it, and checks that `caddy version`
+   reports the pin. Only then does it make `roots/caddy`: the release's files as they are
+   (`caddy`, `LICENSE`, `README.md`). It records `CaddyVersion`, `CaddySHA256` (of the
+   tarball) and `CaddySigner` (the first `Authority` of `caddy`'s signature, or `none`).
+   Stage `sign` signs `caddy` as it signs the other programs, without entitlements. Stage
+   `check` has no gate for Caddy yet.
+8. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
    the run, `Date` today, `Arch` `arm64`); it stops with `stage r recorded R <x>, but this
    build is for R <y>; run stage r again.` when the state is from another R version.
    Writes `roots/build/profile.dcf` with `write_installer_profile()` (the default root,
@@ -1738,7 +1807,7 @@ already there is used again. The log has every downloaded file's SHA-256.
    `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
    and copies `payload/uninstall.sh` to `roots/build/uninstall.sh` when it exists (until
    then the log says the build has none). It downloads nothing.
-8. `check`: each of these fails the build if it fails:
+9. `check`: each of these fails the build if it fails:
    - (a) the link allowlist (below) holds for every Mach-O under `roots/build`,
      `roots/pandoc`, `roots/nodejs` and `roots/conda`, for the `FrameworkDir` of stage `r`;
      under `roots/conda`, links into `/Applications/rave/ExternBin/conda/` are allowed too
@@ -1807,7 +1876,7 @@ already there is used again. The log has every downloaded file's SHA-256.
    When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
    a check that fails leaves none, and a stage `pkg` that signs then stops (stage 12).
 
-9. `app`: needs `MinMacOS` from `r`, and Xcode's command line tools (`xcode-select -p` and
+10. `app`: needs `MinMacOS` from `r`, and Xcode's command line tools (`xcode-select -p` and
    `xcrun --find swiftc` must work, or the stage says so). In its work folder, `swiftc`
    compiles `app/RAVE.swift` and `app/Launcher.swift` into the app's executable (arm64,
    targeting `MinMacOS`), and the stage writes the `Info.plist`: `CFBundleIdentifier`
@@ -1820,7 +1889,7 @@ already there is used again. The log has every downloaded file's SHA-256.
    --verify --strict`; stage `sign` signs it again with the Developer ID. Only the finished
    app replaces `roots/app/RAVE.app`. The log shows the `Info.plist` and the app's files. It
    downloads nothing and records nothing.
-10. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
+11. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
     - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
       `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
       mac.r-project.org's `install.libs()` does: `darwin23/arm64` for macOS 14.0. macOS
@@ -1849,10 +1918,11 @@ already there is used again. The log has every downloaded file's SHA-256.
 
     It records `BuildtoolsRepo`, `BuildtoolsLibraries`, `Gfortran`, `GfortranFile` and
     `GfortranSigner`.
-11. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
+12. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
     `RAVE_SIGN_APP` (`Set RAVE_SIGN_APP to the Developer ID Application identity, or build
     with --no-sign.`), and signs the code of `roots/build`, `roots/shared`, `roots/pandoc`,
-    `roots/buildtools`, `roots/conda` and `roots/nodejs` (every Mach-O file, found by its
+    `roots/buildtools`, `roots/conda`, `roots/nodejs` and `roots/caddy` (every Mach-O file,
+    found by its
     first bytes, except object files, Mach-O type 1, which `codesign` doesn't sign; the
     STOP H environment had none, so this is a guard) and, last, `roots/app/RAVE.app` as a
     bundle (`sign_roots()`):
@@ -1897,7 +1967,7 @@ already there is used again. The log has every downloaded file's SHA-256.
     doesn't notarize that, and stage `notarize` refuses it. CRAN's R has the entitlement
     `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
     team signed them.
-12. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
+13. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
     run's build id, and `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
     files in `payload/` (else `... run stage info again.`); every root must be there.
     Signing (without `--no-sign`) needs `RAVE_SIGN_INSTALLER` (`Set RAVE_SIGN_INSTALLER
@@ -1913,7 +1983,7 @@ already there is used again. The log has every downloaded file's SHA-256.
     ```
 
     Then, in its work folder:
-    - RAVE's seven components are made by hand, not with `pkgbuild`. `pkgbuild` stores
+    - RAVE's eight components are made by hand, not with `pkgbuild`. `pkgbuild` stores
       every extended attribute of a root as an AppleDouble `._` entry in the payload, and
       every file made on this Mac has `com.apple.provenance` (a build folder in Dropbox
       adds Dropbox's). Here `mkbom` writes the `Bom`, with every entry owned by
@@ -1923,7 +1993,7 @@ already there is used again. The log has every downloaded file's SHA-256.
       `relocatable="false"`, an empty `<relocate/>` (so RAVE.app stays where it is
       installed), the build id as version, and `overwrite-permissions` `true` (`false`
       for the libraries for compiling). The build component gets the scripts of
-      `scripts/build/`, the app those of `scripts/app/`, and the Python and Node.js
+      `scripts/build/`, the app those of `scripts/app/`, and the Python, Node.js and Caddy
       components those of `scripts/externbin/`; a script a component must carry that is
       missing stops the stage. `pkgutil --flatten` makes each
       component.
@@ -1944,7 +2014,7 @@ already there is used again. The log has every downloaded file's SHA-256.
       with its `pkgutil --check-signature`.
 
     It records `Pkg`, `PkgSHA256`, `PkgBytes` and `PkgSigned`, and downloads nothing.
-13. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
+14. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
     nothing. Otherwise it needs the pkg of stage `pkg`, signed (`PkgSigned: true`), roots
     signed with a Developer ID rather than ad hoc, and notary credentials:
     `RAVE_NOTARY_PROFILE` (with `--keychain "$RAVE_SIGN_KEYCHAIN"`), or `RAVE_NOTARY_KEY`,
@@ -2112,6 +2182,7 @@ By stage:
   the cached base is used; `conda.anaconda.org` (conda-forge's packages); `pypi.org` and
   `files.pythonhosted.org` (pip's packages). Its second `configure_python()` runs offline;
 - `nodejs`: `nodejs.org`;
+- `caddy`: `github.com` and its release download hosts;
 - `info` and `check`: none (`check` uses `127.0.0.1:8799` only, with a dead proxy);
 - `app`: none;
 - `buildtools`: `mac.r-project.org`; `pkgutil` and `spctl` may also ask Apple's
@@ -2414,7 +2485,7 @@ seconds.
 - What it holds, in `$RUNNER_TEMP/rave-installer`, which is the build folder of every run
   (actions/cache needs the same paths in the restore and the save):
   - the downloads that `download_https()` uses again when they are there: CRAN's R pkg
-    (`cran/*.pkg`), pandoc's zip, Node.js's tarball, Miniforge's installer, the template
+    (`cran/*.pkg`), pandoc's zip, Node.js's and Caddy's tarballs, Miniforge's installer, the template
     zips (`downloads/templates`, named by URL), and `downloads/macos-libs` and
     `downloads/tools` (the libraries for compiling, and gfortran's pkg);
   - the R library, `roots/build/library`;
@@ -2450,10 +2521,10 @@ In `installer/macos/`:
 | File | Role |
 | --- | --- |
 | `build.sh` | options, stage runner, hermetic environment, R-minor guard |
-| `pins.dcf` | the pinned pandoc, Python, Miniforge and Node.js versions (with the SHA-256 of Miniforge's installer and of Node.js's tarball), repositories, templates, libraries for compiling and gfortran pkg |
-| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 8 |
-| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 9, 10 and 12 |
-| `steps/sign.R`, `steps/notarize.sh` | stages 11 and 13 |
+| `pins.dcf` | the pinned pandoc, Python, Miniforge, Node.js and Caddy versions (with the SHA-256 of Miniforge's installer and of Node.js's and Caddy's tarballs), repositories, templates, libraries for compiling and gfortran pkg |
+| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/caddy.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 9 |
+| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 10, 11 and 13 |
+| `steps/sign.R`, `steps/notarize.sh` | stages 12 and 14 |
 | `entitlements/conda.plist`, `entitlements/node.plist` | the entitlements stage `sign` gives the programs under `roots/conda`, and a `node` it signs itself |
 | `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
 | `ci/setup-signing.sh` | CI jobs `build` (`sign`: the certificates) and `notarize` (`notarize`: the notary key), from the repository's secrets |
@@ -2464,7 +2535,7 @@ In `installer/macos/`:
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
 | `scripts/app/preinstall` | the app component's script |
-| `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python and Node.js components' scripts (they share them) |
+| `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python, Node.js and Caddy components' scripts (they share them) |
 | `app/RAVE.swift`, `app/Launcher.swift`, `app/rave-app.sh` | the app: its window and menus, its launcher logic, and the helper for starting RAVE without the launcher |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
@@ -2624,13 +2695,17 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`. It goes ahead when the
   Mac's R is another minor, and R `<x.y>` then becomes the Mac's R (the Installer app
   warns first).
-- Choices: R GUI, Python for RAVE and Node.js are ticked; Tcl/Tk, Texinfo and "Libraries
-  for compiling" are not (see "Installer components"). To change them (for example to
-  leave out Python for RAVE, `org.rave-ieeg.rave.python`, or Node.js,
-  `org.rave-ieeg.rave.nodejs`), list the choices with
+- Choices: R GUI, Python for RAVE, Node.js and Caddy are ticked; Tcl/Tk, Texinfo and
+  "Libraries for compiling" are not (see "Installer components"). To change them (for
+  example to leave out Python for RAVE, `org.rave-ieeg.rave.python`, Node.js,
+  `org.rave-ieeg.rave.nodejs`, or Caddy, `org.rave-ieeg.rave.caddy`), list the choices with
   `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
   `attributeSetting` 1 (ticked) or 0, and install with
   `sudo installer -applyChoiceChangesXML <file> -pkg <pkg> -target /`.
+- HTTPS: with Caddy installed, each account's launcher asks `https://cert.dipterix.org` for
+  a certificate at its first start, and its name and the Mac's private address become
+  public in DNS (see "HTTPS for the launcher"). Leaving Caddy out prevents that for every
+  account; `HTTPS: no` in a launcher's `settings.dcf` prevents it for one.
 - Uninstall: `sudo /Applications/rave/r<x.y>/uninstall.sh --yes` (`--dry-run` lists what
   it would remove). It keeps R, `/Applications/rave/data`, `/Applications/rave/profiles`,
   the libraries for compiling, and each account's R settings, caches and logs; Uninstall
@@ -2652,7 +2727,8 @@ templates; pandoc (GPL-2.0-or-later, `jgm/pandoc` on GitHub); Python for RAVE: M
 and conda (BSD-3-Clause, `conda-forge/miniforge` on GitHub), Python (PSF License), and
 every package of its `LOCK` with its version, license and source (conda-forge, whose
 recipes are its feedstocks on GitHub, and PyPI); Node.js (MIT, with the licenses of the
-code it includes, from its `LICENSE` file; nodejs.org); and the libraries for compiling
+code it includes, from its `LICENSE` file; nodejs.org); Caddy (Apache-2.0,
+`caddyserver/caddy` on GitHub); and the libraries for compiling
 (mac.r-project.org, `R-macos/recipes`) and GNU Fortran, when included. The pkg ships no
 sources archive (decision 20).
 

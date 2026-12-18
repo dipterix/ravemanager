@@ -8,7 +8,11 @@
    Disable (or Enable) and Delete; Add group in the footer.
 4. Jobs: every job, as Apps shows them, with Stop, Show log and Delete
    (Apps' own actions; /state/?tables=admin draws it again).
-5. Launcher settings: settings.dcf, with Save and Restart.
+5. Launcher settings: settings.dcf, with Save and Restart; then HTTPS:
+   the certificate's state, with Request (and Update address). Their dialog
+   comes from GET /admin-tools/https/ ({html, dialog, valid}); its POST to
+   /admin-tools/https/request/ or update-ip/ answers 202 {action, text}: an
+   Action of kind "https" does the work (frontend.https_action()).
 
 The dialogs of Users and Groups come from GET /admin-tools/user/<id>/ (or
 add/), {title, html, submit}; their POST answers {text, users_html,
@@ -26,8 +30,11 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from . import tls
+from .actions import get_runner, new_action
 from .auth import owner_username, visible_jobs
 from .dcf import LauncherSettings
+from .frontend import https_status
 from .forms import (
     PASSWORD_HELP, SAVED, GroupForm, SettingsForm, UserAddForm, UserEditForm,
 )
@@ -44,6 +51,10 @@ NO_GROUP = "There is no group {pk}."
 YOURSELF = "You cannot deactivate or delete your own account."
 THE_OWNER = "The owner's account is always active, and stays."
 VALUE_TEXT = "The value must be 0 or 1."
+NOT_AN_ADDRESS = "{address} is not one of this Mac's private network addresses."
+HTTPS_REQUESTING = ("Requesting a certificate for {name} from {broker}; this takes up to two "
+                    "minutes.")
+HTTPS_UPDATING = "Pointing {name} at {address}."
 
 
 def _error(text: str, status: int = 400, errors=None) -> JsonResponse:
@@ -158,6 +169,7 @@ def admin_tools_page(request):
         job_rows=admin_job_rows(list(visible_jobs(request.user))),
         form=SettingsForm(user=request.user),
         settings_path=LauncherSettings(settings.DATA_DIR).path,
+        https=https_status(),
     )
     return render(request, "launcher/admin_tools.html", context)
 
@@ -343,3 +355,46 @@ def settings_save(request):
             return _error(SETTINGS_FAILED.format(error=error), 400, {})
         return JsonResponse({"text": SAVED})
     return _form_errors(form)
+
+
+# ---- HTTPS (in the card Launcher settings) ------------------------------------------
+
+@require_GET
+@owner_json
+def https_view(request):
+    """HTTPS's part of the card (html), the body of its dialog (dialog), and
+    whether there is a certificate that can be served (valid)."""
+    status = https_status()
+    return JsonResponse({
+        "html": render_to_string("launcher/_https_status.html", {"https": status}),
+        "dialog": render_to_string("launcher/_https_dialog.html", {"https": status}),
+        "valid": status["valid_until"] is not None,
+    })
+
+
+def _https_action(request, verb: str, text: str) -> JsonResponse:
+    address = request.POST.get("address", "").strip()
+    if address not in tls.private_addresses():
+        return _error(NOT_AN_ADDRESS.format(address=address or "No address"))
+    action = new_action(request.user, "https", "https", [verb, address])
+    get_runner().submit(action)
+    return JsonResponse({"action": action.pk, "text": text}, status=202)
+
+
+@require_POST
+@owner_json
+def https_request(request):
+    """Request of the HTTPS dialog: a new key and certificate for the
+    address (one of this Mac's private addresses)."""
+    status = https_status()
+    return _https_action(request, "request",
+                         HTTPS_REQUESTING.format(name=status["name"], broker=status["broker"]))
+
+
+@require_POST
+@owner_json
+def https_update_ip(request):
+    """Update address of the HTTPS dialog: point the name at the address."""
+    name = tls.Identity.load(tls.tls_dir(settings.DATA_DIR)).name
+    address = request.POST.get("address", "").strip()
+    return _https_action(request, "update-ip", HTTPS_UPDATING.format(name=name, address=address))

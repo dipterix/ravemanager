@@ -14,6 +14,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from launcher.dcf import LauncherSettings, asset_dirs, data_dir, default_data_dir
 from launcher.net import host_names, local_addresses
+from launcher.tls import Identity, tls_dir
 
 _under_test = sys.argv[1:2] == ["test"]
 
@@ -49,6 +50,18 @@ SECRET_KEY = LAUNCHER.secret_key or secrets.token_urlsafe(50)
 DEBUG = LAUNCHER.debug
 # Django compares the Host header's host part, which keeps the brackets of
 # an IPv6 address: this Mac's IPv6 addresses are allowed in brackets
+def _https_name() -> list[str]:
+    """The launcher's name under local.dipterix.org (launcher/tls.py): its
+    identity is made now when it is missing (no network), so the name is
+    allowed before the first certificate arrives. Only this launcher's own
+    name: another name under local.dipterix.org can be pointed at this Mac
+    by whoever holds it."""
+    try:
+        return [Identity.load(tls_dir(DATA_DIR)).name]
+    except OSError:
+        return []
+
+
 ALLOWED_HOSTS = [
     "127.0.0.1",
     "localhost",
@@ -57,10 +70,15 @@ ALLOWED_HOSTS = [
     *host_names(),
     *(f"[{address}]" if ":" in address else address for address in sorted(local_addresses())),
     *LAUNCHER.allowed_hosts,
+    *_https_name(),
 ]
 
 # the pkg's `rave` command (start_launcher2() sets it); never under test
 RAVE_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_RAVE", "")
+# Caddy, which serves HTTPS (start_launcher2() sets it); never under test
+CADDY_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_CADDY", "")
+# under test, launcher/tls.py takes only a certificate broker at 127.0.0.1
+TLS_LOCAL_BROKER_ONLY = _under_test
 
 INSTALLED_APPS = [
     "django.contrib.admin",

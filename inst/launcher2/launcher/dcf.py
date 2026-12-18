@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import socket
+import urllib.parse
 from pathlib import Path
 
 HOME_VARIABLE = "RAVE_LAUNCHER2_HOME"
@@ -125,6 +126,21 @@ def _host_list(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def is_broker(value: str) -> bool:
+    """An https address with a host; http only at 127.0.0.1 (a stand-in
+    broker)."""
+    if not value or any(character.isspace() for character in value):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return False
+    if parts.scheme == "https":
+        return bool(host)
+    return parts.scheme == "http" and host == "127.0.0.1"
+
+
 # Field -> (is the text good, its value, the text of the problem)
 _FIELDS = {
     "Name": (
@@ -172,6 +188,21 @@ _FIELDS = {
         lambda v: v.lower() == "yes",
         "Debug must be yes or no.",
     ),
+    "HTTPS": (
+        lambda v: v.lower() in ("auto", "yes", "no"),
+        lambda v: v.lower(),
+        "HTTPS must be yes or no (auto: request a certificate at the next start).",
+    ),
+    "HttpsPort": (
+        lambda v: _is_number(v, 1024, 65535),
+        int,
+        "HttpsPort must be a number from 1024 to 65535.",
+    ),
+    "CertBroker": (
+        is_broker,
+        lambda v: v,
+        "CertBroker must be an https address, such as https://cert.dipterix.org.",
+    ),
 }
 
 _ATTRIBUTES = {
@@ -184,6 +215,9 @@ _ATTRIBUTES = {
     "LogKeepDays": "log_keep_days",
     "OpenBrowser": "open_browser",
     "Debug": "debug",
+    "HTTPS": "https",
+    "HttpsPort": "https_port",
+    "CertBroker": "cert_broker",
 }
 
 
@@ -206,6 +240,9 @@ class LauncherSettings:
         "LogKeepDays": "30",
         "OpenBrowser": "yes",
         "Debug": "no",
+        "HTTPS": "auto",
+        "HttpsPort": "8443",
+        "CertBroker": "https://cert.dipterix.org",
     }
 
     name: str
@@ -217,6 +254,9 @@ class LauncherSettings:
     log_keep_days: int
     open_browser: bool
     debug: bool
+    https: str
+    https_port: int
+    cert_broker: str
     secret_key: str
 
     def __init__(self, folder: Path) -> None:

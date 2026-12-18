@@ -1,3 +1,5 @@
 deploy.sh
+count.sh
+test_broker.py
 .env.deploy
 .env.*

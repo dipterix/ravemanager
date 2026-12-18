@@ -443,6 +443,9 @@ class RecordingPoller(Poller):
         self.events.append(("sweep", self.polls))
         return True
 
+    def https_once(self):
+        return True
+
 
 class PollerThreadTests(unittest.TestCase):
     def end(self, poller, thread):

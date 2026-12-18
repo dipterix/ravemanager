@@ -3,6 +3,8 @@
 .env.deploy
 .env.*
 deploy.sh
+count.sh
+test_broker.py
 .dockerignore
 .gcloudignore
 .gitignore
