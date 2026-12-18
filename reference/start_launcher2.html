@@ -127,18 +127,17 @@ are stopped within seconds, before the launcher's settings page can
 change the limit, and work not saved in them is lost. To keep them, write
 the line <code>SessionMaxDays: 0</code> into the file <code class="file">settings.dcf</code> in
 <code>home</code> before the first start.</p>
-<p>At its first start with <code>Caddy</code> (see <code>caddy</code>), the launcher
-also asks the certificate service in
-<code>CertBroker</code> (<a href="https://cert.dipterix.org" class="external-link">https://cert.dipterix.org</a> by default) for an
-<code>HTTPS</code> certificate, made for this launcher's own name under
+<p><code>HTTPS</code> is off by default (<code>HTTPS: no</code> in <code class="file">settings.dcf</code>),
+because some browsers with Secure DNS enabled block private-network DNS
+answers. When turned on in Admin Tools (or with <code>HTTPS: auto</code> to
+request a certificate automatically) with <code>Caddy</code> (see <code>caddy</code>),
+the launcher asks <code>CertBroker</code> (<a href="https://cert.dipterix.org" class="external-link">https://cert.dipterix.org</a> by
+default) for an <code>HTTPS</code> certificate for its own name under
 <code>local.dipterix.org</code>. The private key is made on this computer and
-never leaves it, but the name and this computer's private network address
-become public in <code>DNS</code>, and the name in Certificate Transparency
-logs. When that works, the launcher serves its pages over <code>HTTPS</code>
-too, through <code>Caddy</code>; without internet, it serves them over
-<code>HTTP</code> only, and its settings page can request a certificate later.
-To prevent the request, write the line <code>HTTPS: no</code> into
-<code class="file">settings.dcf</code> before the first start.</p>
+never leaves it, while the name and this computer's private network address
+become public in <code>DNS</code>, and the name in Certificate Transparency logs.
+When active, <code>Caddy</code> serves both the launcher and its 'RAVE' sessions
+over <code>HTTPS</code>.</p>
     </div>
 
     <div class="section level2">

@@ -78,17 +78,16 @@ limit, and work not saved in them is lost. To keep them, write the line
 `SessionMaxDays: 0` into the file `settings.dcf` in `home` before the
 first start.
 
-At its first start with `Caddy` (see `caddy`), the launcher also asks
-the certificate service in `CertBroker` (<https://cert.dipterix.org> by
-default) for an `HTTPS` certificate, made for this launcher's own name
-under `local.dipterix.org`. The private key is made on this computer and
-never leaves it, but the name and this computer's private network
-address become public in `DNS`, and the name in Certificate Transparency
-logs. When that works, the launcher serves its pages over `HTTPS` too,
-through `Caddy`; without internet, it serves them over `HTTP` only, and
-its settings page can request a certificate later. To prevent the
-request, write the line `HTTPS: no` into `settings.dcf` before the first
-start.
+`HTTPS` is off by default (`HTTPS: no` in `settings.dcf`), because some
+browsers with Secure DNS enabled block private-network DNS answers. When
+turned on in Admin Tools (or with `HTTPS: auto` to request a certificate
+automatically) with `Caddy` (see `caddy`), the launcher asks
+`CertBroker` (<https://cert.dipterix.org> by default) for an `HTTPS`
+certificate for its own name under `local.dipterix.org`. The private key
+is made on this computer and never leaves it, while the name and this
+computer's private network address become public in `DNS`, and the name
+in Certificate Transparency logs. When active, `Caddy` serves both the
+launcher and its 'RAVE' sessions over `HTTPS`.
 
 ## Examples
 
