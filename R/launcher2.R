@@ -54,7 +54,7 @@
 #' }
 #' @export
 start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
-                            python = NULL, home = launcher2_home(), wait = TRUE,
+                            python = NULL, home = launcher2_home(), 
                             caddy = NULL) {
   # 1. Python
   if (is.null(python)) {

@@ -9,7 +9,6 @@ start_launcher2(
   rave = launcher2_default_rave(),
   python = NULL,
   home = launcher2_home(),
-  wait = TRUE,
   caddy = NULL
 )
 }
