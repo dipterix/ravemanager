@@ -13,9 +13,8 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 </head>
 <body>
 <h1>RAVE @BUILD_ID@ is installed</h1>
-<p>Open <b>RAVE</b> in Applications. It opens the RAVE window, where you start RAVE sessions, and each session opens in your web browser when it is ready; the first start can take a minute. Quitting the RAVE app (in the Dock) shuts RAVE down.</p>
-<p>In Terminal: <code>rave launcher</code> opens the RAVE window in your browser, <code>rave start</code> starts RAVE alone, and <code>rave --help</code> lists the other commands.</p>
+<p>In Terminal, run <code>rave start</code> to open RAVE in your web browser; the first start can take a minute. To run RAVE in the background instead, run <code>rave job start --type=rave_session</code>; <code>rave job list</code> shows what runs, with each job's id, and <code>rave job stop &lt;job&gt;</code> stops a job. <code>rave --help</code> lists the other commands.</p>
 <p>Subject data goes in <code>/Applications/rave/data</code>, which every account on this Mac can write. The Read Me says how to use other folders.</p>
-<p>If RAVE does not start, its logs are in <code>~/Library/Logs/RAVE</code>: <code>Launcher/</code> for the RAVE window, and <code>Session-*/</code> for each session.</p>
+<p>If RAVE does not start, its logs are in <code>~/Library/Logs/RAVE</code>: <code>Session-*/</code> for each session and <code>Jobs/</code> for each job.</p>
 </body>
 </html>

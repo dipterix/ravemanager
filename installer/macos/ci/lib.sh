@@ -230,28 +230,6 @@ ci_stop() {
   sudo /usr/bin/pkill -KILL -u "$account" -f 'rave-pkg-start:' || true
 }
 
-# ci_start_launcher <port> <log> [<account>]: starts `rave launcher
-# --no-browser --port <port>` in the background, as this account, or as
-# <account> through a login shell (see ci_start)
-ci_start_launcher() {
-  local port=$1 log=$2 account=${3:-}
-  if [ -z "$account" ]; then
-    nohup "$RAVE_LINK" launcher --no-browser --port "$port" >"$log" 2>&1 </dev/null &
-  else
-    sudo /usr/bin/su -l "$account" -c "nohup $RAVE_LINK launcher --no-browser --port $port >'$log' 2>&1 </dev/null &"
-  fi
-}
-
-# ci_stop_launcher [<account>]: stops the launcher of that account (its R has
-# rave-pkg-launcher:<build id> on its command line). The sessions the
-# launcher started go on: they are not its children.
-ci_stop_launcher() {
-  local account=${1:-$(/usr/bin/id -un)}
-  sudo /usr/bin/pkill -TERM -u "$account" -f 'rave-pkg-launcher:' || true
-  sleep 5
-  sudo /usr/bin/pkill -KILL -u "$account" -f 'rave-pkg-launcher:' || true
-}
-
 # ci_add_account <name>: adds a standard (not administrator) account and
 # prints its uid
 ci_add_account() {

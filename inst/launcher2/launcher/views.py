@@ -1,0 +1,562 @@
+"""The pages, and the JSON the pages fetch.
+
+Apps lists the RAVE sessions and the other jobs a person may see (every row
+for a superuser, their own for others); the card Jobs of Admin Tools lists
+every job. Start, Stop and Delete become Action
+rows that the runner's worker threads give to `rave` (launcher/actions.py),
+so those requests answer 202 at once; only ids of rows a person may see
+reach `rave`. /state/ is what the pages fetch every 3 s: it keeps the poller
+fast, and gives the tables of the page that asks for them. Whether a request comes from this Mac is request.launcher_local, which
+LocalOwnerMiddleware sets from REMOTE_ADDR alone; the Host header only builds
+links (and the URLs in a remote person's toasts) and picks where a remote
+person's session listens.
+"""
+import os
+import re
+import subprocess
+from urllib.parse import urlsplit
+
+from django.contrib import messages
+from django.contrib.auth import authenticate
+from django.contrib.auth import login as auth_login
+from django.contrib.auth import logout as auth_logout
+from django.db.models import Max
+from django.http import JsonResponse
+from django.http.request import split_domain_port
+from django.shortcuts import render
+from django.template.loader import render_to_string
+from django.views.decorators.http import require_GET, require_POST
+
+from . import lifecycle
+from .actions import delete_words, get_runner, new_action, start_words, stop_words
+from .auth import allowed_profile, owner_username, visible_jobs, visible_sessions
+from .config_views import NO_PROFILE, job_profile, job_types
+from .context import statusbar
+from .logs import read_log
+from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Profile, Toast, UserSettings
+from .net import ipv4_addresses, local_addresses, normal_address
+from .poller import get_poller
+
+PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
+HOST_TEXT = "Choose a host from the list."
+PROFILE_TEXT = "Choose a profile from the list."
+CANNOT_START = ("Your account cannot start RAVE sessions: ask the owner to add you to an "
+                "enabled group.")
+OWNER_ONLY = "Only the owner can stop or delete a session that no job owns."
+ONLY_HERE = "Open folder works only on this Mac."
+OFFSET_TEXT = "The offset must be a whole number of bytes."
+STARTING = "Starting a RAVE session..."
+RESTARTING = "The launcher restarts; this page reconnects in a few seconds."
+NOT_RECORDED = "Not recorded: made in Terminal, or by an older launcher"
+NO_JOB_TYPES = "Your account may not start background jobs. Ask the owner if it should."
+STOP_WHAT = "Name what to stop: sessions or jobs."
+NOTHING_TO_STOP = {"sessions": "No RAVE session of yours is running.",
+                   "jobs": "No background job of yours is running."}
+NO_NAME = "Type the user name to switch to."
+SWITCH_FAILED = ("The name or the password is wrong, or the account is not active. You are "
+                 "still {name}.")
+
+# an empty port (or 0) is a random free one
+_PORT = re.compile(r"[0-9]{0,5}")
+# a byte offset or a toast id; 18 digits at most, so int() never refuses it
+_WHOLE = re.compile(r"[0-9]{1,18}")
+
+
+
+# ---- helpers ---------------------------------------------------------------
+
+def start_hosts() -> list[tuple[str, str]]:
+    """The hosts the owner's start dialog offers, (value, label)."""
+    hosts = [("127.0.0.1", "localhost (this Mac only)"),
+             ("0.0.0.0", "All network interfaces (0.0.0.0)")]
+    return hosts + [(address, address) for address in ipv4_addresses()]
+
+
+def request_host(request) -> str:
+    """The Host header without its port (an IPv6 address keeps its
+    brackets). It builds links and picks a remote person's host; it never
+    decides whether a request comes from this Mac."""
+    domain, _ = split_domain_port(request.get_host())
+    return domain
+
+
+def _local(request) -> bool:
+    return bool(getattr(request, "launcher_local", False))
+
+
+def remote_host(request) -> str:
+    """Where a session of someone not on this Mac listens: the address of
+    this Mac they reached the launcher at, else 0.0.0.0."""
+    host = request_host(request)
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    address = normal_address(host)
+    return address if address in local_addresses() else "0.0.0.0"
+
+
+def _url_port(url: str):
+    try:
+        return urlsplit(url).port
+    except ValueError:
+        return None
+
+
+def open_url(session, request) -> str:
+    """Where a person opens `session`: on this Mac its url, else
+    http://127.0.0.1:<port>/; elsewhere http://<request_host>:<port>/. ""
+    when its port is not known."""
+    if _local(request):
+        if session.url:
+            return session.url
+        return f"http://127.0.0.1:{session.port}/" if session.port else ""
+    port = session.port or _url_port(session.url)
+    return f"http://{request_host(request)}:{port}/" if port else ""
+
+
+# A URL of this Mac's loopback as rave writes it: http://127.0.0.1:<port>/
+# for a session on 0.0.0.0, ::, 127.0.0.1 or localhost; http://[::1]:<port>/
+# for one on ::1
+_LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]+)")
+
+
+def remote_text(text: str, request) -> str:
+    """`text` (a toast's) as the person of `request` reads it. Not on this
+    Mac, each URL of this Mac's loopback uses the address they reached the
+    launcher at (request_host(), as open_url() does), with its own port; on
+    this Mac, `text` as it is."""
+    if _local(request):
+        return text
+    host = request_host(request)
+    return _LOOPBACK_URL.sub(lambda found: f"http://{host}:{found.group(1)}", text)
+
+
+def session_address(host: str, port) -> str:
+    """Where a session listens, as its row shows it: "<host>:<port>" (an
+    IPv6 host in brackets), "port <port>" without a host, "" without a
+    port."""
+    if port is None:
+        return ""
+    if not host:
+        return f"port {port}"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{host}:{port}"
+
+
+def badge(status: str) -> str:
+    """The badge class of a status."""
+    if status in ("running", "done"):
+        return "text-bg-success"
+    if status in ("starting", "queued"):
+        return "text-bg-info"
+    if status == "failed":
+        return "text-bg-danger"
+    return "text-bg-secondary"
+
+
+def profile_cell(path: str, profiles: dict) -> dict:
+    """A profile as the pages show it: its label among `profiles` (the
+    Profile rows by path), "<file name> (not listed)" for a file not among
+    them, "unknown" (muted) when it was not recorded."""
+    if not path:
+        return {"text": "unknown", "title": NOT_RECORDED, "muted": True}
+    row = profiles.get(path)
+    if row is not None:
+        return {"text": row.label or row.name or path, "title": path, "muted": False}
+    name = os.path.basename(path)
+    if name.lower().endswith(".dcf"):
+        name = name[:-4]
+    return {"text": f"{name} (not listed)", "title": path, "muted": False}
+
+
+def _can_start(user) -> bool:
+    return bool(user.is_superuser or allowed_profile(user) is not None)
+
+
+def _error(text: str, status: int) -> JsonResponse:
+    return JsonResponse({"error": text}, status=status)
+
+
+# ---- the tables ------------------------------------------------------------
+
+def _session_row(session, jobs, profiles, request) -> dict:
+    job = jobs.get(session.job) if session.job else None
+    status = session.status
+    running = status == "running"
+    return {
+        "id": session.id,
+        "job_label": session.job,
+        "job": job.job if job is not None else "",
+        "status": status,
+        "badge": badge(status),
+        "running": running,
+        "starting": status == "starting",
+        "busy": status in SESSION_BUSY,
+        "address": session_address(session.host, session.port),
+        "url": open_url(session, request) if running else "",
+        "profile": profile_cell(session.profile, profiles),
+        "host": session.host,
+        "port": "" if session.port is None else str(session.port),
+        # a session that no job owns: `rave session stop|delete`, owner only
+        "can_stop": job is not None or request.user.is_superuser,
+        "folder": bool(session.path),
+    }
+
+
+def _job_row(job) -> dict:
+    return {
+        "job": job.job,
+        "type": job.type,
+        "title": job.title,
+        "owner": job.owner,
+        "created_at": job.created_at,
+        "created": job.created,
+        "status": job.status,
+        "badge": badge(job.status),
+        "error": job.error,
+        "can_stop": job.status in JOB_STOPPABLE,
+        "active": job.status in JOB_ACTIVE,
+    }
+
+
+def tables(request, jobs: list, can_start: bool) -> dict:
+    """What _sessions.html and _jobs.html show to `request.user`; `jobs`
+    are their visible jobs. A session job shows in its session's row; one
+    that ended with no session row (its `rave session new` failed, say)
+    shows with the other jobs, where it can be deleted. One that is queued,
+    starts or runs with no session row is left out: every New session has
+    none for its first seconds, and would flash the Other jobs card."""
+    by_id = {job.job: job for job in jobs}
+    profiles = {row.path: row for row in Profile.objects.all()}
+    sessions = list(visible_sessions(request.user))
+    shown = {session.job for session in sessions if session.job}
+    return {
+        "session_rows": [_session_row(session, by_id, profiles, request)
+                         for session in sessions],
+        "job_rows": [_job_row(job) for job in jobs
+                     if job.type != "rave_session"
+                     or (job.job not in shown and job.status not in JOB_ACTIVE)],
+        "can_start": can_start,
+        "cannot_start": CANNOT_START,
+        # Open folder: a superuser on this Mac
+        "owner_here": bool(request.user.is_superuser and _local(request)),
+    }
+
+
+def admin_job_rows(jobs: list) -> list[dict]:
+    """The rows of the card Jobs (Admin Tools): every job, a session's job
+    too, named by its session."""
+    rows = []
+    for job in jobs:
+        row = _job_row(job)
+        if job.type == "rave_session" and job.session_id:
+            row["title"] = job.session_id
+        rows.append(row)
+    return rows
+
+
+def log_entries(user, jobs: list) -> list[dict]:
+    """The logs the terminal panel offers: `jobs` (the user's visible jobs,
+    newest first), label "<job> <session id or title>", then the visible
+    sessions no job owns, label "<session id>". `file` is the one the panel
+    reads: a job's log once it has one, else its start_log."""
+    entries = []
+    for job in jobs:
+        entries.append({
+            "kind": "job", "id": job.job,
+            "label": f"{job.job} {job.session_id or job.title}".rstrip(),
+            "file": "start_log" if job.start_log and not job.log else "log",
+        })
+    owned = {job.job for job in jobs}
+    for session in visible_sessions(user):
+        if not (session.job and session.job in owned):
+            entries.append({"kind": "session", "id": session.id, "label": session.id,
+                            "file": "log"})
+    return entries
+
+
+def _toasts(request) -> tuple[list[dict], int]:
+    """(toasts, toast_after) of /state/: with `after` (an id), the toasts the
+    user may see after it, their text as remote_text() gives it, with the
+    job and the action each is about ("" and null when none); without one,
+    none and the newest id."""
+    user = request.user
+    rows = Toast.objects.all() if user.is_superuser else Toast.objects.filter(user=user)
+    newest = rows.aggregate(newest=Max("id"))["newest"] or 0
+    text = request.GET.get("after", "")
+    # an id newer than every toast (a new database) is no `after` either
+    if not _WHOLE.fullmatch(text) or int(text) > newest:
+        return [], newest
+    after = int(text)
+    found = [{"id": toast.pk, "level": toast.level, "text": remote_text(toast.text, request),
+              "job": toast.job, "action": toast.action_id}
+             for toast in rows.filter(pk__gt=after).order_by("pk")]
+    return found, (found[-1]["id"] if found else after)
+
+
+# ---- pages -----------------------------------------------------------------
+
+@require_GET
+def apps(request):
+    user = request.user
+    jobs = list(visible_jobs(user))
+    context = tables(request, jobs, _can_start(user))
+    if user.is_superuser:
+        own = UserSettings.objects.filter(user=user).first()
+        context.update(profiles=list(Profile.objects.all()), hosts=start_hosts(),
+                       default_profile=own.default_profile if own is not None else "")
+    else:
+        allowed = allowed_profile(user)
+        profiles = {row.path: row for row in Profile.objects.all()}
+        context.update(allowed_label=profile_cell(allowed, profiles)["text"] if allowed else "",
+                       remote_host=remote_host(request))
+    # New job: the types the person may run, and the profiles it may change
+    types = job_types(user)
+    choices, chosen = job_profile(user)
+    context.update(job_types=types, job_profiles=choices, job_profile=chosen,
+                   job_profile_label=dict(choices).get(chosen, ""), no_profile=NO_PROFILE,
+                   no_job_types=NO_JOB_TYPES)
+    context["page"] = "apps"
+    return render(request, "launcher/apps.html", context)
+
+
+# ---- what the pages fetch ----------------------------------------------------
+
+@require_GET
+def state(request):
+    get_poller().touch()
+    user = request.user
+    jobs = list(visible_jobs(user))
+    toasts, after = _toasts(request)
+    data = {"toast_after": after, "toasts": toasts, "statusbar": statusbar(user),
+            "logs": log_entries(user, jobs)}
+    wanted = request.GET.get("tables", "")
+    if wanted == "1":
+        context = tables(request, jobs, _can_start(user))
+        data["sessions_html"] = render_to_string("launcher/_sessions.html", context)
+        data["jobs_html"] = render_to_string("launcher/_jobs.html", context)
+    elif wanted == "admin" and user.is_superuser:
+        data["admin_jobs_html"] = render_to_string(
+            "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs)})
+    return JsonResponse(data)
+
+
+@require_GET
+def log(request, kind, ident):
+    """A piece of a log rave named: the `file` field (log, or a job's
+    start_log) of a row the user may see, from byte `offset` on. Never a
+    path from the request."""
+    if kind == "job":
+        row = visible_jobs(request.user).filter(pk=ident).first()
+        files = ("log", "start_log")
+    elif kind == "session":
+        row = visible_sessions(request.user).filter(pk=ident).first()
+        files = ("log",)
+    else:
+        row = None
+    if row is None:
+        return _error(f"No {kind} {ident}.", 404)
+    name = request.GET.get("file", "log")
+    if name not in files:
+        return _error("The file must be log or start_log." if kind == "job"
+                      else "A session has only its log.", 400)
+    offset = request.GET.get("offset", "0")
+    if not _WHOLE.fullmatch(offset):
+        return _error(OFFSET_TEXT, 400)
+    path = getattr(row, name)
+    if not path:
+        return JsonResponse({"text": "", "offset": 0, "reset": False, "path": ""})
+    text, offset, reset = read_log(path, int(offset))
+    return JsonResponse({"text": text, "offset": offset, "reset": reset, "path": path})
+
+
+# ---- actions -----------------------------------------------------------------
+
+@require_POST
+def start(request):
+    """New session (`profile`, `host`, `port`) or a start again (`session`,
+    `host`, `port`). A superuser chooses the profile and the host; others
+    start with allowed_profile() at remote_host()."""
+    user = request.user
+    profile = ""
+    if not user.is_superuser:
+        profile = allowed_profile(user)
+        if profile is None:
+            return _error(CANNOT_START, 403)
+    port = request.POST.get("port", "")
+    if not _PORT.fullmatch(port) or (port and int(port) != 0
+                                     and not 1024 <= int(port) <= 65535):
+        return _error(PORT_TEXT, 400)
+    if user.is_superuser:
+        host = request.POST.get("host", "")
+        if host not in dict(start_hosts()):
+            return _error(HOST_TEXT, 400)
+    else:
+        host = remote_host(request)
+    session = request.POST.get("session", "")
+    if session:
+        if not visible_sessions(user).filter(pk=session).exists():
+            return _error(f"No session {session}.", 404)
+        # rave starts it with its own profile
+        profile = ""
+    elif user.is_superuser:
+        profile = request.POST.get("profile", "")
+        if not Profile.objects.filter(path=profile).exists():
+            return _error(PROFILE_TEXT, 400)
+    if port:
+        port = str(int(port))
+    elif session:
+        # the dialog's empty port is a random one: without --port, rave
+        # would start the session again on the port of its last start
+        port = "0"
+    words = start_words(profile=profile, host=host, port=port, session=session,
+                        owner=user.username,
+                        client=normal_address(request.META.get("REMOTE_ADDR", "")),
+                        open_browser=_local(request))
+    action = new_action(user, "start", session, words)
+    get_runner().submit(action)
+    return JsonResponse({"action": action.pk, "text": STARTING}, status=202)
+
+
+def _stop_or_delete(request, kind: str) -> JsonResponse:
+    """Stop or Delete of `job`, or of `session`: a session with a job is
+    its job's; one that no job owns is the owner's only."""
+    user = request.user
+    job_id = request.POST.get("job", "")
+    session_id = request.POST.get("session", "")
+    session = None
+    if job_id:
+        job = visible_jobs(user).filter(pk=job_id).first()
+        if job is None:
+            return _error(f"No job {job_id}.", 404)
+        shown = job_id
+    elif session_id:
+        session = visible_sessions(user).filter(pk=session_id).first()
+        if session is None:
+            return _error(f"No session {session_id}.", 404)
+        job = visible_jobs(user).filter(pk=session.job).first() if session.job else None
+        if job is None and not user.is_superuser:
+            return _error(OWNER_ONLY, 403)
+        shown = session_id
+    else:
+        return _error("Name a job or a session.", 400)
+    if kind == "stop":
+        words = (stop_words(job=job.job, by=user.username) if job is not None
+                 else stop_words(session=session.id))
+        text = f"Stopping {shown}..."
+    else:
+        words = delete_words(job=job.job) if job is not None else delete_words(session=session.id)
+        text = f"Deleting {shown}..."
+    action = new_action(user, kind, job.job if job is not None else session.id, words)
+    get_runner().submit(action)
+    return JsonResponse({"action": action.pk, "text": text}, status=202)
+
+
+@require_POST
+def stop(request):
+    return _stop_or_delete(request, "stop")
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}" + ("" if count == 1 else "s")
+
+
+@require_POST
+def stop_all(request):
+    """Stop all of a card of Apps: `what` is sessions (RAVE Sessions) or jobs
+    (Background Jobs), of those the person sees. Every job is stopped by one
+    `rave job stop --by=<user> <job>...`; a session that no job owns (the
+    owner's only) by `rave session stop <id>`. A running install or update
+    is not stopped: `rave job stop` says why (it needs --force). 202 {action,
+    text}; 200 {text} when nothing runs."""
+    user = request.user
+    what = request.POST.get("what", "")
+    if what not in NOTHING_TO_STOP:
+        return _error(STOP_WHAT, 400)
+    jobs = list(visible_jobs(user))
+    orphans = []
+    if what == "sessions":
+        ids = [job.job for job in jobs
+               if job.type == "rave_session" and job.status in JOB_STOPPABLE]
+        known = {job.job for job in jobs}
+        for session in visible_sessions(user).filter(status__in=SESSION_BUSY):
+            if session.job and session.job in known:
+                if session.job not in ids:
+                    ids.append(session.job)
+            elif user.is_superuser:
+                orphans.append(session.id)
+        word = "session"
+    else:
+        ids = [job.job for job in jobs
+               if job.type != "rave_session" and job.status in JOB_STOPPABLE]
+        word = "job"
+    if not ids and not orphans:
+        return JsonResponse({"text": NOTHING_TO_STOP[what]})
+    actions = []
+    if ids:
+        actions.append(new_action(user, "stop", f"all-{what}",
+                                  ["job", "stop", f"--by={user.username}", *ids]))
+    actions += [new_action(user, "stop", ident, stop_words(session=ident)) for ident in orphans]
+    for action in actions:
+        get_runner().submit(action)
+    text = f"Stopping {_plural(len(ids) + len(orphans), word)}..."
+    return JsonResponse({"action": actions[0].pk, "text": text}, status=202)
+
+
+@require_POST
+def delete(request):
+    return _stop_or_delete(request, "delete")
+
+
+@require_POST
+def reveal(request):
+    """Open folder: the session's folder in Finder, for a superuser on this
+    Mac. `open` runs on its own; it is not waited for."""
+    if not (request.user.is_superuser and _local(request)):
+        return _error(ONLY_HERE, 403)
+    ident = request.POST.get("session", "")
+    session = visible_sessions(request.user).filter(pk=ident).first()
+    if session is None:
+        return _error(f"No session {ident}.", 404)
+    if not session.path:
+        return _error(f"The folder of {ident} is not known.", 404)
+    if not os.path.isdir(session.path):
+        return _error(f"The folder of {ident} is not there: {session.path}", 404)
+    subprocess.Popen(["/usr/bin/open", session.path], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return JsonResponse({"text": f"Opened {session.path}."}, status=202)
+
+
+@require_POST
+def switch_user(request):
+    """Switch user (the status bar's first entry): sign in as `username`
+    with `password`; when that fails, the person stays who they are. On this
+    Mac the owner needs no password: the session signs out, and this Mac's
+    requests are the owner's. {text}; the page loads again."""
+    current = request.user.get_username()
+    username = request.POST.get("username", "").strip()
+    if not username:
+        return _error(NO_NAME, 400)
+    if username == current:
+        return JsonResponse({"text": f"You are {current} already."})
+    if _local(request) and username == owner_username():
+        auth_logout(request)
+    else:
+        person = authenticate(request, username=username,
+                              password=request.POST.get("password", ""))
+        if person is None:
+            return _error(SWITCH_FAILED.format(name=current), 400)
+        auth_login(request, person)
+    text = f"Switched to {username}."
+    messages.success(request, text)
+    return JsonResponse({"text": text})
+
+
+@require_POST
+def restart(request):
+    """Restart (the card Launcher settings of Admin Tools, the owner's): the
+    launcher exits with status 75, and start_launcher2() runs it again."""
+    if not request.user.is_superuser:
+        return _error("Only the owner restarts the launcher.", 403)
+    lifecycle.request_exit(75)
+    return JsonResponse({"text": RESTARTING}, status=202)

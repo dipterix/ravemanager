@@ -1,0 +1,181 @@
+"""Django settings of launcher 2.
+
+Everything an account changes is in <data folder>/settings.dcf (see
+launcher/dcf.py), read here once per start; the data folder is
+RAVE_LAUNCHER2_HOME, else ~/Library/Application Support/RAVE/launcher2.
+Nothing is ever written inside the R package.
+"""
+import os
+import secrets
+import sys
+import zoneinfo
+
+from django.core.exceptions import ImproperlyConfigured
+
+from launcher.dcf import LauncherSettings, asset_dirs, data_dir, default_data_dir
+from launcher.net import host_names, local_addresses
+from launcher.tls import Identity, tls_dir
+
+_under_test = sys.argv[1:2] == ["test"]
+
+
+def _same_folder(one, other) -> bool:
+    # macOS volumes ignore case by default
+    return os.path.realpath(one).casefold() == os.path.realpath(other).casefold()
+
+
+def _time_zone() -> str:
+    """The zone /etc/localtime links to (macOS: .../zoneinfo/<zone>), else UTC."""
+    path = os.path.realpath("/etc/localtime")
+    name = path.rsplit("zoneinfo/", 1)[1] if "zoneinfo/" in path else ""
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return "UTC"
+    return name
+
+
+DATA_DIR = data_dir()
+if _under_test and (
+    not os.environ.get("RAVE_LAUNCHER2_HOME", "").strip()
+    or _same_folder(DATA_DIR, default_data_dir())
+):
+    raise ImproperlyConfigured(
+        "Set RAVE_LAUNCHER2_HOME to a scratch folder before running the launcher's tests."
+    )
+
+LAUNCHER = LauncherSettings(DATA_DIR).load()
+
+SECRET_KEY = LAUNCHER.secret_key or secrets.token_urlsafe(50)
+DEBUG = LAUNCHER.debug
+# Django compares the Host header's host part, which keeps the brackets of
+# an IPv6 address: this Mac's IPv6 addresses are allowed in brackets
+def _https_name() -> list[str]:
+    """The launcher's name under local.dipterix.org (launcher/tls.py): its
+    identity is made now when it is missing (no network), so the name is
+    allowed before the first certificate arrives. Only this launcher's own
+    name: another name under local.dipterix.org can be pointed at this Mac
+    by whoever holds it."""
+    try:
+        return [Identity.load(tls_dir(DATA_DIR)).name]
+    except OSError:
+        return []
+
+
+ALLOWED_HOSTS = [
+    "127.0.0.1",
+    "localhost",
+    "::1",
+    "[::1]",
+    *host_names(),
+    *(f"[{address}]" if ":" in address else address for address in sorted(local_addresses())),
+    *LAUNCHER.allowed_hosts,
+    *_https_name(),
+]
+
+# the pkg's `rave` command (start_launcher2() sets it); never under test
+RAVE_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_RAVE", "")
+# Caddy, which serves HTTPS (start_launcher2() sets it); never under test
+CADDY_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_CADDY", "")
+# under test, launcher/tls.py takes only a certificate broker at 127.0.0.1
+TLS_LOCAL_BROKER_ONLY = _under_test
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "launcher.apps.LauncherConfig",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "launcher.frontend.HttpsRedirectMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "launcher.auth.LocalOwnerMiddleware",
+    "django.contrib.auth.middleware.LoginRequiredMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "launcher2.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.debug",
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+                "launcher.context.launcher",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "launcher2.wsgi.application"
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": DATA_DIR / "db.sqlite3",
+        "OPTIONS": {
+            "timeout": 20,
+            "transaction_mode": "IMMEDIATE",
+            "init_command": "PRAGMA journal_mode=WAL;",
+        },
+    }
+}
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "login"
+
+# cookies are per host, not per port: RAVE sessions and other accounts'
+# launchers share 127.0.0.1
+SESSION_COOKIE_NAME = f"rave_launcher2_{LAUNCHER.port or 0}_session"
+CSRF_COOKIE_NAME = f"rave_launcher2_{LAUNCHER.port or 0}_csrf"
+
+LANGUAGE_CODE = "en-us"
+TIME_ZONE = _time_zone()
+USE_I18N = True
+USE_TZ = True
+
+# Bootstrap, Font Awesome and shidashi's CSS come from the R library:
+# RAVE_LAUNCHER2_ASSETS holds `name=folder` lines (start_launcher2() sets it)
+STATIC_URL = "/static/"
+STATICFILES_DIRS = asset_dirs(os.environ.get("RAVE_LAUNCHER2_ASSETS", ""))
+WHITENOISE_USE_FINDERS = True
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+    },
+    "loggers": {
+        "launcher": {"handlers": ["console"], "level": "INFO"},
+    },
+}

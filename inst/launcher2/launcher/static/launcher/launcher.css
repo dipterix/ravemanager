@@ -1,0 +1,874 @@
+/* RAVE launcher 2: the frame (status bar, terminal panel, toasts, the start
+   dialog) and its pages. This file loads after shidashi.css. */
+
+body.launcher-frame {
+  --launcher-statusbar-height: 26px;
+  --launcher-terminal-width: min(560px, 60vw);
+}
+
+/* No iframes: the page scrolls inside the content, above the status bar */
+body.launcher-frame .shidashi-content {
+  height: calc(100vh - 54px - var(--launcher-statusbar-height));
+  overflow-y: auto;
+}
+
+/* No sidebar: the pages are links in the header, so the content takes the
+   whole width (shidashi.css leaves a 250px margin for a sidebar) */
+body.launcher-frame .shidashi-content {
+  margin-left: 0;
+  width: 100%;
+}
+
+/* The header: the banner (logo and name), then the page links; the Terminal
+   button, theme toggle and account stay on the right */
+.launcher-brand {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 1rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  color: inherit;
+}
+
+.launcher-brand .launcher-brand-image {
+  max-height: 33px;
+  margin-right: 0.5rem;
+  opacity: 0.8;
+}
+
+/* The links sit on the banner (header-bg.png): a halo of the page colour keeps
+   them readable without hiding it */
+.launcher-brand,
+.launcher-nav .nav-link {
+  text-shadow: 0 0 2px var(--bs-body-bg), 0 0 4px var(--bs-body-bg), 0 0 8px var(--bs-body-bg);
+}
+
+.launcher-nav {
+  align-self: stretch;
+}
+
+.launcher-nav .nav-link {
+  gap: 0.4rem;
+  padding: 0 0.75rem;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  color: var(--bs-body-color);
+}
+
+.launcher-nav .nav-link:hover {
+  color: var(--bs-primary);
+}
+
+.launcher-nav .nav-link.active {
+  font-weight: 600;
+  color: var(--bs-primary);
+  border-bottom-color: var(--bs-primary);
+}
+
+/* A narrow window: the icons only (each link keeps its title) */
+@media (max-width: 767.98px) {
+  .launcher-brand .launcher-brand-text,
+  .launcher-nav .launcher-nav-label {
+    display: none;
+  }
+
+  .launcher-brand {
+    margin-right: 0.5rem;
+  }
+}
+
+.shidashi-header:before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-image: url(/static/ravemanager/img/header-bg.png);
+  background-size: contain;
+  background-position: left;
+  z-index: -1;
+  filter: blur(.3px);
+}
+
+.dark-mode .shidashi-header:before {
+  background-image: linear-gradient(.325turn,#ffa5004d,#1874cd4d,#0064004d,#ff45004d,#a52a2a4d,#7d26cd4d),url(/static/ravemanager/img/header-bg.png);
+  filter: invert(80%) blur(.3px);
+}
+
+.launcher-statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--launcher-statusbar-height);
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0 0.75rem;
+  font-size: 0.8rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+  z-index: 1041;
+}
+
+/* The build, R, Python: one row, a thin rule between items; on a narrow
+   window the row is cut, not wrapped */
+.launcher-statusbar .launcher-status-items {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.launcher-statusbar .launcher-status-item + .launcher-status-item {
+  margin-left: 0.65rem;
+  padding-left: 0.65rem;
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* How old the build is: green under 91 days, yellow from 91, red from 182 */
+.launcher-age-dot {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-left: 0.35rem;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.launcher-age-dot.launcher-age-green {
+  background-color: #198754;
+}
+
+.launcher-age-dot.launcher-age-yellow {
+  background-color: #ffc107;
+}
+
+.launcher-age-dot.launcher-age-red {
+  background-color: #dc3545;
+}
+
+/* The errors of the last poll, refresh and sweep: one line, cut when long
+   (its title has all of it) */
+.launcher-statusbar .launcher-poll-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bs-danger, #dc3545);
+}
+
+.launcher-statusbar .launcher-sessions-running {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.launcher-statusbar .launcher-jobs-active {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Switch user: the first entry, a button that looks like the text beside it */
+.launcher-statusbar .launcher-user-switch {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.launcher-statusbar .launcher-user-switch:hover,
+.launcher-statusbar .launcher-user-switch:focus-visible {
+  text-decoration: underline;
+}
+
+/* Apps: New session (New job) and Stop all, side by side in a card's header */
+.card-tools > .btn + .btn {
+  margin-left: 0.25rem;
+}
+
+/* New job: the fields of one type, in a fieldset with no frame of its own */
+.launcher-job-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.launcher-terminal {
+  position: fixed;
+  top: 54px;
+  right: 0;
+  bottom: var(--launcher-statusbar-height);
+  width: var(--launcher-terminal-width);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bs-body-bg, #fff);
+  border-left: 1px solid var(--bs-border-color, #dee2e6);
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.12);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.2s ease, visibility 0.2s;
+  z-index: 1045;
+}
+
+body.launcher-terminal-open .launcher-terminal {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+.launcher-terminal-head,
+.launcher-terminal-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.launcher-terminal-head .launcher-terminal-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.launcher-terminal-output {
+  flex: 1;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background-color: #1e1e1e;
+  color: #e6e6e6;
+}
+
+.launcher-terminal-path {
+  margin-left: auto;
+  max-width: 50%;
+}
+
+/* The toasts: at the top right, under the header, above the terminal
+   panel; the newest last */
+#launcher_toasts {
+  position: fixed;
+  top: 62px;
+  right: 1rem;
+  width: 22rem;
+  max-width: calc(100vw - 2rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  z-index: 1090;
+  pointer-events: none;
+}
+
+/* The box is a popover (popover="manual"), shown again after a dialog
+   opens, so it is above the dialog in the top layer; these undo a
+   popover's own box (centered, bordered, a background) */
+#launcher_toasts[popover] {
+  inset: auto;
+  top: 62px;
+  right: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+
+#launcher_toasts .toast {
+  pointer-events: auto;
+}
+
+#launcher_toasts .toast-body {
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+/* The start dialog (<dialog>, no Bootstrap script): a modal's look; its
+   colors follow data-bs-theme on <html> */
+dialog.launcher-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--bs-border-color, #dee2e6);
+  border-radius: 0.5rem;
+  background-color: var(--bs-body-bg, #fff);
+  color: var(--bs-body-color, #212529);
+  box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+}
+
+dialog.launcher-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+body.dark-mode dialog.launcher-dialog {
+  background-color: #343a40;
+  border-color: #454d55;
+}
+
+dialog.launcher-dialog .launcher-dialog-header,
+dialog.launcher-dialog .launcher-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+dialog.launcher-dialog .launcher-dialog-header {
+  border-bottom: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+dialog.launcher-dialog .launcher-dialog-title {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+dialog.launcher-dialog .launcher-dialog-body {
+  padding: 1rem;
+}
+
+dialog.launcher-dialog .launcher-dialog-body > :last-child {
+  margin-bottom: 0;
+}
+
+dialog.launcher-dialog .launcher-dialog-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* Apps: RAVE Sessions and Other jobs. Address, Status and Operation take
+   the width they need; the ids and the profile take the rest. */
+.launcher-sessions .launcher-job-id,
+.launcher-sessions .launcher-session-id,
+.launcher-sessions .launcher-session-address,
+.launcher-jobs .launcher-job-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+
+.launcher-sessions .launcher-fit,
+.launcher-jobs .launcher-fit,
+.launcher-people .launcher-fit,
+.launcher-mode-table .launcher-fit {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Icon buttons: no border, the icon's own color; a faded one
+   (aria-disabled) keeps its place and its tooltip */
+.launcher-icon-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  white-space: nowrap;
+}
+
+/* The hover tint is see-through, so it shows on a hovered row and in the
+   dark theme alike */
+.btn.launcher-icon-button {
+  --bs-btn-padding-x: 0.45rem;
+  --bs-btn-padding-y: 0.2rem;
+  --bs-btn-color: var(--bs-secondary-color);
+  --bs-btn-hover-color: var(--bs-emphasis-color);
+  --bs-btn-hover-bg: rgba(var(--bs-emphasis-color-rgb), 0.08);
+  --bs-btn-active-color: var(--bs-emphasis-color);
+  --bs-btn-active-bg: rgba(var(--bs-emphasis-color-rgb), 0.15);
+  --bs-btn-border-color: transparent;
+  --bs-btn-hover-border-color: transparent;
+  --bs-btn-active-border-color: transparent;
+  --bs-btn-focus-shadow-rgb: var(--bs-secondary-rgb);
+  line-height: 1.2;
+}
+
+.btn.launcher-icon-button.launcher-icon-start {
+  --bs-btn-color: var(--bs-success);
+  --bs-btn-hover-color: var(--bs-success);
+}
+
+.btn.launcher-icon-button.launcher-icon-stop {
+  --bs-btn-color: var(--bs-danger);
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button.launcher-icon-browse {
+  --bs-btn-color: var(--bs-primary);
+  --bs-btn-hover-color: var(--bs-primary);
+}
+
+.btn.launcher-icon-button.launcher-icon-delete {
+  --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button[aria-disabled="true"],
+.btn.launcher-icon-button[aria-disabled="true"]:hover {
+  color: var(--bs-secondary-color);
+  background-color: transparent;
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* A button with a label that does not apply (New session for an account
+   that cannot start sessions) */
+.btn[aria-disabled="true"]:not(.launcher-icon-button) {
+  opacity: 0.65;
+  cursor: default;
+}
+
+/* The first click of a button that asks first (Delete?) */
+.launcher-confirming {
+  font-weight: 600;
+}
+
+.btn.launcher-icon-button.launcher-confirming,
+.btn.launcher-icon-button.launcher-confirming:hover {
+  color: #fff;
+  background-color: var(--bs-danger);
+  font-size: 0.75rem;
+}
+
+/* A radio or a checkbox with its label: bslib's Bootstrap leaves the box
+   no room (.form-check has no left padding), so a long label wrapped
+   under its box; the box keeps its own column here */
+body.launcher-frame .form-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+body.launcher-frame .form-check .form-check-input {
+  float: none;
+  flex: 0 0 auto;
+  margin-top: 0.25em;
+}
+
+body.launcher-frame .form-check .form-check-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A line of help under a field (the dialogs, Launcher settings) */
+.launcher-field-help {
+  margin-top: 0.25rem;
+}
+
+/* The start dialog: a profile or a host shown as text in a field's place */
+.launcher-start-profile,
+.launcher-start-host {
+  padding: 0.375rem 0;
+}
+
+/* Launcher settings (Admin Tools): three columns of fields, two on a middle
+   window, one on a narrow one; a field's help is under it */
+.launcher-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 1199.98px) {
+  .launcher-settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767.98px) {
+  .launcher-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.launcher-settings-field .form-label {
+  margin-bottom: 0.25rem;
+}
+
+.launcher-settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.launcher-settings-path {
+  margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Launcher settings: HTTPS's part, under the form: label and value side
+   by side, the value wrapping (names and paths are long) */
+.launcher-https {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+.launcher-https-title {
+  margin-bottom: 0.5rem;
+}
+
+.launcher-https-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.launcher-https-list dt {
+  font-weight: 600;
+}
+
+.launcher-https-list dd {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.launcher-https-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* A field whose value was refused */
+.launcher-settings-form .form-control[aria-invalid="true"],
+.launcher-settings-form .form-select[aria-invalid="true"] {
+  border-color: var(--bs-form-invalid-border-color, #dc3545);
+}
+
+/* Profile and Configuration: the menu of profiles; Profile's read-only
+   fields folded in a <details> */
+.launcher-profile-select {
+  width: auto;
+  max-width: 18rem;
+}
+
+.launcher-details > summary {
+  cursor: pointer;
+  color: var(--bs-secondary-color);
+}
+
+/* Profile, Configuration and About */
+.launcher-scroll {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.launcher-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+pre.launcher-command {
+  padding: 0.5rem 0.75rem;
+  background-color: var(--bs-tertiary-bg, #f8f9fa);
+  border-radius: 0.25rem;
+}
+
+/* Profile: the menu of profiles at the top right of its card */
+.launcher-profile-choose {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.launcher-profile-where {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The fields that may change: two columns, one on a narrow window */
+.launcher-profile-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 767.98px) {
+  .launcher-profile-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.launcher-profile-field .form-label {
+  margin-bottom: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+/* A field whose value is not the saved one */
+.launcher-profile-field .launcher-changed {
+  border-color: var(--bs-warning, #ffc107);
+}
+
+.launcher-profile-readonly {
+  margin-bottom: 1rem;
+}
+
+.launcher-profile-readonly-table {
+  margin: 0.5rem 0 0;
+}
+
+.launcher-profile-readonly-table td {
+  overflow-wrap: anywhere;
+}
+
+.launcher-profile-readonly-table td:first-child {
+  width: 40%;
+  color: var(--bs-secondary-color);
+}
+
+.launcher-profile-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+dialog.launcher-dialog .launcher-profile-folders legend {
+  font-size: 1rem;
+}
+
+dialog.launcher-dialog .launcher-profile-folders code {
+  overflow-wrap: anywhere;
+}
+
+/* Configuration: the profile it configures, above the cards */
+.launcher-config-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.launcher-config-profile-label {
+  font-weight: 600;
+}
+
+.launcher-config-profile-name {
+  overflow-wrap: anywhere;
+}
+
+/* Add new subjects: the method, its fields (the rest of the line), then
+   Install, all on one line on a wide window */
+.launcher-config-subjects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.launcher-config-subjects .form-label {
+  margin-bottom: 0.25rem;
+}
+
+.launcher-config-method {
+  flex: 0 0 16rem;
+  max-width: 100%;
+}
+
+.launcher-config-grow {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.launcher-config-openneuro:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+@media (max-width: 767.98px) {
+  .launcher-config-openneuro:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Code snippets: a button and what it does, a line each */
+.launcher-config-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.launcher-config-line + .launcher-config-line {
+  margin-top: 0.75rem;
+}
+
+/* Templates */
+.launcher-config-subtitle {
+  font-weight: 600;
+}
+
+.launcher-config-templates {
+  margin-bottom: 0;
+}
+
+.launcher-config-templates .launcher-fit {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* R and Python packages: the count and where, the list, what is missing,
+   and the line that adds packages */
+.launcher-config-target {
+  overflow-wrap: anywhere;
+}
+
+.launcher-config-packages {
+  margin-bottom: 0;
+}
+
+.launcher-config-packages thead th {
+  position: sticky;
+  top: 0;
+  background-color: var(--bs-body-bg, #fff);
+}
+
+body.dark-mode .launcher-config-packages thead th {
+  background-color: #343a40;
+}
+
+.launcher-config-missing {
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.launcher-config-add {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.launcher-config-add .form-control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.launcher-config-via {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.launcher-config-packages-row > [class*="col-"] {
+  display: flex;
+  flex-direction: column;
+}
+
+.launcher-config-packages-row .card {
+  flex: 1 1 auto;
+}
+
+/* About: the cover of the RAVE paper floats at the right of its card (above
+   the text on a narrow window); Module citations starts below it */
+.launcher-about-cover {
+  width: 16rem;
+  margin: 0 auto 1rem;
+}
+
+@media (min-width: 576px) {
+  .launcher-about-cover {
+    float: right;
+    margin: 0 0 1rem 1rem;
+  }
+}
+
+.launcher-about-modules-title {
+  clear: both;
+  padding-top: 0.5rem;
+}
+
+.launcher-about-modules .btn[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.launcher-about-build dd {
+  overflow-wrap: anywhere;
+}
+
+.launcher-about-build pre.launcher-command {
+  margin-bottom: 0.5rem;
+}
+
+/* The dialog Module Information: wider than the start dialog; its body
+   scrolls when the citations are long */
+dialog.launcher-dialog.launcher-dialog-wide {
+  width: min(48rem, calc(100vw - 2rem));
+}
+
+dialog.launcher-dialog-wide .launcher-dialog-body {
+  max-height: calc(100vh - 10rem);
+  overflow-y: auto;
+}
+
+.launcher-about-module dd {
+  overflow-wrap: anywhere;
+}
+
+.launcher-about-module ul,
+.launcher-about-module ol {
+  margin-bottom: 0;
+  padding-left: 1.25rem;
+}
+
+/* Admin Tools: Users and Groups, their footers (Add, the admin pages) and
+   their dialogs' lists of checkboxes and tables of modes */
+.launcher-scroll-x {
+  overflow-x: auto;
+}
+
+.launcher-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.launcher-people .launcher-person {
+  font-weight: 500;
+}
+
+.launcher-check-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.25rem 1rem;
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.launcher-check-list .form-check {
+  margin-bottom: 0;
+}
+
+.launcher-mode-table label {
+  margin: 0;
+}
+
+.launcher-mode-table .launcher-mode-input {
+  width: 5.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+dialog.launcher-dialog .launcher-dialog-form [aria-invalid="true"] {
+  border-color: var(--bs-form-invalid-border-color, #dc3545);
+}

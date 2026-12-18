@@ -1,0 +1,103 @@
+"""The checks of the RAVE certificate broker's requests.
+
+Only the standard library and `cryptography`, so they are tested without
+FastAPI (test_broker.py).
+
+A launcher proves it owns its name with a secret it never shows: its
+install id is the first 32 hex characters of SHA-256 of that secret. The
+id is public (it is the DNS name, and certificates are logged in
+Certificate Transparency), the secret is not, so nobody else can repoint
+the name or get a certificate for it. The broker keeps no state.
+
+A certificate request (CSR) must name the install's own name and nothing
+else; otherwise the broker would get a certificate for any name of the
+zone (the Cloudflare token answers DNS challenges for all of it).
+"""
+import hashlib
+import hmac
+import ipaddress
+import re
+
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
+
+BASE_DOMAIN = "local.dipterix.org"
+INSTALL_ID_RE = re.compile(r"^[a-z0-9]{12,32}$")
+SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
+PRIVATE_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+MIN_RSA_BITS = 2048
+CURVES = (ec.SECP256R1, ec.SECP384R1)
+
+
+class Refused(Exception):
+    """A request the broker refuses: the HTTP status and the text for the client."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def install_id_of(secret: str) -> str:
+    """The install id that `secret` (64 hex characters) gives."""
+    return hashlib.sha256(secret.encode("ascii")).hexdigest()[:32]
+
+
+def fqdn_of(install_id: str) -> str:
+    return f"{install_id}.{BASE_DOMAIN}"
+
+
+def check_install(install_id: str, secret: str) -> None:
+    """The id has the broker's format and the secret gives it."""
+    if not INSTALL_ID_RE.fullmatch(install_id or ""):
+        raise Refused(400, "Invalid install_id format")
+    if not SECRET_RE.fullmatch(secret or ""):
+        raise Refused(403, "install_secret must be 64 hex characters")
+    if not hmac.compare_digest(install_id_of(secret), install_id):
+        raise Refused(403, "install_secret does not belong to this install_id")
+
+
+def check_lan_ip(lan_ip: str) -> None:
+    """An IPv4 address of a private network (RFC 1918)."""
+    try:
+        address = ipaddress.IPv4Address(lan_ip)
+    except ValueError:
+        raise Refused(400, "Only private RFC1918 intranet IPs allowed") from None
+    if not any(address in network for network in PRIVATE_NETWORKS):
+        raise Refused(400, "Only private RFC1918 intranet IPs allowed")
+
+
+def check_csr(csr_pem: str, fqdn: str) -> None:
+    """The CSR is signed by its key, names `fqdn` and nothing else, and has
+    a key Let's Encrypt takes (RSA of 2048 bits or more, EC P-256 or P-384)."""
+    try:
+        csr = x509.load_pem_x509_csr((csr_pem or "").encode("ascii"))
+        extensions = csr.extensions
+    except (ValueError, TypeError, UnicodeEncodeError):
+        raise Refused(400, "csr_pem is not a PEM certificate request") from None
+    if not csr.is_signature_valid:
+        raise Refused(400, "The CSR's signature is not valid")
+    only = f"The CSR must name {fqdn} and nothing else"
+    try:
+        names = list(extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
+    except x509.ExtensionNotFound:
+        raise Refused(400, only) from None
+    if len(names) != 1 or not isinstance(names[0], x509.DNSName) or names[0].value != fqdn:
+        raise Refused(400, only)
+    for common_name in csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME):
+        if common_name.value != fqdn:
+            raise Refused(400, only)
+    key = csr.public_key()
+    if isinstance(key, rsa.RSAPublicKey):
+        if key.key_size < MIN_RSA_BITS:
+            raise Refused(400, f"An RSA key must have at least {MIN_RSA_BITS} bits")
+    elif isinstance(key, ec.EllipticCurvePublicKey):
+        if not isinstance(key.curve, CURVES):
+            raise Refused(400, "An EC key must be on P-256 or P-384")
+    else:
+        raise Refused(400, "The key must be RSA or EC (P-256, P-384)")

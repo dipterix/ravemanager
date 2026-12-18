@@ -423,17 +423,17 @@ test_that("the app's preinstall removes RAVE's old app, and stops at another app
   expect_true(dir.exists(other))
 })
 
-# ---- Python's and Node.js's components ------------------------------------------
+# ---- Python's, Node.js's and Caddy's components ----------------------------------
 
-# Runs the preinstall or postinstall that Python's and Node.js's components
-# share, for the install location `location`
+# Runs the preinstall or postinstall that Python's, Node.js's and Caddy's
+# components share, for the install location `location`
 externbin <- function(fx, script, location, ...) {
   run_script(fx, scripts_path("scripts", "externbin", script), args = c("/tmp/RAVE.pkg", location, "/", "/"), ...)
 }
 
-test_that("Python's and Node.js's preinstall moves the old folder aside, and their postinstall removes it", {
+test_that("Python's, Node.js's and Caddy's preinstall moves the old folder aside, and their postinstall removes it", {
   fx <- install_root()
-  for (name in c("conda", "nodejs")) {
+  for (name in c("conda", "nodejs", "caddy")) {
     item <- file.path(fx$root, "ExternBin", name)
     aside <- file.path(fx$root, "ExternBin", paste0(".replaced-", name))
     dir.create(file.path(item, "added by hand"), recursive = TRUE)
@@ -462,12 +462,12 @@ test_that("Python's and Node.js's preinstall moves the old folder aside, and the
   expect_true(dir.exists(file.path(fx$root, "ExternBin", "pandoc")))
 })
 
-test_that("Python's and Node.js's scripts refuse an install location other than ExternBin/conda or ExternBin/nodejs", {
+test_that("Python's, Node.js's and Caddy's scripts refuse an install location other than ExternBin/conda, nodejs or caddy", {
   fx <- install_root()
   pandoc <- file.path(fx$root, "ExternBin", "pandoc", "pandoc")
   writeLines("pandoc", pandoc)
   for (target in c(file.path(fx$root, "ExternBin", "pandoc"), file.path(fx$tmp, "elsewhere", "ExternBin", "conda"),
-                   file.path(fx$root, "conda"), file.path(fx$root, "ExternBin"))) {
+                   file.path(fx$root, "conda"), file.path(fx$root, "caddy"), file.path(fx$root, "ExternBin"))) {
     for (script in c("preinstall", "postinstall")) {
       res <- externbin(fx, script, target)
       expect_false(res$status == 0L, info = paste(script, target))
@@ -489,6 +489,8 @@ test_that("every RAVE install script says how long it took, also when it fails",
     "conda postinstall" = externbin(fx, "postinstall", item("conda")),
     "nodejs preinstall" = externbin(fx, "preinstall", item("nodejs")),
     "nodejs postinstall" = externbin(fx, "postinstall", item("nodejs")),
+    "caddy preinstall" = externbin(fx, "preinstall", item("caddy")),
+    "caddy postinstall" = externbin(fx, "postinstall", item("caddy")),
     "build preinstall" = preinstall(fx)
   )
   for (name in names(runs)) {
@@ -617,7 +619,7 @@ test_that("uninstall --dry-run lists what it would remove, and removes nothing",
   ), method = "radix"))
 })
 
-test_that("uninstall forgets the receipts of every RAVE component, Python's and Node.js's too", {
+test_that("uninstall forgets the receipts of every RAVE component, Python's, Node.js's and Caddy's too", {
   fx <- install_root()
   expect_identical(postinstall(fx)$status, 0L)
   # A stand-in for pkgutil: --pkgs=<regex> lists the receipts below that match
@@ -627,6 +629,7 @@ test_that("uninstall forgets the receipts of every RAVE component, Python's and 
     'case "$1" in',
     "  --pkgs=*)",
     "    printf '%s\\n' org.rave-ieeg.rave.r4.6 org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs \\",
+    "      org.rave-ieeg.rave.caddy \\",
     '      org.R-project.arm64.R.fw.pkg | /usr/bin/grep -E "^(${1#--pkgs=})$"',
     "    ;;",
     "  *) exit 1 ;;",
@@ -639,8 +642,9 @@ test_that("uninstall forgets the receipts of every RAVE component, Python's and 
   lines <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
   start <- grep("receipts:$", lines)
   expect_length(start, 1L)
-  receipts <- trimws(lines[start + seq_len(3L)])
-  expect_identical(receipts, c("org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs"))
+  receipts <- trimws(lines[start + seq_len(4L)])
+  expect_identical(receipts, c("org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
+                               "org.rave-ieeg.rave.caddy"))
   expect_false(grepl("org.R-project", res$output, fixed = TRUE))
 })
 

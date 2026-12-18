@@ -119,6 +119,7 @@ jobs:
             ${{ runner.temp }}/rave-installer/cran/*.pkg
             ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
             ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/caddy_*_mac_arm64.tar.gz
             ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
             ${{ runner.temp }}/rave-installer/downloads/templates
             ${{ runner.temp }}/rave-installer/downloads/macos-libs
@@ -167,6 +168,7 @@ jobs:
             ${{ runner.temp }}/rave-installer/cran/*.pkg
             ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
             ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/caddy_*_mac_arm64.tar.gz
             ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
             ${{ runner.temp }}/rave-installer/downloads/templates
             ${{ runner.temp }}/rave-installer/downloads/macos-libs

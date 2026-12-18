@@ -6,13 +6,14 @@
 # with --dry-run it only lists (and needs no sudo). It removes:
 #   - everything in /Applications/rave except data/ and profiles/: the builds,
 #     current, bin (links to RAVE's programs), UserPreferences (pipelines and
-#     templates) and ExternBin (pandoc, and Python and Node.js when installed)
+#     templates) and ExternBin (pandoc, and Python, Node.js and Caddy when
+#     installed)
 #   - /Applications/RAVE.app, when it is RAVE's (bundle id org.rave-ieeg.RAVE)
 #   - /usr/local/bin/rave, when it links into /Applications/rave
 #   - ravemanager in R's library (of any R version), when it has the
 #     installer's marker file RAVE-INSTALLER
-#   - the installer's receipts (pkgutil --forget), Python's and Node.js's
-#     included
+#   - the installer's receipts (pkgutil --forget), Python's, Node.js's and
+#     Caddy's included
 # It keeps R, /Applications/rave/data and /Applications/rave/profiles, the
 # libraries for compiling (/opt/R/arm64), and each account's R settings,
 # caches and logs. installer/macos/README.md ("Install, replace and

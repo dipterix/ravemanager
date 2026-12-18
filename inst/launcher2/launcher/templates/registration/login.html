@@ -1,0 +1,42 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in - {{ launcher_name }}</title>
+  <link rel="stylesheet" href="{% static 'bootstrap/bootstrap.min.css' %}">
+  <link rel="stylesheet" href="{% static 'shidashi/shidashi/css/shidashi.css' %}">
+  <link rel="stylesheet" href="{% static 'launcher/launcher.css' %}">
+</head>
+<body class="launcher-login bg-body-tertiary">
+{% include "launcher/_theme.html" %}
+  <main class="container py-5" style="max-width: 26rem;">
+    <div class="card shadow-sm">
+      <div class="card-body p-4">
+        <h1 class="h4 mb-1 text-center">{{ launcher_name }}</h1>
+        <p class="text-body-secondary text-center mb-4">Sign in with the account the owner of this launcher made for you.</p>
+        {% if form.errors %}
+        <div class="alert alert-danger" role="alert">
+          {% for error in form.non_field_errors %}{{ error }} {% empty %}Enter your user name and password.{% endfor %}
+        </div>
+        {% endif %}
+        <form method="post" action="{% url 'login' %}">
+          {% csrf_token %}
+          <div class="mb-3">
+            <label class="form-label" for="{{ form.username.id_for_label }}">User name</label>
+            <input type="text" class="form-control" name="{{ form.username.html_name }}" id="{{ form.username.id_for_label }}"
+                   value="{{ form.username.value|default_if_none:'' }}" autocomplete="username" autocapitalize="none" autofocus required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="{{ form.password.id_for_label }}">Password</label>
+            <input type="password" class="form-control" name="{{ form.password.html_name }}" id="{{ form.password.id_for_label }}"
+                   autocomplete="current-password" required>
+          </div>
+          <input type="hidden" name="next" value="{{ next }}">
+          <button type="submit" class="btn btn-primary w-100">Sign in</button>
+        </form>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

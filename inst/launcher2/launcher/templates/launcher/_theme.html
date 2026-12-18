@@ -1,0 +1,19 @@
+<script>
+  // The theme before the first paint: this tab's choice (the theme button),
+  // else the system's. launcher.js keeps it in step with the system later.
+  // Only the launcher's pages: RAVE sessions keep their own theme.
+  (function () {
+    var chosen = null;
+    try {
+      chosen = window.sessionStorage.getItem('launcher2.theme');
+    } catch (e) {
+      chosen = null;
+    }
+    var dark = chosen === 'dark' || (chosen !== 'light' && !!window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+    if (document.body) {
+      document.body.classList.toggle('dark-mode', dark);
+    }
+  })();
+</script>

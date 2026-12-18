@@ -3,11 +3,12 @@
 # Stage pkg of the RAVE installer build (installer/macos/build.sh runs it).
 #
 # Builds $BUILD/out/RAVE-<build id>-R<x.y>-arm64.pkg, one product archive of:
-#   - RAVE's seven components, each made here from its root:
+#   - RAVE's eight components, each made here from its root:
 #       rave-shared-data.pkg  roots/shared        -> /Applications/rave/UserPreferences/shared/data
 #       rave-pandoc.pkg       roots/pandoc        -> /Applications/rave/ExternBin/pandoc
 #       rave-python.pkg       roots/conda         -> /Applications/rave/ExternBin/conda (scripts/externbin)
 #       rave-nodejs.pkg       roots/nodejs        -> /Applications/rave/ExternBin/nodejs (scripts/externbin)
+#       rave-caddy.pkg        roots/caddy         -> /Applications/rave/ExternBin/caddy (scripts/externbin)
 #       rave-r<x.y>.pkg       roots/build         -> /Applications/rave/r<x.y> (scripts/build)
 #       rave-app.pkg          roots/app/RAVE.app  -> /Applications/RAVE.app (scripts/app)
 #       rave-buildtools.pkg   roots/buildtools    -> /opt/R/arm64 (existing folders keep
@@ -94,6 +95,7 @@ done
 [ -f "$ROOTS/conda/condabin/conda" ] || fail "roots/conda has no conda: run stage python first."
 [ -f "$ROOTS/conda/LOCK" ] || fail "roots/conda has no LOCK: run stage python first."
 [ -f "$ROOTS/nodejs/bin/node" ] || fail "roots/nodejs has no node: run stage nodejs first."
+[ -f "$ROOTS/caddy/caddy" ] || fail "roots/caddy has no caddy: run stage caddy first."
 [ -f "$ROOTS/app/RAVE.app/Contents/Info.plist" ] || fail "roots/app has no RAVE.app: run stage app first."
 [ -n "$(/bin/ls -A "$ROOTS/buildtools" 2>/dev/null)" ] || fail "roots/buildtools is empty: run stage buildtools first."
 
@@ -188,6 +190,8 @@ make_component "$ROOTS/conda" org.rave-ieeg.rave.python /Applications/rave/Exter
   rave-python.pkg "$INSTALLER/scripts/externbin" true preinstall postinstall || fail "Cannot make rave-python.pkg"
 make_component "$ROOTS/nodejs" org.rave-ieeg.rave.nodejs /Applications/rave/ExternBin/nodejs \
   rave-nodejs.pkg "$INSTALLER/scripts/externbin" true preinstall postinstall || fail "Cannot make rave-nodejs.pkg"
+make_component "$ROOTS/caddy" org.rave-ieeg.rave.caddy /Applications/rave/ExternBin/caddy \
+  rave-caddy.pkg "$INSTALLER/scripts/externbin" true preinstall postinstall || fail "Cannot make rave-caddy.pkg"
 make_component "$ROOTS/build" "org.rave-ieeg.rave.r$MINOR" "/Applications/rave/r$MINOR" \
   "rave-r$MINOR.pkg" "$INSTALLER/scripts/build" true preinstall postinstall || fail "Cannot make rave-r$MINOR.pkg"
 make_component "$ROOTS/app/RAVE.app" org.rave-ieeg.rave.app /Applications/RAVE.app \

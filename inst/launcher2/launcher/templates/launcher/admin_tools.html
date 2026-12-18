@@ -1,0 +1,87 @@
+{% extends "launcher/base.html" %}
+{% block title %}Admin Tools{% endblock %}
+{% block content %}
+<div id="launcher_admin_tools">
+  {% include "launcher/_admin_profile.html" %}
+
+  <div id="launcher_users_card" class="card card-single ravedash-input-card" data-title="Users">
+    <div class="card-header"><h5 class="card-title">Users</h5></div>
+    <div class="card-body">
+      <div id="launcher_users" class="launcher-scroll-x">{% include "launcher/_admin_users.html" %}</div>
+    </div>
+    <div class="card-footer launcher-card-footer">
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-admin="user-add"><i class="fas fa-user-plus" aria-hidden="true"></i> Add user</button>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'admin:auth_user_changelist' %}" title="Every field of every account, in the admin pages"><i class="fas fa-database" aria-hidden="true"></i> Edit in the admin pages</a>
+    </div>
+  </div>
+
+  <div id="launcher_groups_card" class="card card-single ravedash-input-card" data-title="Groups">
+    <div class="card-header"><h5 class="card-title">Groups</h5></div>
+    <div class="card-body">
+      <div id="launcher_groups" class="launcher-scroll-x">{% include "launcher/_admin_groups.html" %}</div>
+    </div>
+    <div class="card-footer launcher-card-footer">
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-admin="group-add"><i class="fas fa-plus" aria-hidden="true"></i> Add group</button>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'admin:auth_group_changelist' %}" title="Every field of every group, in the admin pages"><i class="fas fa-database" aria-hidden="true"></i> Edit in the admin pages</a>
+    </div>
+  </div>
+
+  <div id="launcher_admin_jobs_card" class="card card-single ravedash-input-card" data-title="Jobs">
+    <div class="card-header"><h5 class="card-title">Jobs</h5></div>
+    <div class="card-body">
+      <div id="launcher_admin_jobs" class="launcher-scroll-x">{% include "launcher/_admin_jobs.html" %}</div>
+    </div>
+  </div>
+
+  <div id="launcher_settings" class="card card-single ravedash-input-card" data-title="Launcher settings">
+    <div class="card-header"><h5 class="card-title">Launcher settings <small>(require restart)</small></h5></div>
+    <div class="card-body">
+      <form id="launcher_settings_form" class="launcher-settings-form" novalidate>
+        <div class="launcher-settings-grid">
+          {% for field in form %}
+          <div class="launcher-settings-field">
+            <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}<p class="small text-muted launcher-field-help mb-0">{{ field.help_text }}</p>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        <div class="launcher-settings-buttons">
+          <button type="submit" class="btn btn-primary">Save</button>
+          <button type="button" class="btn btn-outline-danger" data-launcher-action="restart" data-launcher-job="" data-launcher-session="" data-launcher-confirm="Restart?" title="The launcher stops and starts again, with the saved settings. RAVE sessions keep running.">Restart</button>
+          <span class="small text-muted launcher-settings-path" title="{{ settings_path }}">Kept in <code>{{ settings_path }}</code></span>
+        </div>
+      </form>
+      <div id="launcher_https">{% include "launcher/_https_status.html" %}</div>
+    </div>
+  </div>
+</div>
+
+<dialog id="launcher_admin_dialog" class="launcher-dialog launcher-dialog-wide" aria-labelledby="launcher_admin_dialog_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_admin_dialog_title" class="launcher-dialog-title"></h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body" data-launcher-admin-body></div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="launcher_https_dialog" class="launcher-dialog" aria-labelledby="launcher_https_dialog_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_https_dialog_title" class="launcher-dialog-title">Request an HTTPS certificate</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body" data-launcher-https-body></div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Request</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

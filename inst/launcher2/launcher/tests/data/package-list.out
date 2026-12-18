@@ -1,0 +1,12 @@
+{
+  "kind": "r",
+  "target": "/Applications/rave/r4.6/library",
+  "shared": true,
+  "locked": false,
+  "lock_reason": "",
+  "packages": [
+    {"package": "abind", "version": "1.4-8", "installer": ""},
+    {"package": "ravecore", "version": "0.1.2", "installer": ""},
+    {"package": "threeBrain", "version": "1.3.0", "installer": ""}
+  ]
+}

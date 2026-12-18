@@ -4,9 +4,6 @@
 # earlier stages recorded in $BUILD/state:
 #   roots/build/BUILD        the BUILD record (write_build(): exactly its fields)
 #   roots/build/profile.dcf  the pkg's profile template (write_installer_profile())
-#   roots/build/share/launcher/launcher.dcf
-#                            the launcher's own profile: the same paths
-#                            (write_installer_profile()); `rave launcher` applies it
 #   roots/build/bin/rave     payload/bin/rave, mode 755
 #   roots/build/uninstall.sh payload/uninstall.sh, mode 755, when it exists
 # It downloads nothing.
@@ -55,10 +52,6 @@ local({
   # The profile template
   write_installer_profile(file.path(build_root, "profile.dcf"))
   build_say("Wrote ", file.path(build_root, "profile.dcf"))
-  launcher <- file.path(build_root, "share", "launcher")
-  dir.create(launcher, showWarnings = FALSE, recursive = TRUE)
-  write_installer_profile(file.path(launcher, "launcher.dcf"))
-  build_say("Wrote ", file.path(launcher, "launcher.dcf"))
 
   # The rave command
   bin <- file.path(build_root, "bin")

@@ -28,7 +28,10 @@
 #    what is missing. Then validate_python() must import everything but nipy
 #    and antspynet (not in this installer), and Jupyter's R kernel is
 #    registered inside the environment (rpymat::jupyter_register_R(sys_prefix
-#    = TRUE); configure_python() registers it for the account only).
+#    = TRUE); configure_python() registers it for the account only). Launcher
+#    2's packages (django, waitress, whitenoise, psutil) come from
+#    conda-forge, with numpy and scipy kept at their versions, and must
+#    import.
 # 4. The same again, offline (every proxy variable on a closed port): it must
 #    succeed and change nothing outside pkgs/, which shows that the
 #    environment is complete.
@@ -170,8 +173,19 @@ local({
     "  message('Python for RAVE cannot import: ', paste(broken, collapse = ', '))",
     "  quit(save = 'no', status = 1)",
     "}",
+    # Launcher 2's packages (ravemanager::start_launcher2() checks them), from
+    # conda-forge, online only; numpy and scipy stay at configure_python()'s
+    # versions. The offline run checks that they import.
+    "env <- rpymat::env_path()",
     "if (identical(args[[2]], 'register')) {",
+    "  rpymat::add_packages(c('django', 'waitress', 'whitenoise', 'psutil',",
+    "                         ravemanager:::python_pins(env, 'conda')))",
     "  rpymat::jupyter_register_R(sys_prefix = TRUE)",
+    "}",
+    "missing <- ravemanager:::launcher2_missing_modules(file.path(env, 'bin', 'python'))",
+    "if (length(missing)) {",
+    "  message('Python for RAVE cannot import these packages of launcher 2: ', paste(missing, collapse = ', '))",
+    "  quit(save = 'no', status = 1)",
     "}"
   ), script)
   configure <- function(offline) {

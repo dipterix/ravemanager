@@ -1,0 +1,13 @@
+{
+  "id": "power_explorer",
+  "version": "1.0.2",
+  "title": "Power Explorer",
+  "description": "Explores the power of the signal by condition, frequency and time.",
+  "license": "MIT",
+  "website": ["https://rave.wiki", "https://github.com/rave-ieeg/rave-pipelines"],
+  "bug_reports": ["https://github.com/rave-ieeg/rave-pipelines/issues"],
+  "authors": ["Zhengjia Wang [aut, cre]", "John Magnotti [aut]"],
+  "citations": [
+    "Magnotti J, Wang Z, Beauchamp M (2020). \"RAVE: Comprehensive open-source software.\" _NeuroImage_, *223*, 117341. doi:10.1016/j.neuroimage.2020.117341 <https://doi.org/10.1016/j.neuroimage.2020.117341>."
+  ]
+}

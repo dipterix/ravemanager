@@ -7,10 +7,10 @@
 #   1. (signed pkgs) the pkg is signed with a Developer ID Installer identity
 #   2. a new standard account; no network for it or for root, which runs the
 #      installer
-#   3. the silent install, offline, with every item (Python and Node.js
-#      included): it adds nothing but rave to /usr/local/bin, and each of
-#      RAVE's 7 install scripts took under 5 minutes (Installer stops a script
-#      at 10)
+#   3. the silent install, offline, with every item (Python, Node.js and
+#      Caddy included): it adds nothing but rave to /usr/local/bin, and each
+#      of RAVE's 9 install scripts took under 5 minutes (Installer stops a
+#      script at 10)
 #   4. rave --version (with Python's and Node.js's versions), the profile, the
 #      app, and RAVE's bin folder: exactly its links, each resolving
 #   5. Python, Node.js and rave run, for the runner's administrator account
@@ -24,27 +24,23 @@
 #      in RAVE's Python: the environment is complete
 #   7. rave start answers, for the administrator, then for the standard
 #      account (offline), whose start changes nothing that only
-#      administrators may change
-#   8. the launcher, for each account: `rave launcher` answers and runs on
-#      the build's library and R's own, whatever a broken ~/.Rprofile and a
-#      personal library hold; a session the launcher starts makes
-#      Session-<ID>/ with server.dcf (running), console.log and warnings.txt,
-#      and Launcher/launcher.log holds the header of the `rave session new`
-#      it ran; `rave session list` shows it, `rave session stop` leaves
-#      Status: stopped
-#   9. the build record and the shared folder: <build>/UPDATED (root:admin,
+#      administrators may change; for each account, a RAVE session as a job
+#      (`rave job start --type=rave_session --wait` prints "runs at", `rave
+#      job list --json` has it running, `rave job stop` stops it, `rave job
+#      delete` removes it)
+#   8. the build record and the shared folder: <build>/UPDATED (root:admin,
 #      664, "RAVE installer <BuildId>"); UserPreferences/shared (root:staff,
 #      group writable, the inherited staff entry); files a standard account
 #      adds under it, which the administrator changes and deletes; each
 #      account's snippet folder links to the shared one
-#  10. as the administrator, with the network: `rave install r-<small>`
-#      warns while another account's launcher runs, and changes UPDATED;
+#   9. as the administrator, with the network: `rave install r-<small>`
+#      changes UPDATED;
 #      `rave install pip-<small>` and `py-<small>` leave numpy and scipy as
 #      they were; the standard account's installs and `rave update` are
 #      refused, and `sudo rave` is refused (rave never runs under sudo)
-#  11. plain R: ravemanager from R's own library, no RAVE library on
+#  10. plain R: ravemanager from R's own library, no RAVE library on
 #      .libPaths()
-#  12. uninstall.sh --yes: R, data/ and profiles/ stay; the rest is gone,
+#  11. uninstall.sh --yes: R, data/ and profiles/ stay; the rest is gone,
 #      ExternBin and bin/ included, and so is every receipt
 
 set -euo pipefail
@@ -68,9 +64,6 @@ SHARED="$RAVE_ROOT/UserPreferences/shared"
 R_PACKAGE=fortunes
 PIP_PACKAGE=pyfiglet
 PY_PACKAGE=humanize
-# The R code that starts a session as the launcher does (its app's R files,
-# its supervisor); /tmp, so that every account reads it
-SESSION_DRIVER=/tmp/rave-ci-launcher-session.R
 trap ci_restore_network EXIT
 
 # as_admin <command>: bash runs the command as the runner's administrator
@@ -174,6 +167,76 @@ check_snippet_link() {
     test "$link" = "$SHARED/data/R/raveio/rave-gists-main"
 }
 
+# check_session_job <as_admin or as_standard>: a RAVE session runs as a job of
+# that account: `rave job start
+# --type=rave_session --wait` prints the job id, then "<job> runs at <url>"
+# once the session answers; `rave job list --json` has the job running, with
+# its session; `rave job stop` stops it, and no process holds the session id
+# afterwards; `rave job delete` removes its folder
+# (~/Library/Logs/RAVE/Jobs/<job>/). The folder is checked as the account:
+# the runner's account cannot enter another account's ~/Library.
+check_session_job() {
+  local as=$1 port=8797 out job home dir status session pattern left
+  if [ "$as" = as_standard ]; then
+    port=8796
+  fi
+  ci_step "rave job start --type=rave_session, list, stop and delete ($as)"
+
+  # Standard error comes with the output, so a failed start says why
+  out=$("$as" "$RAVE_LINK job start --type=rave_session --port=$port --wait 2>&1") ||
+    ci_fail "rave job start --type=rave_session --wait failed ($as): $out"
+  printf '%s\n' "$out"
+  # The id is the first line of its own (a message may come before it)
+  job=$(printf '%s\n' "$out" | /usr/bin/grep -E '^job-' | /usr/bin/head -n 1)
+  ci_check "rave job start printed a job id ($as)" is_job_id "$job"
+  ci_check "rave job start --wait printed that the job runs at the session's address ($as)" \
+    /usr/bin/grep -qF "$job runs at http://127.0.0.1:$port" <<<"$out"
+
+  home=$("$as" 'printf %s "$HOME"')
+  dir="$home/Library/Logs/RAVE/Jobs/$job"
+  ci_check "the job has its folder, with job.dcf ($as)" "$as" "test -f '$dir/job.dcf'"
+  status=$(job_status "$as" "$job") || status=""
+  printf 'status: %s\n' "$status"
+  ci_check "rave job list --json has the job running ($as)" test "$status" = running
+  session=$("$as" "set -o pipefail; $RAVE_LINK job list --json | $RAVE_LINK run python -c '$JOB_SESSION_PYTHON' $job") ||
+    session=""
+  printf 'session: %s\n' "$session"
+  ci_check "the job names its session ($as)" is_session_id "$session"
+
+  out=$("$as" "$RAVE_LINK job stop $job") || ci_fail "rave job stop failed ($as): $out"
+  printf '%s\n' "$out"
+  ci_check "rave job stop printed Stopped $job ($as)" /usr/bin/grep -qF "Stopped $job" <<<"$out"
+  status=$(job_status "$as" "$job") || status=""
+  printf 'status: %s\n' "$status"
+  ci_check "the stopped job no longer runs ($as)" test "$status" = stopped
+  # No process of the session is left: its R held the session id (`start
+  # --session <id>`), and so does every process it started with the id on
+  # its command line. pgrep runs here, so its own shell holds no id. pgrep
+  # reads an extended regular expression, so the id's special characters
+  # (the `+` of a zone such as +0545) are escaped: the id is matched as it is.
+  pattern=$(printf '%s' "$session" | /usr/bin/sed 's/[][\\.*^$+?(){}|]/\\&/g')
+  left=""
+  for _ in 1 2 3 4 5; do
+    left=$(/usr/bin/pgrep -f -- "$pattern" || true)
+    [ -n "$left" ] || break
+    sleep 2
+  done
+  [ -z "$left" ] || /bin/ps -ww -o pid=,user=,command= -p "$(printf '%s\n' "$left" | /usr/bin/paste -sd, -)" || true
+  ci_check "no process holds the session id after rave job stop ($as)" test -z "$left"
+
+  "$as" "$RAVE_LINK job delete $job" || ci_fail "rave job delete failed ($as)"
+  ci_check "rave job delete removed the job's folder ($as)" "$as" "test ! -e '$dir'"
+  status=$(job_status "$as" "$job") || ci_fail "rave job list --json failed after rave job delete ($as)"
+  ci_check "rave job list --json no longer has the job ($as)" test -z "$status"
+}
+
+# job_status <as_admin or as_standard> <job>: the job's status in that
+# account's `rave job list --json` ("" for no such job); fails when the list
+# or its reading fails (pipefail: an empty list on a failure is no answer)
+job_status() {
+  "$1" "set -o pipefail; $RAVE_LINK job list --json | $RAVE_LINK run python -c '$JOB_STATUS_PYTHON' $2"
+}
+
 # numpy_scipy: the versions of numpy and scipy in RAVE's Python, as the
 # administrator
 numpy_scipy() {
@@ -186,71 +249,18 @@ is_session_id() {
   printf '%s\n' "$1" | /usr/bin/grep -Eq '^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
 }
 
-# session_status <as_admin or as_standard> <id>: the status `rave session
-# list` gives the session (tab-separated: id, status, port)
-session_status() {
-  "$1" "$RAVE_LINK session list" | /usr/bin/awk -F'\t' -v id="$2" '$1 == id { print $2 }'
+# is_job_id <text>: the text is a job id (the pattern is
+# ravemanager:::job_id_pattern; tests/test-ci.R checks that they agree)
+is_job_id() {
+  printf '%s\n' "$1" | /usr/bin/grep -Eq '^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$'
 }
 
-# check_launcher <as_admin or as_standard>: `rave launcher` answers, and runs
-# on the build's library and R's own library only, though the account's
-# ~/.Rprofile is broken and a personal library is there; then a session that
-# the launcher's own code starts (the supervisor runs `rave session new`, then
-# `rave --log <Session-ID>/console.log ... start --session <ID>`) has its
-# folder, its record and its warnings file, and `rave session stop` ends it.
-# The account has no ~/.Rprofile and no personal library before this (a
-# fresh runner, a new account); both are removed again.
-check_launcher() {
-  local as=$1 port=8797 account="" user log out id home dir paths want
-  if [ "$as" = as_standard ]; then
-    port=8796
-    account=$ACCOUNT
-  fi
-  user=${account:-$(/usr/bin/id -un)}
-  log="/tmp/rave-launcher-$as.log"
-  ci_step "rave launcher, and a session it starts ($as)"
-
-  "$as" 'printf "%s\n" "stop(\"broken ~/.Rprofile\")" > "$HOME/.Rprofile"; mkdir -p "$HOME/Library/R/arm64/'"$R_MINOR"'/library"'
-  ci_start_launcher "$port" "$log" "$account"
-  ci_wait_http "$port" 120 "$log"
-  ci_check "rave launcher prints its address ($as)" /usr/bin/grep -qF "URL: http://127.0.0.1:$port/" "$log"
-  # The launcher's record, while it runs. Launcher/launcher.log gets the
-  # launcher's console only from RAVE.app, which CI does not run: CI reads
-  # the launcher's own lines and its commands' there.
-  ci_check "launcher.dcf holds the launcher's Pid and the port it answers on ($as)" \
-    "$as" "/usr/bin/grep -q '^Pid: [0-9]' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\" && /usr/bin/grep -qx 'Port: $port' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.dcf\""
-  want=$("$CI_RSCRIPT" --vanilla -e 'cat(normalizePath(.Library))')
-  paths=$("$as" '/usr/bin/sed -n "s/^.* INFO  library paths: //p" "$HOME/Library/Logs/RAVE/Launcher/launcher.log" | /usr/bin/tail -n 1')
-  printf 'library paths: %s\n' "$paths"
-  ci_check "the launcher runs on the build library and R's own library, whatever ~/.Rprofile and the personal library hold ($as)" \
-    test "$paths" = "$RAVE_ROOT/r$R_MINOR/library, $want"
-  ci_stop_launcher "$account"
-  "$as" 'rm -f "$HOME/.Rprofile"; rmdir "$HOME/Library/R/arm64/'"$R_MINOR"'/library" 2>/dev/null || true'
-
-  out=$("$as" "$RAVE_LINK run Rscript --vanilla $SESSION_DRIVER $RAVE_ROOT/r$R_MINOR") ||
-    ci_fail "the launcher could not start a session ($as)"
-  printf '%s\n' "$out"
-  id=$(printf '%s\n' "$out" | /usr/bin/sed -n 's/^session: //p' | /usr/bin/tail -n 1)
-  ci_check "rave session new gave a session id ($as)" is_session_id "$id"
-  home=$("$as" 'printf %s "$HOME"')
-  dir="$home/Library/Logs/RAVE/Session-${id#session-}"
-  ci_check "the launcher started the session: server.dcf says running ($as)" \
-    "$as" "/usr/bin/grep -qx 'Status: running' '$dir/server.dcf'"
-  ci_check "the session has console.log, with the start command ($as)" \
-    "$as" "/usr/bin/grep -qF 'start --session $id --host 127.0.0.1 --port' '$dir/console.log'"
-  ci_check "the session has warnings.txt ($as)" "$as" "test -f '$dir/warnings.txt'"
-  # The supervisor's commands write into the launcher's one log (`rave --log
-  # <launcher.log> [--profile <p>] session new`), each with its header
-  ci_check "launcher.log holds the header of rave session new ($as)" \
-    "$as" "/usr/bin/grep -Eq '^# command: rave (.* )?session new\$' \"\$HOME/Library/Logs/RAVE/Launcher/launcher.log\""
-  ci_check "rave session list shows the session running ($as)" test "$(session_status "$as" "$id")" = running
-
-  "$as" "$RAVE_LINK session stop $id"
-  ci_check "rave session stop leaves Status: stopped ($as)" \
-    "$as" "/usr/bin/grep -qx 'Status: stopped' '$dir/server.dcf'"
-  sleep 3
-  ci_check "no process of the session is left ($as)" test -z "$(/usr/bin/pgrep -u "$user" -f 'rave-pkg-start:' || true)"
-}
+# The status that `rave job list --json` gives job <argument 1>, read by
+# RAVE's Python from the list on its standard input ("" for no such job)
+JOB_STATUS_PYTHON='import json, sys; rows = [r for r in json.load(sys.stdin) if r["job"] == sys.argv[1]]; print(rows[0]["status"] if rows else "")'
+# The session id of job <argument 1>, read the same way ("" for no such job,
+# or a job without a session)
+JOB_SESSION_PYTHON='import json, sys; rows = [r for r in json.load(sys.stdin) if r["job"] == sys.argv[1]]; print((rows[0]["session_id"] or "") if rows else "")'
 
 if [ "$SIGNED" = true ]; then
   ci_step "The pkg is signed with a Developer ID Installer identity"
@@ -276,7 +286,7 @@ ci_install "$PKG"
 # This install's part of the install log
 this_install="$RUNNER_TEMP/install-this.log"
 sudo /usr/bin/tail -n +"$((log_lines + 1))" /var/log/install.log >"$this_install"
-ci_check_durations "$this_install" 7 300
+ci_check_durations "$this_install" 9 300
 # The pkg adds only rave to /usr/local/bin; CRAN's R inside it links R and
 # Rscript there too, when the runner has no R yet (its postflight; README.md,
 # "CRAN's R components")
@@ -360,34 +370,8 @@ if [ -n "$changed" ]; then
 fi
 printf 'ok: nothing changed outside data/ and R/threeBrain\n'
 
-# A session as the launcher starts it: the app's R files, its context and
-# supervisor, as the launcher page uses them (the page itself needs a browser)
-/bin/cat >"$SESSION_DRIVER" <<'RCODE'
-build <- commandArgs(TRUE)[[1]]
-app <- system.file("launcher", package = "ravemanager")
-env <- new.env(parent = globalenv())
-for (file in sort(list.files(file.path(app, "R"), pattern = "[.]R$", full.names = TRUE))) {
-  sys.source(file, envir = env)
-}
-options(browser = function(url) cat("opened:", url, "\n"))
-ctx <- env$new_launcher_context(build = build)
-# A new session on localhost and a random port, as the start dialog's defaults
-notice <- env$apps_start_session(ctx, NULL)
-cat("notice: ", notice$type, " ", notice$text, "\n", sep = "")
-# The session this start makes (the task's own id, set once `rave session new` ends)
-task <- ctx$supervisor$tasks[[1]]
-deadline <- Sys.time() + 300
-while (length(ctx$supervisor$tasks) > 0L && Sys.time() < deadline) {
-  env$supervisor_tick(ctx$supervisor)
-  Sys.sleep(0.5)
-}
-cat("session: ", task$id, "\n", sep = "")
-cat("message: ", ctx$message$type, " ", ctx$message$text, "\n", sep = "")
-RCODE
-/bin/chmod 644 "$SESSION_DRIVER"
-
-check_launcher as_admin
-check_launcher as_standard
+check_session_job as_admin
+check_session_job as_standard
 
 ci_step "Snippet folders link to the shared one"
 check_snippet_link as_admin
@@ -410,10 +394,7 @@ ci_expect_refusal "doesn't run under sudo" sudo "$RAVE_LINK" update
 ci_expect_refusal "doesn't run under sudo" sudo "$RAVE_LINK" install "r-$R_PACKAGE"
 
 # No RAVE session of this build runs now (rave install refuses while one
-# does), and the standard account's launcher does run: the install warns
-launcher_log="/tmp/rave-launcher-install-$ACCOUNT.log"
-ci_start_launcher 8796 "$launcher_log" "$ACCOUNT"
-ci_wait_http 8796 120 "$launcher_log"
+# does)
 updated_before=$(/bin/cat "$UPDATED")
 sleep 2
 install_log="$RUNNER_TEMP/rave-install-r.log"
@@ -422,9 +403,6 @@ as_admin_online "$RAVE_LINK install r-$R_PACKAGE" >"$install_log" 2>&1 || {
   ci_fail "rave install r-$R_PACKAGE failed"
 }
 /bin/cat "$install_log"
-ci_check "rave install warns that RAVE.app is open in another account" \
-  /usr/bin/grep -qF "RAVE.app is open in other accounts ($ACCOUNT)" "$install_log"
-ci_stop_launcher "$ACCOUNT"
 updated_after=$(/bin/cat "$UPDATED")
 printf '%s\n' "$updated_after"
 ci_check "UPDATED changed after rave install r-$R_PACKAGE" test "$updated_after" != "$updated_before"

@@ -1,0 +1,11 @@
+# What `gcloud run deploy --source .` uploads to Cloud Build. gcloud ignores .dockerignore here,
+# so list the secret and the runbook script explicitly.
+.env.deploy
+.env.*
+deploy.sh
+deploy-wizard.sh
+count.sh
+test_broker.py
+.dockerignore
+.gcloudignore
+.gitignore

@@ -1,0 +1,246 @@
+# Shared fixtures for the `rave` command tests: nothing here touches the real
+# ~/Library/Logs/RAVE or ~/Library/Application Support/RAVE; every root is a
+# temporary folder.
+
+# Skips a test that needs macOS's /bin/ps, /bin/kill, /usr/sbin/lsof or
+# process groups: the helpers are macOS-only
+skip_if_not_macos <- function() {
+  testthat::skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "these helpers run on macOS only")
+}
+
+# Scratch homes are removed when the test R session ends
+cli_test_homes <- new.env(parent = emptyenv())
+reg.finalizer(cli_test_homes, function(e) {
+  unlink(unlist(mget(ls(e), envir = e), use.names = FALSE), recursive = TRUE)
+}, onexit = TRUE)
+
+cli_test_home <- function() {
+  home <- tempfile("cli-home-")
+  dir.create(home, recursive = TRUE)
+  assign(basename(home), home, envir = cli_test_homes)
+  home
+}
+
+# Kills a process, and its process group when it leads one. Tests call
+# `on.exit(kill_process_group(pid), add = TRUE)` for every child they start.
+kill_process_group <- function(pid) {
+  system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+  system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
+  invisible()
+}
+
+# A pkg profile (one with build/root) whose folders all live under `root`
+make_test_profile <- function(root, name = "installer.dcf", extra = list(),
+                                  runtime = file.path(root, "runtime", "{user_md5}")) {
+  share_root <- file.path(root, "share")
+  dir.create(share_root, recursive = TRUE, showWarnings = FALSE)
+  fields <- c(
+    "build/root" = root,
+    "paths/share_root" = share_root,
+    "paths/runtime_root" = runtime,
+    "paths/data" = file.path(root, "data"),
+    "paths/raw" = file.path(root, "raw"),
+    "paths/bids" = file.path(root, "bids")
+  )
+  for (key in names(extra)) {
+    fields[[key]] <- extra[[key]]
+  }
+  # the build record `profile_problems()` looks for
+  minor <- sprintf("%s.%s", R.version$major, strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]])
+  write.dcf(
+    data.frame(BuildId = "2026.12.1", RVersion = paste(R.version$major, R.version$minor, sep = "."),
+               RMinor = minor, stringsAsFactors = FALSE),
+    file.path(root, "BUILD")
+  )
+  path <- file.path(root, name)
+  record <- matrix(unname(fields), nrow = 1, dimnames = list(NULL, names(fields)))
+  write.dcf(record, path, width = 10000, keep.white = names(fields))
+  path
+}
+
+# Starts `Rscript -e <marker comment> -e <code>` in a process group of its own
+# and returns its pid once `code` has written it to a file. The caller must
+# kill it: `on.exit(kill_process_group(pid), add = TRUE)`.
+spawn_marked_r <- function(code, marker = NULL) {
+  pidfile <- tempfile("pid-")
+  code <- paste0("writeLines(as.character(Sys.getpid()), ", deparse(pidfile), "); ", code)
+  args <- c("-e", shQuote("setpgrp(0,0); exec @ARGV"),
+            file.path(R.home("bin"), "Rscript"))
+  if (length(marker)) {
+    args <- c(args, "-e", shQuote(paste("#", marker)))
+  }
+  args <- c(args, "-e", shQuote(code))
+  system2("/usr/bin/perl", args, wait = FALSE, stdout = FALSE, stderr = FALSE)
+  for (i in seq_len(300)) {
+    if (file.exists(pidfile)) {
+      pid <- suppressWarnings(as.integer(readLines(pidfile, warn = FALSE)))
+      if (length(pid) == 1 && !is.na(pid)) {
+        break
+      }
+    }
+    Sys.sleep(0.1)
+  }
+  testthat::expect_true(file.exists(pidfile))
+  pid <- as.integer(readLines(pidfile, warn = FALSE))
+  pid
+}
+
+# A port nothing listens on: this R can listen on it, and nothing takes a
+# connection at 127.0.0.1 there. The second check is needed on macOS, where
+# serverSocket() (all addresses) also succeeds on a port that another
+# program listens on at 127.0.0.1 only; connections to 127.0.0.1 then reach
+# that program.
+free_port <- function() {
+  accepts <- function(port) {
+    con <- tryCatch(
+      suppressWarnings(socketConnection("127.0.0.1", port, open = "r+b", blocking = TRUE, timeout = 1)),
+      error = function(e) NULL
+    )
+    if (is.null(con)) {
+      return(FALSE)
+    }
+    close(con)
+    TRUE
+  }
+  for (i in 1:50) {
+    port <- sample(30000:60000, 1)
+    ok <- tryCatch({
+      srv <- serverSocket(port)
+      close(srv)
+      TRUE
+    }, error = function(e) FALSE)
+    if (ok && !accepts(port)) {
+      return(port)
+    }
+  }
+  stop("no free port")
+}
+
+# R code for a child that answers every request with `HTTP/1.0 200`
+http_server_code <- function(port) {
+  sprintf(paste0(
+    "srv <- serverSocket(%d); repeat { con <- socketAccept(srv, blocking = TRUE, open = 'r+'); ",
+    "try(readLines(con, n = 1), silent = TRUE); ",
+    "try({ writeLines(c('HTTP/1.0 200 OK', ''), con, sep = '\\r\\n'); flush(con) }, silent = TRUE); ",
+    "close(con) }"
+  ), port)
+}
+
+# Writes `<dir>/rave`, a bash stand-in for bin/rave (mode 755), and returns
+# its path. What it does with its words:
+# - `--log <file>` first: appends `# command: rave <words>` (the words after
+#   the file, as bin/rave's run_logged() writes them), runs itself without
+#   --log with its output appended, then appends `# finished <time>, exit
+#   status <n>, <s> s`; `start` instead execs itself with its output
+#   appended, as bin/rave does;
+# - `--profile=<p>` is dropped;
+# - `session new`: prints a new id, session-<yymmdd>-<HHMMSS>-UTC-<4 of
+#   A-Z0-9>, also into the file RAVE_SESSION_ID_FILE names, makes
+#   $FAKE_RAVE_SESSION_ROOT/<id>/ when that variable is set, and exits
+#   ${FAKE_RAVE_NEW_STATUS:-0};
+# - `start --session <id> --host <h> --port <n> --no-browser`: execs
+#   `Rscript --no-init-file -e "# rave-pkg-start:test" -e
+#   "<http_server_code(n)>" --args start --session <id>`, an R that looks
+#   like a RAVE session; with FAKE_RAVE_START=exit it exits 3, =silent runs
+#   the marked R without listening, =nomarker runs the server without the
+#   marker line. First it adds $FAKE_RAVE_WARN, when set, as a line to the
+#   file RAVE_WARNING_FILE names, as bin/rave adds the warnings of `rave
+#   start` there;
+# - any other words: appends them to $FAKE_RAVE_TRACE when set, prints `ran
+#   <words>`, sleeps ${FAKE_RAVE_SLEEP:-0} s and exits ${FAKE_RAVE_STATUS:-0}.
+fake_rave <- function(dir) {
+  server <- sub("serverSocket(0)", "serverSocket(@PORT@)", http_server_code(0L), fixed = TRUE)
+  path <- file.path(dir, "rave")
+  writeLines(c(
+    "#!/bin/bash",
+    "# A stand-in for bin/rave, written by fake_rave() (tests/testthat/helper-cli.R)",
+    paste0("rscript=", shQuote(file.path(R.home("bin"), "Rscript"))),
+    paste0("server=", shQuote(server)),
+    "marker='# rave-pkg-start:test'",
+    "iso_now() {",
+    "  local now",
+    "  now=$(date +%Y-%m-%dT%H:%M:%S%z)",
+    "  printf '%s:%s\\n' \"${now%??}\" \"${now: -2}\"",
+    "}",
+    "if [ \"${1:-}\" = --log ]; then",
+    "  log=\"$2\"",
+    "  shift 2",
+    "  mkdir -p \"$(dirname \"$log\")\"",
+    "  printf '# command: rave %s\\n' \"$*\" >>\"$log\"",
+    "  for word in \"$@\"; do",
+    "    case \"$word\" in",
+    "      --profile=*) ;;",
+    "      start) exec \"$0\" \"$@\" >>\"$log\" 2>&1 ;;",
+    "      *) break ;;",
+    "    esac",
+    "  done",
+    "  SECONDS=0",
+    "  \"$0\" \"$@\" >>\"$log\" 2>&1",
+    "  status=$?",
+    "  [ -z \"$(tail -c 1 \"$log\")\" ] || printf '\\n' >>\"$log\"",
+    "  printf '# finished %s, exit status %d, %d s\\n' \"$(iso_now)\" \"$status\" \"$SECONDS\" >>\"$log\"",
+    "  exit \"$status\"",
+    "fi",
+    "words=()",
+    "for word in \"$@\"; do",
+    "  case \"$word\" in",
+    "    --profile=*) ;;",
+    "    *) words+=(\"$word\") ;;",
+    "  esac",
+    "done",
+    "set -- ${words[@]+\"${words[@]}\"}",
+    "if [ \"${1:-}\" = session ] && [ \"${2:-}\" = new ]; then",
+    "  chars=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "  id=\"session-$(date -u +%y%m%d-%H%M%S)-UTC-\"",
+    "  for i in 1 2 3 4; do id=\"$id${chars:$((RANDOM % 36)):1}\"; done",
+    "  echo \"$id\"",
+    "  [ -z \"${RAVE_SESSION_ID_FILE:-}\" ] || echo \"$id\" >\"$RAVE_SESSION_ID_FILE\"",
+    "  [ -z \"${FAKE_RAVE_SESSION_ROOT:-}\" ] || mkdir -p \"$FAKE_RAVE_SESSION_ROOT/$id\"",
+    "  exit \"${FAKE_RAVE_NEW_STATUS:-0}\"",
+    "fi",
+    "if [ \"${1:-}\" = start ]; then",
+    "  shift",
+    "  session=\"\"",
+    "  port=\"\"",
+    "  while [ $# -gt 0 ]; do",
+    "    case \"$1\" in",
+    "      --session) session=\"${2:-}\"; shift ;;",
+    "      --port) port=\"${2:-}\"; shift ;;",
+    "      --host) shift ;;",
+    "    esac",
+    "    [ $# -eq 0 ] || shift",
+    "  done",
+    "  if [ -n \"${FAKE_RAVE_WARN:-}\" ] && [ -n \"${RAVE_WARNING_FILE:-}\" ]; then",
+    "    printf '%s\\n' \"$FAKE_RAVE_WARN\" >>\"$RAVE_WARNING_FILE\"",
+    "  fi",
+    "  case \"${FAKE_RAVE_START:-}\" in",
+    "    exit) exit 3 ;;",
+    "    silent) exec \"$rscript\" --no-init-file -e \"$marker\" -e 'repeat Sys.sleep(1)' --args start --session \"$session\" ;;",
+    "    nomarker) exec \"$rscript\" --no-init-file -e \"${server//@PORT@/$port}\" --args start --session \"$session\" ;;",
+    "  esac",
+    "  exec \"$rscript\" --no-init-file -e \"$marker\" -e \"${server//@PORT@/$port}\" --args start --session \"$session\"",
+    "fi",
+    "[ -z \"${FAKE_RAVE_TRACE:-}\" ] || echo \"$*\" >>\"$FAKE_RAVE_TRACE\"",
+    "echo \"ran $*\"",
+    "sleep \"${FAKE_RAVE_SLEEP:-0}\"",
+    "exit \"${FAKE_RAVE_STATUS:-0}\""
+  ), path)
+  Sys.chmod(path, "755", use_umask = FALSE)
+  path
+}
+
+# R code that makes `ns` this package's namespace in a child R: the source
+# tree's code through pkgload when the tests run from a checkout
+# (test_file(load_package = "source"), devtools::test()), else the installed
+# package with this R's library paths (R CMD check)
+child_package_code <- function() {
+  path <- getNamespaceInfo(asNamespace("ravemanager"), "path")
+  if (length(list.files(file.path(path, "R"), pattern = "[.][Rr]$"))) {
+    testthat::skip_if_not_installed("pkgload")
+    return(sprintf(
+      "ns <- asNamespace('pkgload')$load_all(%s, quiet = TRUE, helpers = FALSE, attach_testthat = FALSE)$env",
+      deparse(path)
+    ))
+  }
+  sprintf(".libPaths(%s); ns <- asNamespace('ravemanager')", paste(deparse(.libPaths()), collapse = ""))
+}

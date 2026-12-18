@@ -1,0 +1,28 @@
+{
+  "name": "mine",
+  "kind": "user",
+  "label": "mine (User)",
+  "path": "/Users/someone/Library/Application Support/RAVE/profiles/mine.dcf",
+  "writable": true,
+  "fields": [
+    {"field": "build/root", "value": "/Applications/rave/r4.6", "description": "Path to RAVE build", "editable": false},
+    {"field": "paths/library", "value": "/Users/someone/Library/R/rave", "description": "Path to R library", "editable": true},
+    {"field": "paths/data", "value": "/Users/someone/rave_data/data_dir", "description": "Path to processing folder", "editable": true},
+    {"field": "paths/raw", "value": "/Users/someone/rave_data/raw_dir", "description": "Path to raw input folder", "editable": true},
+    {"field": "paths/bids", "value": "/Users/someone/rave_data/bids_dir", "description": "Path to BIDS root", "editable": true},
+    {"field": "paths/pandoc", "value": "/Applications/rave/r4.6/bin/pandoc", "description": "Path to pandoc", "editable": true},
+    {"field": "paths/conda_env", "value": "", "description": "Path to RAVE's conda environment", "editable": true},
+    {"field": "paths/runtime_root", "value": "/tmp/tmp-rave-cache-0123", "description": "Path to runtime folder (sessions and cache)", "editable": false},
+    {"field": "paths/share_root", "value": "/Applications/rave/UserPreferences", "description": "Path to shared root", "editable": false},
+    {"field": "threeBrain/template_subject", "value": "N27", "description": "Default template brain", "editable": true},
+    {"field": "threeBrain/ensure_templates", "value": "N27", "description": "Template brains RAVE expects", "editable": false},
+    {"field": "conda/env_prefix", "value": "/Applications/rave/r4.6/python", "description": "Prefix of RAVE's Python environment", "editable": false},
+    {"field": "build/id", "value": "2026.12.1", "description": "", "editable": false}
+  ],
+  "problems": [],
+  "templates": ["N27", "fsaverage"],
+  "folders": {
+    "user": {"path": "/Users/someone/Library/Application Support/RAVE/profiles", "writable": true},
+    "application": {"path": "/Applications/rave/profiles", "writable": false}
+  }
+}

@@ -1,0 +1,265 @@
+# start_launcher2() with stand-ins: a bash "python" and a bash "rave", both
+# files in scratch folders. Nothing here runs the real Python, rave or network.
+
+launcher2_fixture <- function(env = parent.frame()) {
+  skip_on_os("windows")
+  home <- cli_test_home()
+  tools_dir <- file.path(home, "tools")
+  dir.create(tools_dir)
+  python <- file.path(tools_dir, "python")
+  writeLines(c(
+    "#!/bin/bash",
+    "if [ \"$1 $2 $3 $4\" = \"-B -E -s -c\" ]; then",
+    "  echo \"$FAKE_PY_MISSING\"",
+    "  exit 0",
+    "fi",
+    "{",
+    "  echo \"python: $0\"",
+    "  echo \"args: $*\"",
+    "  echo \"home: $RAVE_LAUNCHER2_HOME\"",
+    "  echo \"rave: $RAVE_LAUNCHER2_RAVE\"",
+    "  echo \"caddy: $RAVE_LAUNCHER2_CADDY\"",
+    "  echo \"assets: $RAVE_LAUNCHER2_ASSETS\"",
+    "  echo \"nobytecode: $PYTHONDONTWRITEBYTECODE\"",
+    "  echo \"#end\"",
+    "} >> \"$FAKE_PY_TRACE\"",
+    "status=\"$(head -n 1 \"$FAKE_PY_STATUSES\")\"",
+    "tail -n +2 \"$FAKE_PY_STATUSES\" > \"$FAKE_PY_STATUSES.tmp\"",
+    "mv \"$FAKE_PY_STATUSES.tmp\" \"$FAKE_PY_STATUSES\"",
+    "exit \"${status:-0}\""
+  ), python)
+  rave <- file.path(tools_dir, "rave")
+  writeLines(c("#!/bin/bash", "exit 0"), rave)
+  Sys.chmod(c(python, rave), "0755")
+  manage <- file.path(tools_dir, "manage.py")
+  writeLines("# stand-in", manage)
+  assets <- file.path(home, c("bootstrap", "fontawesome", "shidashi"))
+  names(assets) <- basename(assets)
+  for (d in assets) dir.create(d)
+  trace <- file.path(home, "trace.txt")
+  statuses <- file.path(home, "statuses.txt")
+  file.create(trace)
+
+  vars <- c("FAKE_PY_MISSING", "FAKE_PY_TRACE", "FAKE_PY_STATUSES")
+  old <- Sys.getenv(vars, unset = NA)
+  Sys.setenv(FAKE_PY_MISSING = "", FAKE_PY_TRACE = trace, FAKE_PY_STATUSES = statuses)
+  do.call(on.exit, list(bquote({
+    for (fake_v in names(.(as.list(old)))) {
+      fake_old <- .(as.list(old))
+      if (is.na(fake_old[[fake_v]])) {
+        Sys.unsetenv(fake_v)
+      } else {
+        fake_value <- list(fake_old[[fake_v]])
+        names(fake_value) <- fake_v
+        do.call(Sys.setenv, fake_value)
+      }
+    }
+  }), add = TRUE), envir = env)
+
+  testthat::local_mocked_bindings(
+    launcher2_manage = function() manage,
+    launcher2_assets = function() assets,
+    .env = env
+  )
+  list(home = home, python = python, rave = rave, manage = manage, assets = assets,
+       trace = trace,
+       statuses = function(x) writeLines(as.character(x), statuses),
+       runs = function() {
+         lines <- readLines(trace)
+         starts <- c(1L, which(lines == "#end") + 1L)
+         starts <- starts[starts <= length(lines)]
+         lapply(starts, function(i) {
+           block <- lines[i:(which(lines[i:length(lines)] == "#end")[[1]] + i - 2L)]
+           values <- sub("^[a-z]+: ?", "", block)
+           names(values) <- sub(":.*$", "", block)
+           values
+         })
+       })
+}
+
+test_that("start_launcher2() runs manage.py runlauncher again after exit status 75 and returns 0", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(75, 75, 0))
+  data_home <- file.path(fx$home, "data")
+  msgs <- character()
+  res <- withVisible(withCallingHandlers(
+    start_launcher2(rave = fx$rave, python = fx$python, home = data_home),
+    message = function(m) {
+      msgs <<- c(msgs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }
+  ))
+  expect_false(res$visible)
+  expect_identical(res$value, 0L)
+  runs <- fx$runs()
+  expect_length(runs, 3L)
+  # the runs after a 75 are restarts: the launcher opens no new tab at the
+  # same address
+  expect_identical(
+    vapply(runs, function(r) unname(r[["args"]]), ""),
+    paste("-B -E -s", fx$manage, c("runlauncher", "runlauncher --restarted", "runlauncher --restarted"))
+  )
+  expect_identical(sum(trimws(msgs) == "Launcher 2 restarts."), 2L)
+})
+
+test_that("start_launcher2() gives --restarted after --no-browser to a run after exit status 75", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(75, 0))
+  expect_message(
+    start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python,
+                    home = file.path(fx$home, "d")),
+    "Launcher 2 restarts.", fixed = TRUE
+  )
+  expect_identical(
+    vapply(fx$runs(), function(r) unname(r[["args"]]), ""),
+    paste("-B -E -s", fx$manage, c("runlauncher --no-browser", "runlauncher --no-browser --restarted"))
+  )
+})
+
+test_that("start_launcher2() passes on absolute paths: ~ expanded, relative ones from the working folder, links kept", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(0, 0))
+  # "~" is a scratch home whose name has a space; its tools folder is a link
+  # to the fixture's
+  user_home <- file.path(fx$home, "home with space")
+  dir.create(user_home)
+  expect_true(file.symlink(dirname(fx$rave), file.path(user_home, "tools")))
+  old_home <- Sys.getenv("HOME", unset = NA)
+  old_wd <- getwd()
+  on.exit({
+    if (is.na(old_home)) Sys.unsetenv("HOME") else Sys.setenv(HOME = old_home)
+    setwd(old_wd)
+  }, add = TRUE)
+  Sys.setenv(HOME = user_home)
+  start_launcher2(rave = "~/tools/rave", python = "~/tools/python", home = "~/launcher data")
+  r <- fx$runs()[[1]]
+  # a link stays as given: /Applications/rave/current is one, and so is the
+  # python of a virtual environment
+  expect_identical(unname(r[["python"]]), file.path(user_home, "tools", "python"))
+  expect_identical(unname(r[["rave"]]), file.path(user_home, "tools", "rave"))
+  expect_identical(unname(r[["home"]]), file.path(user_home, "launcher data"))
+  expect_true(dir.exists(file.path(user_home, "launcher data")))
+  # relative paths: rave runs `rave` in its data folder, so they would not
+  # be found there
+  setwd(user_home)
+  wd <- getwd()
+  start_launcher2(rave = "tools/rave", python = "tools/python", home = "data here")
+  r <- fx$runs()[[2]]
+  expect_identical(unname(r[["python"]]), file.path(wd, "tools", "python"))
+  expect_identical(unname(r[["rave"]]), file.path(wd, "tools", "rave"))
+  expect_identical(unname(r[["home"]]), file.path(wd, "data here"))
+  expect_true(dir.exists(file.path(wd, "data here")))
+})
+
+test_that("start_launcher2() gives the launcher its data folder, the rave command, the assets and --no-browser", {
+  fx <- launcher2_fixture()
+  fx$statuses(0)
+  data_home <- file.path(fx$home, "home with space", "launcher2")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
+  r <- fx$runs()[[1]]
+  expect_true(dir.exists(data_home))
+  expect_identical(unname(r[["home"]]), data_home)
+  expect_identical(unname(r[["rave"]]), fx$rave)
+  expect_identical(unname(r[["nobytecode"]]), "1")
+  expect_true(paste0("bootstrap=", fx$assets[["bootstrap"]]) %in% strsplit(r[["assets"]], "\\\\n|\n")[[1]] ||
+              grepl(paste0("bootstrap=", fx$assets[["bootstrap"]]), r[["assets"]], fixed = TRUE))
+  expect_match(r[["args"]], " --no-browser$")
+})
+
+test_that("start_launcher2() gives the launcher Caddy: the one given, else the installer's, else none", {
+  fx <- launcher2_fixture()
+  fx$statuses(c(0, 0, 0))
+  data_home <- file.path(fx$home, "d")
+  caddy <- file.path(fx$home, "tools", "caddy")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home,
+                  caddy = caddy)
+  testthat::local_mocked_bindings(launcher2_default_caddy = function() "")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
+  runs <- fx$runs()
+  expect_identical(unname(runs[[1]][["caddy"]]), caddy)
+  expect_identical(unname(runs[[2]][["caddy"]]), "")
+  expect_identical(Sys.getenv("RAVE_LAUNCHER2_CADDY", unset = NA), NA_character_)
+})
+
+test_that("start_launcher2() names the Python packages that do not import", {
+  fx <- launcher2_fixture()
+  fx$statuses(0)
+  Sys.setenv(FAKE_PY_MISSING = "whitenoise psutil")
+  expect_error(
+    start_launcher2(rave = fx$rave, python = fx$python, home = file.path(fx$home, "d")),
+    "these do not import: whitenoise, psutil.", fixed = TRUE
+  )
+  expect_length(readLines(fx$trace), 0L)
+})
+
+test_that("start_launcher2() refuses a rave command that is not there, and a Python that is not there", {
+  fx <- launcher2_fixture()
+  fx$statuses(0)
+  gone <- file.path(fx$home, "nowhere", "rave")
+  expect_error(
+    start_launcher2(rave = gone, python = fx$python, home = file.path(fx$home, "d")),
+    sprintf("Launcher 2 runs the rave command, which is not at %s. Give its path: start_launcher2(rave = \"<path>\").", gone),
+    fixed = TRUE
+  )
+  no_py <- file.path(fx$home, "nowhere", "python")
+  expect_error(
+    start_launcher2(rave = fx$rave, python = no_py, home = file.path(fx$home, "d")),
+    sprintf("Launcher 2 needs rpymat's Python, which is not at %s.", no_py),
+    fixed = TRUE
+  )
+})
+
+test_that("start_launcher2() stops with the exit status of a launcher that failed", {
+  fx <- launcher2_fixture()
+  fx$statuses(1)
+  expect_error(
+    start_launcher2(rave = fx$rave, python = fx$python, home = file.path(fx$home, "d")),
+    "Launcher 2 stopped with exit status 1; its messages are above.", fixed = TRUE
+  )
+})
+
+test_that("start_launcher2() puts the environment back", {
+  fx <- launcher2_fixture()
+  vars <- c("RAVE_LAUNCHER2_HOME", "RAVE_LAUNCHER2_ASSETS", "RAVE_LAUNCHER2_RAVE", "PYTHONDONTWRITEBYTECODE")
+  old <- Sys.getenv(vars, unset = NA)
+  on.exit({
+    for (v in vars) {
+      if (is.na(old[[v]])) {
+        Sys.unsetenv(v)
+      } else {
+        value <- list(old[[v]])
+        names(value) <- v
+        do.call(Sys.setenv, value)
+      }
+    }
+  }, add = TRUE)
+  Sys.unsetenv(vars)
+  unset <- rep(NA_character_, 4)
+  names(unset) <- vars
+  fx$statuses(0)
+  start_launcher2(rave = fx$rave, python = fx$python, home = file.path(fx$home, "d"))
+  expect_identical(Sys.getenv(vars, unset = NA), unset)
+  fx$statuses(1)
+  expect_error(start_launcher2(rave = fx$rave, python = fx$python, home = file.path(fx$home, "d")))
+  expect_identical(Sys.getenv(vars, unset = NA), unset)
+})
+
+test_that(".Rbuildignore keeps Python caches, databases and the Django tests out of the package", {
+  root <- testthat::test_path("..", "..")
+  path <- file.path(root, ".Rbuildignore")
+  skip_if_not(file.exists(path))
+  lines <- readLines(path)
+  lines <- lines[nzchar(trimws(lines))]
+  left_out <- function(p) any(vapply(lines, function(l) grepl(l, p, perl = TRUE, ignore.case = TRUE), NA))
+  for (p in c("inst/launcher2/launcher/__pycache__/dcf.cpython-311.pyc",
+              "inst/launcher2/launcher/rave.pyc",
+              "inst/launcher2/db.sqlite3",
+              "inst/launcher2/launcher/tests")) {
+    expect_true(left_out(p), info = p)
+  }
+  for (p in c("inst/launcher2/manage.py",
+              "inst/launcher2/launcher/static/launcher/launcher.js",
+              "inst/launcher2/launcher/templates/launcher/apps.html")) {
+    expect_false(left_out(p), info = p)
+  }
+})

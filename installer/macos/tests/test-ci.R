@@ -201,15 +201,15 @@ ci_test_code <- function(script) {
 }
 
 # ravemanager:::session_id_pattern, read from this checkout's
-# R/launcher-sessions.R (the installed ravemanager may be older)
+# R/cli-sessions.R (the installed ravemanager may be older)
 ci_test_session_id_pattern <- function() {
-  for (expr in parse(file.path(ci_test_checkout, "R", "launcher-sessions.R"), keep.source = FALSE)) {
+  for (expr in parse(file.path(ci_test_checkout, "R", "cli-sessions.R"), keep.source = FALSE)) {
     if (is.call(expr) && identical(expr[[1]], as.name("<-")) &&
         identical(expr[[2]], as.name("session_id_pattern"))) {
       return(eval(expr[[3]], baseenv()))
     }
   }
-  stop("R/launcher-sessions.R has no session_id_pattern")
+  stop("R/cli-sessions.R has no session_id_pattern")
 }
 
 # The CI cache's folders and files, inside the build folder
@@ -1024,54 +1024,7 @@ test_that("the tests workflow runs the installer's and ravemanager's tests offli
   }
 })
 
-# ---- Phase 3: the launcher, sessions, the shared folder and the build record ----------
-
-test_that("test-install checks the launcher and a launcher-started session, as the administrator and the standard account", {
-  code <- ci_test_code("test-install.sh")
-  lib <- ci_test_code("lib.sh")
-  # The same checks for both accounts
-  expect_match(code, "check_launcher as_admin", fixed = TRUE)
-  expect_match(code, "check_launcher as_standard", fixed = TRUE)
-  # lib.sh starts and stops a launcher as `rave launcher --no-browser`
-  expect_match(lib, '"$RAVE_LINK" launcher --no-browser --port "$port"', fixed = TRUE)
-  expect_match(lib, "ci_stop_launcher()", fixed = TRUE)
-  expect_match(lib, "'rave-pkg-launcher:'", fixed = TRUE)
-  for (text in c(
-    # `rave launcher` answers, and runs on the build's library and R's own
-    # with a broken ~/.Rprofile and a personal library present
-    'ci_start_launcher "$port" "$log" "$account"',
-    'ci_wait_http "$port" 120 "$log"',
-    'ci_check "rave launcher prints its address ($as)"',
-    'ci_check "the launcher runs on the build library and R\'s own library, whatever ~/.Rprofile and the personal library hold ($as)"',
-    'stop(\\"broken ~/.Rprofile\\")',
-    # a session the launcher starts: `rave session new`, then `rave --log ... start --session`
-    'ci_check "rave session new gave a session id ($as)"',
-    'ci_check "the launcher started the session: server.dcf says running ($as)"',
-    'ci_check "the session has console.log, with the start command ($as)"',
-    'ci_check "the session has warnings.txt ($as)"',
-    'ci_check "rave session list shows the session running ($as)"',
-    'ci_check "rave session stop leaves Status: stopped ($as)"',
-    'ci_check "no process of the session is left ($as)"',
-    "start --session $id --host 127.0.0.1 --port",
-    "$RAVE_LINK session stop $id"
-  )) {
-    expect_match(code, text, fixed = TRUE, label = text)
-  }
-  # The launcher's own code starts the session (the supervisor, with the
-  # session's RAVE_WARNING_FILE), through the app's R files
-  expect_match(code, "apps_start_session", fixed = TRUE)
-  expect_match(code, "supervisor_tick", fixed = TRUE)
-  expect_match(code, 'system.file("launcher", package = "ravemanager")', fixed = TRUE)
-  # The launcher stops before the .Rprofile goes, and the .Rprofile goes
-  at <- function(text) {
-    where <- regexpr(text, code, fixed = TRUE)[[1]]
-    expect_gt(where, 0L, label = text)
-    where
-  }
-  expect_lt(at('ci_start_launcher "$port" "$log" "$account"'), at('ci_check "the launcher runs on the build library'))
-  expect_lt(at('ci_check "the launcher runs on the build library'), at('ci_stop_launcher "$account"'))
-  expect_lt(at('ci_stop_launcher "$account"'), at('ci_check "rave session new gave a session id ($as)"'))
-})
+# ---- Phase 3: sessions, the shared folder and the build record ----------
 
 test_that("test-install checks the build record, the shared folder and the snippet links after the pkg install", {
   code <- ci_test_code("test-install.sh")
@@ -1100,13 +1053,55 @@ test_that("test-install checks the build record, the shared folder and the snipp
   }
 })
 
+test_that("test-install checks a session job as the administrator and the standard account", {
+  code <- ci_test_code("test-install.sh")
+  expect_match(code, "check_session_job() {", fixed = TRUE)
+  for (text in c(
+    "job start --type=rave_session", "--wait", "runs at", "job list --json", "running",
+    "job stop", "Stopped", "job delete", "Library/Logs/RAVE/Jobs"
+  )) {
+    expect_match(code, text, fixed = TRUE, label = text)
+  }
+  expect_match(code, "\ncheck_session_job as_admin\ncheck_session_job as_standard\n", fixed = TRUE)
+  expect_false(grepl("check_launcher", code, fixed = TRUE))
+  expect_false(grepl("rave launcher", code, fixed = TRUE))
+  # No broken ~/.Rprofile: the session `rave start` runs reads it
+  func <- sub("\n}\n.*$", "", sub("^.*\ncheck_session_job\\(\\) \\{\n", "", code))
+  expect_false(grepl(".Rprofile", func, fixed = TRUE))
+  # Each step is a ci_check
+  body <- sub("\n}\n.*$", "", sub("^.*\ncheck_session_job\\(\\) \\{\n", "", code))
+  expect_gte(lengths(regmatches(body, gregexpr("ci_check \"", body, fixed = TRUE))), 4L)
+  # The account's own ~/Library is read as that account: the runner's
+  # account cannot enter the standard account's. The statuses are compared
+  # whole (the bare words `running` and `Stopped` match elsewhere), the last
+  # read fails when the list cannot be read, the start's errors come with its
+  # output, and no process holds the session id once the job is stopped.
+  for (text in c(
+    'out=$("$as" "$RAVE_LINK job start --type=rave_session --port=$port --wait 2>&1") ||',
+    'ci_check "the job has its folder, with job.dcf ($as)" "$as" "test -f \'$dir/job.dcf\'"',
+    'ci_check "rave job delete removed the job\'s folder ($as)" "$as" "test ! -e \'$dir\'"',
+    'ci_check "rave job list --json has the job running ($as)" test "$status" = running',
+    'ci_check "the stopped job no longer runs ($as)" test "$status" = stopped',
+    'status=$(job_status "$as" "$job") || ci_fail "rave job list --json failed after rave job delete ($as)"',
+    'ci_check "the job names its session ($as)" is_session_id "$session"',
+    'left=$(/usr/bin/pgrep -f -- "$pattern" || true)',
+    'ci_check "no process holds the session id after rave job stop ($as)" test -z "$left"'
+  )) {
+    expect_match(body, text, fixed = TRUE, label = text)
+  }
+  # The status read, once, failing when the list or its reading fails
+  expect_match(code, paste0(
+    "job_status() {\n",
+    '"$1" "set -o pipefail; $RAVE_LINK job list --json | $RAVE_LINK run python -c \'$JOB_STATUS_PYTHON\' $2"'
+  ), fixed = TRUE)
+  for (text in c('test -f "$dir/job.dcf"', 'test ! -e "$dir"', '|| status=""\nci_check "rave job list --json no longer')) {
+    expect_false(grepl(text, body, fixed = TRUE), label = text)
+  }
+})
+
 test_that("test-install changes RAVE as the administrator and records it, with Python pinned, and refuses the standard account", {
   code <- ci_test_code("test-install.sh")
   for (text in c(
-    # The standard account's launcher runs while the administrator installs
-    "ci_start_launcher 8796",
-    'ci_check "rave install warns that RAVE.app is open in another account"',
-    "RAVE.app is open in other accounts ($ACCOUNT)",
     # UPDATED after rave install r-<small>
     'ci_check "UPDATED changed after rave install r-$R_PACKAGE" test "$updated_after" != "$updated_before"',
     'ci_check "UPDATED says rave install r-$R_PACKAGE" /usr/bin/grep -qx "Change: rave install r-$R_PACKAGE" "$UPDATED"',
@@ -1130,93 +1125,105 @@ test_that("test-install changes RAVE as the administrator and records it, with P
   )) {
     expect_match(code, text, fixed = TRUE, label = text)
   }
-  # No install while a RAVE of this build runs: the sessions are stopped
-  # before the first install
-  at <- function(text) {
-    where <- regexpr(text, code, fixed = TRUE)[[1]]
-    expect_gt(where, 0L, label = text)
-    where
-  }
-  expect_lt(at('ci_check "no process of the session is left ($as)"'),
-            at('ci_check "UPDATED changed after rave install'))
 })
 
-test_that("the installer's Conclusion screen points to the RAVE window and to ~/Library/Logs/RAVE", {
-  html <- readLines(file.path(ci_test_installer, "resources", "conclusion.html"))
-  text <- paste(html, collapse = "\n")
-  expect_false(grepl("rave.log", text, fixed = TRUE))
-  expect_false(grepl("RAVE opens in your web browser when it is ready", text, fixed = TRUE))
-  expect_match(text, "RAVE window", fixed = TRUE)
-  expect_match(text, "~/Library/Logs/RAVE", fixed = TRUE)
-  expect_match(text, "Launcher/", fixed = TRUE)
-  expect_match(text, "Session-*/", fixed = TRUE)
-  expect_false(any(grepl("[^\\x01-\\x7f]", html, perl = TRUE)))
+test_that("the installer's pages name rave start and rave job, not the RAVE window", {
+  for (page in c("conclusion.html", "readme.html")) {
+    html <- readLines(file.path(ci_test_installer, "resources", page))
+    text <- paste(html, collapse = "\n")
+    expect_false(grepl("rave.log", text, fixed = TRUE), label = page)
+    expect_false(grepl("RAVE window", text, fixed = TRUE), label = page)
+    expect_false(grepl("rave launcher", text, fixed = TRUE), label = page)
+    expect_false(grepl("<code>Launcher/</code>", text, fixed = TRUE), label = page)
+    expect_match(text, "<code>rave start</code>", fixed = TRUE, label = page)
+    expect_match(text, "rave job start --type=rave_session", fixed = TRUE, label = page)
+    expect_match(text, "<code>rave job list</code>", fixed = TRUE, label = page)
+    # The stop names the job: without its id, it prints the usage
+    expect_match(text, "<code>rave job stop &lt;job&gt;</code>", fixed = TRUE, label = page)
+    expect_false(grepl("<code>rave job stop</code>", text, fixed = TRUE), label = page)
+    expect_match(text, "<code>rave --help</code>", fixed = TRUE, label = page)
+    expect_match(text, "~/Library/Logs/RAVE", fixed = TRUE, label = page)
+    expect_match(text, "Jobs/", fixed = TRUE, label = page)
+    expect_match(text, "Session-*/", fixed = TRUE, label = page)
+    expect_false(any(grepl("[^\\x01-\\x7f]", html, perl = TRUE)), label = page)
+  }
   readme <- paste(readLines(file.path(ci_test_installer, "README.md")), collapse = "\n")
   expect_false(grepl("~/Library/Logs/RAVE/rave.log", readme, fixed = TRUE))
 })
 
-test_that("the README describes every command of the rave script and the start_launcher() function", {
+test_that("the README describes every command of the rave script", {
   readme <- paste(readLines(file.path(ci_test_installer, "README.md")), collapse = "\n")
   for (text in c(
-    "| `rave launcher [--port <n>] [--no-browser]` |", "| `rave session new` |", "| `rave session list` |",
+    "| `rave launcher [anything]` |", "| `rave session new` |", "| `rave session list [--all] [--json]` |",
     "| `rave session stop <id>` or `--all` |", "| `rave --log <file> <command> [args]` |",
     "| `rave template add <name>...` |", "| `rave snippets update` |", "| `rave snippets use-shared` |",
     "| `rave subject install ", "| `rave subject openneuro <accession>",
     "`py-<name>` (conda) and `pip-<name>` (pip)", "numpy and scipy never change",
-    "### `ravemanager::start_launcher()`", "returns 0", "75", "asNamespace()",
-    "never an install or an\nupdate", "RAVE_WARNING_FILE", "library paths: ..."
+    "The RAVE launcher is being rebuilt and is not in this version. Open RAVE with rave start, or run it in the background with rave job start --type=rave_session (rave --help lists the commands).",
+    "RAVE_WARNING_FILE"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
   }
-  # Order of checks, with the commands of phase 3 and the warning
+  # Every command of the usage text, one by one: `rave job start|list` is
+  # `rave job start` and `rave job list`
+  rave <- readLines(file.path(ci_test_installer, "payload", "bin", "rave"))
+  begin <- which(rave == "Usage:")[[1]]
+  end <- which(rave == "EOF")[[1]]
+  entries <- grep("^  rave [a-z]", rave[begin:end], value = TRUE)
+  commands <- character()
+  for (entry in entries) {
+    words <- strsplit(sub("[[:space:]]{2,}.*$", "", trimws(entry)), " ", fixed = TRUE)[[1]]
+    plain <- grepl("^[a-z][a-z-]*([|][a-z-]+)*$", words)
+    words <- words[seq_len(if (all(plain)) length(words) else which(!plain)[[1]] - 1L)]
+    last <- strsplit(words[[length(words)]], "|", fixed = TRUE)[[1]]
+    commands <- c(commands, paste(paste(words[-length(words)], collapse = " "), last))
+  }
+  expect_gt(length(commands), 25)
+  for (command in unique(commands)) {
+    expect_true(grepl(command, readme, fixed = TRUE), label = command)
+  }
+  # The options and the words of the new commands
+  for (text in c(
+    "`rave job start --type=rave_session --wait`", "`rave job list --json`", "--by=<name>",
+    "--owner=<name>", "--force", "--max-days=<n>", "--keep-days=<n>", "--timeout=<seconds>",
+    "`~/Library/Logs/RAVE/Jobs/<job>/`", "`job.dcf`", "`runner.log`", "`output.log`",
+    "`queued`", "`starting`", "`running`", "`stopping`", "`stopped`", "`done`", "`failed`",
+    "rave session list --all", "`rave status --json`", "`--json` gives the output for programs"
+  )) {
+    expect_match(readme, text, fixed = TRUE, label = text)
+  }
+  # The commands that are gone
+  for (text in c("| `rave host ", "| `rave remote ", "start_launcher()", "jobs.dcf",
+                 "`host` and `remote`")) {
+    expect_false(grepl(text, readme, fixed = TRUE), label = text)
+  }
+  # Order of checks, with the commands of phase 3
   expect_match(readme, paste0(
     "`session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the\n",
     "`sudo` check"
   ), fixed = TRUE)
   expect_match(readme, "caffeinate", fixed = TRUE)
-  expect_match(readme, "`start`, `launcher` and the `session` commands don't use `caffeinate`", fixed = TRUE)
+  expect_match(readme, "`start` and the `session` commands don't use `caffeinate`", fixed = TRUE)
 })
 
-test_that("the README describes the launcher, quitting RAVE.app, the shared snippets and the commands that skip ~/.Rprofile", {
+test_that("the README describes quitting RAVE.app, the shared snippets and the commands that skip ~/.Rprofile", {
   readme <- paste(readLines(file.path(ci_test_installer, "README.md")), collapse = "\n")
   for (text in c(
-    # The launcher: its pages, the account's copy, the status bar and what
-    # is kept of the logs
-    "### The launcher", "Apps:", "Profile:", "Configuration:", "About:", "read only, with Copy and Show in Finder",
-    "`~/Library/Application Support/RAVE/LauncherApp/`", "`user-settings.dcf`",
-    "a\ngreen circle under 91 days, a yellow one from 91 days, a red one from 182 days",
-    # How the pages follow what changes: the launcher's one poll, a round once
-    # a second
-    "The pages follow what changes through the launcher's one poll (`inst/launcher/R/poll.R`),\na round once a second:",
-    "nothing changed sends a page nothing, so the page's busy bar stays still.",
-    # The launcher's one log: what it holds, its rotation, what goes, the
-    # terminal panel and its badge
-    "launcher.log     the launcher's one log: its events, one line each with the level, what",
-    "launcher.log.1   launcher.log as it was when it was last rotated, past 10 MB (the terminal",
-    "launcher runs writes into the launcher's one log, `~/Library/Logs/RAVE/Launcher/launcher.log`",
-    "`launcher.log` (Launcher), then `launcher.log.1` (Launcher (previous)) once a rotation",
-    "The badge on the Terminal button counts the sessions running and the commands",
-    "running; on hover it says how many sessions and commands run and how many commands wait.",
-    "`launcher.log`: `Launcher/commands/`, `Launcher/console.log` and `console.log.1`",
-    "- `Launcher/launcher.log` is copied to `launcher.log.1` (replacing an older one), then",
-    "emptied in place, when it is past 10 MB: by the launcher when it starts, and before it",
-    "starts a command or a session while none of its own commands runs (a session writes its",
-    "launcher, and when it shuts down, once no install or update runs (before it stops the",
-    "launcher's line about its end stay in one file, which can pass 10 MB while commands",
-    "run. The rotation waits only for the launcher's own commands, and RAVE.app's at a shut",
-    "command that another launcher started (a `rave launcher` run from Terminal, or one that",
-    "was stopped or crashed while the command ran), or of a download or other command that",
-    "Neither file is deleted.",
+    # The launcher's log, which RAVE.app still writes into
+    "launcher.log     RAVE.app's log: what the `rave launcher` and the `rave session stop",
+    "launcher.log.1   launcher.log as it was when RAVE.app last rotated it, past 10 MB",
     "too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).",
     "`~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which",
     "`launcher.log` gets a line for each session", "an alert shows the end of `launcher.log`",
+    "RAVE.app then reports that the launcher stopped before it was ready",
     "When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file",
     # Quitting: the Dock menu asks only with the window open
     "With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while",
     "In the background (the window closed), Quit in the Dock menu stops every session and the\n  launcher without asking.",
     "the app stops the account's\n  sessions of any build itself",
     # Snippets
-    "\"Use the shared snippets\"", "`rave-gists-main.own-<YYYYMMDD-HHMMSS>`",
+    "A job runs it: `rave job start --type=use_shared_snippets`, titled \"Use the shared snippets\".",
+    "`rave-gists-main.own-<YYYYMMDD-HHMMSS>`",
     "the zip is\n  the fallback", "normally a link to the shared one",
     "Delete that link",
     # Sessions: what a stop takes, its group rule and the busy session
@@ -1225,9 +1232,34 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
     "even when R is too busy to answer HTTP",
     # ~/.Rprofile
     "`session list` and `session stop`, which run with `--no-init-file`",
-    "R's error is in `launcher.log`, which the launcher's terminal"
+    # The commands R's cli_command() runs: --profile, sudo, the checks and
+    # ~/.Rprofile, as bin/rave's cli_route() has them
+    "argument, `--profile=<absolute path>`; no other R process gets it as an argument.",
+    "`--all` or `--json`, `session delete`, and any word the script does not know. Of these,",
+    "1). `rave launcher` and `rave job log` skip the checks.",
+    "holds for the commands `ravemanager:::cli_command()` runs (`job`, `status`, `profile`,",
+    # The job commands make and delete session folders in the runtime folder
+    "session job's `rave session new` makes one, and `rave job delete` and `rave session"
   )) {
     expect_match(readme, text, fixed = TRUE, label = text)
+  }
+  # What the launcher's removal left, and the old command set's rules
+  for (text in c("so neither R nor the launcher", "Unknown commands skip the", "removed by the launcher at",
+                 "The launcher's Configuration page", "list_launcher_sessions", "read and write only the account's own",
+                 "made by the launcher for each start", "the launcher's one log", "the launcher's `user-settings.dcf`",
+                 "| `rave session delete` |", "| `rave package list` |", "in the same fields")) {
+    expect_false(grepl(text, readme, fixed = TRUE), label = text)
+  }
+  # The app no longer adopts a launcher
+  for (text in c("is adopted", "A launcher that has no marker", "`rave-pkg-launcher:<BuildId>` on its")) {
+    expect_false(grepl(text, readme, fixed = TRUE), label = text)
+  }
+  # What went with the launcher, the RAVE server and remote use
+  for (text in c("### The launcher", "### Jobs, the RAVE server and remote use", "Remote Connection:",
+                 "`~/Library/Application Support/RAVE/jobs.dcf`", "`inst/launcher/REMOTE-API.md`",
+                 "`ServerEnabled`", "`SessionMaxDays`",
+                 "so do `host` and `remote`")) {
+    expect_false(grepl(text, readme, fixed = TRUE), label = text)
   }
   # No more command logs of their own, nor RAVE.app's console.log
   for (text in c("among the newest 200", "`console.log.1` by RAVE.app", "Launcher console",
@@ -1245,33 +1277,23 @@ test_that("the README describes the launcher, quitting RAVE.app, the shared snip
 
 # ---- Fix round 1 -------------------------------------------------------------------
 
-test_that("the session driver's output lines have no trailing space, so the script's id parsing works", {
-  raw <- readLines(file.path(ci_test_ci, "test-install.sh"))
-  start <- grep("<<'RCODE'", raw, fixed = TRUE)
-  end <- which(raw == "RCODE")
-  expect_length(start, 1L)
-  expect_length(end, 1L)
-  driver <- raw[(start + 1L):(end - 1L)]
-  # The driver reports the id of the task it started, not the newest folder
-  expect_true(any(grepl("task$id", driver, fixed = TRUE)))
-  expect_false(any(grepl("ids[[1]]", driver, fixed = TRUE)))
-  # The lines it prints, run with stand-ins for what they read
-  prints <- driver[grepl("^cat\\(", driver)]
-  expect_length(prints, 3L)
-  id <- "session-261215-101010-EST-AB12"
-  out <- evalq({
-    notice <- list(type = "info", text = "Making a new session.")
-    task <- list(id = id)
-    ctx <- list(message = list(type = "success", text = "runs."))
-    utils::capture.output(for (line in prints) eval(parse(text = line)))
-  }, list(prints = prints, id = id))
-  expect_false(any(grepl("[[:space:]]$", out)))
-  session <- sub("^session: ", "", grep("^session: ", out, value = TRUE))
-  expect_identical(session, id)
-  # The regex of is_session_id() in the script
-  code <- paste(raw, collapse = "\n")
-  expect_match(code, "'^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'", fixed = TRUE)
-  expect_true(grepl(ci_test_session_id_pattern(), session))
+test_that("the job id pattern of test-install.sh is ravemanager's", {
+  pattern <- NULL
+  for (expr in parse(file.path(ci_test_checkout, "R", "cli-jobs.R"), keep.source = FALSE)) {
+    if (is.call(expr) && identical(expr[[1]], as.name("<-")) && identical(expr[[2]], as.name("job_id_pattern"))) {
+      pattern <- eval(expr[[3]], baseenv())
+    }
+  }
+  expect_true(is.character(pattern) && length(pattern) == 1L)
+  expect_match(ci_test_code("test-install.sh"), sprintf("/usr/bin/grep -Eq '%s'", pattern), fixed = TRUE)
+  # grep -E reads the pattern as R does
+  for (id in c("job-261216-143005-AB12", "job-261216-143005-ab12", "job-261216-143005-AB1",
+               "job-2612-143005-AB12", "xjob-261216-143005-AB12")) {
+    grep_status <- suppressWarnings(system2(
+      "/usr/bin/grep", c("-Eq", shQuote(pattern)), input = id, stdout = FALSE, stderr = FALSE
+    ))
+    expect_identical(grep_status == 0L, grepl(pattern, id), info = id)
+  }
 })
 
 test_that("the session id patterns of test-install.sh and bin/rave are ravemanager's", {
@@ -1299,29 +1321,25 @@ test_that("the session id patterns of test-install.sh and bin/rave are ravemanag
   }
 })
 
-test_that("test-install checks the launcher's record, and the header of rave session new in launcher.log", {
+test_that("test-install escapes the session id for pgrep, so an id with a + zone matches itself", {
   code <- ci_test_code("test-install.sh")
-  for (text in c(
-    'ci_check "launcher.dcf holds the launcher\'s Pid and the port it answers on ($as)"',
-    "Library/Logs/RAVE/Launcher/launcher.dcf",
-    "Port: $port",
-    'ci_check "launcher.log holds the header of rave session new ($as)"',
-    "/usr/bin/grep -Eq '^# command: rave (.* )?session new\\$' \\\"\\$HOME/Library/Logs/RAVE/Launcher/launcher.log\\\""
-  )) {
-    expect_match(code, text, fixed = TRUE, label = text)
+  lines <- strsplit(code, "\n", fixed = TRUE)[[1]]
+  line <- lines[startsWith(lines, "pattern=$(")]
+  expect_length(line, 1L)
+  expect_match(code, 'left=$(/usr/bin/pgrep -f -- "$pattern" || true)', fixed = TRUE)
+  # pgrep reads an extended regular expression, as grep -E does: unescaped,
+  # an id with the zone +0545 would not match its own command line, and no
+  # process would ever be found
+  for (id in c("session-261215-063751-+0545-AB12", "session-261215-063751--03-AB12",
+               "session-261215-063751-EST-AB12")) {
+    script <- paste(
+      "session=$1", line,
+      "printf 'R --args start --session %s --no-browser\\n' \"$session\" | /usr/bin/grep -Eq -- \"$pattern\"",
+      sep = "\n"
+    )
+    status <- suppressWarnings(system2(
+      "/bin/bash", c("-c", shQuote(script), "escape", shQuote(id)), stdout = FALSE, stderr = FALSE
+    ))
+    expect_identical(status, 0L, info = id)
   }
-  # The supervisor's commands have no logs of their own any more
-  for (text in c("Launcher/commands", "session-new*.log", "command_log_path")) {
-    expect_false(grepl(text, code, fixed = TRUE), label = text)
-  }
-})
-
-test_that("the installer's Read Me screen points to the RAVE window and to ~/Library/Logs/RAVE", {
-  text <- paste(readLines(file.path(ci_test_installer, "resources", "readme.html")), collapse = "\n")
-  expect_false(grepl("rave.log", text, fixed = TRUE))
-  expect_false(grepl("opens it in your web browser", text, fixed = TRUE))
-  expect_match(text, "RAVE window", fixed = TRUE)
-  expect_match(text, "~/Library/Logs/RAVE", fixed = TRUE)
-  expect_match(text, "Session-*/", fixed = TRUE)
-  expect_false(any(grepl("[^\\x01-\\x7f]", text, perl = TRUE)))
 })

@@ -11,9 +11,9 @@
 # pandoc stages, or the smoke start: tests of the stage runner use stand-in
 # steps from a folder named by RAVE_BUILD_STEPS, and the guard test uses a
 # stand-in Rscript (RAVE_BUILD_RSCRIPT). Stage library runs with a stand-in pak
-# in tools-lib, stage nodejs with a stand-in Node.js tarball already in
-# downloads/ and its own pins file (RAVE_BUILD_PINS), and stage python only up
-# to the checks it makes before it downloads anything.
+# in tools-lib, stages nodejs and caddy with a stand-in Node.js or Caddy
+# tarball already in downloads/ and their own pins file (RAVE_BUILD_PINS), and
+# stage python only up to the checks it makes before it downloads anything.
 
 library(testthat)
 
@@ -35,7 +35,7 @@ build_test_cran_rscript <- "/Library/Frameworks/R.framework/Resources/bin/Rscrip
 build_test_dead_proxy <- "http://127.0.0.1:9"
 build_test_proxies <- c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",
                         "ALL_PROXY", "all_proxy")
-build_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "info", "check",
+build_test_stages <- c("r", "library", "assets", "pandoc", "python", "nodejs", "caddy", "info", "check",
                        "app", "buildtools", "sign", "pkg", "notarize")
 build_test_fields <- c("BuildId", "Date", "RVersion", "RMinor", "FrameworkDir", "Arch",
                        "MinMacOS", "RavemanagerCommit", "PipelinesCommit",
@@ -358,6 +358,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
       'cat("python\\n", file = file.path(out, "order.txt"), append = TRUE)'
     ),
     "nodejs.sh" = c("#!/bin/bash", 'echo nodejs >> "$RAVE_BUILD_DIR/order.txt"'),
+    "caddy.sh" = c("#!/bin/bash", 'echo caddy >> "$RAVE_BUILD_DIR/order.txt"'),
     "info.R" = 'cat("info\\n", file = file.path(Sys.getenv("RAVE_BUILD_DIR"), "order.txt"), append = TRUE)',
     "check.sh" = c("#!/bin/bash", 'echo check >> "$RAVE_BUILD_DIR/order.txt"')
   ))
@@ -365,7 +366,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
   b <- file.path(tmp, "my builds (personal)", "b")
   res <- run_build(
     tmp,
-    c("--stages", "check,info, nodejs,library,assets,python,r,info", "--build-dir", b,
+    c("--stages", "check,info, nodejs,library,caddy,assets,python,r,info", "--build-dir", b,
       "--build-id", "2026.12.7", "--no-sign"),
     env = c(RAVE_BUILD_STEPS = steps, RAVE_TEST_LEAK = "1", RAVE_PIPELINES_COMMIT = "abc123",
             RAVE_SIGN_APP = "Developer ID Application: Test (TEST)", RAVE_NOTARY_PROFILE = "rave notary",
@@ -376,7 +377,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
   b <- normalizePath(b)
 
   # Canonical order, each stage once
-  order <- c("r", "library", "assets", "python", "nodejs", "info", "check")
+  order <- c("r", "library", "assets", "python", "nodejs", "caddy", "info", "check")
   expect_identical(readLines(file.path(b, "order.txt")), order)
   # One line per stage, in that order
   stage_lines <- grep("^[a-z]+ [.]{3} ", res$stdout, value = TRUE)
@@ -386,7 +387,7 @@ test_that("stages run in their own order, each in the hermetic environment, with
   expect_true(any(grepl("r ran", readLines(file.path(b, "logs", "r.log")), fixed = TRUE)))
   expect_true(any(grepl("library ran", readLines(file.path(b, "logs", "library.log")), fixed = TRUE)))
   for (folder in c("logs", "state", "cran", "downloads", "tools-lib", "smoke", "out", "home",
-                   "tmp", file.path("roots", c("build", "shared", "pandoc", "conda", "nodejs", "app",
+                   "tmp", file.path("roots", c("build", "shared", "pandoc", "conda", "nodejs", "caddy", "app",
                                                "buildtools")))) {
     expect_true(dir.exists(file.path(b, folder)), info = folder)
   }
@@ -573,7 +574,7 @@ test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state"
   }
 })
 
-test_that("stage info writes share/launcher/launcher.dcf, the launcher's own profile", {
+test_that("stage info writes no launcher profile", {
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
@@ -583,18 +584,9 @@ test_that("stage info writes share/launcher/launcher.dcf, the launcher's own pro
   res <- run_build(tmp, c("--stages", "info", "--build-dir", b, "--build-id", "2026.12.5"))
   expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
 
-  # The same paths as the build's installer profile
-  launcher <- file.path(b, "roots", "build", "share", "launcher", "launcher.dcf")
-  expect_true(file.exists(launcher))
-  expected <- tempfile(fileext = ".dcf", tmpdir = tmp)
-  write_installer_profile(expected)
-  expect_identical(unname(tools::md5sum(launcher)), unname(tools::md5sum(expected)))
-  expect_identical(
-    unname(tools::md5sum(launcher)),
-    unname(tools::md5sum(file.path(b, "roots", "build", "profile.dcf")))
-  )
+  expect_false(file.exists(file.path(b, "roots", "build", "share", "launcher")))
   log <- readLines(file.path(b, "logs", "info.log"))
-  expect_true(any(grepl("share/launcher/launcher.dcf", log, fixed = TRUE)))
+  expect_false(any(grepl("launcher", log, fixed = TRUE)))
 })
 
 test_that("stage assets puts unpacked snippets in the shared-data payload", {
@@ -699,16 +691,19 @@ test_that("pins.dcf holds the pins, one record and no comment lines", {
   pins_file <- file.path(build_test_installer, "pins.dcf")
   pins <- read_pins(pins_file)
   expect_identical(names(pins), c("PandocVersion", "PythonVersion", "MiniforgeVersion", "MiniforgeSHA256",
-                                  "NodeVersion", "NodeSHA256", "PipelinesRepo", "GistsRepo", "Templates",
-                                  "BuildtoolsLibraries", "GfortranPkg"))
+                                  "NodeVersion", "NodeSHA256", "CaddyVersion", "CaddySHA256", "PipelinesRepo",
+                                  "GistsRepo", "Templates", "BuildtoolsLibraries", "GfortranPkg"))
   expect_identical(pins$PandocVersion, "3.7.0.2")
   expect_identical(pins$PythonVersion, "3.11")
-  # Miniforge's and Node.js's own published SHA-256 (the release's .sha256
-  # file and GitHub's asset digest; nodejs.org's SHASUMS256.txt)
+  # Miniforge's, Node.js's and Caddy's own published SHA-256 (the release's
+  # .sha256 file and GitHub's asset digest; nodejs.org's SHASUMS256.txt;
+  # GitHub's asset digest of caddy_<v>_mac_arm64.tar.gz)
   expect_identical(pins$MiniforgeVersion, "26.9.4-2")
   expect_identical(pins$MiniforgeSHA256, "fb567612b76f4ef46de326f04425dbe381b6afc6a66c545f5043255a5ef34258")
   expect_identical(pins$NodeVersion, "26.15.0")
   expect_identical(pins$NodeSHA256, "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406")
+  expect_identical(pins$CaddyVersion, "2.11.9")
+  expect_identical(pins$CaddySHA256, "d075afc620376679a77b453399bf7ada264cab3280b2833e4ed1372abc0c1c13")
   expect_identical(pins$PipelinesRepo, "rave-ieeg/rave-pipelines")
   expect_identical(pins$GistsRepo, "rave-ieeg/rave-gists")
   # One template brain, RAVE's default for pkg profiles; fsaverage and N27
@@ -1466,7 +1461,7 @@ test_that("a template's placeholders are filled once, and one without a value is
 build_test_distribution_values <- list(
   BUILD_ID = "2026.12.5", R_VERSION = "4.6.2", R_MINOR = "4.6", MIN_MACOS = "14.0",
   TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", PACKAGE_COUNT = 225L,
-  PYTHON_VERSION = "3.11.18", NODE_VERSION = "26.15.0",
+  PYTHON_VERSION = "3.11.18", NODE_VERSION = "26.15.0", CADDY_VERSION = "2.11.9",
   BUILDTOOLS_DESCRIPTION = "Static libraries (hdf5 & fftw) <for compiling>"
 )
 
@@ -1496,13 +1491,14 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   lines <- regmatches(text, gregexpr('<line choice="[^"]*"', text))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
-    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs", "org.rave-ieeg.rave.caddy",
     "org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
-  # Python and Node.js: optional, and ticked
+  # Python, Node.js and Caddy: optional, and ticked
   python <- build_test_choice_tag(text, "org.rave-ieeg.rave.python")
   node <- build_test_choice_tag(text, "org.rave-ieeg.rave.nodejs")
-  for (tag in c(python, node)) {
+  caddy <- build_test_choice_tag(text, "org.rave-ieeg.rave.caddy")
+  for (tag in c(python, node, caddy)) {
     expect_match(tag, 'start_selected="true"', fixed = TRUE)
     expect_false(grepl("enabled=", tag, fixed = TRUE), info = tag)
   }
@@ -1512,6 +1508,9 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   expect_match(node, 'title="Node.js 26.15.0"', fixed = TRUE)
   expect_match(node, "/Applications/rave/ExternBin/nodejs", fixed = TRUE)
   expect_match(node, "rave run node", fixed = TRUE)
+  expect_match(caddy, 'title="Caddy 2.11.9"', fixed = TRUE)
+  expect_match(caddy, "/Applications/rave/ExternBin/caddy", fixed = TRUE)
+  expect_match(caddy, "cert.dipterix.org", fixed = TRUE)
   expect_match(build_test_choice_tag(text, "org.R-project.arm64.R.fw.pkg"),
                'start_selected="true" selected="true" start_enabled="false" enabled="false">', fixed = TRUE)
   expect_match(build_test_choice_tag(text, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
@@ -1526,7 +1525,8 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   refs <- regmatches(text, gregexpr(">#[^<]+</pkg-ref>", text))[[1]]
   expect_identical(refs, sprintf(">#%s</pkg-ref>", c(
     "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg", "rave-shared-data.pkg", "rave-pandoc.pkg",
-    "rave-python.pkg", "rave-nodejs.pkg", "rave-r4.6.pkg", "rave-app.pkg", "rave-buildtools.pkg"
+    "rave-python.pkg", "rave-nodejs.pkg", "rave-caddy.pkg", "rave-r4.6.pkg", "rave-app.pkg",
+    "rave-buildtools.pkg"
   )))
   expect_match(text, 'hostArchitectures="arm64"', fixed = TRUE)
   expect_match(text, "<title>RAVE 2026.12.5 (R 4.6.2)</title>", fixed = TRUE)
@@ -1726,11 +1726,11 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
     TEMPLATES = "cvs_avg35_inMNI152, fsaverage, N27", PANDOC_VERSION = "3.7.0.2", RAVEMANAGER_VERSION = "1.0.75",
     PIPELINES_COMMIT = strrep("b", 40), GISTS_COMMIT = strrep("c", 40), BUILDTOOLS_REPO = "darwin23/arm64",
     BUILDTOOLS_LIBRARIES = "hdf5-1.14.5 <&>", PYTHON_VERSION = "3.11.18", MINIFORGE_VERSION = "26.9.4-2",
-    PYTHON_PACKAGE_COUNT = 357L, NODE_VERSION = "26.15.0"
+    PYTHON_PACKAGE_COUNT = 357L, NODE_VERSION = "26.15.0", CADDY_VERSION = "2.11.9"
   )
   fragments <- c(PACKAGE_ROWS = "<tr><td>x</td></tr>", RAVEMANAGER_LICENSE = "MIT &amp; more",
                  GFORTRAN_HTML = gfortran_license_html(NA), PYTHON_PACKAGE_ROWS = "<tr><td>numpy</td></tr>",
-                 NODE_LICENSE = "Node.js is licensed &lt;MIT&gt;")
+                 NODE_LICENSE = "Node.js is licensed &lt;MIT&gt;", CADDY_LICENSE = "Apache License &lt;2.0&gt;")
   paths <- build_resources(templates, out, values, fragments)
   expect_identical(basename(paths), c("welcome.html", "readme.html", "license.html", "conclusion.html"))
   for (p in paths) {
@@ -1745,20 +1745,28 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
   expect_match(read("license.html"), "<pre>MIT &amp; more</pre>", fixed = TRUE)
   expect_match(read("license.html"), "https://mac.r-project.org/bin/darwin23/arm64", fixed = TRUE)
   expect_match(read("conclusion.html"), "<h1>RAVE 2026.12.5 is installed</h1>", fixed = TRUE)
-  # Python and Node.js: optional items on the Welcome screen; where they
-  # are, `rave run` and how to remove them on the Read Me; their licenses
+  # Python, Node.js and Caddy: optional items on the Welcome screen; where
+  # they are, `rave run` and how to remove them on the Read Me; their
+  # licenses. Caddy's first-start request to cert.dipterix.org is named on
+  # the Welcome screen and explained on the Read Me
   expect_match(read("welcome.html"), "Python 3.11.18", fixed = TRUE)
   expect_match(read("welcome.html"), "Node.js 26.15.0", fixed = TRUE)
+  expect_match(read("welcome.html"), "Caddy 2.11.9", fixed = TRUE)
+  expect_match(read("welcome.html"), "cert.dipterix.org", fixed = TRUE)
   expect_match(read("welcome.html"), "optional", fixed = TRUE)
   for (text in c("/Applications/rave/ExternBin/conda", "/Applications/rave/ExternBin/nodejs",
-                 "/Applications/rave/bin", "rave run python", "rave run node",
-                 "sudo rm -rf /Applications/rave/ExternBin/conda", "sudo rm -rf /Applications/rave/ExternBin/nodejs")) {
+                 "/Applications/rave/ExternBin/caddy", "/Applications/rave/bin", "rave run python", "rave run node",
+                 "sudo rm -rf /Applications/rave/ExternBin/conda", "sudo rm -rf /Applications/rave/ExternBin/nodejs",
+                 "sudo rm -rf /Applications/rave/ExternBin/caddy", "https://cert.dipterix.org",
+                 "<code>HTTPS: no</code>")) {
     expect_match(read("readme.html"), text, fixed = TRUE, info = text)
   }
   license <- read("license.html")
   for (text in c("Miniforge 26.9.4-2", "BSD-3-Clause", "Python Software Foundation License", "357 packages",
                  "<tr><td>numpy</td></tr>", "<pre>Node.js is licensed &lt;MIT&gt;</pre>", "Node.js 26.15.0",
-                 "https://github.com/conda-forge", "https://pypi.org", "https://nodejs.org/dist/v26.15.0/")) {
+                 "https://github.com/conda-forge", "https://pypi.org", "https://nodejs.org/dist/v26.15.0/",
+                 "Caddy 2.11.9", "<pre>Apache License &lt;2.0&gt;</pre>",
+                 "https://github.com/caddyserver/caddy/releases/tag/v2.11.9")) {
     expect_match(license, text, fixed = TRUE, info = text)
   }
 
@@ -1961,12 +1969,30 @@ test_that("stage check fails an app without NSAllowsLocalNetworking", {
 
 # ---- RAVE.app's launcher logic (Launcher.swift), headless ----
 
-# The processes whose command line has `harness` (the driver's harness folder)
+# The processes whose command line has `harness` (the driver's harness
+# folder). build_test_scratch() gives the folder with its links resolved
+# (/private/var/...), but a program that Foundation's Process starts shows it
+# without /private (/var/..., as NSString's standardizingPath has it), so the
+# leading /private is left out of the pattern: what remains is in both forms.
 build_test_harness_pids <- function(harness) {
+  harness <- sub("^/private/", "/", harness)
   pattern <- gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", harness)
   pids <- suppressWarnings(system2("/usr/bin/pgrep", c("-f", shQuote(pattern)), stdout = TRUE, stderr = FALSE))
   pids <- suppressWarnings(as.integer(pids))
   pids[!is.na(pids)]
+}
+
+# Kills each process of build_test_harness_pids(harness) with its process
+# group (the launchers RAVE.app's logic starts lead a group of their own, with
+# the `sleep` they run), then once more for what a dying loop started
+build_test_kill_harness <- function(harness) {
+  for (round in 1:2) {
+    for (pid in build_test_harness_pids(harness)) {
+      system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+      system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
+    }
+    Sys.sleep(0.2)
+  }
 }
 
 # Compiles installer/macos/tests/swift/launcher-driver.swift with RAVE.app's
@@ -1986,11 +2012,7 @@ build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
   Sys.chmod(file.path(build, "bin", "rave"), "0755", use_umask = FALSE)
   writeLines(c("BuildId: 2099.01.1", "RMinor: 9.9"), file.path(build, "BUILD"))
   stopifnot(file.symlink("r9.9", file.path(harness, "root", "current")))
-  withr::defer({
-    for (pid in build_test_harness_pids(harness)) {
-      tools::pskill(pid, tools::SIGKILL)
-    }
-  }, envir = env)
+  withr::defer(build_test_kill_harness(harness), envir = env)
 
   exe <- file.path(tmp, "launcher-driver")
   compile <- suppressWarnings(system2("/usr/bin/xcrun", c(
@@ -2013,6 +2035,31 @@ build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
   list(compile = compile, compile_status = compile_status, output = output,
        status = as.integer(attr(output, "status") %||% 0L), harness = harness)
 }
+
+test_that("the driver's cleanup finds a process that shows the harness as /var/..., and ends it with its group", {
+  tmp <- build_test_scratch()
+  harness <- file.path(tmp, "harness")
+  dir.create(harness)
+  expect_match(harness, "^/private/")
+  shown <- sub("^/private/", "/", harness)
+  # A loop that leads a process group of its own (bash job control), with
+  # the harness as Foundation's Process shows it, as a leaked launcher does
+  pid <- suppressWarnings(as.integer(system2("/bin/bash", c(
+    "-c", shQuote("set -m; /bin/bash -c 'while :; do sleep 0.1; done' loop \"$0\" >/dev/null 2>&1 & echo $!"),
+    shQuote(shown)
+  ), stdout = TRUE)))
+  withr::defer({
+    system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
+    system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
+  })
+  expect_true(isTRUE(pid > 1L))
+  command <- system2("/bin/ps", c("-ww", "-o", "command=", "-p", pid), stdout = TRUE)
+  expect_true(grepl(shown, command, fixed = TRUE) && !grepl(harness, command, fixed = TRUE))
+  expect_identical(build_test_harness_pids(harness), pid)
+  build_test_kill_harness(harness)
+  expect_identical(build_test_harness_pids(harness), integer())
+  expect_identical(suppressWarnings(system2("/bin/kill", c("-0", pid), stdout = FALSE, stderr = FALSE)), 1L)
+})
 
 test_that("Launcher.swift, RAVE.app's launcher logic, passes its headless driver", {
   build_test_swiftc()
@@ -2158,13 +2205,15 @@ build_test_pkg_build <- function(tmp, b, r, gfortran = FALSE) {
                                       MiniforgeSHA256 = strrep("a", 64)))
   build_state_write(b, "nodejs", list(NodeVersion = "26.15.0", NodeSHA256 = strrep("b", 64),
                                       NodeSigner = "Developer ID Application: Node.js Foundation (HX7739G8FX)"))
+  build_state_write(b, "caddy", list(CaddyVersion = "2.11.9", CaddySHA256 = strrep("c", 64),
+                                     CaddySigner = "Developer ID Application: Matthew Holt (9W2VGMYB65)"))
   roots <- file.path(b, "roots")
-  # Stages python and nodejs: conda with RAVE's environment and its LOCK, and
-  # Node.js with its LICENSE
+  # Stages python, nodejs and caddy: conda with RAVE's environment and its
+  # LOCK, Node.js with its LICENSE, and Caddy with its LICENSE
   conda <- file.path(roots, "conda")
   environment <- file.path(conda, "envs", "rave-rpymat-conda-env")
   for (f in c(file.path(conda, "condabin", "conda"), file.path(environment, "bin", "python3.11"),
-              file.path(roots, "nodejs", "bin", "node"))) {
+              file.path(roots, "nodejs", "bin", "node"), file.path(roots, "caddy", "caddy"))) {
     dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
     writeLines(c("#!/bin/sh", "exit 0"), f)
     Sys.chmod(f, "0755", use_umask = FALSE)
@@ -2175,6 +2224,7 @@ build_test_pkg_build <- function(tmp, b, r, gfortran = FALSE) {
                         License = c("BSD-3-Clause", "BSD-3-Clause & <0BSD>"), stringsAsFactors = FALSE),
              file.path(conda, "LOCK"))
   writeLines(c("Node.js is licensed for use as follows:", "<MIT & more>"), file.path(roots, "nodejs", "LICENSE"))
+  writeLines(c("Apache License", "Version 2.0 <January 2004>"), file.path(roots, "caddy", "LICENSE"))
   build <- file.path(roots, "build")
   state <- build_state_read(b)
   write_build(file.path(build, "BUILD"), list(
@@ -2244,7 +2294,7 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
 
   x <- file.path(tmp, "expanded")
   expect_identical(system2("/usr/sbin/pkgutil", c("--expand", shQuote(product), shQuote(x))), 0L)
-  ours <- c("rave-shared-data.pkg", "rave-pandoc.pkg", "rave-python.pkg", "rave-nodejs.pkg",
+  ours <- c("rave-shared-data.pkg", "rave-pandoc.pkg", "rave-python.pkg", "rave-nodejs.pkg", "rave-caddy.pkg",
             sprintf("rave-r%s.pkg", minor), "rave-app.pkg", "rave-buildtools.pkg")
   expect_setequal(list.files(x, pattern = "[.]pkg$"), c(ours, "R-fw.pkg", "R-app.pkg", "tcltk.pkg", "texinfo.pkg"))
 
@@ -2255,6 +2305,7 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
     c("org.rave-ieeg.rave.pandoc", "/Applications/rave/ExternBin/pandoc", "true"),
     c("org.rave-ieeg.rave.python", "/Applications/rave/ExternBin/conda", "true"),
     c("org.rave-ieeg.rave.nodejs", "/Applications/rave/ExternBin/nodejs", "true"),
+    c("org.rave-ieeg.rave.caddy", "/Applications/rave/ExternBin/caddy", "true"),
     c(paste0("org.rave-ieeg.rave.r", minor), paste0("/Applications/rave/r", minor), "true"),
     c("org.rave-ieeg.rave.app", "/Applications/RAVE.app", "true"),
     c("org.rave-ieeg.rave.buildtools", "/opt/R/arm64", "false")
@@ -2290,20 +2341,21 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   expect_true(all(c("./LOCK", "./condabin/conda", "./envs/rave-rpymat-conda-env/bin/python3.11",
                     "./envs/rave-rpymat-conda-env/bin/python") %in% paths[["rave-python.pkg"]]))
   expect_true(all(c("./bin/node", "./LICENSE") %in% paths[["rave-nodejs.pkg"]]))
+  expect_true(all(c("./caddy", "./LICENSE") %in% paths[["rave-caddy.pkg"]]))
 
   # Scripts: the build's preinstall and postinstall, the app's preinstall,
-  # and Python's and Node.js's preinstall and postinstall, as they are in
-  # installer/macos/scripts
+  # and Python's, Node.js's and Caddy's preinstall and postinstall, as they
+  # are in installer/macos/scripts
   for (s in c("preinstall", "postinstall")) {
     expect_identical(unname(tools::md5sum(file.path(x, build_file, "Scripts", s))),
                      unname(tools::md5sum(file.path(build_test_installer, "scripts", "build", s))), info = s)
-    for (file in c("rave-python.pkg", "rave-nodejs.pkg")) {
+    for (file in c("rave-python.pkg", "rave-nodejs.pkg", "rave-caddy.pkg")) {
       expect_identical(unname(tools::md5sum(file.path(x, file, "Scripts", s))),
                        unname(tools::md5sum(file.path(build_test_installer, "scripts", "externbin", s))),
                        info = paste(file, s))
     }
   }
-  for (file in c("rave-python.pkg", "rave-nodejs.pkg")) {
+  for (file in c("rave-python.pkg", "rave-nodejs.pkg", "rave-caddy.pkg")) {
     expect_identical(sort(list.files(file.path(x, file, "Scripts"), all.files = TRUE, no.. = TRUE)),
                      c("postinstall", "preinstall"), info = file)
     info <- paste(readLines(file.path(x, file, "PackageInfo")), collapse = "\n")
@@ -2339,12 +2391,13 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
-    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs", "org.rave-ieeg.rave.caddy",
     paste0("org.rave-ieeg.rave.r", minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
   expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.python"), 'title="Python for RAVE (Python 3.11.18)"',
                fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.nodejs"), 'title="Node.js 26.15.0"', fixed = TRUE)
+  expect_match(build_test_choice_tag(dist, "org.rave-ieeg.rave.caddy"), 'title="Caddy 2.11.9"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.R-project.arm64.R.fw.pkg"), 'enabled="false"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.r-project.arm64.tcltk.x11"), 'start_selected="false"', fixed = TRUE)
   expect_match(build_test_choice_tag(dist, "org.r-project.arm64.texinfo"), 'start_selected="false"', fixed = TRUE)
@@ -2359,17 +2412,20 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
   expect_match(license, "Copyright (c) 2022 Beauchamp Lab", fixed = TRUE)
   expect_match(license, "hdf5-1.14.5, szip-2.1.1", fixed = TRUE)
   expect_match(license, "GNU Fortran is not part of this installer", fixed = TRUE)
-  # Python's LOCK, one row per package, escaped; Node.js's LICENSE file
+  # Python's LOCK, one row per package, escaped; Node.js's and Caddy's
+  # LICENSE files
   expect_match(license, paste0("<tr><td>base</td><td>conda</td><td>26.9.4</td><td>BSD-3-Clause</td>",
                                "<td>conda-forge</td></tr>"), fixed = TRUE)
   expect_match(license, paste0("<tr><td>rave-rpymat-conda-env</td><td>numpy</td><td>2.3.5</td>",
                                "<td>BSD-3-Clause &amp; &lt;0BSD&gt;</td><td>PyPI</td></tr>"), fixed = TRUE)
   expect_match(license, "Node.js is licensed for use as follows:\n&lt;MIT &amp; more&gt;", fixed = TRUE)
+  expect_match(license, "Apache License\nVersion 2.0 &lt;January 2004&gt;", fixed = TRUE)
   expect_match(license, "Miniforge 26.9.4-2", fixed = TRUE)
   welcome <- paste(readLines(file.path(x, "Resources", "welcome.html")), collapse = "\n")
   expect_match(welcome, "RAVE's 2 R packages", fixed = TRUE)
   expect_match(welcome, "Python 3.11.18", fixed = TRUE)
   expect_match(welcome, "Node.js 26.15.0", fixed = TRUE)
+  expect_match(welcome, "Caddy 2.11.9", fixed = TRUE)
   expect_false(grepl("@[A-Z][A-Z0-9_]*@", paste(c(dist, license, welcome), collapse = "\n")))
 })
 
@@ -2395,7 +2451,7 @@ test_that("the pkg stage puts gfortran's component, unchanged, in the libraries'
   lines <- regmatches(dist, gregexpr('<line choice="[^"]*"', dist))[[1]]
   expect_identical(sub('^<line choice="([^"]*)"$', "\\1", lines), c(
     build_test_cran_ids, "org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc",
-    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs",
+    "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs", "org.rave-ieeg.rave.caddy",
     paste0("org.rave-ieeg.rave.r", r$minor), "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
   choice <- regmatches(dist, regexpr('(?s)<choice id="org.rave-ieeg.rave.buildtools".*?</choice>', dist, perl = TRUE))
@@ -2428,10 +2484,12 @@ test_that("the pkg stage refuses roots from another build id or an older payload
   expect_match(ends_with(res), "Set RAVE_SIGN_INSTALLER to the Developer ID Installer identity, or build with --no-sign.",
                fixed = TRUE)
 
-  # Python and Node.js ship in every pkg (optional to install, not to build)
+  # Python, Node.js and Caddy ship in every pkg (optional to install, not to
+  # build)
   for (item in list(c("conda/condabin/conda", "roots/conda has no conda: run stage python first."),
                     c("conda/LOCK", "roots/conda has no LOCK: run stage python first."),
-                    c("nodejs/bin/node", "roots/nodejs has no node: run stage nodejs first."))) {
+                    c("nodejs/bin/node", "roots/nodejs has no node: run stage nodejs first."),
+                    c("caddy/caddy", "roots/caddy has no caddy: run stage caddy first."))) {
     path <- file.path(b, "roots", item[[1]])
     expect_true(file.rename(path, paste0(path, ".away")))
     res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
@@ -3541,6 +3599,79 @@ test_that("stage nodejs unpacks the pinned Node.js release, checked by its SHA-2
                         fixed = TRUE)), info = paste(res$stderr, collapse = "\n"))
   expect_false(file.exists(file.path(b, "roots", "nodejs", "bin", "node")))
   expect_false(file.exists(file.path(b, "state", "nodejs.dcf")))
+})
+
+# A stand-in Caddy release tarball, laid out as caddy_<version>_mac_arm64.tar.gz
+# is: caddy, LICENSE and README.md at its top, with a caddy whose `version`
+# prints v<reported> and a hash, as Caddy's does
+build_test_caddy_tarball <- function(dir, version, reported = version, license = TRUE) {
+  src <- tempfile("caddy-src-", tmpdir = dir)
+  dir.create(src)
+  writeLines(c("#!/bin/sh", sprintf("echo 'v%s h1:abcdef='", reported)), file.path(src, "caddy"))
+  Sys.chmod(file.path(src, "caddy"), "0755", use_umask = FALSE)
+  if (license) writeLines("Apache License, Version 2.0", file.path(src, "LICENSE"))
+  writeLines("Caddy", file.path(src, "README.md"))
+  out <- file.path(dir, sprintf("caddy_%s_mac_arm64.tar.gz", version))
+  status <- system2("/usr/bin/env", c("COPYFILE_DISABLE=1", "/usr/bin/tar", "-czf", shQuote(out),
+                                      "-C", shQuote(src), "."))
+  stopifnot(identical(as.integer(status), 0L))
+  out
+}
+
+# Stage caddy runs `codesign -dvv` on the stand-in caddy, as stage nodejs
+# does on its node
+test_that("stage caddy unpacks the pinned Caddy release, checked by its SHA-256 and its version", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  version <- "2.99.1"
+  stage <- function(b, tarball, sha) {
+    dir.create(file.path(b, "downloads"), recursive = TRUE, showWarnings = FALSE)
+    file.copy(tarball, file.path(b, "downloads", basename(tarball)), overwrite = TRUE)
+    pins <- build_test_pins(tmp, c(CaddyVersion = version, CaddySHA256 = sha))
+    run_build(tmp, c("--stages", "caddy", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"),
+              env = c(RAVE_BUILD_PINS = pins))
+  }
+  dir.create(file.path(tmp, "good"))
+  good <- build_test_caddy_tarball(file.path(tmp, "good"), version)
+  sha <- file_sha256(good)
+
+  b <- file.path(tmp, "b-good")
+  res <- stage(b, good, sha)
+  expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
+  root <- file.path(b, "roots", "caddy")
+  expect_identical(system2(file.path(root, "caddy"), "version", stdout = TRUE), sprintf("v%s h1:abcdef=", version))
+  expect_identical(sort(list.files(root), method = "radix"), c("LICENSE", "README.md", "caddy"))
+  state <- read.dcf(file.path(b, "state", "caddy.dcf"))
+  expect_identical(unname(state[1, c("CaddyVersion", "CaddySHA256", "CaddySigner")]), c(version, sha, "none"))
+
+  # Not the pinned tarball: refused before anything is unpacked
+  b <- file.path(tmp, "b-sha")
+  res <- stage(b, good, strrep("0", 64))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl(sprintf("The SHA-256 of %s is %s, but the pin is %s.", basename(good), sha,
+                                strrep("0", 64)), res$stderr, fixed = TRUE)),
+              info = paste(res$stderr, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "roots", "caddy", "caddy")))
+  expect_false(file.exists(file.path(b, "state", "caddy.dcf")))
+
+  # A Caddy that reports another version, and a release without its LICENSE
+  dir.create(file.path(tmp, "other"))
+  other <- build_test_caddy_tarball(file.path(tmp, "other"), version, reported = "2.99.2")
+  b <- file.path(tmp, "b-version")
+  res <- stage(b, other, file_sha256(other))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl(sprintf("caddy reports v2.99.2 h1:abcdef=, but the pin is %s.", version), res$stderr,
+                        fixed = TRUE)), info = paste(res$stderr, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "roots", "caddy", "caddy")))
+  expect_false(file.exists(file.path(b, "state", "caddy.dcf")))
+  dir.create(file.path(tmp, "unlicensed"))
+  unlicensed <- build_test_caddy_tarball(file.path(tmp, "unlicensed"), version, license = FALSE)
+  b <- file.path(tmp, "b-license")
+  res <- stage(b, unlicensed, file_sha256(unlicensed))
+  expect_identical(res$status, 1L)
+  expect_true(any(grepl(sprintf("%s has no LICENSE.", basename(unlicensed)), res$stderr, fixed = TRUE)),
+              info = paste(res$stderr, collapse = "\n"))
+  expect_false(file.exists(file.path(b, "state", "caddy.dcf")))
 })
 
 test_that("stage python stops before it downloads anything when a pin or the build library is missing", {

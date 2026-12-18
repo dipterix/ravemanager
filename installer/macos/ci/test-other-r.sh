@@ -5,9 +5,10 @@
 # Usage: test-other-r.sh <pkg> <build id>
 # The Installer app warns about another R minor first; a silent install goes
 # ahead. Afterwards R is the build's minor, and rave works.
-# The install unticks the two optional items, Python for RAVE and Node.js (a
-# choice changes file), so this job also checks RAVE without them: no
-# ExternBin/conda or ExternBin/nodejs; RAVE's bin folder holds only rave, R,
+# The install unticks the three optional items, Python for RAVE, Node.js and
+# Caddy (a choice changes file), so this job also checks RAVE without them: no
+# ExternBin/conda, ExternBin/nodejs or ExternBin/caddy; RAVE's bin folder
+# holds only rave, R,
 # Rscript and pandoc; `rave run node` finds the runner's own node; `rave
 # configure python` says Python isn't installed; rave start still answers.
 
@@ -24,9 +25,9 @@ ci_step "The R installed before"
 before=$("$CI_RSCRIPT" -e 'cat(R.version$major, ".", R.version$minor, sep = "")')
 printf 'R %s\n' "$before"
 
-ci_step "Install, without Python for RAVE and Node.js"
+ci_step "Install, without Python for RAVE, Node.js and Caddy"
 choices="$RUNNER_TEMP/rave-choices.xml"
-ci_untick "$choices" org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs
+ci_untick "$choices" org.rave-ieeg.rave.python org.rave-ieeg.rave.nodejs org.rave-ieeg.rave.caddy
 /bin/cat "$choices"
 ci_install "$PKG" "$choices"
 R_MINOR=$(ci_build_fact RMinor)
@@ -55,6 +56,7 @@ printf 'ok: rave --version names neither Python nor Node.js\n'
 ci_step "RAVE without Python and Node.js"
 ci_check "no Python" test ! -e "$RAVE_ROOT/ExternBin/conda"
 ci_check "no Node.js" test ! -e "$RAVE_ROOT/ExternBin/nodejs"
+ci_check "no Caddy" test ! -e "$RAVE_ROOT/ExternBin/caddy"
 ci_bin_links "R Rscript pandoc rave"
 # Without RAVE's node, rave run finds the Mac's own one, if there is one
 if own_node=$(command -v node); then

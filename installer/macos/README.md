@@ -119,7 +119,6 @@ whichever R 4.6.x build is installed.
 | `.../r4.6/library/` | the one RAVE library (225 packages in build 2026.12.0, including ravemanager, pak, docopt) | admins | build component |
 | `.../r4.6/bin/rave` | the pkg's `rave` command | admins | build component |
 | `.../r4.6/share/rave-gists.zip` | the snippets again, as an archive; an account's first start unpacks it only when the shared snippet folder is missing | admins | build component |
-| `.../r4.6/share/launcher/launcher.dcf` | the launcher's own profile: the same paths as `profile.dcf`. Do not change it: each new build replaces it | admins | build component (stage `info`) |
 | `.../r4.6/UPDATED` | the build's record of who changed it last, when and how (`write_updated_record()`; the postinstall writes `root`, `RAVE installer <BuildId>`; `rave install` and `rave update` rewrite it) | admins | postinstall |
 | `.../r4.6/{BUILD,LOCK,profile.dcf,uninstall.sh}` | build facts, shipped versions, profile template, uninstaller | admins | build component |
 | `/Applications/rave/current` | link to `r4.6` | admins | postinstall |
@@ -129,6 +128,7 @@ whichever R 4.6.x build is installed.
 | `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
 | `.../conda/LOCK` | every package in it, conda's and pip's: version, source, license | admins | python component |
 | `/Applications/rave/ExternBin/nodejs/` | Node.js: `bin/node`, `npm`, `npx` | admins | nodejs component (optional) |
+| `/Applications/rave/ExternBin/caddy/` | Caddy: `caddy`, which serves the launcher's pages over HTTPS (see "HTTPS for the launcher") | admins | caddy component (optional) |
 | `/Applications/rave/bin/` | links to RAVE's programs; the one folder `rave run` puts on `PATH` | admins | postinstall, at every install |
 | `/Applications/rave/data/{data_dir,raw_dir,bids_dir}` | default subject folders | every account | postinstall, if missing |
 | `/Applications/rave/profiles/rave.dcf` | the pkg's profile | admins | postinstall (made if missing, else missing fields added) |
@@ -138,12 +138,12 @@ whichever R 4.6.x build is installed.
 | `<R>/Resources/library/ravemanager` | copy for plain R, with the marker file `RAVE-INSTALLER` | admins (as CRAN sets R) | postinstall |
 | `/opt/R/arm64`, `/opt/gfortran` | libraries for compiling | - | buildtools component (optional, unticked) |
 | `/tmp/tmp-rave-cache-<user_md5>/` | RAVE's runtime folder: `cache/` (the tensor cache) and `sessions/` (a folder per session); `<user_md5>` is 8 characters | that user (made with mode 0775) | first start |
-| `~/Library/Logs/RAVE/` | the launcher's and the sessions' logs (see Per-user folders) | that user | the launcher and RAVE.app |
+| `~/Library/Logs/RAVE/` | RAVE.app's log, the sessions' and the jobs' logs (see Per-user folders) | that user | `rave job` (the jobs and the sessions they start) and RAVE.app |
 
 With placeholders: the build is `/Applications/rave/r<x.y>`, and inside it are the library
 `<build>/library`, the command `<build>/bin/rave`, the snippets
-`<build>/share/rave-gists.zip`, the profile template `<build>/profile.dcf`, the launcher's
-profile `<build>/share/launcher/launcher.dcf` and the record `<build>/UPDATED`. The profile,
+`<build>/share/rave-gists.zip`, the profile template `<build>/profile.dcf` and the
+record `<build>/UPDATED`. The profile,
 the command link and the app reach the build through the link `/Applications/rave/current`,
 so none of them change when the build changes.
 
@@ -201,35 +201,32 @@ so none of them change when the build changes.
   made at the account's first start (`seed_build_profile()`); a folder or link the account
   already has is kept. An account with a snippet folder of its own (from an earlier RAVE,
   or unpacked from the zip while the shared folder was missing) switches to the shared one
-  with "Use the shared snippets" in the launcher's Configuration page, or
-  `rave snippets use-shared`: its own folder is kept as
+  with `rave snippets use-shared`: its own folder is kept as
   `rave-gists-main.own-<YYYYMMDD-HHMMSS>` next to the link, never deleted.
-- The launcher's per-account files are in `~/Library/Application Support/RAVE/`: its copy of
-  the launcher app (`LauncherApp/`, with the settings `user-settings.dcf`) and the
-  account's own profiles (`profiles/`); see The launcher.
+- The account's own profiles are in `~/Library/Application Support/RAVE/profiles/`.
 - The runtime folder `/tmp/tmp-rave-cache-<user_md5>/` is made by its account's first
   start, with mode 0775 (decision 13b).
 - Logs are in `~/Library/Logs/RAVE/`, one set per account:
 
   ```
   Launcher/
-    launcher.log     the launcher's one log: its events, one line each with the level, what
-                     `rave launcher` printed (RAVE.app adds its own "# RAVE.app" lines), and
-                     the output of each command it ran, between `# command:` and `# finished`
-    launcher.log.1   launcher.log as it was when it was last rotated, past 10 MB (the terminal
-                     panel's "Launcher (previous)")
-    launcher.dcf     the record of the launcher that runs (its pid and address)
+    launcher.log     RAVE.app's log: what the `rave launcher` and the `rave session stop
+                     --all` it runs print, and its own lines, which start with `# RAVE.app`
+    launcher.log.1   launcher.log as it was when RAVE.app last rotated it, past 10 MB
+    launcher.dcf     the record an earlier build's launcher wrote (its pid and address);
+                     RAVE.app still reads it, and nothing writes it now
   Session-<id>/
     server.dcf       the session's record: pid, host, port, status
     console.log      what the session printed
-    warnings.txt     the warnings of its start (made by the launcher for each start; empty when there were none)
+    warnings.txt     the warnings of its start (made by the job's runner for each start; empty when there were none)
+  Jobs/<job>/        one folder per `rave job`: job.dcf, args, runner.log, start.log, output.log
+                     (see The `rave job` command)
   ```
 
-  The files of the app before the launcher (`rave.log`, `rave.pid`, `rave.port`,
-  `rave-warnings.txt`) are removed by the launcher at its first start, only while no
-  `rave-pkg-start:` process named in `rave.pid` is alive. The logs an earlier build of the
-  launcher wrote instead of `launcher.log` (`Launcher/commands/`, `Launcher/console.log`
-  and `console.log.1`) are removed at each start.
+  RAVE.app's "Start RAVE without the launcher" (`rave-app.sh`) writes `rave.log` (the one
+  before is `rave.log.1`), `rave.pid`, `rave.port` and `rave-warnings.txt` here. Nothing
+  removes them, nor the logs an earlier build of the launcher wrote (`Launcher/commands/`,
+  `Launcher/console.log` and `console.log.1`); they are small.
 
 ### Other layout rules
 
@@ -263,17 +260,18 @@ choices, in `choices-outline` order:
 | 3 | pandoc | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` | yes |
 | 4 | "Python for RAVE (Python `<x.y.z>`)" | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` | no; ticked (`start_selected="true"`) |
 | 5 | "Node.js `<version>`" | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` | no; ticked |
-| 6 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
-| 7 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
-| 8 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
+| 6 | "Caddy `<version>`" | `org.rave-ieeg.rave.caddy` | `/Applications/rave/ExternBin/caddy` | no; ticked |
+| 7 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
+| 8 | the app | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` | yes |
+| 9 | "Libraries for compiling" | `org.rave-ieeg.rave.buildtools`, and gfortran's `org.r-project.universal.gfortran` when the build includes it | `/opt/R/arm64`; gfortran: `/` (all of it in `/opt/gfortran`) | no; unticked (`start_selected="false"`) |
 
 - Of RAVE's components, the build has a `preinstall` and a `postinstall`, the app a
-  `preinstall`, and Python and Node.js a `preinstall` and a `postinstall` each (see
+  `preinstall`, and Python, Node.js and Caddy a `preinstall` and a `postinstall` each (see
   Install, replace and uninstall). CRAN's `R-fw` keeps its own `postflight`.
-- Python for RAVE and Node.js are optional and ticked by default, so a silent `installer
-  -pkg` installs both. Either can be unticked under Customize, or in a silent install with
-  a choice changes file (`installer -applyChoiceChangesXML <file>`; `man installer`,
-  CHOICE CHANGES FILE), which test-other-r uses:
+- Python for RAVE, Node.js and Caddy are optional and ticked by default, so a silent
+  `installer -pkg` installs all three. Each can be unticked under Customize, or in a silent
+  install with a choice changes file (`installer -applyChoiceChangesXML <file>`; `man
+  installer`, CHOICE CHANGES FILE), which test-other-r uses:
 
   ```xml
   <array>
@@ -336,14 +334,16 @@ As read from CRAN's R 4.6.2 arm64 installer:
 
 - Title: `RAVE <BuildId> (R <x.y.z>)`.
 - Welcome: what gets installed (R, the number of RAVE's packages, the pipelines and the
-  templates by name, pandoc, the app and the `rave` command; the two optional items,
-  Python for RAVE and Node.js, with their versions, ticked unless unticked under
-  Customize); it works offline; quit RAVE
+  templates by name, pandoc, the app and the `rave` command; the three optional items,
+  Python for RAVE, Node.js and Caddy, with their versions, ticked unless unticked under
+  Customize); it works offline, and only the launcher, with Caddy, asks
+  `cert.dipterix.org` for a certificate at its first start; quit RAVE
   in every account first, since a build for the same R minor is replaced, while `data/`
   and `profiles/` stay; R `<x.y>` becomes the Mac's R.
-- ReadMe: starting RAVE; where things are (Python's, Node.js's and the bin folder
-  included); Python and Node.js (`rave run <program>`, `rave configure python`, and how to
-  remove either); using other folders for subject data (admins
+- ReadMe: starting RAVE; where things are (Python's, Node.js's, Caddy's and the bin
+  folder included); Python and Node.js (`rave run <program>`, `rave configure python`, and
+  how to remove either); HTTPS for the launcher (the first-start request, what becomes
+  public, `HTTPS: no` to prevent it, and how to remove Caddy); using other folders for subject data (admins
   edit `paths/data`, `paths/raw` and `paths/bids` in `rave.dcf`; one account copies the
   file and sets `RAVE_PROFILE_PATH`, for example in `~/.Renviron`); who can change what;
   updating RAVE (`rave update`, `rave install r-<name>`); other RAVEs on this Mac (don't
@@ -356,24 +356,26 @@ As read from CRAN's R 4.6.2 arm64 installer:
   pipelines' and snippets' commits and the templates, pandoc (GPL-2.0-or-later, GitHub),
   Python for RAVE (Miniforge, BSD-3-Clause; Python, PSF License; then a table of every
   package in its `LOCK`, conda's and pip's, with version, license and source), Node.js
-  (MIT, followed by its whole `LICENSE` file, which lists the code it includes), the
+  (MIT, followed by its whole `LICENSE` file, which lists the code it includes), Caddy
+  (Apache-2.0, followed by its `LICENSE` file; source on GitHub), the
   compile libraries (mac.r-project.org and `R-macos/recipes`) and GNU Fortran (included or
   not).
-- Conclusion: RAVE is installed; open RAVE in Applications (RAVE.app opens the RAVE
-  window, the launcher, and its sessions open in the web browser; quitting the app in the
-  Dock shuts RAVE down); `rave launcher`, `rave start` and `rave --help` in Terminal; where
-  subject data goes; the logs, in `~/Library/Logs/RAVE` (`Launcher/` and `Session-*/`), if
-  RAVE does not start.
+- Conclusion: RAVE is installed; `rave start` in Terminal opens RAVE in the web browser,
+  `rave job start --type=rave_session` runs it in the background (`rave job list` and
+  `rave job stop` follow and stop it), and `rave --help` lists the other commands; where
+  subject data goes; the logs, in `~/Library/Logs/RAVE` (`Session-*/` and `Jobs/`), if
+  RAVE does not start. The Read Me says the same.
 
 The screens are HTML templates, `installer/macos/resources/{welcome,readme,license,conclusion}.html`.
 Their `@NAME@` placeholders are filled by `build_resources()` in stage `pkg`: the build's
 facts, escaped as HTML (`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@`, `@TEMPLATES@`,
 `@PANDOC_VERSION@`, `@PACKAGE_COUNT@`, `@RAVEMANAGER_VERSION@`, `@PIPELINES_COMMIT@`,
 `@GISTS_COMMIT@`, `@BUILDTOOLS_REPO@`, `@BUILDTOOLS_LIBRARIES@`, `@PYTHON_VERSION@`,
-`@MINIFORGE_VERSION@`, `@NODE_VERSION@`, `@PYTHON_PACKAGE_COUNT@`), and HTML made by the
+`@MINIFORGE_VERSION@`, `@NODE_VERSION@`, `@CADDY_VERSION@`, `@PYTHON_PACKAGE_COUNT@`), and
+HTML made by the
 build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`,
 `@PYTHON_PACKAGE_ROWS@` from the Python `LOCK`, `@NODE_LICENSE@` from Node.js's
-`LICENSE`). A placeholder without a value stops the stage. They use the system font and
+`LICENSE`, `@CADDY_LICENSE@` from Caddy's). A placeholder without a value stops the stage. They use the system font and
 follow the Mac's light or dark appearance.
 
 ### Checks before installing
@@ -527,7 +529,7 @@ same folder, unless the second can't write to it and so falls back to a folder o
   `paths/runtime_root` (it must be a folder only that account can open; see the
   runtime-folder check). `paths/library` and `paths/pandoc` may name the account's own
   library and pandoc, and `paths/conda_env` the account's own conda environment for
-  RAVE's Python (the launcher's Profile page edits these three).
+  RAVE's Python.
   The library must exist and hold `ravemanager` and `rave`; without `paths/library` the
   copy is refused (see below). RAVE started with the copy loads its packages from that
   library, and `rave install` and `rave update` with the copy change that library and that
@@ -739,7 +741,8 @@ as `<build>/bin/rave`, and reached from `/usr/local/bin/rave` through
 `--session=<id>` (below). The script:
 
 - finds its build by resolving its own path, links included (a `readlink` loop, without
-  `-f`), and reads `BUILD`;
+  `-f`), and reads `BUILD`; `RAVE_BUILD_DIR` names another build instead, so the script
+  can run from a checkout (`rave-debug.sh`, for debugging on a vanilla RAVE install);
 - uses CRAN R's `Rscript`; `RAVE_RSCRIPT` overrides it, for tests.
 
 Around every command:
@@ -747,26 +750,33 @@ Around every command:
 - `--profile <file>` or `--profile=<file>` names the profile for this command (the
   maintainer's request, 2026-12-14). It comes before the command or among the command's own
   arguments; for `rave run`, only before the program, since what follows the program is
-  the program's. The script takes it out of the arguments, so neither R nor the launcher
-  sees it, and makes the path absolute (a relative path is taken from the working folder,
-  and a leading `~/` is the home folder). The file must exist. The script then exports
+  the program's. The script takes it out of the arguments and makes the path absolute (a
+  relative path is taken from the working folder, and a leading `~/` is the home folder).
+  The commands R's `ravemanager:::cli_command()` runs (below) get it back as their last
+  argument, `--profile=<absolute path>`; no other R process gets it as an argument. The file must exist. The script then exports
   `RAVE_PROFILE_PATH=<path>` and `RAVE_PROFILE_STRICT=true`, so every R process it starts,
   and the program under `rave run` with its children, use that profile, and a profile with
   problems stops the command instead of falling back to the pkg's profile (see "Choosing
   the profile"). Given twice, the last one counts. `--version` and `--help` take it too,
   and apply no profile.
-- Before any command except `--help`, it checks that R exists, that R's minor equals
+- Before any command except `--help`, `rave launcher` and `rave job log` (which run no R),
+  it checks that R exists, that R's minor equals
   `RMinor` (a probe with `Rscript --vanilla`), and that the library holds `ravemanager`,
   `rave` and `docopt`.
-- `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
+- `start`, `run`, `install`, `update`, `configure python`, `session new`,
   `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`
-  refuse to run under `sudo` (when `SUDO_USER` is set). Of these, `start`, `install`,
+  refuse to run under `sudo` (when `SUDO_USER` is set), and so do the commands R's
+  `cli_command()` runs: `job` (but `job log`), `status`, `profile`, `info`, `package`,
+  `module`, `template list`, `subject samples`, `snippets status`, `session list` with
+  `--all` or `--json`, `session delete`, and any word the script does not know. Of these,
+  `start`, `install`,
   `update`, `configure python`, `session new`, `template add`, `snippets update`,
-  `snippets use-shared` and `subject` apply the profile, which saves RAVE's settings and
+  `snippets use-shared`, `subject install` and `subject openneuro` apply the profile, which
+  saves RAVE's settings and
   links or unpacks snippets into the account's R folders; the program `run` starts may do
-  the same. `launcher` applies only the
-  launcher's own profile, to its own process; `session list` and `session stop` read the
-  profile and apply nothing. Under `sudo`, R runs as another account (usually root) and may keep the caller's
+  the same. `session list`, `session stop` and the commands `cli_command()` runs read the
+  profile and apply nothing. Under `sudo`, R runs as another
+  account (usually root) and may keep the caller's
   `HOME`, so those files would belong to that account, and the caller's own RAVE could not
   change them afterwards. Root without `sudo` (MDM scripts) is not refused, and
   administrators don't need `sudo`: they can write the library. `--version` and `--help`
@@ -774,19 +784,22 @@ Around every command:
   (decision 6, and answer M5 for `run` and `configure python`).
 - Every R process it starts reads `~/.Rprofile` as usual (decision 15), except the R-minor
   probe and the one that gives `rave run` its variables, which run with `--vanilla`, and
-  `session list` and `session stop`, which run with `--no-init-file`: they apply no
-  profile, their output is read by programs, and quitting RAVE.app must not depend on
-  `~/.Rprofile`. (`rave launcher` runs `Rscript --vanilla`.) So a `~/.Rprofile` that fails
-  makes the other commands fail, those the launcher runs included (a new session, an
-  install, a download): R's error is in `launcher.log`, which the launcher's terminal
-  panel shows. No R process it starts reads its standard input, which under `rave run`
+  `session list` and `session stop`, which run with `--no-init-file`, as do the commands
+  `cli_command()` runs and a job's runner (`R/cli-job-runner.R`):
+  they apply no profile, their output is read by programs, and quitting RAVE.app must not depend on
+  `~/.Rprofile`. So a `~/.Rprofile` that fails
+  makes the other commands fail. A job's command is this script run again (`rave --log
+  <log> <words>`), so it reads `~/.Rprofile` as that command does: `rave job start` works,
+  and the job fails, with R's error in its log. No R process it starts reads its standard input, which under `rave run`
   belongs to the program.
 - It exports `R_LIBS=<build>/library` and `RAVE_PKG_PROFILE=<root>/profiles/rave.dcf`
-  (`/Applications/rave/profiles/rave.dcf` when installed). Its R code starts with
+  (`/Applications/rave/profiles/rave.dcf` when installed); a `RAVE_PKG_PROFILE` already
+  set is kept (`rave-debug.sh` sets it). Its R code starts with
   `.libPaths(c("<build>/library", .libPaths()))`, with the path written into the code,
   because `~/.Renviron` overrides variables the shell set, `R_LIBS` included.
 - The commands that apply the profile (`start`, `install`, `update`, `configure python`,
-  `session new`, and the content commands `template`, `snippets` and `subject`) run `pkg_profile_path()`, then
+  `session new`, and the content commands `template add`, `snippets update`, `snippets
+  use-shared`, `subject install` and `subject openneuro`) run `pkg_profile_path()`, then
   `use_profile(p, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE)`,
   then `warn_foreign_namespaces("<build>/library")`. When `RAVE_WARNING_FILE` names a
   file, each warning of these three calls is also appended to it, one per line; RAVE.app
@@ -794,6 +807,12 @@ Around every command:
 - `warn_foreign_namespaces()` warns when a package was loaded, before the profile, from a
   folder that is neither RAVE's library nor R's own library. The warning is an
   implementation choice (open to change); see decision 15.
+- The commands R's `cli_command()` runs (`cli_route()` in the script: the commands listed
+  under `sudo` above) refuse `sudo`, check the build, then `exec` `Rscript --no-init-file`
+  with `ravemanager:::cli_command(<words>, <root>, <script>)`, the profile, when one was
+  given, as `--profile=<absolute path>` last, and standard input from `/dev/null`. They
+  read the profile (`pkg_profile_path()`) and never apply it. `rave launcher` prints its
+  notice before any check; `rave job log` is plain bash.
 
   ```
   Loaded before RAVE's profile, from outside RAVE's library (a line in ~/.Rprofile?): <pkg> (<library>), ...
@@ -812,15 +831,84 @@ Commands:
 | `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
 | `rave template add <name>...` | Any account; refuses `sudo`; needs the internet. Applies the profile, then downloads each brain template into the shared folder: `threeBrain::download_template_subject(<name>)` for a threeBrain template such as `N27`, and `rpyANTs::ensure_template(<name>)` for `ants-<name>`. A failure gives `rave template add <names> failed. Check the names and your internet connection.` and exit status 1. |
 | `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the account's snippet folder, normally a link to the shared one (so the update reaches every account whose folder links there). |
-| `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the account's snippet folder becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` The launcher's Configuration page queues it with "Use the shared snippets". |
+| `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the account's snippet folder becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` A job runs it: `rave job start --type=use_shared_snippets`, titled "Use the shared snippets". |
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
-| `rave launcher [--port <n>] [--no-browser]` | Any account; refuses `sudo`. Fails with `RAVE build <BuildId> is incomplete. Run the RAVE installer again.` when `<build>/share/launcher/launcher.dcf` (the launcher's own profile, written by the build; not the launcher's state file in `~/Library/Logs/RAVE/Launcher`) is missing. `exec`s `Rscript --vanilla` with code that sets `.libPaths("<build>/library", include.site = FALSE)`, has the comment line `# rave-pkg-launcher:<BuildId>`, applies the launcher profile's variables to the process (`apply_env(pkg_profile_env(launcher.dcf))`; the account's RAVE settings are not touched), then sources `<build>/library/ravemanager/launcher/start-launcher.R`. The arguments after the code are the word `launcher` (so Rscript doesn't read the options as its own), then `--port=<n>` and `--no-browser` when given. |
-| `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: the launcher sets it and reads the id there, because the command's output goes to `launcher.log`, which other commands write too. |
-| `rave session list` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_launcher_sessions()`). The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
+| `rave launcher [anything]` | Any account. Prints `The RAVE launcher is being rebuilt and is not in this version. Open RAVE with rave start, or run it in the background with rave job start --type=rave_session (rave --help lists the commands).` and exits with status 1, whatever the options are, before the `sudo` check and the R checks. |
+| `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: a session job's runner sets it and reads the id there, since the command's output goes to the job's `start.log`, between the header and the footer of `rave --log` and with R's other output. |
+| `rave session list [--all] [--json]` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_profile_sessions()`). `rave session list --all` lists the sessions of every profile, and `--json` gives an array of objects, one per session, with every column. The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
+| `rave job start --type=<type> [options]` | Makes a job: detached work that goes on after the command returns, with an id such as `job-261215-063751-AB12`. Prints the id (with `--json` the job's record). `--wait` then waits as `rave job wait` does: for `rave_session` until the session answers, for the other types until the job has ended, then prints one line: `<job> runs at <url>` or `<job> is done` (exit status 0), `<job> failed: <why>` or `<job> was stopped` (exit status 1). The types, with the words and options each takes: `rave_session` (a RAVE session; `--port`, `--host`, `--session=<id>`, `--open`); `install` (the names `rave install` takes: `r-<name>`, `py-<name>`, `pip-<name>`); `update` (none); `add_template` (template names, as `rave template add` takes them, each one RAVE offers); `add_subject` with `--method=native` (one sample subject that `rave subject samples` lists, a URL, or the full path of a folder or a `.zip` file) or `--method=openneuro` (one accession number, with `--subjects=a,b` and `--tag=<tag>`); `update_snippets` and `use_shared_snippets` (none). Every type takes `--owner`, `--client`, `--wait` and `--json`. The work is R's (`ravemanager:::cli_job_start()`); see The `rave job` command below. |
+| `rave job list [--type=<type>] [--owner=<name>] [--status=<status>] [--json]` | One line per job, ended ones too, newest first: the job, type, status, owner, creation time, and a session's id and address or the title. With `--json`, an array of objects with the keys `job`, `type`, `title`, `status`, `owner`, `client`, `created`, `started`, `finished`, `profile`, `command`, `method`, `session_id`, `session_path`, `host`, `port`, `url`, `log`, `start_log`, `pid`, `exit_status`, `error`, `stopped_by`, `message` and `warnings`. |
+| `rave job show <job> [--json]` | The record of one job: its `job.dcf` fields as `Name: value` lines, with `Status:` after `Job` and `Type`, and `Error:` last for a failure the record does not explain; with `--json` the object `rave job list --json` gives for it. |
+| `rave job wait <job> [--timeout=<seconds>]` | Waits until the job has got as far as `rave job start --wait` waits for, and prints the same line. |
+| `rave job log <job> [--follow]` | Prints the runner's output (`runner.log`, when it is not empty), the job's `start.log` and its log; with `--follow` it goes on printing the log. Plain bash, with no R. |
+| `rave job stop [--force] [--by=<name>] <job>...` or `--all [--owner=<name>]` | Stops the jobs (`--all`: every job that waits or runs, of `--owner` when given) and prints `Stopped <job>`. A running install or update stops only with `--force`, since stopping it halfway can leave a library broken. `--by=<name>` is recorded as who stopped it (`stopped_by`). |
+| `rave job delete <job>...` | Deletes the job's folder and, for a session job, the session's folder and its `Session-<id>/` log folder. A job that is queued, starting, running or stopping is refused: stop it first. |
+| `rave job sweep [--max-days=<n>] [--keep-days=<n>]` | Stops sessions that ran more than `--max-days` days (2 by default) and deletes the folders of ended jobs, and the old `Session-*` log folders no job owns, whose newest change is more than `--keep-days` days old (30 by default). 0 means never. |
+| `rave status [--json]` | The RAVE sessions and the jobs in one call: two lines (`Sessions:` and `Jobs:`, each with its counts), or with `--json` an object with `sessions` and `jobs`, all of them. The Django launcher (launcher 2: `inst/launcher2/` of ravemanager, started by `ravemanager::start_launcher2()`) polls it. |
+| `rave profile list [--json]` | Lists the application's profiles and the account's own: name, kind, whether the account can write it, and its path. |
+| `rave profile show <profile> [--json]` | Prints the profile's label, its path and each field; an editable field is marked, with its description. With `--json`, also `templates` (the template brains installed with RAVE, which `threeBrain/template_subject` may name) and `folders` (`user` and `application`: where a copy may go, each with `path` and `writable`). |
+| `rave profile check <profile> [<field>=<value>...] [--json]` | Says what problems the profile has with those changes applied, saving nothing; exit status 1 when there are any. |
+| `rave profile set <profile> <field>=<value>... [--as=<name> [--to=user\|application] [--overwrite]] [--json]` | Saves the changes in the profile's own file, an application profile's in `/Applications/rave/profiles` too, when the account can write it (else it says to save a copy). With `--as=<name>` (Save As) it saves a copy with the changes instead, even with none: a new profile among the account's own, or with `--to=application` among the application's (written with mode 0664, as the installer's, so the administrators can change it). A name taken in that folder (case ignored; the installer's is `default`) is refused unless `--overwrite` is given, and a file there that is not a profile (`additions.dcf`) is never replaced. Writes nothing when problems remain; a replaced file keeps its mode. |
+| `rave profile import <file> [--name=<name>] [--to=user\|application] [<field>=<value>...] [--json]` | Saves a profile file, with the changes, as a new profile among the account's own, or with `--to=application` among the application's; the name is the file's (letters, digits, `.`, `_` and `-`) unless `--name` gives one. Writes nothing when the name is taken in that folder or problems remain. |
+| `rave info [--json]` | Shows this installation: the account, the build (`BUILD`: its id, R version and date, and the versions of Python, Node.js, pandoc and Miniforge in it; `UPDATED`: when, by whom and how it last changed), its age, the Python of the profile in use, the folders with the profile in use and the installer's, this Mac's addresses and the build's sessions in every account. A value that is not known is empty (`""` in JSON). |
+| `rave package list [--python]` | Lists the R packages installed in the profile's library, or with `--python` the Python packages of its Python environment, with the installer of each (conda, pip). |
+| `rave package missing` | Lists the R packages that are missing, so they can be installed again after a change. |
+| `rave module list` | Lists the RAVE modules. |
+| `rave module show <module>` | Shows one module. |
+| `rave template list` | Lists the brain templates RAVE offers and the installed ones: threeBrain's template brains (and the profile's default) and the ANTs templates (`ants-<name>`). |
+| `rave subject samples` | Lists the sample subjects. |
+| `rave snippets status` | Shows the state of the RAVE snippets (the folder, and whether it links to the shared one). |
+| `rave session delete <id> [--json]` | Deletes one session that neither runs nor starts: its folder in the runtime folder, its `Session-<id>/` log folder and the job that owns it. A session that runs or starts, or whose job is queued, starting, running or stopping, is refused (`<id> is <status>: stop it before you delete it.`), as is an id no session list shows (`rave session delete: no session <id>`): the text on standard error, exit status 1. With `--json` a deleted session prints `{"session": "<id>", "deleted": true}`. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
+
+Commands that list or show things take `--json`: `--json` gives the output for programs, which
+read it instead of the lines made for people (`rave job list --json`, `rave session list --json`,
+`rave status --json`, `rave profile list --json`, and so on).
+
+### The `rave job` command
+
+A job is detached work with an id, `job-<yymmdd>-<HHMMSS>-<4 of A-Z and 0-9>`, that runs
+after the command that started it returns. Nothing runs in the background to keep a job's
+status up to date: every read works the status out again, from the job's record, the
+process table and, for a session, the session's own record and port.
+
+- `rave job start --type=rave_session --wait` prints the job's id, then `<job> runs at <url>`
+  once the session answers (exit status 0); `rave job list --json` then has the job with
+  the status `running`.
+- The job's folder is `~/Library/Logs/RAVE/Jobs/<job>/`: `job.dcf` (its record), `args`
+  (the `rave` words it runs, one per line), `runner.log` (the runner that waits for the
+  queue and starts the work: its own output), `start.log` (a queued job's "Waiting for
+  <job> to end." lines; for a session job, the log of its `rave session new`) and `output.log` (what the
+  work printed, between a header and a footer). A session job's session lives in its own
+  `Session-<id>/` folders; `rave job delete` removes those too.
+- The status is one of:
+
+  | Status | Meaning |
+  | --- | --- |
+  | `queued` | waits for the jobs ahead of it (see the queue below) |
+  | `starting` | a session's runner has begun, until the session answers (the other types never show it: they are `queued` until their command starts) |
+  | `running` | the work runs; for a session, the session answers on its port |
+  | `stopping` | a stop was asked, and a process of the job still lives |
+  | `stopped` | it was stopped |
+  | `done` | it ended with exit status 0 |
+  | `failed` | it ended with another exit status, or never got to run; `error` says why: for a command that ended with another exit status, its last message and the status, `<message> (exit status <n>)` |
+
+- The queue: every type but `rave_session` changes the library, the Python environment,
+  the subjects or the snippets, so such a job waits (`queued`) until every live job of
+  those types made before it has ended, and they run one at a time in the order they were
+  made. Sessions never wait.
+- `rave job stop` stops a job's own processes only (found by the texts of their command
+  lines, never by the id alone); a running `install` or `update` needs `--force`.
+- `rave job sweep` has two limits, in days: `--max-days` (2) stops a session that has run
+  longer, and `--keep-days` (30) deletes the folders of jobs that ended longer ago.
+  0 turns a limit off. The Django launcher runs it; it can also be run by hand.
+- The commands read and write the account's own `~/Library/Logs/RAVE`, and the session
+  folders in the profile's runtime folder (`/tmp/tmp-rave-cache-<user_md5>/sessions/`): a
+  session job's `rave session new` makes one, and `rave job delete` and `rave session
+  delete` remove it.
 
 Shared and own targets: `install` and `update` first ask, in an R process of their own,
 where the profile installs: `ravemanager:::pkg_install_targets()` prints
@@ -830,8 +918,7 @@ where the profile installs: `ravemanager:::pkg_install_targets()` prints
 `install` with `py-` or `pip-` names, a profile without a Python environment (the
 `configure python` message). The library is shared when it is `<build>/library`, the Python
 environment when it is under `<root>/ExternBin/conda`: every account uses them. A command
-that changes a shared target needs write access to `<build>/library` (admins), warns about
-RAVE.app in other accounts, refuses while a RAVE of this build runs in any account, and
+that changes a shared target needs write access to `<build>/library` (admins), refuses while a RAVE of this build runs in any account, and
 records the change afterwards (below). A profile's own library or Python environment needs
 only an account that can write to it, and the command refuses only while a RAVE of this
 build runs in this account (`pgrep -U <uid>`); it records nothing, and R's-library copy of
@@ -839,10 +926,7 @@ ravemanager is not refreshed. `install` with names for both kinds gets the check
 Installing into the profile's own targets is the maintainer's decision; the checks for
 them are implementation choices (open to change).
 
-`install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. For a
-shared target, before the running-RAVE check they print, and go on,
-`RAVE.app is open in other accounts (<users>). Ask them to quit RAVE.app first: packages replaced under it can make it fail until it restarts.`
-when `pgrep -f rave-pkg-launcher:<BuildId>` finds processes of other accounts. After a
+`install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. After a
 success, a separate R call writes `<build>/UPDATED` (`write_updated_record()`, change
 `rave install r-foo ...` with the names that went to shared targets, or `rave update`) and,
 for `install`, adds those names as given to `<root>/profiles/additions.dcf`
@@ -865,9 +949,9 @@ Messages:
 - No R: `R is not installed. Run the RAVE installer again; it installs R <RMinor>.`
 - The library lacks `ravemanager`, `rave` or `docopt`:
   `RAVE build <BuildId> is incomplete. Run the RAVE installer again.`
-- `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
-  `session stop`, `template add`, `snippets update`, `snippets use-shared` or `subject`
-  under `sudo`:
+- `start`, `run`, `install`, `update`, `configure python`, `session new`,
+  `session stop`, `template add`, `snippets update`, `snippets use-shared`, `subject` or a
+  command R's `cli_command()` runs (see "Around every command") under `sudo`:
   `RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave <command>`
   `<command>` is the command as given, as in the other messages (for example
   `rave start --no-browser`).
@@ -920,9 +1004,8 @@ Other messages:
   `subject openneuro` that fail: `rave <command and its names> failed. Check the names and
   your internet connection.` (after R's own error; for `snippets use-shared`, which needs
   no internet, that error is the one that says what is wrong);
-- `rave launcher: --port needs a number after it.` and
-  `rave launcher: --port needs a number, not <text>.`; any other option prints the usage
-  and exits with status 1;
+- `rave launcher`, with any options: the notice in the table above, on standard error,
+  exit status 1;
 - `rave session stop`: `rave session stop: \`<text>\` is not a session id.` (exit status 1),
   `rave session stop: no session <id>` (no record of it; exit status 1),
   `<id> is not running` (the session has ended; exit status 0) and
@@ -944,24 +1027,24 @@ Every message is printed alone on its line, on stderr, and the command exits wit
 Order of checks: `--profile` and `--log` first (a profile that is not a file stops the
 command; with `--log`, the header is written and the command runs as a child, which does
 the rest); then usage and name errors, so `rave install --help`, `rave run --help`, a bare
-`rave run`, `rave launcher --port x` and `rave session stop <not an id>` need no R; then,
-for `start`, `run`, `install`, `update`, `configure python`, `launcher`, `session new`,
+`rave run` and `rave session stop <not an id>` need no R; then,
+for `start`, `run`, `install`, `update`, `configure python`, `session new`,
 `session stop`, `template add`, `snippets update`, `snippets use-shared` and `subject`, the
-`sudo` check; then
-the R checks (for `launcher`, then that `<build>/share/launcher/launcher.dcf` exists);
-then, for `install` and `update`, the targets probe, then for a shared target the
-writable-library check, the warning about RAVE.app in other accounts (it only warns) and
+`sudo` check (for the commands R's `cli_command()` runs too); then
+the R checks; then, for `install` and `update`, the targets probe, then for a shared target the
+writable-library check and
 the running check, and for a profile's own target the writable check and this account's
 running check. `rave run` then reads the
-profile's variables, and only then looks for the program. Unknown commands skip the
-checks.
+profile's variables, and only then looks for the program. An unknown command goes to
+`cli_command()`, after the `sudo` check and the R checks, and gets the usage (exit status
+1). `rave launcher` and `rave job log` skip the checks.
 
 `install`, `update` and the content commands (`template add`, `snippets update`, `snippets
 use-shared`, `subject install` and `subject openneuro`) run their R under
 `/usr/bin/caffeinate -i`, so the Mac
 doesn't sleep during a long install or download. All but the first R process of `update`
 (the ravemanager check) also set `RETICULATE_USE_MANAGED_VENV=no`, as Homebrew's script
-does. `start`, `launcher` and the `session` commands don't use `caffeinate`: the Mac may
+does. `start` and the `session` commands don't use `caffeinate`: the Mac may
 sleep while RAVE runs.
 
 Refreshing R's-library copy: the build's ravemanager is copied to
@@ -998,181 +1081,6 @@ Known limits:
   this limit: it writes RAVE's library into its R code. `rave run Rscript --no-environ ...`
   skips `~/.Renviron` (checked with R 4.6).
 
-### The launcher
-
-The launcher is the page RAVE.app shows (`rave launcher` serves it on `127.0.0.1`, for a
-browser too). Its pages:
-
-- Apps: a card for each kind of app. RAVE Sessions lists the sessions of every profile
-  to choose from, and those of profiles deleted since (so that they can still be
-  stopped), newest first, with New session in its header; each row has the session's id
-  (it holds the time it was made), the profile it was started with (its file's path on
-  hover; `unknown` for a session made in Terminal or by an older launcher), its address,
-  its status, and its operations as icons with tooltips: Start (Stop while it runs or
-  starts), Open in browser, Log, Open folder (in Finder) and Delete (a second click within
-  4 s deletes); those that do not apply are faded. The address is the host and port the
-  session listens on (`Host` and `Port` in its `server.dcf`; shidashi's `server-info.log`
-  for a session started in Terminal, while it runs): while the session runs, a link that
-  opens it as Open in browser does; in grey while it starts (where it will listen) and
-  once it has stopped (where it listened last); `-` when it is not known. New session and
-  Start first ask for the profile, then where RAVE listens, localhost (this Mac only) or
-  all network interfaces (`0.0.0.0`, so that other computers can open it too), and on
-  which port: empty or 0 for a random free one, otherwise one from 1024 to 65535 that no
-  program uses. New session starts from localhost and a random port, Start from the host
-  and the port of the session's last start; either can be changed. A new session can
-  start with any profile, the default one first. The session keeps it (`Profile` in its
-  `server.dcf`): Start starts it with that profile again and does not ask, and Stop stops
-  it with it. A session whose profile was not recorded, or is gone, starts with a profile
-  that keeps its sessions in its folder, since `rave start --session` looks for it there.
-  A profile `rave --profile` would refuse (one with problems) is refused, with its
-  problems. The launcher reaches a session at `127.0.0.1` either way; there is no choice
-  of one network address, where it could not. A session on all interfaces has its port in
-  the toast that says it runs, and in its row.
-- Profile: one card, RAVE Profile, with the menu "Profile" in its header. Profiles are
-  chosen from two folders only: the application's, the folder of the installer's profile
-  (`/Applications/rave/profiles/`, where an administrator adds profiles by hand), and the
-  account's own, `~/Library/Application Support/RAVE/profiles/`. They show as `default
-  (Application)` (the installer's `rave.dcf`), `<name> (Application)` and `<name> (User)`,
-  named by their file names; a `.dcf` file that does not read as a profile (such as
-  `additions.dcf`) is left out. The menu ends with `[Import profile]`, a dialog with a
-  drop zone for a `.dcf` file (`dipsaus::fancyFileInput()`, or shiny's file field without
-  dipsaus) and the profile's name, filled from the file's name. The name cannot be one a
-  profile has already, case aside: an existing profile is changed by choosing it. The
-  imported profile shows as `<name> (Unsaved)`, is not the default, and is written nowhere
-  until Validate & Save finds no problems in it (the page's copy goes when the page
-  closes). The card shows the editable fields, each labelled with what it is (for
-  example "Path to processing folder (`paths/data`)"): `paths/data`, `paths/raw`,
-  `paths/bids` and `threeBrain/template_subject`, and in a User or Unsaved profile also
-  `paths/library`, `paths/pandoc` and `paths/conda_env` (a profile from another Mac may
-  have them elsewhere, and an account may keep its own Python environment). The other
-  fields, `paths/runtime_root` and `paths/conda` among them, are read only and described,
-  folded in a `<details>`; then Validate & Save, Validate and Revert. Validate
-  & Save saves only a profile without problems, and only into the account's folder: a
-  profile of the account's own in place, an imported one under its name, and changes to
-  an application profile as the account's own copy under the same name (`default
-  (User)` for the installer's), refused when that copy is there already. What it saves
-  becomes the default profile: the page opens on it, and New session and Configuration
-  choose it first. Choosing a profile in the menu only shows it. The launcher never
-  writes into the application's folder.
-  On every page, what an action did, or why it did not, shows as one of shidashi's
-  toasts at the top right (an error stays until it is closed).
-- Configuration: the menu "Profile" at the top chooses the profile the page is about, the
-  default one first, and every card is about it, in this order: Add new subjects (by
-  method: a sample subject or a URL, a data set of OpenNeuro, or a RAVE subject archive,
-  a `.zip` file on this Mac that RAVE.app's file chooser picks or whose full path is
-  typed; there is no upload, since an archive can be tens of GB), Code snippets (Update
-  snippets, and "Use the shared snippets" for an account whose snippet folder is its own;
-  the snippets are the account's, whatever the profile), Templates (template brains and
-  ANTs templates, in the profile's data folder), then R packages and Python packages side
-  by side, each with its Add row in its footer and, for R, Update RAVE in its header. The
-  packages listed are those of the profile's own library and Python environment
-  (`ravemanager:::profile_targets()`), which `rave install` and `rave update` change;
-  without that environment, Python packages says why (the `configure python` message
-  when it would be the installer's, otherwise "This profile has no Python environment.")
-  and where the profile expects it ("Expected at <folder>"), when the profile names one. The
-  build's, which every account shares, need an administrator (a standard account sees
-  the buttons disabled, with the `rave` command for an administrator and Copy); an
-  install or update there first asks to close RAVE.app in every account, and the launcher
-  restarts when it ends; the reinstall of packages a new build lacks is offered for these
-  only. A profile's own library and Python need an account that can write them and none
-  of the account's RAVE sessions of this build running; there is no dialog and no
-  restart. A profile with problems has them listed under the menu, and nothing runs
-  with it. (A RAVE modules card is hidden until RAVE modules can be added from here.)
-- About: two cards. About RAVE has the cover of the RAVE paper (the launcher ships that
-  picture, so the page loads nothing from the network), RAVE's website (rave.wiki), how to
-  cite RAVE (its two papers) and the RAVE modules installed, each of which opens a dialog
-  with its details and citations (ravepipeline reads them from the module's `DESCRIPTION`
-  and `CITATION`; the dialog needs ravepipeline). Build has the build, when it last
-  changed, by whom and how (`<build>/UPDATED`), the logs folder, and how to uninstall.
-
-What changes RAVE or its sessions runs as a `rave` command with the profile it is about:
-the session's, or the one chosen in Configuration.
-Installs, updates and downloads wait in a queue and run one at a time. Every command the
-launcher runs writes into the launcher's one log, `~/Library/Logs/RAVE/Launcher/launcher.log`
-(through `rave --log`), between its `# command:` header and its `# finished` footer; when
-several run at once, their lines may interleave. A session writes its own
-`Session-<id>/console.log`. The terminal panel (the top bar's Terminal button) shows
-`launcher.log` (Launcher), then `launcher.log.1` (Launcher (previous)) once a rotation
-has made it, and the `console.log` of each session made since the build last
-changed (`Updated` in `<build>/UPDATED`, or else the start of the day of `Date` in
-`<build>/BUILD`; every session when neither can be read), newest first, and always the
-log it shows; read only, with Copy and Show in Finder. It opens when a queued command
-starts. The badge on the Terminal button counts the sessions running and the commands
-running; on hover it says how many sessions and commands run and how many commands wait.
-
-The status bar shows the account and its kind (admin or standard), the build
-(`RAVE <BuildId>` and its age mark), R and, when installed, Python for RAVE, then the
-sessions running. The age mark is the age of the build's last change, `Updated` in
-`<build>/UPDATED` (or, when there is none that can be read, `Date` in `<build>/BUILD`): a
-green circle under 91 days, a yellow one from 91 days, a red one from 182 days, and none
-when neither date can be read. Nothing shows on hover; About has the change.
-
-The pages follow what changes through the launcher's one poll (`inst/launcher/R/poll.R`),
-a round once a second: the terminal panel gets what its log gained (its menu of logs is
-read again at most every 2 s), the badge and the status bar their counts, Apps its
-sessions (read again every 5 s, and sooner after the launcher's own changes), Profile and
-Configuration the profiles their menus list, and Configuration the snippet folders and
-the lists of the profile chosen, once a command started or ended or its file changed.
-A round in which nothing changed sends a page nothing, so the page's busy bar stays still.
-
-Each account runs its own copy of the app, in
-`~/Library/Application Support/RAVE/LauncherApp/`: every start of the launcher replaces
-it, except `user-settings.dcf`, the account's settings: the default profile (`Profile`,
-the one the Profile page saved last; a file outside the two profile folders, which an
-earlier launcher could open, is not used, and the installer's profile is used instead),
-whether the terminal panel is open (`TerminalOpen`) and the window's size (`WindowWidth`,
-`WindowHeight`), which RAVE.app reads. Fields it does not know are kept (an earlier
-launcher's port choice, `PortMode` and `Port`, among them; nothing reads them now).
-
-What is kept of the logs (`~/Library/Logs/RAVE/`):
-
-- At each start, the launcher deletes a `Session-<id>/` folder whose `server.dcf` (or,
-  without one, the folder) is older than 30 days, unless the session runs
-  (`prune_launcher_logs()`), and what an earlier build of the launcher wrote instead of
-  `launcher.log`: `Launcher/commands/`, `Launcher/console.log` and `console.log.1`
-  (`remove_legacy_logs()`).
-- `Launcher/launcher.log` is copied to `launcher.log.1` (replacing an older one), then
-  emptied in place, when it is past 10 MB: by the launcher when it starts, and before it
-  starts a command or a session while none of its own commands runs (a session writes its
-  own `console.log`, so a running one does not count), and by RAVE.app before it starts a
-  launcher, and when it shuts down, once no install or update runs (before it stops the
-  sessions and the launcher). So a command's output, its `# finished` footer and the
-  launcher's line about its end stay in one file, which can pass 10 MB while commands
-  run. The rotation waits only for the launcher's own commands, and RAVE.app's at a shut
-  down only for installs and updates: past 10 MB, it can still split the output of a
-  command that another launcher started (a `rave launcher` run from Terminal, or one that
-  was stopped or crashed while the command ran), or of a download or other command that
-  runs while RAVE.app shuts down. The file stays the same, so whatever writes into it
-  (RAVE.app, a command that runs) goes on writing into it; lines written between the copy
-  and the emptying are lost. Neither file is deleted.
-
-### `ravemanager::start_launcher()`
-
-The launcher is an R and shiny app (`inst/launcher`), and `rave launcher` is only one way
-to start it. `ravemanager::start_launcher(port = NULL, launch_browser = TRUE)` is the
-vanilla launcher in one call, for the R of a build or for a developer's R (for example
-`Rscript --vanilla -e 'ravemanager::start_launcher()'`). It uses base R and utils only,
-and reaches shiny and shidashi (and processx and httpuv) through `asNamespace()` once the
-launcher starts, so ravemanager has no new dependency. The build it works with is the one
-above the library ravemanager was loaded from, or else the one the installer's profile
-names; without a build it still opens, but cannot run `rave` commands.
-
-It returns 0 when the launcher has stopped or ran already (it then only prints the
-address), and 75 when the launcher stopped to be started again, after `rave update` or an
-install replaced packages it had loaded (`rave launcher` exits with that status; RAVE.app
-starts it again). An interrupt (RAVE.app's SIGINT, or Ctrl+C) cancels the downloads the
-launcher runs or has queued (templates, snippets, subjects), and never an install or an
-update, which goes on to its end in its own process group, as the sessions do.
-
-Each start of a session by the launcher gives `rave start` an empty
-`~/Library/Logs/RAVE/Session-<id>/warnings.txt` to write its warnings to
-(`RAVE_WARNING_FILE`). When the start ends, running or failed, the warnings show once in
-the Apps page's toast (cut to 300 characters, with "(see warnings.txt)"), with the
-address of a session that runs, or with the failure. A session started with `rave start`
-in Terminal has no such file. The launcher also writes the line `library paths: ...` to
-`launcher.log`, the `.libPaths()` it runs on: the build's library, then R's own, whatever
-`~/.Rprofile` and the personal library hold. CI reads that line.
-
 ### The app: `/Applications/RAVE.app`
 
 - The same name for every build (decision 8). Bundle id `org.rave-ieeg.RAVE`; its version
@@ -1183,22 +1091,20 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   `installer/macos/app/Launcher.swift` for starting and stopping the launcher), compiled
   by `swiftc` in stage `app`. It starts `rave launcher --no-browser`, and shows the
   launcher's page in a window of its own (a `WKWebView`) instead of in the browser. The
-  launcher starts, stops and shows the RAVE sessions (see The launcher); the app only
-  holds the window. Links to other sites and to a session open in the default browser.
+  launcher is being rebuilt: `rave launcher` prints that the RAVE launcher is being
+  rebuilt and is not in this version, and exits 1 (see the table above).
+  RAVE.app then reports that the launcher stopped before it was ready (the alert below),
+  with the notice in `launcher.log`. RAVE runs from Terminal meanwhile: `rave start`, or
+  `rave job start --type=rave_session` for the background. Links to other sites and to a
+  session open in the default browser.
 - When the user opens it, the window says "Starting RAVE" until the launcher's page
   answers (up to 180 s), then shows the page. The launcher's output goes to its log,
   `~/Library/Logs/RAVE/Launcher/launcher.log`, where the app adds its own lines, which
   start with `# RAVE.app`. The page's address is the `URL: ` line the launcher prints
   there (or its `launcher.dcf`); as the commands the launcher runs write into that log
   too, the app takes only a loopback address (`127.0.0.1`, `localhost` or `::1`).
-- The launcher it uses:
-  - One of this account that carries RAVE's marker (`rave-pkg-launcher:<BuildId>` on its
-    command line) is adopted, also when it was started with `rave launcher` in Terminal.
-    Quitting RAVE.app then stops it, and if it ends meanwhile, RAVE.app starts a new one.
-  - A launcher that has no marker, has another build's marker or belongs to another
-    account is only used (the window shows its page), and never signalled.
-  - A launcher started from an R console with `ravemanager::start_launcher()` is left
-    alone in the same way.
+- Until the rebuilt launcher is there, none runs, so the app has none to use or to
+  stop when you quit; the sessions are stopped as below.
 - With the window open, closing it or quitting (Cmd+Q, or Quit in the Dock menu) while
   sessions run asks: "Shut down RAVE", "Keep RAVE running in the background" or Cancel.
   The sessions counted are those recorded in the account, of any build, and those this
@@ -1248,7 +1154,9 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   down runs (TERM to the R process, its descendants and the process groups they lead;
   then, once they have ended or after 10 s, KILL to those that still run and to what is
   left of those groups).
-- The window's size is kept in the launcher's `user-settings.dcf`; the app only reads it.
+- The window's size (`WindowWidth`, `WindowHeight`) is read from
+  `~/Library/Application Support/RAVE/LauncherApp/user-settings.dcf`, which the old
+  launcher wrote; the app only reads it.
   The window offers folder and file pickers to the launcher's page (a bridge for the
   choose-folder and choose-file buttons).
 - The `Info.plist` is written by stage `app`, with `NSAllowsLocalNetworking` so the window
@@ -1258,23 +1166,77 @@ in Terminal has no such file. The launcher also writes the line `library paths: 
   tests, `RAVE_APP_RAVE` replaces the `rave` command and `RAVE_APP_PORT` the first port
   tried by the helper.
 
+### HTTPS for the launcher
+
+Caddy (the optional component `org.rave-ieeg.rave.caddy`, ticked by default) lets each
+account's launcher (launcher 2, `inst/launcher2/`) serve its pages over HTTPS beside HTTP.
+Caddy, a child of the launcher, ends TLS on `HttpsPort` (8443 by default) and passes the
+requests to the launcher's own port on `127.0.0.1`; the launcher trusts the forwarded
+headers only from `127.0.0.1`. RAVE sessions keep their HTTP addresses for now.
+
+- The first start of a launcher with Caddy, when its `settings.dcf` has no `HTTPS` field
+  (`auto`), asks `https://cert.dipterix.org` for a certificate in the background, while
+  the launcher already serves HTTP. The launcher makes an ECDSA P-256 key with macOS's
+  `/usr/bin/openssl`, and the key never leaves the Mac. It sends a certificate request,
+  its install id and secret (from `<launcher home>/tls/identity.dcf`), and the private IPv4
+  address of the default route's interface (or `Host`, when that is a private address).
+  The service points `<id>.local.dipterix.org` at that address (Cloudflare DNS) and gets a
+  Let's Encrypt certificate for the name, through a DNS-01 challenge.
+- When it works, the launcher writes `HTTPS: yes`, starts Caddy, and gives the HTTPS
+  address on its console and in a notification. When it fails (no internet, no private
+  address, a refusal), it writes `HTTPS: no` and keeps the reason in `identity.dcf`;
+  Admin Tools, Launcher settings, shows the reason and can request a certificate again.
+  The launcher never retries by itself. Without Caddy, it asks nothing, and `HTTPS` stays
+  `auto` until a start that has Caddy.
+- What becomes public: the name `<id>.local.dipterix.org` and the Mac's private network
+  address, in public DNS, and the name in Certificate Transparency logs. To prevent it,
+  write `HTTPS: no` into the launcher's `settings.dcf` before its first start, or leave
+  Caddy out of the install.
+- Caddy follows the launcher's `Host`: with `127.0.0.1` (the default) the launcher serves
+  only this Mac, Caddy does not start, and Admin Tools says so; with `0.0.0.0` or one of
+  the Mac's addresses, Caddy listens there on `HttpsPort`.
+- HTTP goes to HTTPS: while Caddy runs and the name resolves to the Mac, a page that a
+  browser on another computer opens at the HTTP address is sent to the same page at
+  `https://<id>.local.dipterix.org:<HttpsPort>/` (302). The Mac's own `127.0.0.1` stays on
+  HTTP (that traffic never leaves the Mac, and RAVE's app window loads it); the launcher
+  opens its HTTPS address in the browser at start when the name resolves.
+- Renewal: the launcher's 10-minute sweep renews a certificate with less than a third of
+  its lifetime left, with a new key and the same name. A failure keeps the working
+  certificate, and the next try is 6 hours later. When the Mac's address changes, the
+  sweep points the name at the new one (`/update-ip`).
+- Limits: Let's Encrypt issues at most 50 new certificates a week for all of
+  `dipterix.org` (renewals of the same name don't count), and at most 5 a week for one
+  name. Past them, new launchers serve HTTP only until someone requests again from Admin
+  Tools.
+- DNS rebinding protection: some routers and DNS resolvers drop answers that point at a
+  private address. There the name doesn't resolve; the launcher's console and Admin
+  Tools say so, and the HTTP address keeps working.
+- Files, in `<launcher home>/tls/`: `identity.dcf` (`Secret`, `InstallId`, `Name`,
+  `Address`, `LastError`, `LastTry`), `key.pem`, `cert.pem`, `caddy.json`, `caddy.log`,
+  `caddy.pid`, and Caddy's own folders under `caddy/`.
+- The launcher runs the Caddy that `RAVE_LAUNCHER2_CADDY` names, which
+  `ravemanager::start_launcher2()` sets to `/Applications/rave/ExternBin/caddy/caddy` when
+  it exists, else to the `caddy` on `PATH`.
+
 ## Install, replace and uninstall
 
 ### Preinstall and postinstall
 
 The build component (`org.rave-ieeg.rave.r<x.y>`) carries a preinstall and a postinstall
 (`installer/macos/scripts/build/`), the app component (`org.rave-ieeg.rave.app`) a
-preinstall (`installer/macos/scripts/app/preinstall`), and the Python and Node.js
-components (`org.rave-ieeg.rave.python`, `org.rave-ieeg.rave.nodejs`) share a preinstall
+preinstall (`installer/macos/scripts/app/preinstall`), and the Python, Node.js and Caddy
+components (`org.rave-ieeg.rave.python`, `org.rave-ieeg.rave.nodejs`,
+`org.rave-ieeg.rave.caddy`) share a preinstall
 and a postinstall (`installer/macos/scripts/externbin/`). Installer runs them as root with
 the install location as `$2`, and logs their output to `/var/log/install.log`, one line per
 line, as `package_script_service[<pid>]: ./postinstall: RAVE postinstall: ...`. They are
 bash 3.2 scripts (the bash macOS ships), with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. A
-full install runs seven of them; the shared data, pandoc and the libraries for compiling
+full install runs nine of them; the shared data, pandoc and the libraries for compiling
 have none.
 
-The components install in `choices-outline` order, so the shared data, pandoc, Python and
-Node.js are in place before the build's postinstall runs, and the app comes after it.
+The components install in `choices-outline` order, so the shared data, pandoc, Python,
+Node.js and Caddy are in place before the build's postinstall runs, and the app comes after
+it.
 
 Each script ends by logging how long it took (`RAVE postinstall: took 12 s`, `RAVE conda
 preinstall: took 0 s`, and so on), from an `EXIT` trap, so the line is there however the
@@ -1283,16 +1245,18 @@ package script that runs longer than its limit (`SIGKILL`; pkgbuild(1),
 `BundleInstallScriptTimeout`), 10 minutes unless the package sets another, and the whole
 install then fails. RAVE's scripts only move, link and delete files, and set access. The
 longest is the build's postinstall, whose access step now also walks `ExternBin/conda`
-(1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the seven
+(1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the nine
 took 5 minutes or more, and so does test-replace for a newer build installed over an older
 one, which moves the old Python and Node.js aside and deletes them (see "CI").
 
-Python and Node.js preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`) exists, it is
-moved to `ExternBin/.replaced-conda` (or `.replaced-nodejs`); a leftover from an earlier
+Python, Node.js and Caddy preinstall: if `ExternBin/conda` (or `ExternBin/nodejs`, or
+`ExternBin/caddy`) exists, it is moved to `ExternBin/.replaced-conda` (or
+`.replaced-nodejs`, or `.replaced-caddy`); a leftover from an earlier
 failed install is removed first. So the payload lands in an empty folder, as the build's
 does: packages an admin added by hand are gone after a newer pkg installs (P13). It stops
-the install when the install location isn't `<root>/ExternBin/conda` or
-`<root>/ExternBin/nodejs`, or when it can't remove the leftover or move the folder aside.
+the install when the install location isn't `<root>/ExternBin/conda`,
+`<root>/ExternBin/nodejs` or `<root>/ExternBin/caddy`, or when it can't remove the leftover
+or move the folder aside.
 Their postinstall removes the folder moved aside; a failure is logged, and the install
 goes on.
 
@@ -1394,15 +1358,16 @@ of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the p
 | a build of the same R minor | The old `r<x.y>` is moved aside and deleted once the new one is in place, so packages that `rave install` or `rave update` changed are gone. `rave.dcf` keeps its edits and gains only missing fields. `data/` is untouched. |
 | a build of another R minor | Installer warns first (decision 2). CRAN's R of the new minor becomes the Mac's R. `current` points at the new build; the old `r<a.b>` (it holds a `BUILD` file) is deleted and its receipt forgotten. `data/` and `profiles/` stay. |
 
-- Python for RAVE and Node.js, when ticked, are replaced whole, whatever the R minor: the
+- Python for RAVE, Node.js and Caddy, when ticked, are replaced whole, whatever the R minor: the
   old folder is moved aside and deleted, so packages an admin added to them by hand are
   gone (P13).
 - An item unticked in a later install keeps its earlier folder: Installer never removes
   what an unticked choice installed before. To remove Python for RAVE, as the ReadMe
   screen says: `sudo rm -rf /Applications/rave/ExternBin/conda
   /Applications/rave/bin/{conda,python,python3,pip,jupyter,dcm2niix}`; for Node.js,
-  `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`.
-  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`) then forgets its
+  `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`;
+  for Caddy, `sudo rm -rf /Applications/rave/ExternBin/caddy` (it has no link in `bin`).
+  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`, or `.caddy`) then forgets its
   receipt. Links left behind lead nowhere, so `rave run` looks further along `PATH`, and
   the next install removes them.
 - Only one build is installed at a time. A folder `r<a.b>` without a `BUILD` file is left
@@ -1426,16 +1391,16 @@ It removes:
 
 - everything in `/Applications/rave` except `data/` and `profiles/`, hidden entries
   included: the build folders, `current`, `bin`, `UserPreferences` and `ExternBin` (pandoc,
-  and Python for RAVE and Node.js when installed);
+  and Python for RAVE, Node.js and Caddy when installed);
 - `/Applications/RAVE.app`, if its bundle id is `org.rave-ieeg.RAVE`;
 - `/usr/local/bin/rave`, if it links into `/Applications/rave/`;
 - ravemanager in the library of every installed R
   (`/Library/Frameworks/R.framework/Versions/*/Resources/library`), where it still has its
   marker file `RAVE-INSTALLER`;
-- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`), Python's and Node.js's
-  included: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing. That includes the
-  receipt of the libraries for compiling, although their files stay. (`RAVE_PKGUTIL`
-  replaces `pkgutil` in tests.)
+- then the receipts `org.rave-ieeg.rave.*` (`pkgutil --forget`), Python's, Node.js's and
+  Caddy's included: afterwards `pkgutil --pkgs | grep rave-ieeg` prints nothing. That
+  includes the receipt of the libraries for compiling, although their files stay.
+  (`RAVE_PKGUTIL` replaces `pkgutil` in tests.)
 
 It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and each
 account's R settings, caches and logs. What it keeps is an implementation choice (open to
@@ -1541,7 +1506,7 @@ passes:
    option without its value prints `Option <option> needs a value.` and then the usage.
 2. The build id: `--build-id must be YYYY.MM.N, for example 2026.12.0 (got: <id>).`
 3. The stages: `Unknown stage: <name>. Valid stages: r, library, assets, pandoc, python,
-   nodejs, info, check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at
+   nodejs, caddy, info, check, app, buildtools, sign, pkg, notarize.`, or `--stages needs at
    least one stage.`
 4. The build folder, compared without regard to case after resolving links: `The build
    folder must be outside the ravemanager checkout, because R CMD build copies the
@@ -1570,6 +1535,8 @@ R too):
 | `MiniforgeSHA256` | that installer's SHA-256 |
 | `NodeVersion` | `26.15.0`, the newest Node.js LTS when it was pinned (2026-12-14): `https://nodejs.org/dist/v<v>/node-v<v>-darwin-arm64.tar.gz` |
 | `NodeSHA256` | that tarball's SHA-256, from the release's `SHASUMS256.txt` |
+| `CaddyVersion` | `2.11.9`, pinned 2026-12-17: the asset `caddy_<v>_mac_arm64.tar.gz` of `https://github.com/caddyserver/caddy/releases/download/v<v>/` |
+| `CaddySHA256` | that tarball's SHA-256, GitHub's digest of the asset |
 | `PipelinesRepo` | `rave-ieeg/rave-pipelines` |
 | `GistsRepo` | `rave-ieeg/rave-gists` |
 | `Templates` | `cvs_avg35_inMNI152`, the template brain the profile makes RAVE's default (`threeBrain/template_subject`). `fsaverage` and `N27` (431M unpacked, build 2026.12.0) are left out to save space, the maintainer's call (2026-12-14). Online, an account can add one with `threeBrain::download_template_subject("fsaverage")`: the template folder is writable by every account. |
@@ -1586,7 +1553,7 @@ and recorded in the state and in `BUILD`.
 | `logs/<stage>.log` | each stage's output; `logs/check-smoke.log` is the smoke start's |
 | `state/<stage>.dcf` | the facts each stage records for later stages (below) |
 | `cran/` | CRAN's R pkg, expanded, and its R-fw `Bom` listing |
-| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips (`templates/`), pandoc's zip, Miniforge's installer, Node.js's tarball; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
+| `downloads/` | every other download: pak, the pipelines and snippets archives, the template zips (`templates/`), pandoc's zip, Miniforge's installer, Node.js's and Caddy's tarballs; `macos-libs/` holds mac.r-project.org's `REPOS`, the chosen repository's `PACKAGES` and the library tarballs, and `tools/` gfortran's pkg |
 | `cache/` | pak's cache (`R_PKG_CACHE_DIR`), so a rerun downloads nothing again |
 | `tools-lib/` | pak, for the build only |
 | `roots/` | the components (below) |
@@ -1602,6 +1569,7 @@ and recorded in the state and in `BUILD`.
 | `roots/pandoc` | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` |
 | `roots/conda` | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` |
 | `roots/nodejs` | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` |
+| `roots/caddy` | `org.rave-ieeg.rave.caddy` | `/Applications/rave/ExternBin/caddy` |
 | `roots/app` | `org.rave-ieeg.rave.app` | `/Applications/RAVE.app` (the payload is rooted at the bundle) |
 | `roots/buildtools` | `org.rave-ieeg.rave.buildtools` | `/opt/R/arm64` (gfortran, when kept, is its own pkg's component, not a root) |
 
@@ -1805,7 +1773,10 @@ already there is used again. The log has every downloaded file's SHA-256.
       missing. Then `validate_python()` must import everything but nipy and antspynet
       (not in this installer), and Jupyter's R kernel is registered inside the environment
       (`rpymat::jupyter_register_R(sys_prefix = TRUE)`; `configure_python()` registers it
-      only for the account that runs it).
+      only for the account that runs it). Launcher 2's packages, django, waitress,
+      whitenoise and psutil (`ravemanager::start_launcher2()` checks them), come from
+      conda-forge (`rpymat::add_packages()`), with numpy and scipy held at the versions
+      `configure_python()` installed, and must import, also in the offline run.
    4. The same again, offline (every proxy variable on a closed port): it must succeed and
       change nothing outside `pkgs/`, which shows that the environment is complete, so
       nothing needs the internet after the install.
@@ -1828,16 +1799,23 @@ already there is used again. The log has every downloaded file's SHA-256.
    `LICENSE`, ...). It records `NodeVersion`, `NodeSHA256` (of the tarball) and
    `NodeSigner` (the first `Authority` of `bin/node`'s signature, or `none`); whether that
    signature is kept is stage `sign`'s call.
-7. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
+7. `caddy`: downloads the Caddy project's release for Apple silicon,
+   `https://github.com/caddyserver/caddy/releases/download/v<CaddyVersion>/caddy_<CaddyVersion>_mac_arm64.tar.gz`,
+   checks its SHA-256 against `CaddySHA256`, unpacks it, and checks that `caddy version`
+   reports the pin. Only then does it make `roots/caddy`: the release's files as they are
+   (`caddy`, `LICENSE`, `README.md`). It records `CaddyVersion`, `CaddySHA256` (of the
+   tarball) and `CaddySigner` (the first `Authority` of `caddy`'s signature, or `none`).
+   Stage `sign` signs `caddy` as it signs the other programs, without entitlements. Stage
+   `check` has no gate for Caddy yet.
+8. `info`: writes `roots/build/BUILD` with `write_build()` from the state (`BuildId` from
    the run, `Date` today, `Arch` `arm64`); it stops with `stage r recorded R <x>, but this
    build is for R <y>; run stage r again.` when the state is from another R version.
    Writes `roots/build/profile.dcf` with `write_installer_profile()` (the default root,
-   `/Applications/rave`), writes `roots/build/share/launcher/launcher.dcf` the same way
-   (the launcher's own profile, the same paths; `rave launcher` applies it), copies
+   `/Applications/rave`), copies
    `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
    and copies `payload/uninstall.sh` to `roots/build/uninstall.sh` when it exists (until
    then the log says the build has none). It downloads nothing.
-8. `check`: each of these fails the build if it fails:
+9. `check`: each of these fails the build if it fails:
    - (a) the link allowlist (below) holds for every Mach-O under `roots/build`,
      `roots/pandoc`, `roots/nodejs` and `roots/conda`, for the `FrameworkDir` of stage `r`;
      under `roots/conda`, links into `/Applications/rave/ExternBin/conda/` are allowed too
@@ -1906,7 +1884,7 @@ already there is used again. The log has every downloaded file's SHA-256.
    When every check passes, it records `CheckedAt`. It deletes `state/check.dcf` first, so
    a check that fails leaves none, and a stage `pkg` that signs then stops (stage 12).
 
-9. `app`: needs `MinMacOS` from `r`, and Xcode's command line tools (`xcode-select -p` and
+10. `app`: needs `MinMacOS` from `r`, and Xcode's command line tools (`xcode-select -p` and
    `xcrun --find swiftc` must work, or the stage says so). In its work folder, `swiftc`
    compiles `app/RAVE.swift` and `app/Launcher.swift` into the app's executable (arm64,
    targeting `MinMacOS`), and the stage writes the `Info.plist`: `CFBundleIdentifier`
@@ -1919,7 +1897,7 @@ already there is used again. The log has every downloaded file's SHA-256.
    --verify --strict`; stage `sign` signs it again with the Developer ID. Only the finished
    app replaces `roots/app/RAVE.app`. The log shows the `Info.plist` and the app's files. It
    downloads nothing and records nothing.
-10. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
+11. `buildtools`: needs `MinMacOS` from `r`. From `https://mac.r-project.org`:
     - `bin/REPOS` lists the repositories. `buildtools_repo()` picks the newest
       `darwin<N>/arm64` whose Darwin version is at most that of `MinMacOS`, as
       mac.r-project.org's `install.libs()` does: `darwin23/arm64` for macOS 14.0. macOS
@@ -1948,10 +1926,11 @@ already there is used again. The log has every downloaded file's SHA-256.
 
     It records `BuildtoolsRepo`, `BuildtoolsLibraries`, `Gfortran`, `GfortranFile` and
     `GfortranSigner`.
-11. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
+12. `sign`: with `--no-sign`, records `Signed: false` and signs nothing. Otherwise it needs
     `RAVE_SIGN_APP` (`Set RAVE_SIGN_APP to the Developer ID Application identity, or build
     with --no-sign.`), and signs the code of `roots/build`, `roots/shared`, `roots/pandoc`,
-    `roots/buildtools`, `roots/conda` and `roots/nodejs` (every Mach-O file, found by its
+    `roots/buildtools`, `roots/conda`, `roots/nodejs` and `roots/caddy` (every Mach-O file,
+    found by its
     first bytes, except object files, Mach-O type 1, which `codesign` doesn't sign; the
     STOP H environment had none, so this is a guard) and, last, `roots/app/RAVE.app` as a
     bundle (`sign_roots()`):
@@ -1996,7 +1975,7 @@ already there is used again. The log has every downloaded file's SHA-256.
     doesn't notarize that, and stage `notarize` refuses it. CRAN's R has the entitlement
     `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
     team signed them.
-12. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
+13. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
     run's build id, and `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
     files in `payload/` (else `... run stage info again.`); every root must be there.
     Signing (without `--no-sign`) needs `RAVE_SIGN_INSTALLER` (`Set RAVE_SIGN_INSTALLER
@@ -2012,7 +1991,7 @@ already there is used again. The log has every downloaded file's SHA-256.
     ```
 
     Then, in its work folder:
-    - RAVE's seven components are made by hand, not with `pkgbuild`. `pkgbuild` stores
+    - RAVE's eight components are made by hand, not with `pkgbuild`. `pkgbuild` stores
       every extended attribute of a root as an AppleDouble `._` entry in the payload, and
       every file made on this Mac has `com.apple.provenance` (a build folder in Dropbox
       adds Dropbox's). Here `mkbom` writes the `Bom`, with every entry owned by
@@ -2022,7 +2001,7 @@ already there is used again. The log has every downloaded file's SHA-256.
       `relocatable="false"`, an empty `<relocate/>` (so RAVE.app stays where it is
       installed), the build id as version, and `overwrite-permissions` `true` (`false`
       for the libraries for compiling). The build component gets the scripts of
-      `scripts/build/`, the app those of `scripts/app/`, and the Python and Node.js
+      `scripts/build/`, the app those of `scripts/app/`, and the Python, Node.js and Caddy
       components those of `scripts/externbin/`; a script a component must carry that is
       missing stops the stage. `pkgutil --flatten` makes each
       component.
@@ -2043,7 +2022,7 @@ already there is used again. The log has every downloaded file's SHA-256.
       with its `pkgutil --check-signature`.
 
     It records `Pkg`, `PkgSHA256`, `PkgBytes` and `PkgSigned`, and downloads nothing.
-13. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
+14. `notarize`: with `--no-notarize` or `--no-sign`, records `Notarized: false` and sends
     nothing. Otherwise it needs the pkg of stage `pkg`, signed (`PkgSigned: true`), roots
     signed with a Developer ID rather than ad hoc, and notary credentials:
     `RAVE_NOTARY_PROFILE` (with `--keychain "$RAVE_SIGN_KEYCHAIN"`), or `RAVE_NOTARY_KEY`,
@@ -2211,6 +2190,7 @@ By stage:
   the cached base is used; `conda.anaconda.org` (conda-forge's packages); `pypi.org` and
   `files.pythonhosted.org` (pip's packages). Its second `configure_python()` runs offline;
 - `nodejs`: `nodejs.org`;
+- `caddy`: `github.com` and its release download hosts;
 - `info` and `check`: none (`check` uses `127.0.0.1:8799` only, with a dead proxy);
 - `app`: none;
 - `buildtools`: `mac.r-project.org`; `pkgutil` and `spctl` may also ask Apple's
@@ -2409,18 +2389,7 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        Right after the install, `UserPreferences/shared` and
        `UserPreferences/shared/data` must be owned by `root:staff`, group writable, with the
        inherited `staff` entry (`ls -led`); `<build>/UPDATED` must be `root:admin`, mode
-       664, with `Change: RAVE installer <BuildId>`. For each account (the runner's, then
-       `ravetest`; ports 8797 and 8796) the launcher: `~/.Rprofile` is made to fail
-       (`stop()`), and a personal library is made, then `rave launcher --no-browser` must
-       answer HTTP 200, and `launcher.log` must say `library paths: ` the build's library,
-       then R's own (nothing from the personal library or `~/.Rprofile`). Then a session
-       that the launcher's own code starts (the script writes an R file that sources the app's
-       R files and calls `apps_start_session()`, which runs `rave session new` and `rave
-       --log <Session-ID>/console.log ... start --session <ID>` through the supervisor):
-       `Session-<ID>/` must hold `server.dcf` with `Status: running`, `console.log` with the
-       start command, and `warnings.txt`; `launcher.log` must hold the `# command:` header of
-       that `rave session new`; `rave session list` must show it running; `rave session stop`
-       must leave `Status: stopped` and no `rave-pkg-start:` process. Each
+       664, with `Change: RAVE installer <BuildId>`. Each
        account's snippet folder (`~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`)
        must link to `UserPreferences/shared/data/R/raveio/rave-gists-main`. `ravetest` adds
        files under `shared/data/R/rpyANTs` and `R/raveio`, and the runner's account must be
@@ -2429,8 +2398,7 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
        Then the changes `rave` makes, with the network for the runner's account: `ravetest`'s
        `rave update`, `rave install r-...`, `py-...` and `pip-...` must say it needs an
        administrator, and `sudo rave update` and `sudo rave install` that RAVE doesn't run
-       under sudo. With `ravetest`'s launcher running, the runner's `rave install r-fortunes`
-       must warn that RAVE.app is open in other accounts (`ravetest`); `UPDATED` must then
+       under sudo. The runner's `rave install r-fortunes`: `UPDATED` must
        differ, say `Change: rave install r-fortunes` and `UpdatedBy: <the runner's
        account>`, and stay group writable. `rave install pip-pyfiglet` and `rave install
        py-humanize` (small pure Python packages that are not in `LOCK`, so the install adds
@@ -2525,7 +2493,7 @@ seconds.
 - What it holds, in `$RUNNER_TEMP/rave-installer`, which is the build folder of every run
   (actions/cache needs the same paths in the restore and the save):
   - the downloads that `download_https()` uses again when they are there: CRAN's R pkg
-    (`cran/*.pkg`), pandoc's zip, Node.js's tarball, Miniforge's installer, the template
+    (`cran/*.pkg`), pandoc's zip, Node.js's and Caddy's tarballs, Miniforge's installer, the template
     zips (`downloads/templates`, named by URL), and `downloads/macos-libs` and
     `downloads/tools` (the libraries for compiling, and gfortran's pkg);
   - the R library, `roots/build/library`;
@@ -2561,20 +2529,21 @@ In `installer/macos/`:
 | File | Role |
 | --- | --- |
 | `build.sh` | options, stage runner, hermetic environment, R-minor guard |
-| `pins.dcf` | the pinned pandoc, Python, Miniforge and Node.js versions (with the SHA-256 of Miniforge's installer and of Node.js's tarball), repositories, templates, libraries for compiling and gfortran pkg |
-| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 8 |
-| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 9, 10 and 12 |
-| `steps/sign.R`, `steps/notarize.sh` | stages 11 and 13 |
+| `pins.dcf` | the pinned pandoc, Python, Miniforge, Node.js and Caddy versions (with the SHA-256 of Miniforge's installer and of Node.js's and Caddy's tarballs), repositories, templates, libraries for compiling and gfortran pkg |
+| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/caddy.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 9 |
+| `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 10, 11 and 13 |
+| `steps/sign.R`, `steps/notarize.sh` | stages 12 and 14 |
 | `entitlements/conda.plist`, `entitlements/node.plist` | the entitlements stage `sign` gives the programs under `roots/conda`, and a `node` it signs itself |
 | `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
 | `ci/setup-signing.sh` | CI jobs `build` (`sign`: the certificates) and `notarize` (`notarize`: the notary key), from the repository's secrets |
 | `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names |
 | `R/helpers.R` | build helpers |
 | `payload/bin/rave` | the pkg's `rave` command |
+| `rave-debug.sh` | for debugging: runs this checkout's `payload/bin/rave` on a vanilla RAVE install (R, `ravemanager::install()`, `configure_python()`), with no build; its values to fill in, and what it keeps in `~/Library/Caches/org.R-project.R/R/ravemanager/debug`, are at its top |
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
 | `scripts/app/preinstall` | the app component's script |
-| `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python and Node.js components' scripts (they share them) |
+| `scripts/externbin/preinstall`, `scripts/externbin/postinstall` | the Python, Node.js and Caddy components' scripts (they share them) |
 | `app/RAVE.swift`, `app/Launcher.swift`, `app/rave-app.sh` | the app: its window and menus, its launcher logic, and the helper for starting RAVE without the launcher |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
@@ -2689,9 +2658,11 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
 
 - Install: open the pkg and follow the Installer. It installs R too, and needs no
   network. When a build replaces an older one, quit RAVE in every account first.
-- Start RAVE: open `/Applications/RAVE.app` (it opens the RAVE window, the launcher, and
-  each session opens in the web browser; quitting the app shuts RAVE down), or run `rave
-  launcher` or `rave start` in Terminal (`rave --help` lists the commands).
+- Start RAVE: run `rave start` in Terminal (it opens RAVE in the web browser), or
+  `rave job start --type=rave_session` to run it in the background (`rave job list` shows
+  it, `rave job stop <job>` stops it); `rave --help` lists the commands. RAVE.app waits
+  for the rebuilt launcher: until then it reports that the launcher stopped before it
+  was ready.
 - RAVE's Python and Node.js (when installed): `rave run python`, `rave run jupyter lab`,
   `rave run node`, `rave run npx ...` run them with RAVE's setup, offline; `rave configure
   python` checks the Python. Nothing named python or node goes into `/usr/local/bin`.
@@ -2708,9 +2679,7 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `bids_dir`), shared by every account on the Mac. An administrator moves the folders for
   everyone in `/Applications/rave/profiles/rave.dcf` (`paths/data`, `paths/raw`,
   `paths/bids`); RAVE reads that file at every start. To use other folders in one
-  account, change them on the launcher's Profile page (Validate & Save keeps them in the
-  account's own copy, `default (User)`, which RAVE.app's sessions then use), or copy the
-  file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
+  account, copy the file, edit the copy, and set `RAVE_PROFILE_PATH` to it, in the shell
   or in `~/.Renviron`, or name it for one command with `--profile`, as in
   `rave start --profile ~/my-rave.dcf` (see "Choosing the profile").
 - Deleting `/Applications/rave` by hand deletes the default subject folders too; the
@@ -2734,13 +2703,17 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`. It goes ahead when the
   Mac's R is another minor, and R `<x.y>` then becomes the Mac's R (the Installer app
   warns first).
-- Choices: R GUI, Python for RAVE and Node.js are ticked; Tcl/Tk, Texinfo and "Libraries
-  for compiling" are not (see "Installer components"). To change them (for example to
-  leave out Python for RAVE, `org.rave-ieeg.rave.python`, or Node.js,
-  `org.rave-ieeg.rave.nodejs`), list the choices with
+- Choices: R GUI, Python for RAVE, Node.js and Caddy are ticked; Tcl/Tk, Texinfo and
+  "Libraries for compiling" are not (see "Installer components"). To change them (for
+  example to leave out Python for RAVE, `org.rave-ieeg.rave.python`, Node.js,
+  `org.rave-ieeg.rave.nodejs`, or Caddy, `org.rave-ieeg.rave.caddy`), list the choices with
   `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
   `attributeSetting` 1 (ticked) or 0, and install with
   `sudo installer -applyChoiceChangesXML <file> -pkg <pkg> -target /`.
+- HTTPS: with Caddy installed, each account's launcher asks `https://cert.dipterix.org` for
+  a certificate at its first start, and its name and the Mac's private address become
+  public in DNS (see "HTTPS for the launcher"). Leaving Caddy out prevents that for every
+  account; `HTTPS: no` in a launcher's `settings.dcf` prevents it for one.
 - Uninstall: `sudo /Applications/rave/r<x.y>/uninstall.sh --yes` (`--dry-run` lists what
   it would remove). It keeps R, `/Applications/rave/data`, `/Applications/rave/profiles`,
   the libraries for compiling, and each account's R settings, caches and logs; Uninstall
@@ -2762,7 +2735,8 @@ templates; pandoc (GPL-2.0-or-later, `jgm/pandoc` on GitHub); Python for RAVE: M
 and conda (BSD-3-Clause, `conda-forge/miniforge` on GitHub), Python (PSF License), and
 every package of its `LOCK` with its version, license and source (conda-forge, whose
 recipes are its feedstocks on GitHub, and PyPI); Node.js (MIT, with the licenses of the
-code it includes, from its `LICENSE` file; nodejs.org); and the libraries for compiling
+code it includes, from its `LICENSE` file; nodejs.org); Caddy (Apache-2.0,
+`caddyserver/caddy` on GitHub); and the libraries for compiling
 (mac.r-project.org, `R-macos/recipes`) and GNU Fortran, when included. The pkg ships no
 sources archive (decision 20).
 
@@ -2952,11 +2926,13 @@ Decisions:
   - Implementation choice (open to change): a warning when a package was loaded from
     outside RAVE's library before the profile was applied. The app shows it too.
   - Except `rave session list` and `rave session stop`, which run R with
-    `--no-init-file`: they apply no profile, their output is read by the launcher and
-    RAVE.app, and quitting RAVE.app must not depend on `~/.Rprofile` (fix wave of phase
-    3). Every other command reads it, so a `~/.Rprofile` that fails makes the commands
-    the launcher runs fail (a new session, an install, a download), and R's error is in
-    `launcher.log`, which the terminal panel shows.
+    `--no-init-file`: they apply no profile, their output is read by programs, and
+    quitting RAVE.app must not depend on `~/.Rprofile` (fix wave of phase 3). The same
+    holds for the commands `ravemanager:::cli_command()` runs (`job`, `status`, `profile`,
+    `info` and the other lists; phase 0 of the `rave` command), whose `--json` output the
+    Django launcher reads, and for a job's runner. Every
+    other command reads it, so a `~/.Rprofile` that fails makes those commands fail; a
+    job's command is one of them, so its job fails, with R's error in the job's log.
 - **16. The profile check covers the file's fields only**, not whether the data folders
   exist.
   Why: the maintainer chose to check fields only.

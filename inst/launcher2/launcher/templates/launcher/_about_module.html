@@ -1,0 +1,15 @@
+<dl class="launcher-about-module">
+  <dt>Module ID</dt>
+  <dd><code>{{ id }}</code>{% if version %} (version {{ version }}){% endif %}</dd>
+  {% if title %}<dt>Title</dt><dd>{{ title }}</dd>{% endif %}
+  {% if description %}<dt>Description</dt><dd>{{ description }}</dd>{% endif %}
+  {% if license %}<dt>License</dt><dd>{{ license }}</dd>{% endif %}
+  {% if website %}<dt>Website</dt>
+  <dd><ul>{% for url in website %}<li><a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a></li>{% endfor %}</ul></dd>{% endif %}
+  {% if bug_reports %}<dt>Bug reports</dt>
+  <dd><ul>{% for url in bug_reports %}<li><a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a></li>{% endfor %}</ul></dd>{% endif %}
+  {% if authors %}<dt>Authors</dt>
+  <dd><ul>{% for author in authors %}<li>{{ author }}</li>{% endfor %}</ul></dd>{% endif %}
+  {% if citations %}<dt>Citations</dt>
+  <dd><ol>{% for parts in citations %}<li>{% for part in parts %}{% if part.url %}<a href="{{ part.url }}" target="_blank" rel="noopener">{{ part.text }}</a>{% elif part.em %}<em>{{ part.text }}</em>{% elif part.strong %}<strong>{{ part.text }}</strong>{% else %}{{ part.text }}{% endif %}{% endfor %}</li>{% endfor %}</ol></dd>{% endif %}
+</dl>

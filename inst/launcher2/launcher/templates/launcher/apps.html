@@ -1,0 +1,189 @@
+{% extends "launcher/base.html" %}
+{% block title %}Apps{% endblock %}
+{% block content %}
+<div class="card card-single ravedash-input-card" data-title="RAVE Sessions">
+  <div class="card-header">
+    <h5 class="card-title">RAVE Sessions</h5>
+    <div class="card-tools">
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new" data-launcher-job="" data-launcher-session=""{% if not can_start %} aria-disabled="true" title="{{ cannot_start }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New session</button>
+      <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-all" data-launcher-what="sessions" data-launcher-confirm="Stop all?" title="Stop every RAVE session in this table that runs or starts"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div id="launcher_sessions">{% include "launcher/_sessions.html" %}</div>
+  </div>
+</div>
+
+<div id="launcher_jobs_card" class="card card-single ravedash-input-card" data-title="Background Jobs">
+  <div class="card-header">
+    <h5 class="card-title">Background Jobs</h5>
+    <div class="card-tools">
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new-job"{% if not job_types %} aria-disabled="true" title="{{ no_job_types }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New job</button>
+      <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-all" data-launcher-what="jobs" data-launcher-confirm="Stop all?" title="Stop every job in this table that is queued, starting or running"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div id="launcher_jobs">{% include "launcher/_jobs.html" %}</div>
+  </div>
+</div>
+
+<dialog id="launcher_start" class="launcher-dialog" aria-labelledby="launcher_start_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_start_title" class="launcher-dialog-title">New RAVE session</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body">
+      <input type="hidden" name="session" value="">
+      <div class="mb-3">
+        {% if is_owner %}
+        <label class="form-label" for="launcher_start_profile">Profile</label>
+        <select id="launcher_start_profile" name="profile" class="form-select" data-launcher-new>
+          {% for profile in profiles %}<option value="{{ profile.path }}"{% if profile.path == default_profile %} selected{% endif %}>{{ profile.label|default:profile.path }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <div class="form-label">Profile</div>
+        <div class="launcher-start-profile" data-launcher-new>{{ allowed_label }}</div>
+        {% endif %}
+        <div class="launcher-start-profile" data-launcher-restart hidden></div>
+        <p class="small text-muted launcher-field-help mb-0">The session keeps this profile.</p>
+      </div>
+      <div class="mb-3">
+        {% if is_owner %}
+        <label class="form-label" for="launcher_start_host">Host</label>
+        <select id="launcher_start_host" name="host" class="form-select">
+          {% for value, label in hosts %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+        <p class="small text-muted launcher-field-help mb-0">With all network interfaces, other computers on the network can open the session too.</p>
+        {% else %}
+        <div class="form-label">Host</div>
+        <div class="launcher-start-host">{{ remote_host }}</div>
+        {% endif %}
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="launcher_start_port">Port</label>
+        <input id="launcher_start_port" name="port" type="text" inputmode="numeric" class="form-control" placeholder="random" autocomplete="off">
+        <p class="small text-muted launcher-field-help mb-0">Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535.</p>
+      </div>
+    </div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Start</button>
+    </div>
+  </form>
+</dialog>
+
+{% if job_types %}
+<dialog id="launcher_new_job" class="launcher-dialog" aria-labelledby="launcher_new_job_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_new_job_title" class="launcher-dialog-title">New background job</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body">
+      <div class="mb-3">
+        <label class="form-label" for="launcher_job_type">Type</label>
+        <select id="launcher_job_type" name="action" class="form-select" data-launcher-job-type>
+          {% for type in job_types %}<option value="{{ type.action }}" data-launcher-profile="{{ type.profile|yesno:'yes,no' }}">{{ type.label }}</option>{% endfor %}
+        </select>
+        <p class="small text-muted launcher-field-help mb-0">The job waits until every earlier job has ended, then runs on its own; its log is in the table.</p>
+      </div>
+      <div class="mb-3" data-launcher-job-profile>
+        {% if job_profiles %}
+        {% if is_owner %}
+        <label class="form-label" for="launcher_job_profile">Profile</label>
+        <select id="launcher_job_profile" name="path" class="form-select">
+          {% for path, label in job_profiles %}<option value="{{ path }}"{% if path == job_profile %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <div class="form-label">Profile</div>
+        <div class="launcher-start-profile">{{ job_profile_label }}</div>
+        <input type="hidden" name="path" value="{{ job_profile }}">
+        {% endif %}
+        <p class="small text-muted launcher-field-help mb-0">The job changes the library, the Python environment or the data folders of this profile.</p>
+        {% else %}
+        <div class="form-label">Profile</div>
+        <p class="small text-muted mb-0">{{ no_profile }}</p>
+        {% endif %}
+      </div>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="install_r" hidden disabled>
+        <label class="form-label" for="launcher_job_r_names">R packages</label>
+        <input id="launcher_job_r_names" name="names" type="text" class="form-control" placeholder="ggplot2 user/repo@ref" autocomplete="off" spellcheck="false">
+        <p class="small text-muted launcher-field-help mb-0">Names separated by spaces or commas: a CRAN package, or a GitHub one as user/repo, with @ref for a branch or tag.</p>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="install_python" hidden disabled>
+        <div class="mb-3">
+          <label class="form-label" for="launcher_job_py_names">Python packages</label>
+          <input id="launcher_job_py_names" name="names" type="text" class="form-control" placeholder="nibabel" autocomplete="off" spellcheck="false">
+          <p class="small text-muted launcher-field-help mb-0">Names separated by spaces or commas.</p>
+        </div>
+        <label class="form-label" for="launcher_job_py_via">Install with</label>
+        <select id="launcher_job_py_via" name="via" class="form-select">
+          <option value="conda" selected>conda</option>
+          <option value="pip">pip</option>
+        </select>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="add_template" hidden disabled>
+        <div class="mb-3">
+          <label class="form-label" for="launcher_job_template_kind">Kind</label>
+          <select id="launcher_job_template_kind" name="kind" class="form-select">
+            <option value="threebrain" selected>Template brain for the 3D viewer (threeBrain)</option>
+            <option value="ants">ANTs template for registration</option>
+          </select>
+        </div>
+        <label class="form-label" for="launcher_job_template_name">Template</label>
+        <input id="launcher_job_template_name" name="name" type="text" class="form-control" placeholder="N27" autocomplete="off" spellcheck="false">
+        <p class="small text-muted launcher-field-help mb-0">The name of a template RAVE offers; Configuration lists them.</p>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="add_subject" hidden disabled>
+        <div class="mb-3">
+          <label class="form-label" for="launcher_job_subject_method">Method</label>
+          <select id="launcher_job_subject_method" name="method" class="form-select" data-launcher-job-method>
+            <option value="sample" selected>Sample data or URL</option>
+            <option value="openneuro">OpenNeuro</option>
+            <option value="archive">RAVE subject archive (.zip)</option>
+          </select>
+        </div>
+        <div data-launcher-job-method-fields="sample">
+          <label class="form-label" for="launcher_job_subject_what">Sample subject or URL</label>
+          <input id="launcher_job_subject_what" name="what" type="text" class="form-control" placeholder="demo, or https://..." autocomplete="off" spellcheck="false">
+          <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (Configuration lists them), or a URL that starts with http:// or https://.</p>
+        </div>
+        <div data-launcher-job-method-fields="archive" hidden>
+          <label class="form-label" for="launcher_job_subject_archive">Archive on this Mac</label>
+          <input id="launcher_job_subject_archive" name="what" type="text" class="form-control" placeholder="/full/path/to/subject.zip" autocomplete="off" spellcheck="false" disabled>
+          <p class="small text-muted launcher-field-help mb-0">The full path of a .zip file, or of a folder, on the computer RAVE runs on.</p>
+        </div>
+        <div data-launcher-job-method-fields="openneuro" hidden>
+          <div class="mb-3">
+            <label class="form-label" for="launcher_job_subject_accession">Accession</label>
+            <input id="launcher_job_subject_accession" name="accession" type="text" class="form-control" placeholder="ds000001" autocomplete="off" spellcheck="false" disabled>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="launcher_job_subject_subjects">Subjects</label>
+            <input id="launcher_job_subject_subjects" name="subjects" type="text" class="form-control" placeholder="all" autocomplete="off" spellcheck="false" disabled>
+            <p class="small text-muted launcher-field-help mb-0">Separated by commas; empty for every subject.</p>
+          </div>
+          <label class="form-label" for="launcher_job_subject_tag">Version</label>
+          <input id="launcher_job_subject_tag" name="tag" type="text" class="form-control" placeholder="latest" autocomplete="off" spellcheck="false" disabled>
+          <p class="small text-muted launcher-field-help mb-0">The data set's version; empty for the latest.</p>
+        </div>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="update_snippets" hidden disabled>
+        <p class="small text-muted mb-0">Downloads the latest RAVE code snippets from the internet. No fields to fill in.</p>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="use_shared_snippets" hidden disabled>
+        <p class="small text-muted mb-0">Links your snippet folder to the shared one that every account uses; your own folder is kept under another name. No fields to fill in.</p>
+      </fieldset>
+      <fieldset class="launcher-job-fields" data-launcher-job-fields="update_rave" hidden disabled>
+        <p class="small text-muted mb-0">Updates RAVE's packages in the profile's library. It fails while RAVE sessions of this build run. No fields to fill in.</p>
+      </fieldset>
+    </div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Run</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

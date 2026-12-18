@@ -18,3 +18,7 @@
 ^\.positai$
 ^\.claude$
 ^installer$
+__pycache__
+\.pyc$
+\.sqlite3
+^inst/launcher2/launcher/tests$

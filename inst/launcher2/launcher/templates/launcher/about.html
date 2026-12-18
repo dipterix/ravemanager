@@ -1,0 +1,76 @@
+{% extends "launcher/base.html" %}
+{% load static %}
+{% block title %}About{% endblock %}
+{% block content %}
+<div id="launcher_about">
+  <div class="card card-single ravedash-input-card" data-title="About RAVE">
+    <div class="card-header"><h5 class="card-title">About RAVE - Reproducible Analysis and Visualization of iEEG</h5></div>
+    <div class="card-body">
+      <div class="launcher-about-cover">
+        <a href="https://rave.wiki" target="_blank" rel="noopener">
+          <img src="{% static 'ravemanager/img/attribution.png' %}" alt="Contributor logo" class="img-fluid rounded">
+        </a>
+      </div>
+      <h5>Tutorials, documentations, and more</h5>
+      <p>
+        Website: <a href="https://rave.wiki" target="_blank" rel="noopener">https://rave.wiki</a>
+        | Email: <a href="mailto:help@rave.wiki">help@rave.wiki</a>
+        | Help ticket: <a href="https://github.com/orgs/rave-ieeg/discussions" target="_blank" rel="noopener">Discussion forum</a>
+      </p>
+      <h5>How to cite RAVE</h5>
+      <ol class="launcher-about-papers">
+        <li>Magnotti JF, Wang Z, Beauchamp MS (2020). &ldquo;RAVE: Comprehensive open-source software for reproducible analysis and visualization of intracranial EEG data.&rdquo; <em>NeuroImage</em>, <strong>223</strong>, 117341. <a href="https://doi.org/10.1016/j.neuroimage.2020.117341" target="_blank" rel="noopener">doi:10.1016/j.neuroimage.2020.117341</a>.</li>
+        <li>Wang Z, Magnotti JF, Zhang X, Beauchamp MS (2023). &ldquo;YAEL: Your advanced electrode localizer.&rdquo; <em>eNeuro</em>, <strong>10</strong>(10). <a href="https://doi.org/10.1523/ENEURO.0328-23.2023" target="_blank" rel="noopener">doi:10.1523/ENEURO.0328-23.2023</a>.</li>
+      </ol>
+      <h5 class="launcher-about-modules-title">Module citations</h5>
+      <div data-launcher-about-modules>{% include "launcher/_config_loading.html" %}</div>
+    </div>
+  </div>
+
+  <div class="card card-single ravedash-input-card" data-title="Build information">
+    <div class="card-header"><h5 class="card-title">Build information</h5></div>
+    <div class="card-body">
+      <div class="row">
+        <div class="col-md-6">
+          {% if build.id %}
+          <dl class="row mb-3 launcher-about-build">
+            <dt class="col-sm-3">Build version</dt><dd class="col-sm-9">{{ build.id }}</dd>
+            {% if build.r_version %}<dt class="col-sm-3">R</dt><dd class="col-sm-9">{{ build.r_version }}</dd>{% endif %}
+            {% if build.date %}<dt class="col-sm-3">Made on</dt><dd class="col-sm-9">{{ build.date }}</dd>{% endif %}
+            {% if build.changed %}<dt class="col-sm-3">Changed</dt><dd class="col-sm-9">{{ build.changed }}{% if build.change %}: <code>{{ build.change }}</code>{% endif %}</dd>{% endif %}
+            {% if build.folder %}<dt class="col-sm-3">Folder</dt><dd class="col-sm-9"><code>{{ build.folder }}</code></dd>{% endif %}
+          </dl>
+          {% else %}
+          <p class="text-muted">{{ no_build }}</p>
+          {% endif %}
+        </div>
+        {% if is_owner %}
+        <div class="col-md-6">
+          <dl class="row mb-3 launcher-about-build">
+            <dt class="col-sm-3">Logs{% if can_open_logs and logs %} (<a href="#" data-launcher-open-logs>Open</a>){% endif %}</dt>
+            <dd class="col-sm-9">{% if logs %}<code>{{ logs }}</code>{% else %}<span class="text-muted">Not known yet.</span>{% endif %}</dd>
+            <dt class="col-sm-3">Uninstall</dt>
+            <dd class="col-sm-9">
+              <p class="mb-2">To remove RAVE, an administrator runs this in Terminal:</p>
+              <pre class="launcher-command">{{ uninstall }}</pre>
+              <p class="small text-muted mb-0">It lists what it removes and asks first; --dry-run only lists. It keeps R, the subject data and the profiles. The installer's README says more, under &ldquo;Install, replace and uninstall&rdquo;, &ldquo;Uninstall&rdquo;.</p>
+            </dd>
+          </dl>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog id="launcher_module" class="launcher-dialog launcher-dialog-wide" aria-labelledby="launcher_module_title">
+  <div class="launcher-dialog-header">
+    <h5 id="launcher_module_title" class="launcher-dialog-title">Module Information</h5>
+    <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+  </div>
+  <div class="launcher-dialog-body" data-launcher-module-body></div>
+  <div class="launcher-dialog-footer">
+    <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Close</button>
+  </div>
+</dialog>
+{% endblock %}

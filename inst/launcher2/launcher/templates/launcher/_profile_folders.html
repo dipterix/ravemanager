@@ -1,0 +1,11 @@
+<fieldset class="mb-3 launcher-profile-folders">
+  <legend class="form-label">Save to</legend>
+  <div class="form-check">
+    <input id="{{ prefix }}_user" name="to" type="radio" class="form-check-input" value="user" checked>
+    <label class="form-check-label" for="{{ prefix }}_user">User: this account only{% if folders.user.path %} (<code>{{ folders.user.path }}</code>){% endif %}</label>
+  </div>
+  <div class="form-check">
+    <input id="{{ prefix }}_application" name="to" type="radio" class="form-check-input" value="application"{% if folders and not folders.application.writable %} disabled{% endif %}>
+    <label class="form-check-label" for="{{ prefix }}_application">Application: every account{% if folders.application.path %} (<code>{{ folders.application.path }}</code>){% endif %}{% if folders and not folders.application.writable %} - this account cannot write there{% endif %}</label>
+  </div>
+</fieldset>

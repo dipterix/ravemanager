@@ -19,7 +19,7 @@
 set -u
 unset CDPATH
 
-STAGES_ALL="r library assets pandoc python nodejs info check app buildtools sign pkg notarize"
+STAGES_ALL="r library assets pandoc python nodejs caddy info check app buildtools sign pkg notarize"
 CRAN_RSCRIPT="/Library/Frameworks/R.framework/Resources/bin/Rscript"
 R_RELEASE_URL="https://cloud.r-project.org/src/base/VERSION-INFO.dcf"
 SAFE_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
@@ -55,7 +55,7 @@ Options:
   -h, --help             Show this screen.
 
 Stages, in order:
-  r, library, assets, pandoc, python, nodejs, info, check, app, buildtools, sign, pkg, notarize
+  r, library, assets, pandoc, python, nodejs, caddy, info, check, app, buildtools, sign, pkg, notarize
 
 Environment:
   RAVE_PIPELINES_COMMIT, RAVE_GISTS_COMMIT
@@ -336,7 +336,8 @@ NO_LIBRARY="$BUILD/no-such-library"
 /bin/mkdir -p "$BUILD/logs" "$BUILD/state" "$BUILD/cran" "$BUILD/downloads" "$BUILD/cache" \
   "$BUILD/tools-lib" "$BUILD/smoke" "$BUILD/out" "$BUILD/home" "$BUILD/tmp" \
   "$BUILD/roots/build/library" "$BUILD/roots/shared" "$BUILD/roots/pandoc" \
-  "$BUILD/roots/conda" "$BUILD/roots/nodejs" "$BUILD/roots/app" "$BUILD/roots/buildtools" ||
+  "$BUILD/roots/conda" "$BUILD/roots/nodejs" "$BUILD/roots/caddy" "$BUILD/roots/app" \
+  "$BUILD/roots/buildtools" ||
   fail "Cannot create the build folder $BUILD."
 /bin/rm -rf -- "$NO_LIBRARY"
 
