@@ -60,7 +60,8 @@ for a restart (exit status 75).</p>
 <span>  rave <span class="op">=</span> <span class="fu">launcher2_default_rave</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  python <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  home <span class="op">=</span> <span class="fu">launcher2_home</span><span class="op">(</span><span class="op">)</span>,</span>
-<span>  caddy <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  caddy <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  restart <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -99,11 +100,20 @@ over <code>HTTPS</code>; the default <code>NULL</code> is
 the <code>caddy</code> on the search path; without one, the launcher serves
 <code>HTTP</code> only</p></dd>
 
+
+<dt id="arg-restart">restart<a class="anchor" aria-label="anchor" href="#arg-restart"></a></dt>
+<dd><p>whether to run the launcher again inside this call when it
+exits with status 75 (Restart); when <code>FALSE</code>, return <code>75L</code> so a
+supervisor such as <code>RAVE.app</code> can restart and reload it; default is
+true</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>Invisible <code>0L</code> when the launcher stopped normally; an error
-when it could not start or ended with another exit status.</p>
+    <p>Invisible <code>0L</code> when the launcher stopped normally, invisible
+<code>75L</code> when <code>restart</code> is <code>FALSE</code> and the launcher asked for a
+restart, or an error when it could not start or ended with another exit
+status.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>

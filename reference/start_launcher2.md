@@ -15,7 +15,8 @@ start_launcher2(
   rave = launcher2_default_rave(),
   python = NULL,
   home = launcher2_home(),
-  caddy = NULL
+  caddy = NULL,
+  restart = TRUE
 )
 ```
 
@@ -52,10 +53,17 @@ start_launcher2(
   it exists, otherwise the `caddy` on the search path; without one, the
   launcher serves `HTTP` only
 
+- restart:
+
+  whether to run the launcher again inside this call when it exits with
+  status 75 (Restart); when `FALSE`, return `75L` so a supervisor such
+  as `RAVE.app` can restart and reload it; default is true
+
 ## Value
 
-Invisible `0L` when the launcher stopped normally; an error when it
-could not start or ended with another exit status.
+Invisible `0L` when the launcher stopped normally, invisible `75L` when
+`restart` is `FALSE` and the launcher asked for a restart, or an error
+when it could not start or ended with another exit status.
 
 ## Details
 
