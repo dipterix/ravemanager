@@ -41,6 +41,7 @@ from .forms import (
 from .models import GroupSettings, Profile, UserSettings
 from .permissions import Rights
 from .profile_views import profile_context
+from .remote_views import remote_rows, token_rows
 from .views import admin_job_rows, profile_cell
 
 OWNER_ONLY = "Only the owner uses Admin Tools."
@@ -159,18 +160,27 @@ def _form_errors(form) -> JsonResponse:
 
 @require_GET
 def admin_tools_page(request):
-    if not _owner(request):
-        raise PermissionDenied(OWNER_ONLY)
-    context = profile_context(request)
-    context.update(
-        page="admin_tools",
-        user_rows=user_rows(request),
-        group_rows=group_rows(),
-        job_rows=admin_job_rows(list(visible_jobs(request.user))),
-        form=SettingsForm(user=request.user),
-        settings_path=LauncherSettings(settings.DATA_DIR).path,
-        https=https_status(),
-    )
+    """Tools page: visible to every signed-in user.
+
+    Every user manages their own Remote Servers and API Tokens; admin cards
+    (RAVE Profile, Users, Groups, Jobs, Launcher settings & HTTPS) are built
+    and shown only for superusers.
+    """
+    context = {
+        "page": "tools",
+        "remote_rows": remote_rows(request.user),
+        "token_rows": token_rows(request.user),
+    }
+    if _owner(request):
+        context.update(profile_context(request))
+        context.update(
+            user_rows=user_rows(request),
+            group_rows=group_rows(),
+            job_rows=admin_job_rows(list(visible_jobs(request.user))),
+            form=SettingsForm(user=request.user),
+            settings_path=LauncherSettings(settings.DATA_DIR).path,
+            https=https_status(),
+        )
     return render(request, "launcher/admin_tools.html", context)
 
 

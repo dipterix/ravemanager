@@ -245,13 +245,13 @@ class ViewTests(TestCase):
         self.assertContains(response, '<option value="0.0.0.0">All network interfaces (0.0.0.0)'
                                       "</option>", html=True)
         self.assertNotContains(response, "Sign out")
-        # the owner's pages; the admin pages are reached from Admin Tools
-        for link in ("/apps/", "/admin-tools/", "/configuration/", "/about/"):
+        # the owner's pages; the admin pages are reached from Tools
+        for link in ("/apps/", "/tools/", "/configuration/", "/about/"):
             self.assertContains(response, f'href="{link}"')
-        # the nav bar, no sidebar: the banner, Apps, Configuration, Admin Tools, About
+        # the nav bar, no sidebar: the banner, Apps, Configuration, Tools, About
         self.assertNotContains(response, "shidashi-sidebar")
         self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
-                                                    "/admin-tools/", "/about/"])
+                                                    "/tools/", "/about/"])
         for link in ("/settings/", "/profile/", "/launchers/", "/admin/"):
             self.assertNotContains(response, f'href="{link}"')
 
@@ -276,7 +276,7 @@ class ViewTests(TestCase):
         self.assertNotContains(response, "needs no password")
         self.assertContains(response, 'href="/configuration/"')
         self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
-                                                    "/about/"])
+                                                    "/tools/", "/about/"])
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
@@ -308,7 +308,7 @@ class ViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(set(data), {"toast_after", "toasts", "statusbar", "logs",
-                                     "sessions_html", "jobs_html"})
+                                     "sessions_html", "jobs_html", "remote_servers"})
         self.assertEqual(self.poller.touched, 1)
         self.assertEqual(data["toasts"], [])
         self.assertEqual(data["toast_after"], old.pk)

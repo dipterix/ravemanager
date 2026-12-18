@@ -1,0 +1,38 @@
+{% if token_rows %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-tokens">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Prefix</th>
+      <th>Scopes</th>
+      <th class="launcher-fit">Created</th>
+      <th class="launcher-fit">Last used</th>
+      <th class="launcher-fit">Status</th>
+      <th class="launcher-fit">Operation</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in token_rows %}
+    <tr data-launcher-token="{{ row.pk }}">
+      <td>{{ row.name }}</td>
+      <td><code>{{ row.prefix }}&hellip;</code></td>
+      <td><code>{{ row.scopes }}</code></td>
+      <td class="launcher-fit">{{ row.created|date:"Y-m-d H:i" }}</td>
+      <td class="launcher-fit">{% if row.last_used %}{{ row.last_used|date:"Y-m-d H:i" }}{% else %}<span class="text-muted">never</span>{% endif %}</td>
+      <td class="launcher-fit"><span class="badge {% if row.revoked %}text-bg-secondary{% else %}text-bg-success{% endif %}">{% if row.revoked %}revoked{% else %}active{% endif %}</span></td>
+      <td class="launcher-fit">
+        <div class="launcher-icon-buttons">
+          {% if row.revoked %}
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="Delete revoked token" aria-label="Delete" data-launcher-admin="token-revoke" data-launcher-id="{{ row.pk }}" data-launcher-confirm="Delete?"><i class="fas fa-trash-can" aria-hidden="true"></i></button>
+          {% else %}
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Revoke token" aria-label="Revoke" data-launcher-admin="token-revoke" data-launcher-id="{{ row.pk }}" data-launcher-confirm="Revoke?"><i class="fas fa-ban" aria-hidden="true"></i></button>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="text-muted my-1">No API tokens yet. Create a token to access this launcher from another RAVE launcher or <code>rave remote</code>.</p>
+{% endif %}

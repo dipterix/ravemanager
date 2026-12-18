@@ -273,3 +273,31 @@ class Fact(models.Model):
         row.value = text
         row.save()
         return True
+
+
+class ApiToken(models.Model):
+    """An incoming bearer token (`rave_token_*`) bound to one Django user.
+
+    Only the SHA-256 hex digest is kept in SQLite; the raw token is shown
+    once on creation. Scopes are space-separated (e.g. "remote", later "mcp").
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="api_tokens"
+    )
+    name = models.CharField(max_length=80)
+    prefix = models.CharField(max_length=24)
+    token_hash = models.CharField(max_length=64, unique=True)
+    scopes = models.CharField(max_length=120, default="remote")
+    created = models.DateTimeField(auto_now_add=True)
+    last_used = models.DateTimeField(null=True, blank=True)
+    revoked = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-created", "-id"]
+
+    def __str__(self):
+        return f"{self.user} {self.name} ({self.prefix})"
+
+    def has_scope(self, scope: str) -> bool:
+        return scope in (self.scopes or "").split()

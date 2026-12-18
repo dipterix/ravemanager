@@ -1,0 +1,32 @@
+{% if remote_rows %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-remotes">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>URL</th>
+      <th>User</th>
+      <th class="launcher-fit">Token</th>
+      <th class="launcher-fit">Operation</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in remote_rows %}
+    <tr data-launcher-remote="{{ row.name }}">
+      <td><strong>{{ row.name }}</strong></td>
+      <td><code>{{ row.url }}</code>{% if row.insecure %} <span class="badge text-bg-warning" title="Plain HTTP allowed">HTTP</span>{% endif %}</td>
+      <td>{% if row.remote_user %}{{ row.remote_user }}{% else %}<span class="text-muted">auto</span>{% endif %}</td>
+      <td class="launcher-fit">{% if row.has_token %}<span class="badge text-bg-success" title="Encrypted in 0600 DCF file">encrypted</span>{% else %}<span class="badge text-bg-danger">missing</span>{% endif %}</td>
+      <td class="launcher-fit">
+        <div class="launcher-icon-buttons">
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Test connection" aria-label="Test connection" data-launcher-admin="remote-test" data-launcher-id="{{ row.name }}"><i class="fas fa-plug" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Edit remote server" aria-label="Edit" data-launcher-admin="remote-edit" data-launcher-id="{{ row.name }}"><i class="fas fa-pen-to-square" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="Remove remote server" aria-label="Remove" data-launcher-admin="remote-delete" data-launcher-id="{{ row.name }}" data-launcher-confirm="Remove?"><i class="fas fa-trash-can" aria-hidden="true"></i></button>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="text-muted my-1">No remote servers configured for your account. Add one to launch and monitor RAVE sessions on another host.</p>
+{% endif %}

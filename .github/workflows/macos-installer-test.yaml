@@ -1,0 +1,156 @@
+# Quick manual macOS installer test build (Apple silicon): builds and signs a
+# single pkg from a chosen branch and version (default 0000.0.1), optionally
+# reusing the macos-installer build cache. No notarization, no installer/unit
+# tests, and no B+1 next-version build.
+# Start it from the Actions tab: macos-installer-test, Run workflow.
+name: macos-installer-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch, tag, or commit ref to build (empty = current workflow branch)"
+        required: false
+        default: ""
+        type: string
+      build_id:
+        description: "The build id (pkg version): 0000.0.N for test builds, or YYYY.MM.N"
+        required: true
+        default: "0000.0.1"
+        type: string
+      r_version:
+        description: "The R the pkg installs: release, or a full version such as 4.6.2"
+        required: true
+        default: release
+        type: string
+      use_cache:
+        description: "Restore the macos-installer build cache for this R version"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-installer-test-${{ inputs.branch || github.ref_name }}-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.ref_name }}
+
+      - name: Inputs
+        id: inputs
+        env:
+          R_VERSION_INPUT: ${{ inputs.r_version }}
+        run: |
+          set -euo pipefail
+          if ! [[ $BUILD_ID =~ ^([0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)|0000[.]0[.](0|[1-9][0-9]*))$ ]]; then
+            echo "::error::build_id must be 0000.0.N or YYYY.MM.N, for example 0000.0.1 or 2026.12.0 (got: $BUILD_ID)"
+            exit 1
+          fi
+          release=$(curl --fail --silent --show-error --location --retry 3 \
+            https://cloud.r-project.org/src/base/VERSION-INFO.dcf |
+            sed -n 's/^Release:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+          if [ "$R_VERSION_INPUT" = release ]; then
+            r_version=$release
+          else
+            r_version=$R_VERSION_INPUT
+          fi
+          if ! [[ $r_version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::r_version must be release or a full version such as 4.6.2 (got: $r_version)"
+            exit 1
+          fi
+          echo "r_version=$r_version" >> "$GITHUB_OUTPUT"
+          echo "BUILD_DIR=$RUNNER_TEMP/rave-installer" >> "$GITHUB_ENV"
+          echo "R_VERSION=$r_version" >> "$GITHUB_ENV"
+          echo "Test build $BUILD_ID for R $r_version (use_cache=${{ inputs.use_cache }})"
+          df -h "$RUNNER_TEMP"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ steps.inputs.outputs.r_version }}
+
+      - name: Restore the build cache
+        if: ${{ inputs.use_cache }}
+        uses: actions/cache/restore@v6
+        with:
+          key: macos-installer-test-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: |
+            macos-installer-test-${{ steps.inputs.outputs.r_version }}-
+            macos-installer-${{ steps.inputs.outputs.r_version }}-
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.pkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/caddy_*_mac_arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/downloads/macos-libs
+            ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/python.dcf
+
+      - name: Signing credentials
+        env:
+          MACOS_DEVID_APP_P12: ${{ secrets.MACOS_DEVID_APP_P12 }}
+          MACOS_DEVID_INSTALLER_P12: ${{ secrets.MACOS_DEVID_INSTALLER_P12 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: bash installer/macos/ci/setup-signing.sh sign
+
+      - name: Build and sign (no notarize)
+        run: |
+          set -euo pipefail
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+            --no-notarize
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep build ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$BUILD_DIR/state/pkg.dcf")
+          name=$(basename "$pkg")
+          mkdir -p "$RUNNER_TEMP/artifacts/pkg" "$RUNNER_TEMP/artifacts/facts"
+          mv "$BUILD_DIR/$pkg" "$RUNNER_TEMP/artifacts/pkg/$name"
+          (cd "$RUNNER_TEMP/artifacts/pkg" && shasum -a 256 "$name" > "$name.sha256")
+          cp "$BUILD_DIR/roots/build/BUILD" "$BUILD_DIR/roots/build/LOCK" "$BUILD_DIR"/state/*.dcf \
+            "$RUNNER_TEMP/artifacts/facts/"
+          cat "$RUNNER_TEMP/artifacts/pkg/$name.sha256" "$BUILD_DIR/roots/build/BUILD"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg
+          path: ${{ runner.temp }}/artifacts/pkg/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: facts
+          path: ${{ runner.temp }}/artifacts/facts/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          if [ -n "${RAVE_SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$RAVE_SIGN_KEYCHAIN" || true; fi

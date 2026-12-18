@@ -90,14 +90,17 @@ class ProfilePageTests(TestCase):
 
     def test_only_the_owner_has_the_page_and_its_link(self):
         client = self.remote()
-        self.assertEqual(client.get("/admin-tools/").status_code, 403)
+        # Non-owners can open Tools (/tools/), but do not see RAVE Profile
+        response = client.get("/tools/")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'id="launcher_profile"')
         for url in ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/"):
             response = self.post(url, {"path": MINE, "field:paths/data": "/x"}, client)
             self.assertEqual(response.status_code, 403, url)
             self.assertEqual(response.json(), {"error": OWNER_ONLY})
         self.assertEqual(self.fake.calls(), [])
-        self.assertNotContains(client.get("/apps/"), 'href="/admin-tools/"')
-        self.assertContains(self.client.get("/apps/"), 'href="/admin-tools/"')
+        self.assertContains(client.get("/apps/"), 'href="/tools/"')
+        self.assertContains(self.client.get("/apps/"), 'href="/tools/"')
 
     def test_the_old_address_opens_admin_tools_with_its_profile(self):
         response = self.client.get("/profile/", {"path": MINE})

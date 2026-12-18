@@ -1,0 +1,30 @@
+<div class="mb-3">
+  <label class="form-label" for="launcher_remote_name">Name</label>
+  <input id="launcher_remote_name" name="name" type="text" class="form-control" value="{{ remote.name|default:'' }}" placeholder="lab-mac" autocomplete="off" spellcheck="false"{% if not adding %} readonly{% endif %}>
+  <p class="small text-muted launcher-field-help mb-0">Short alias used in Apps and <code>rave remote --remote=&lt;name&gt;</code> (letters, digits, hyphens, underscores).</p>
+</div>
+<div class="mb-3">
+  <label class="form-label" for="launcher_remote_url">Server URL</label>
+  <input id="launcher_remote_url" name="url" type="url" class="form-control" value="{{ remote.url|default:'' }}" placeholder="https://lab-xxxx.local.dipterix.org:8443" autocomplete="off" spellcheck="false">
+  <p class="small text-muted launcher-field-help mb-0">The remote RAVE launcher URL (HTTPS recommended).</p>
+</div>
+<div class="mb-3">
+  <label class="form-label" for="launcher_remote_user">Remote user</label>
+  <input id="launcher_remote_user" name="remote_user" type="text" class="form-control" value="{{ remote.remote_user|default:'' }}" placeholder="userA (optional; verified from token)" autocomplete="off" spellcheck="false">
+  <p class="small text-muted launcher-field-help mb-0">Optional safety check: the token must belong to this username on the remote host.</p>
+</div>
+<div class="mb-3">
+  <label class="form-label" for="launcher_remote_token">API token</label>
+  <input id="launcher_remote_token" name="token" type="password" class="form-control" placeholder="{% if adding %}rave_token_...{% else %}Leave blank to keep existing encrypted token{% endif %}" autocomplete="new-password" spellcheck="false">
+  <p class="small text-muted launcher-field-help mb-0">Create a token on the remote host under Tools &rarr; API Tokens. Stored encrypted on disk (0600, private to your account).</p>
+</div>
+<div class="form-check mb-2">
+  <input id="launcher_remote_verify" name="verify" type="checkbox" value="1" class="form-check-input" checked>
+  <label class="form-check-label" for="launcher_remote_verify">Verify connection before saving</label>
+</div>
+{% if is_owner %}
+<div class="form-check">
+  <input id="launcher_remote_insecure" name="insecure" type="checkbox" value="1" class="form-check-input"{% if remote.insecure %} checked{% endif %}>
+  <label class="form-check-label" for="launcher_remote_insecure">Allow plain HTTP (trusted LAN / localhost only)</label>
+</div>
+{% endif %}

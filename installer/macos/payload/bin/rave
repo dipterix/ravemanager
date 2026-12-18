@@ -94,6 +94,12 @@ Usage:
                                 Stop one session, or with --all the sessions
                                 recorded in your account (any RAVE build) and
                                 this installation's unrecorded ones
+  rave remote add|list|show|test|remove ...
+                                Manage saved remote RAVE launcher connections
+  rave remote --remote=<name> status|whoami|profile|session|job ...
+                                Query and control a remote RAVE launcher via
+                                its REST API (non-blocking job start; use
+                                job show/wait --timeout=<sec> to wait)
   rave --log <file> <command> [args...]
                                 Run the command and append what it prints to
                                 <file>, with a header and a footer
@@ -1018,6 +1024,9 @@ take_global_options() {
           ;;
       esac
       command="$1"
+      if [ "$command" = remote ]; then
+        in_program=yes
+      fi
     elif [ "$command" = run ]; then
       in_program=yes
     fi
@@ -1131,6 +1140,15 @@ case "$command" in
     ;;
   session)
     session_command "$@"
+    ;;
+  remote)
+    for arg in "$@"; do
+      case "$arg" in -h | --help) usage; exit 0 ;; esac
+    done
+    refuse_sudo
+    check_build
+    exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_CLI" cli "$ROOT_DIR" "$SCRIPT" remote "$@"
     ;;
   job)
     if [ "${1:-}" = log ]; then

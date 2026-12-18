@@ -1,0 +1,437 @@
+"""Tests of encrypted token storage (launcher/tokens.py), Host REST API
+(launcher/api_views.py), and remote URL validation (launcher/remote_client.py)."""
+import json
+import os
+import stat
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.test import Client, TestCase, override_settings
+
+from launcher.models import ApiToken, GroupSettings, Job, Profile, Session, UserSettings
+from launcher.remote_client import RemoteCache, RemoteError, set_remote_cache, validate_remote_url
+from launcher.tokens import (
+    TokenError,
+    UserRemoteStore,
+    decrypt_token,
+    encrypt_token,
+    ensure_master_key,
+    generate_api_token,
+    safe_username,
+)
+
+from .fakes import make_fake_rave
+
+
+class TokenStoreTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+
+    def test_permissions_and_encrypted_round_trip(self):
+        store = UserRemoteStore(self.home, "alice")
+        secret = "rave_token_super_secret_value_12345"
+        store.save_remote("lab", "https://lab.example.org:8443/", "userA", secret, insecure=False)
+
+        tdir = self.home / "tokens"
+        key_file = tdir / ".key"
+        dcf_file = tdir / "alice.dcf"
+        self.assertEqual(stat.S_IMODE(os.stat(tdir).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(dcf_file).st_mode), 0o600)
+
+        # Plaintext token must NEVER appear on disk
+        raw_text = dcf_file.read_text(encoding="utf-8")
+        self.assertNotIn(secret, raw_text)
+        self.assertIn("Remote.lab.Token: v1:", raw_text)
+
+        # Listing omits decrypted token; get_remote(include_token=True) decrypts
+        listed = store.list_remotes()
+        self.assertEqual(len(listed), 1)
+        self.assertNotIn("token", listed[0])
+        self.assertEqual(listed[0]["url"], "https://lab.example.org:8443")
+
+        got = store.get_remote("lab", include_token=True)
+        self.assertEqual(got["token"], secret)
+        self.assertEqual(got["remote_user"], "userA")
+
+        # Updating URL without new token preserves encrypted token
+        store.save_remote("lab", "https://lab2.example.org:8443", "userA", token=None)
+        got2 = store.get_remote("lab", include_token=True)
+        self.assertEqual(got2["url"], "https://lab2.example.org:8443")
+        self.assertEqual(got2["token"], secret)
+
+    def test_tampering_and_cross_user_isolation(self):
+        key = ensure_master_key(self.home)
+        enc = encrypt_token(key, safe_username("alice"), "lab", "rave_token_abc")
+        self.assertEqual(decrypt_token(key, safe_username("alice"), "lab", enc), "rave_token_abc")
+
+        # Tampered MAC fails
+        parts = enc.split(":")
+        bad_mac = f"{parts[0]}:{parts[1]}:{'0' * 64}"
+        with self.assertRaises(TokenError):
+            decrypt_token(key, safe_username("alice"), "lab", bad_mac)
+
+        # Ciphertext bound to user + remote name
+        with self.assertRaises(TokenError):
+            decrypt_token(key, safe_username("bob"), "lab", enc)
+        with self.assertRaises(TokenError):
+            decrypt_token(key, safe_username("alice"), "other", enc)
+
+        # Separate users use separate files
+        alice = UserRemoteStore(self.home, "alice")
+        bob = UserRemoteStore(self.home, "bob")
+        alice.save_remote("lab", "https://a.example.org", "alice", "rave_token_a")
+        bob.save_remote("lab", "https://b.example.org", "bob", "rave_token_b")
+        self.assertEqual(alice.get_remote("lab", include_token=True)["token"], "rave_token_a")
+        self.assertEqual(bob.get_remote("lab", include_token=True)["token"], "rave_token_b")
+        self.assertTrue(alice.delete_remote("lab"))
+        self.assertFalse((self.home / "tokens" / "alice.dcf").exists())
+        self.assertEqual(bob.get_remote("lab", include_token=True)["token"], "rave_token_b")
+
+
+class HostRestApiTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake = make_fake_rave(self.tmp.name)
+        env = mock.patch.dict(os.environ, self.fake.env)
+        env.start()
+        self.addCleanup(env.stop)
+
+        User = get_user_model()
+        self.alice = User.objects.create_user(username="alice", password="pw")
+        self.bob = User.objects.create_user(username="bob", password="pw")
+        self.admin = User.objects.create_superuser(username="boss", password="pw")
+
+        self.p1 = Profile.objects.create(
+            path="/Applications/rave/profiles/rave.dcf",
+            name="rave",
+            kind="installer",
+            label="Default RAVE",
+            writable=False,
+            position=0,
+        )
+        self.p2 = Profile.objects.create(
+            path="/Users/boss/rave/profiles/clinical.dcf",
+            name="clinical",
+            kind="user",
+            label="Clinical Lab",
+            writable=True,
+            position=1,
+        )
+        self.p3 = Profile.objects.create(
+            path="/Users/boss/rave/profiles/secret.dcf",
+            name="secret",
+            kind="user",
+            label="Secret Profile",
+            writable=True,
+            position=2,
+        )
+
+        self.g1 = Group.objects.create(name="alpha")
+        self.g2 = Group.objects.create(name="beta")
+        GroupSettings.objects.create(group=self.g1, profile=self.p1.path, enabled=True)
+        GroupSettings.objects.create(group=self.g2, profile=self.p2.path, enabled=True)
+        self.alice.groups.add(self.g1, self.g2)
+        self.bob.groups.add(self.g1)
+
+        self.alice_raw, prefix, digest = generate_api_token()
+        self.alice_token = ApiToken.objects.create(
+            user=self.alice, name="laptop", prefix=prefix, token_hash=digest, scopes="remote"
+        )
+        self.bob_raw, b_prefix, b_digest = generate_api_token()
+        self.bob_token = ApiToken.objects.create(
+            user=self.bob, name="bob-laptop", prefix=b_prefix, token_hash=b_digest, scopes="remote"
+        )
+        self.admin_raw, a_prefix, a_digest = generate_api_token()
+        self.admin_token = ApiToken.objects.create(
+            user=self.admin, name="admin-laptop", prefix=a_prefix, token_hash=a_digest, scopes="remote"
+        )
+
+    def _auth(self, token, extra=None):
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        if extra:
+            headers.update(extra)
+        return headers
+
+    def test_auth_rejects_missing_revoked_wrong_user_and_local_owner_fallback(self):
+        # Even from 127.0.0.1 (where LocalOwnerMiddleware runs), Bearer token is required
+        r = self.client.get("/api/v1/whoami/")
+        self.assertEqual(r.status_code, 401)
+
+        r = self.client.get("/api/v1/whoami/", **self._auth("not_a_token"))
+        self.assertEqual(r.status_code, 401)
+
+        # X-Rave-User mismatch fails with 403
+        r = self.client.get("/api/v1/whoami/", **self._auth(self.alice_raw, {"HTTP_X_RAVE_USER": "bob"}))
+        self.assertEqual(r.status_code, 403)
+
+        # Revoked token fails with 401
+        self.alice_token.revoked = True
+        self.alice_token.save()
+        r = self.client.get("/api/v1/whoami/", **self._auth(self.alice_raw))
+        self.assertEqual(r.status_code, 401)
+
+    def test_profiles_list_hides_paths_and_respects_user_groups(self):
+        r = self.client.get("/api/v1/profiles/", **self._auth(self.alice_raw))
+        self.assertEqual(r.status_code, 200)
+        profiles = r.json()["profiles"]
+        self.assertEqual([p["name"] for p in profiles], ["rave", "clinical"])
+        self.assertEqual([p["default"] for p in profiles], [True, False])
+        # Never expose filesystem paths or internal details
+        for item in profiles:
+            self.assertEqual(set(item.keys()), {"name", "label", "default"})
+            self.assertNotIn("/Applications/", json.dumps(item))
+
+        # Setting Alice's default profile changes which one is marked default
+        UserSettings.objects.create(user=self.alice, default_profile=self.p2.path)
+        r2 = self.client.get("/api/v1/profiles/", **self._auth(self.alice_raw))
+        self.assertEqual([p["name"] for p in r2.json()["profiles"]], ["clinical", "rave"])
+        self.assertEqual([p["default"] for p in r2.json()["profiles"]], [True, False])
+
+    def test_session_start_non_blocking_and_profile_selection(self):
+        with override_settings(RAVE_COMMAND=self.fake.path):
+            # Default profile selected by server when omitted
+            r = self.client.post(
+                "/api/v1/sessions/start/",
+                data=json.dumps({}),
+                content_type="application/json",
+                **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r.status_code, 202)
+            body = r.json()
+            self.assertEqual(body["job"], "job-261216-170000-FFFF")
+            self.assertEqual(body["status"], "starting")
+            calls = self.fake.calls()
+            self.assertIn(f"--profile={self.p1.path}", calls[-1])
+            self.assertIn("--owner=alice", calls[-1])
+
+            # Alice can select her second allowed profile by name
+            r2 = self.client.post(
+                "/api/v1/sessions/start/",
+                data=json.dumps({"profile": "clinical"}),
+                content_type="application/json",
+                **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r2.status_code, 202)
+            self.assertIn(f"--profile={self.p2.path}", self.fake.calls()[-1])
+
+            # Alice CANNOT select secret profile not in her groups
+            r3 = self.client.post(
+                "/api/v1/sessions/start/",
+                data=json.dumps({"profile": "secret"}),
+                content_type="application/json",
+                **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r3.status_code, 403)
+
+    def test_job_show_and_cross_user_isolation(self):
+        Job.objects.create(
+            job="job-alice-1", type="rave_session", status="running",
+            owner="alice", user=self.alice, session_id="session-a1", port=17283,
+            url="http://127.0.0.1:17283/",
+        )
+        Job.objects.create(
+            job="job-bob-1", type="rave_session", status="running",
+            owner="bob", user=self.bob, session_id="session-b1", port=17284,
+            url="http://127.0.0.1:17284/",
+        )
+        Session.objects.create(
+            id="session-a1", status="running", host="127.0.0.1", port=17283,
+            url="http://127.0.0.1:17283/", profile=self.p1.path, job="job-alice-1",
+            user=self.alice,
+        )
+        Session.objects.create(
+            id="session-b1", status="running", host="127.0.0.1", port=17284,
+            url="http://127.0.0.1:17284/", profile=self.p1.path, job="job-bob-1",
+            user=self.bob,
+        )
+
+        # Alice sees only her own session in /status/
+        r = self.client.get("/api/v1/status/", **self._auth(self.alice_raw))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([s["id"] for s in r.json()["sessions"]], ["session-a1"])
+        # Profile is safe label, not path
+        self.assertEqual(r.json()["sessions"][0]["profile"], "Default RAVE")
+
+        # Alice can query her own job, not Bob's
+        r_ok = self.client.get("/api/v1/jobs/job-alice-1/?timeout=1", **self._auth(self.alice_raw))
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.json()["status"], "running")
+        self.assertFalse(r_ok.json()["timed_out"])
+
+        r_no = self.client.get("/api/v1/jobs/job-bob-1/", **self._auth(self.alice_raw))
+        self.assertEqual(r_no.status_code, 404)
+
+    def test_log_tail_caps_at_1000_lines_and_hides_server_path(self):
+        log_file = Path(self.tmp.name) / "big.log"
+        log_file.write_text("".join(f"line-{i}\n" for i in range(1, 1501)), encoding="utf-8")
+        Job.objects.create(
+            job="job-log-1", type="rave_session", status="running",
+            owner="alice", user=self.alice, log=str(log_file),
+        )
+
+        r = self.client.get("/api/v1/logs/job/job-log-1/?lines=5000", **self._auth(self.alice_raw))
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertEqual(data["lines"], 1000)
+        self.assertTrue(data["truncated"])
+        self.assertTrue(data["text"].startswith("line-501\n"))
+        self.assertTrue(data["text"].endswith("line-1500\n"))
+        self.assertNotIn("path", data)
+        self.assertNotIn(str(log_file), json.dumps(data))
+
+
+class RemoteUrlValidationTests(TestCase):
+    def test_ssrf_and_https_rules(self):
+        self.assertEqual(
+            validate_remote_url("https://lab.local.dipterix.org:8443/"),
+            "https://lab.local.dipterix.org:8443",
+        )
+        # Non-superuser cannot target loopback or plain HTTP
+        with self.assertRaises(RemoteError):
+            validate_remote_url("https://127.0.0.1:8443", is_superuser=False)
+        with self.assertRaises(RemoteError):
+            validate_remote_url("https://localhost:8443", is_superuser=False)
+        with self.assertRaises(RemoteError):
+            validate_remote_url("https://169.254.169.254", is_superuser=False)
+        with self.assertRaises(RemoteError):
+            validate_remote_url("http://lab.example.org:17283", is_superuser=False, allow_insecure=False)
+        # Superuser can target loopback HTTP for local testing
+        self.assertEqual(
+            validate_remote_url("http://127.0.0.1:17283", is_superuser=True),
+            "http://127.0.0.1:17283",
+        )
+
+
+class ToolsAndAppsRemoteUiTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        User = get_user_model()
+        self.alice = User.objects.create_user(username="alice", password="pw")
+        self.bob = User.objects.create_user(username="bob", password="pw")
+
+    def _remote_client(self, user):
+        client = Client(REMOTE_ADDR="192.0.2.50")
+        client.force_login(user)
+        return client
+
+    def test_per_user_tokens_and_remotes_are_isolated_on_tools(self):
+        with override_settings(DATA_DIR=self.home):
+            alice_cli = self._remote_client(self.alice)
+            bob_cli = self._remote_client(self.bob)
+
+            # Alice creates an incoming API token
+            r = alice_cli.post("/tools/tokens/add/", {"name": "alice-laptop"})
+            self.assertEqual(r.status_code, 200)
+            data = r.json()
+            self.assertTrue(data["raw_token"].startswith("rave_token_"))
+            self.assertIn("alice-laptop", data["tokens_html"])
+            tok_id = ApiToken.objects.get(user=self.alice, name="alice-laptop").pk
+
+            # Bob cannot see or revoke Alice's token
+            self.assertNotIn("alice-laptop", bob_cli.get("/tools/").content.decode())
+            self.assertEqual(bob_cli.post(f"/tools/tokens/{tok_id}/revoke/").status_code, 404)
+
+            # Alice adds a remote server (without live network verify)
+            r2 = alice_cli.post("/tools/remotes/add/", {
+                "name": "lab1",
+                "url": "https://lab1.local.dipterix.org:8443",
+                "remote_user": "alice",
+                "token": "rave_token_secret_remote_1",
+            })
+            self.assertEqual(r2.status_code, 200)
+            self.assertIn("lab1", r2.json()["remotes_html"])
+
+            # Non-admin Alice is blocked from loopback SSRF
+            r_ssrf = alice_cli.post("/tools/remotes/add/", {
+                "name": "loop",
+                "url": "https://127.0.0.1:8443",
+                "token": "rave_token_x",
+            })
+            self.assertEqual(r_ssrf.status_code, 400)
+
+            # Bob cannot see, edit, test, or delete Alice's remote server
+            self.assertNotIn("lab1", bob_cli.get("/tools/").content.decode())
+            self.assertEqual(bob_cli.get("/tools/remotes/lab1/").status_code, 404)
+            self.assertEqual(bob_cli.post("/tools/remotes/lab1/delete/").status_code, 404)
+
+            # Token file on disk is 0600 and encrypted
+            dcf = self.home / "tokens" / "alice.dcf"
+            self.assertTrue(dcf.exists())
+            self.assertNotIn("rave_token_secret_remote_1", dcf.read_text(encoding="utf-8"))
+
+    def test_apps_mixes_remote_sessions_and_pulls_remote_log_on_demand(self):
+        with override_settings(DATA_DIR=self.home):
+            UserRemoteStore(self.home, "alice").save_remote(
+                "lab1", "https://lab1.local.dipterix.org:8443", "alice", "rave_token_secret_1"
+            )
+            fake_payload = {
+                "user": "alice",
+                "https_active": True,
+                "can_start": True,
+                "profiles": [
+                    {"name": "rave", "label": "Default RAVE", "default": True},
+                    {"name": "clinical", "label": "Clinical Lab", "default": False},
+                ],
+                "sessions": [{
+                    "id": "session-261218-100000-EST-ABCD",
+                    "job": "job-261218-100000-0001",
+                    "job_label": "job-261218-100000-0001",
+                    "status": "running",
+                    "running": True,
+                    "starting": False,
+                    "busy": True,
+                    "profile": "Clinical Lab",
+                    "url": "https://lab1.local.dipterix.org:8443/s/session-261218-100000-EST-ABCD/",
+                    "can_stop": True,
+                }],
+            }
+            cache = RemoteCache(ttl=60.0, fetcher=lambda user, entry: fake_payload)
+            set_remote_cache(cache)
+            self.addCleanup(set_remote_cache, None)
+            # Pre-populate synchronously so no background thread runs during assertions
+            cache.snapshot(self.alice, sync=True)
+
+            alice_cli = self._remote_client(self.alice)
+            resp = alice_cli.get("/apps/")
+            self.assertEqual(resp.status_code, 200)
+            html = resp.content.decode()
+            self.assertIn("session-261218-100000-EST-ABCD", html)
+            self.assertIn("lab1", html)
+            self.assertIn("https://lab1.local.dipterix.org:8443/s/session-261218-100000-EST-ABCD/", html)
+            self.assertIn('id="launcher_start_server"', html)
+
+            # /state/ includes remote session log entry
+            st = alice_cli.get("/state/?tables=1").json()
+            remote_logs = [e for e in st["logs"] if e.get("remote") == "lab1"]
+            self.assertEqual(len(remote_logs), 1)
+            self.assertEqual(remote_logs[0]["id"], "job-261218-100000-0001")
+
+            # Remote start & log endpoints proxy cleanly through RemoteClient
+            with mock.patch("launcher.remote_client.RemoteClient.start_session",
+                            return_value={"job": "job-remote-9", "status": "starting"}) as m_start:
+                r_start = alice_cli.post("/apps/start/", {"remote": "lab1", "profile": "clinical"})
+                self.assertEqual(r_start.status_code, 202)
+                self.assertEqual(r_start.json()["job"], "job-remote-9")
+                m_start.assert_called_once_with(profile="clinical", session="", port="")
+
+            with mock.patch("launcher.remote_client.RemoteClient.tail_log",
+                            return_value={"text": "hello\nworld\n", "lines": 2, "truncated": False, "label": "job-1 (log)"}) as m_log:
+                r_log = alice_cli.get("/logs/remote/lab1/job/job-261218-100000-0001/?lines=1000")
+                self.assertEqual(r_log.status_code, 200)
+                self.assertEqual(r_log.json()["text"], "hello\nworld\n")
+                self.assertTrue(r_log.json()["reset"])
+                m_log.assert_called_once_with("job", "job-261218-100000-0001", file="log", lines=1000)
+
+            # Bob cannot fetch logs from Alice's remote server
+            bob_cli = self._remote_client(self.bob)
+            self.assertEqual(bob_cli.get("/logs/remote/lab1/job/job-261218-100000-0001/").status_code, 404)
+

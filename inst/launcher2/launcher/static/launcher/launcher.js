@@ -85,7 +85,8 @@
     restart: '/admin-tools/restart/',
     switchUser: '/switch-user/',
     logs: '/logs/',
-    profile: '/admin-tools/',
+    remoteLogs: '/logs/remote/',
+    profile: '/tools/',
     profileCheck: '/profile/check/',
     profileSave: '/profile/save/',
     profileSaveAs: '/profile/save-as/',
@@ -100,6 +101,8 @@
     httpsUpdate: '/admin-tools/https/update-ip/',
     adminUser: '/admin-tools/user/',
     adminGroup: '/admin-tools/group/',
+    toolsRemote: '/tools/remotes/',
+    toolsToken: '/tools/tokens/',
     aboutModules: '/about/modules/',
     aboutModule: '/about/module/',
     aboutOpenLogs: '/about/open-logs/'
@@ -107,6 +110,7 @@
   var STATE_MS = 3000;
   var SOON_MS = 1000;
   var LOG_MS = 1000;
+  var REMOTE_LOG_MS = 5000;
   var CONFIRM_MS = 4000;
   // How long a toast shows, by level; an Error stays until it is closed
   var TOAST_MS = { success: 2000, info: 5000, warning: 10000 };
@@ -488,6 +492,9 @@
     showTable('launcher_sessions', data.sessions_html);
     showTable('launcher_jobs', data.jobs_html);
     showTable('launcher_admin_jobs', data.admin_jobs_html);
+    if (Array.isArray(data.remote_servers)) {
+      remoteServers = data.remote_servers;
+    }
   }
 
   function pollState() {
@@ -533,13 +540,39 @@
     return document.body.classList.contains('launcher-terminal-open');
   }
 
-  function keyOf(kind, id) {
-    return kind + '/' + id;
+  function keyOf(kind, id, remote) {
+    return remote ? ('remote:' + remote + '/' + kind + '/' + id) : (kind + '/' + id);
   }
 
-  function listed(kind, id) {
+  function parseLogKey(value) {
+    if (!value) {
+      return null;
+    }
+    if (value.indexOf('remote:') === 0) {
+      var rest = value.slice(7);
+      var first = rest.indexOf('/');
+      if (first <= 0) {
+        return null;
+      }
+      var remote = rest.slice(0, first);
+      var tail = rest.slice(first + 1);
+      var second = tail.indexOf('/');
+      if (second <= 0) {
+        return null;
+      }
+      return { remote: remote, kind: tail.slice(0, second), id: tail.slice(second + 1) };
+    }
+    var cut = value.indexOf('/');
+    if (cut <= 0) {
+      return null;
+    }
+    return { remote: '', kind: value.slice(0, cut), id: value.slice(cut + 1) };
+  }
+
+  function listed(kind, id, remote) {
+    var wantRemote = remote || '';
     for (var i = 0; i < logs.length; i++) {
-      if (logs[i].kind === kind && logs[i].id === id) {
+      if (logs[i].kind === kind && logs[i].id === id && (logs[i].remote || '') === wantRemote) {
         return logs[i];
       }
     }
@@ -559,30 +592,34 @@
   function scheduleLog(delay) {
     if (logTimer !== null) {
       clearTimeout(logTimer);
+      logTimer = null;
+    }
+    if (!isOpen()) {
+      return;
     }
     logTimer = setTimeout(pollLog, delay);
   }
 
   // Shows the log of a job or a session: `file` is the one /state/ names (a
   // job's start_log until it has a log), else log
-  function choose(kind, id) {
-    var entry = listed(kind, id);
-    current = { kind: kind, id: id, file: entry && entry.file ? entry.file : 'log', offset: 0, gone: false };
-    save('localStorage', KEYS.log, keyOf(kind, id));
+  function choose(kind, id, remote) {
+    var r = remote || '';
+    var entry = listed(kind, id, r);
+    current = { kind: kind, id: id, remote: r, file: entry && entry.file ? entry.file : 'log', offset: 0, gone: false };
+    save('localStorage', KEYS.log, keyOf(kind, id, r));
     clearOutput();
     showPath('');
-    terminal.select.value = keyOf(kind, id);
+    terminal.select.value = keyOf(kind, id, r);
     scheduleLog(0);
   }
 
   // The log chosen last time when it is listed, else the newest one
   function chooseDefault() {
-    var stored = load('localStorage', KEYS.log) || '';
-    var cut = stored.indexOf('/');
-    if (cut > 0 && listed(stored.slice(0, cut), stored.slice(cut + 1))) {
-      choose(stored.slice(0, cut), stored.slice(cut + 1));
+    var parsed = parseLogKey(load('localStorage', KEYS.log) || '');
+    if (parsed && listed(parsed.kind, parsed.id, parsed.remote)) {
+      choose(parsed.kind, parsed.id, parsed.remote);
     } else if (logs.length) {
-      choose(logs[0].kind, logs[0].id);
+      choose(logs[0].kind, logs[0].id, logs[0].remote || '');
     }
   }
 
@@ -599,14 +636,17 @@
         chooseDefault();
       }
       scheduleLog(0);
+    } else if (logTimer !== null) {
+      clearTimeout(logTimer);
+      logTimer = null;
     }
   }
 
-  function showLog(kind, id) {
+  function showLog(kind, id, remote) {
     if (!terminal || !id) {
       return;
     }
-    choose(kind, id);
+    choose(kind, id, remote || '');
     setOpen(true);
   }
 
@@ -624,14 +664,14 @@
       select.textContent = '';
       logs.forEach(function (entry) {
         var option = document.createElement('option');
-        option.value = keyOf(entry.kind, entry.id);
+        option.value = keyOf(entry.kind, entry.id, entry.remote || '');
         option.textContent = entry.label || entry.id;
         select.appendChild(option);
       });
-      select.value = current ? keyOf(current.kind, current.id) : '';
+      select.value = current ? keyOf(current.kind, current.id, current.remote || '') : '';
     }
     if (current) {
-      var entry = listed(current.kind, current.id);
+      var entry = listed(current.kind, current.id, current.remote || '');
       // A job's log, once it has one, in place of its start log
       if (entry && entry.file && entry.file !== current.file) {
         current.file = entry.file;
@@ -679,8 +719,13 @@
     logBusy = true;
     var reading = current;
     var file = reading.file;
-    var url = URLS.logs + encodeURIComponent(reading.kind) + '/' + encodeURIComponent(reading.id) +
-      '/?file=' + encodeURIComponent(file) + '&offset=' + reading.offset;
+    var isRemote = !!reading.remote;
+    var url = isRemote
+      ? URLS.remoteLogs + encodeURIComponent(reading.remote) + '/' +
+        encodeURIComponent(reading.kind) + '/' + encodeURIComponent(reading.id) +
+        '/?file=' + encodeURIComponent(file) + '&lines=1000'
+      : URLS.logs + encodeURIComponent(reading.kind) + '/' + encodeURIComponent(reading.id) +
+        '/?file=' + encodeURIComponent(file) + '&offset=' + reading.offset;
     request('GET', url).then(function (answer) {
       // Another log, or another file of it, was chosen meanwhile
       if (reading !== current || file !== reading.file) {
@@ -695,14 +740,14 @@
         return;
       }
       appendLog(answer.data);
-      if (typeof answer.data.offset === 'number') {
+      if (!isRemote && typeof answer.data.offset === 'number') {
         reading.offset = answer.data.offset;
       }
     }, function () {
       // The launcher does not answer: the next read tries again
     }).catch(logError).then(function () {
       logBusy = false;
-      scheduleLog(LOG_MS);
+      scheduleLog(isRemote ? REMOTE_LOG_MS : LOG_MS);
     });
   }
 
@@ -756,10 +801,9 @@
       setOpen(false);
     });
     terminal.select.addEventListener('change', function () {
-      var value = terminal.select.value;
-      var cut = value.indexOf('/');
-      if (cut > 0) {
-        choose(value.slice(0, cut), value.slice(cut + 1));
+      var parsed = parseLogKey(terminal.select.value);
+      if (parsed) {
+        choose(parsed.kind, parsed.id, parsed.remote);
       }
     });
     panel.querySelector('.launcher-terminal-copy').addEventListener('click', copyOutput);
@@ -832,6 +876,85 @@
 
   // ---- the start dialog -------------------------------------------------------
 
+  var remoteServers = [];
+
+  function loadRemoteServers() {
+    var script = document.getElementById('launcher_remote_servers');
+    if (!script) {
+      return;
+    }
+    try {
+      var parsed = JSON.parse(script.textContent || '[]');
+      if (Array.isArray(parsed)) {
+        remoteServers = parsed;
+      }
+    } catch (e) {
+      logError(e);
+    }
+  }
+
+  function findRemoteServer(name) {
+    for (var i = 0; i < remoteServers.length; i++) {
+      if (remoteServers[i] && remoteServers[i].name === name) {
+        return remoteServers[i];
+      }
+    }
+    return null;
+  }
+
+  function syncStartServer(dialog, restart) {
+    var form = dialog.querySelector('form');
+    var serverSelect = form.elements.namedItem('server');
+    var hiddenRemote = form.elements.namedItem('remote');
+    var chosenRemote = restart
+      ? (hiddenRemote ? hiddenRemote.value : '')
+      : (serverSelect ? serverSelect.value : '');
+    if (hiddenRemote) {
+      hiddenRemote.value = chosenRemote;
+    }
+    var isRemote = chosenRemote !== '';
+    var localFields = dialog.querySelector('[data-launcher-local-fields]');
+    var localHost = dialog.querySelector('[data-launcher-local-host]');
+    var remoteProfBox = dialog.querySelector('[data-launcher-remote-profile-box]');
+    var remoteProfSelect = form.elements.namedItem('remote_profile');
+    if (localFields) {
+      localFields.hidden = isRemote && !restart;
+    }
+    if (localHost) {
+      localHost.hidden = isRemote;
+    }
+    if (remoteProfBox) {
+      remoteProfBox.hidden = !(isRemote && !restart);
+    }
+    var localProfile = form.elements.namedItem('profile');
+    if (localProfile) {
+      localProfile.disabled = restart || isRemote;
+    }
+    if (remoteProfSelect) {
+      remoteProfSelect.disabled = !(isRemote && !restart);
+      if (isRemote && !restart) {
+        var srv = findRemoteServer(chosenRemote);
+        var list = srv && Array.isArray(srv.profiles) ? srv.profiles : [];
+        remoteProfSelect.textContent = '';
+        var defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = 'Default (server chooses)';
+        remoteProfSelect.appendChild(defOpt);
+        if (list.length > 1) {
+          list.forEach(function (item) {
+            if (!item || !item.name) {
+              return;
+            }
+            var opt = document.createElement('option');
+            opt.value = item.name;
+            opt.textContent = (item.label || item.name) + (item['default'] ? ' (default)' : '');
+            remoteProfSelect.appendChild(opt);
+          });
+        }
+      }
+    }
+  }
+
   function selectValue(select, wanted) {
     var index = 0;
     for (var i = 0; i < select.options.length; i++) {
@@ -845,16 +968,21 @@
 
   // New session (`session` empty) or Start of a session: its profile as text,
   // and its last host and port first
-  function openStart(button, session) {
+  function openStart(button, session, remote) {
     var dialog = document.getElementById('launcher_start');
     if (!dialog) {
       return;
     }
     var form = dialog.querySelector('form');
     var restart = session !== '';
+    var targetRemote = remote || '';
     form.elements.namedItem('session').value = session;
+    var hiddenRemote = form.elements.namedItem('remote');
+    if (hiddenRemote) {
+      hiddenRemote.value = targetRemote;
+    }
     dialog.querySelector('.launcher-dialog-title').textContent =
-      restart ? 'Start ' + session : 'New RAVE session';
+      restart ? ('Start ' + session + (targetRemote ? ' (' + targetRemote + ')' : '')) : 'New RAVE session';
     var parts = dialog.querySelectorAll('[data-launcher-new]');
     for (var i = 0; i < parts.length; i++) {
       parts[i].hidden = restart;
@@ -864,37 +992,62 @@
       own.hidden = !restart;
       own.textContent = restart ? button.getAttribute('data-launcher-profile') || '' : '';
     }
-    var profile = form.elements.namedItem('profile');
-    if (profile) {
-      profile.disabled = restart;
+    var serverSelect = form.elements.namedItem('server');
+    if (serverSelect && !restart) {
+      var firstEnabled = 0;
+      for (var s = 0; s < serverSelect.options.length; s++) {
+        if (!serverSelect.options[s].disabled) {
+          firstEnabled = s;
+          break;
+        }
+      }
+      serverSelect.selectedIndex = firstEnabled;
     }
     var host = form.elements.namedItem('host');
     if (host && host.options) {
       selectValue(host, restart ? button.getAttribute('data-launcher-host') || '' : '');
     }
     form.elements.namedItem('port').value = restart ? button.getAttribute('data-launcher-port') || '' : '';
+    syncStartServer(dialog, restart);
     openDialog(dialog);
   }
 
   function initDialog() {
+    loadRemoteServers();
     var dialog = document.getElementById('launcher_start');
     if (!dialog) {
       return;
     }
     var form = dialog.querySelector('form');
+    var serverSelect = form.elements.namedItem('server');
+    if (serverSelect) {
+      serverSelect.addEventListener('change', function () {
+        syncStartServer(dialog, form.elements.namedItem('session').value !== '');
+      });
+    }
     form.addEventListener('submit', function (evt) {
       evt.preventDefault();
       var fields = {
         session: form.elements.namedItem('session').value,
         port: form.elements.namedItem('port').value.trim()
       };
-      var profile = form.elements.namedItem('profile');
-      if (profile && !profile.disabled) {
-        fields.profile = profile.value;
-      }
-      var host = form.elements.namedItem('host');
-      if (host) {
-        fields.host = host.value;
+      var hiddenRemote = form.elements.namedItem('remote');
+      var chosenRemote = hiddenRemote ? hiddenRemote.value : '';
+      if (chosenRemote) {
+        fields.remote = chosenRemote;
+        var rProf = form.elements.namedItem('remote_profile');
+        if (rProf && !rProf.disabled && rProf.value) {
+          fields.profile = rProf.value;
+        }
+      } else {
+        var profile = form.elements.namedItem('profile');
+        if (profile && !profile.disabled) {
+          fields.profile = profile.value;
+        }
+        var host = form.elements.namedItem('host');
+        if (host) {
+          fields.host = host.value;
+        }
       }
       var submit = form.querySelector('button[type="submit"]');
       submit.disabled = true;
@@ -1133,23 +1286,28 @@
     var action = button.getAttribute('data-launcher-action');
     var job = button.getAttribute('data-launcher-job') || '';
     var session = button.getAttribute('data-launcher-session') || '';
+    var remote = button.getAttribute('data-launcher-remote') || '';
     if (action === 'new') {
-      openStart(button, '');
+      openStart(button, '', '');
     } else if (action === 'new-job') {
       openNewJob();
     } else if (action === 'stop-all') {
       send(URLS.stopAll, { what: button.getAttribute('data-launcher-what') || '' });
     } else if (action === 'start') {
-      openStart(button, session);
+      openStart(button, session, remote);
     } else if (action === 'browse') {
       var url = button.getAttribute('data-launcher-url');
       if (url) {
         window.open(url, '_blank', 'noopener');
       }
     } else if (action === 'log') {
-      showLog(job ? 'job' : 'session', job || session);
+      showLog(job ? 'job' : 'session', job || session, remote);
     } else if (action === 'stop' || action === 'delete') {
-      send(URLS[action], session ? { session: session } : { job: job });
+      var payload = session ? { session: session } : { job: job };
+      if (remote) {
+        payload.remote = remote;
+      }
+      send(URLS[action], payload);
     } else if (action === 'reveal') {
       send(URLS.reveal, { session: session });
     } else if (action === 'restart') {
@@ -1877,16 +2035,36 @@
     });
   }
 
-  // Users and Groups after a change: both tables (a person's groups show in
-  // both)
+  // Users, Groups, Remote Servers and API Tokens after a change
   function showPeople(data) {
-    var parts = { launcher_users: data.users_html, launcher_groups: data.groups_html };
+    var parts = {
+      launcher_users: data.users_html,
+      launcher_groups: data.groups_html,
+      launcher_remotes: data.remotes_html,
+      launcher_tokens: data.tokens_html
+    };
     Object.keys(parts).forEach(function (id) {
       var box = document.getElementById(id);
       if (box && typeof parts[id] === 'string') {
         box.innerHTML = parts[id];
       }
     });
+  }
+
+  function showTokenReveal(rawToken, tokenName) {
+    var dialog = document.getElementById('launcher_token_reveal');
+    var input = document.getElementById('launcher_token_reveal_value');
+    var title = document.getElementById('launcher_token_reveal_title');
+    if (!dialog || !input) {
+      return;
+    }
+    if (title) {
+      title.textContent = tokenName ? ('API token: ' + tokenName) : 'New API token';
+    }
+    input.value = rawToken;
+    openDialog(dialog);
+    input.focus();
+    input.select();
   }
 
   // The dialog of Add or Edit: it opens once its fields are there; the
@@ -1928,6 +2106,9 @@
         closeDialog(admin.dialog);
         showPeople(answer.data);
         showToast('success', answer.data.text);
+        if (typeof answer.data.raw_token === 'string' && answer.data.raw_token) {
+          showTokenReveal(answer.data.raw_token, answer.data.token_name || '');
+        }
       } else {
         showToast('danger', refusedText(form, answer.data, answer.status));
       }
@@ -1972,6 +2153,18 @@
       changePeople(URLS.adminUser + id + '/delete/', {});
     } else if (what === 'group-delete' && confirmed(button)) {
       changePeople(URLS.adminGroup + id + '/delete/', {});
+    } else if (what === 'remote-add') {
+      openAdminDialog(URLS.toolsRemote + 'add/');
+    } else if (what === 'remote-edit') {
+      openAdminDialog(URLS.toolsRemote + encodeURIComponent(id) + '/');
+    } else if (what === 'remote-test') {
+      changePeople(URLS.toolsRemote + encodeURIComponent(id) + '/test/', {});
+    } else if (what === 'remote-delete' && confirmed(button)) {
+      changePeople(URLS.toolsRemote + encodeURIComponent(id) + '/delete/', {});
+    } else if (what === 'token-add') {
+      openAdminDialog(URLS.toolsToken + 'add/');
+    } else if (what === 'token-revoke' && confirmed(button)) {
+      changePeople(URLS.toolsToken + encodeURIComponent(id) + '/revoke/', {});
     }
   }
 
@@ -2014,6 +2207,27 @@
       settingsForm.addEventListener('submit', function (evt) {
         evt.preventDefault();
         saveSettings(settingsForm);
+      });
+    }
+    var copyToken = document.querySelector('[data-launcher-copy-token]');
+    if (copyToken) {
+      copyToken.addEventListener('click', function () {
+        var input = document.getElementById('launcher_token_reveal_value');
+        if (!input || !input.value) {
+          return;
+        }
+        var text = input.value;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            showToast('success', 'Copied API token.');
+          }, function () {
+            copyByCommand(text);
+            showToast('success', 'Copied API token.');
+          });
+        } else {
+          copyByCommand(text);
+          showToast('success', 'Copied API token.');
+        }
       });
     }
   }

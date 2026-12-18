@@ -49,3 +49,36 @@ def read_log(path, offset=0, max_bytes=262144):
     # Bytes that are not UTF-8 show as "?", so the page always gets text
     text = used.decode("utf-8", errors="replace").replace("\ufffd", "?")
     return text, offset + keep, reset
+
+
+def tail_log(path, max_lines=1000, max_bytes=262144):
+    """(text, line_count, truncated): the most recent `max_lines` lines of
+    `path` (reading at most `max_bytes` from the end). Never raises on a
+    missing or unreadable file."""
+    max_lines = max(1, min(int(max_lines), 1000))
+    max_bytes = max(1024, int(max_bytes))
+    try:
+        size = os.path.getsize(path)
+    except (OSError, TypeError, ValueError):
+        return "", 0, False
+    if size <= 0:
+        return "", 0, False
+    truncated = size > max_bytes
+    offset = max(0, size - max_bytes)
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(offset)
+            data = handle.read(size - offset)
+    except OSError:
+        return "", 0, False
+    if truncated:
+        newline = data.find(b"\n")
+        if newline >= 0:
+            data = data[newline + 1:]
+    used = data.replace(b"\x00", b"?")
+    text = used.decode("utf-8", errors="replace").replace("\ufffd", "?")
+    lines = text.splitlines(keepends=True)
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+        truncated = True
+    return "".join(lines), len(lines), truncated

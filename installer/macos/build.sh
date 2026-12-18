@@ -187,11 +187,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The build id: YYYY.MM.N
+# The build id: YYYY.MM.N (or test id 0000.0.N)
 if [ -z "$BUILD_ID" ]; then
   BUILD_ID="$(/bin/date +%Y.%m).0"
 fi
-id_pattern='^[0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)$'
+id_pattern='^([0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)|0000[.]0[.](0|[1-9][0-9]*))$'
 if ! [[ $BUILD_ID =~ $id_pattern ]]; then
   fail "--build-id must be YYYY.MM.N, for example 2026.12.0 (got: $BUILD_ID)."
 fi

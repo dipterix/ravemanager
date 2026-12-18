@@ -39,6 +39,7 @@ from .logs import read_log
 from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Job, Profile, Toast, UserSettings
 from .net import ipv4_addresses, local_addresses, normal_address
 from .poller import get_poller
+from .remote_client import RemoteError, client_for_user_remote, get_remote_cache
 
 PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
 HOST_TEXT = "Choose a host from the list."
@@ -269,6 +270,39 @@ def _session_row(session, jobs, profiles, request, https_base: str = "") -> dict
         # a session that no job owns: `rave session stop|delete`, owner only
         "can_stop": job is not None or request.user.is_superuser,
         "folder": bool(session.path),
+        "remote": "",
+    }
+
+
+def _remote_session_row(snap: dict, sess: dict) -> dict:
+    status = str(sess.get("status") or "stopped")
+    running = bool(sess.get("running", status == "running"))
+    starting = bool(sess.get("starting", status == "starting"))
+    busy = bool(sess.get("busy", status in SESSION_BUSY))
+    url = str(sess.get("url") or "")
+    prof_text = str(sess.get("profile") or "")
+    return {
+        "id": str(sess.get("id") or ""),
+        "job_label": str(sess.get("job_label") or sess.get("job") or ""),
+        "job": str(sess.get("job") or ""),
+        "status": status,
+        "badge": badge(status),
+        "running": running,
+        "starting": starting,
+        "busy": busy,
+        "address": url if running and url else (snap.get("url") or ""),
+        "url": url if running else "",
+        "https_note": "",
+        "profile": {
+            "text": prof_text or "unknown",
+            "title": prof_text or "Remote profile",
+            "muted": not bool(prof_text),
+        },
+        "host": "",
+        "port": "",
+        "can_stop": bool(sess.get("can_stop", True)),
+        "folder": False,
+        "remote": snap["name"],
     }
 
 
@@ -300,9 +334,22 @@ def tables(request, jobs: list, can_start: bool) -> dict:
     sessions = list(visible_sessions(request.user))
     shown = {session.job for session in sessions if session.job}
     https_base = _https_base()
+    session_rows = [_session_row(session, by_id, profiles, request, https_base=https_base)
+                    for session in sessions]
+    remote_snaps = get_remote_cache().snapshot(request.user)
+    remote_notes = []
+    for snap in remote_snaps:
+        for sess in snap.get("sessions") or []:
+            if isinstance(sess, dict) and sess.get("id"):
+                session_rows.append(_remote_session_row(snap, sess))
+        if snap.get("error"):
+            remote_notes.append({"name": snap["name"], "text": snap["error"]})
+        elif snap.get("loading"):
+            remote_notes.append({"name": snap["name"], "text": "Connecting..."})
     return {
-        "session_rows": [_session_row(session, by_id, profiles, request, https_base=https_base)
-                         for session in sessions],
+        "session_rows": session_rows,
+        "has_remotes": bool(remote_snaps),
+        "remote_notes": remote_notes,
         "job_rows": [_job_row(job) for job in jobs
                      if job.type != "rave_session"
                      or (job.job not in shown and job.status not in JOB_ACTIVE)],
@@ -342,6 +389,20 @@ def log_entries(user, jobs: list) -> list[dict]:
         if not (session.job and session.job in owned):
             entries.append({"kind": "session", "id": session.id, "label": session.id,
                             "file": "log"})
+    for snap in get_remote_cache().snapshot(user):
+        rname = snap["name"]
+        for sess in snap.get("sessions") or []:
+            if not isinstance(sess, dict) or not sess.get("id"):
+                continue
+            sid = str(sess["id"])
+            jid = str(sess.get("job") or "")
+            entries.append({
+                "kind": "job" if jid else "session",
+                "id": jid or sid,
+                "remote": rname,
+                "label": f"[{rname}] {sid}",
+                "file": "log",
+            })
     return entries
 
 
@@ -378,13 +439,37 @@ def _toasts(request) -> tuple[list[dict], int]:
 
 # ---- pages -----------------------------------------------------------------
 
+def _remote_server_options(user) -> list[dict]:
+    """Safe remote server descriptors for the Apps start dialog."""
+    out = []
+    for snap in get_remote_cache().snapshot(user):
+        out.append({
+            "name": snap["name"],
+            "url": snap.get("url", ""),
+            "remote_user": snap.get("remote_user", ""),
+            "profiles": snap.get("profiles") or [],
+            "can_start": bool(snap.get("can_start", True)),
+            "https_active": bool(snap.get("https_active", False)),
+            "ok": bool(snap.get("ok", False)),
+        })
+    return out
+
+
 @require_GET
 def apps(request):
     user = request.user
     jobs = list(visible_jobs(user))
-    context = tables(request, jobs, _can_start(user))
+    can_start_local = _can_start(user)
+    remote_servers = _remote_server_options(user)
+    context = tables(request, jobs, can_start_local)
     https_base = _https_base()
-    context.update(https_active=bool(https_base), https_origin=https_base)
+    context.update(
+        https_active=bool(https_base),
+        https_origin=https_base,
+        can_start_local=can_start_local,
+        can_start_any=bool(can_start_local or remote_servers),
+        remote_servers=remote_servers,
+    )
     if user.is_superuser:
         own = UserSettings.objects.filter(user=user).first()
         context.update(profiles=list(Profile.objects.all()), hosts=start_hosts(),
@@ -419,6 +504,7 @@ def state(request):
         context = tables(request, jobs, _can_start(user))
         data["sessions_html"] = render_to_string("launcher/_sessions.html", context)
         data["jobs_html"] = render_to_string("launcher/_jobs.html", context)
+        data["remote_servers"] = _remote_server_options(user)
     elif wanted == "admin" and user.is_superuser:
         data["admin_jobs_html"] = render_to_string(
             "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs)})
@@ -484,23 +570,71 @@ def log(request, kind, ident):
     return JsonResponse({"text": text, "offset": offset, "reset": reset, "path": path})
 
 
+@require_GET
+def remote_log(request, remote, kind, ident):
+    """Pull the most recent 1000 lines of a remote session/job log on demand
+    (called only while the Terminal drawer is open)."""
+    if kind not in ("job", "session"):
+        return _error(f"No {kind} {ident}.", 404)
+    file_name = request.GET.get("file", "log").strip() or "log"
+    if file_name not in ("log", "start_log"):
+        return _error("The file must be log or start_log.", 400)
+    raw_lines = request.GET.get("lines", "1000").strip()
+    try:
+        lines = max(1, min(int(raw_lines) if raw_lines else 1000, 1000))
+    except ValueError:
+        lines = 1000
+    try:
+        _, client = client_for_user_remote(request.user, remote)
+        data = client.tail_log(kind, ident, file=file_name, lines=lines)
+    except RemoteError as error:
+        return _error(error.message, error.status or 502)
+    label = data.get("label") or f"{ident} ({file_name})"
+    return JsonResponse({
+        "text": data.get("text", ""),
+        "lines": data.get("lines", 0),
+        "truncated": bool(data.get("truncated", False)),
+        "reset": True,
+        "path": f"[{remote}] {label}",
+    })
+
+
 # ---- actions -----------------------------------------------------------------
 
 @require_POST
 def start(request):
     """New session (`profile`, `host`, `port`) or a start again (`session`,
-    `host`, `port`). A superuser chooses the profile and the host; others
-    start with allowed_profile() at remote_host()."""
+    `host`, `port`), locally or on a configured `remote` server."""
     user = request.user
+    remote_name = request.POST.get("remote", "").strip()
+    port = request.POST.get("port", "")
+    if not _PORT.fullmatch(port) or (port and int(port) != 0
+                                     and not 1024 <= int(port) <= 65535):
+        return _error(PORT_TEXT, 400)
+    session = request.POST.get("session", "")
+
+    if remote_name:
+        remote_profile = request.POST.get("profile", "").strip()
+        try:
+            _, client = client_for_user_remote(user, remote_name)
+            res = client.start_session(
+                profile="" if session else remote_profile,
+                session=session,
+                port=str(int(port)) if port else "",
+            )
+        except RemoteError as error:
+            return _error(error.message, error.status or 502)
+        get_remote_cache().invalidate(user.username, remote_name)
+        job_id = str(res.get("job") or "")
+        text = (f"Starting session on {remote_name} ({job_id})..." if job_id
+                else f"Starting session on {remote_name}...")
+        return JsonResponse({"text": text, "job": job_id, "remote": remote_name}, status=202)
+
     profile = ""
     if not user.is_superuser:
         profile = allowed_profile(user)
         if profile is None:
             return _error(CANNOT_START, 403)
-    port = request.POST.get("port", "")
-    if not _PORT.fullmatch(port) or (port and int(port) != 0
-                                     and not 1024 <= int(port) <= 65535):
-        return _error(PORT_TEXT, 400)
     https_active = bool(_https_base())
     if https_active:
         host = "127.0.0.1"
@@ -510,7 +644,6 @@ def start(request):
             return _error(HOST_TEXT, 400)
     else:
         host = remote_host(request)
-    session = request.POST.get("session", "")
     if session:
         if not visible_sessions(user).filter(pk=session).exists():
             return _error(f"No session {session}.", 404)
@@ -536,11 +669,24 @@ def start(request):
 
 
 def _stop_or_delete(request, kind: str) -> JsonResponse:
-    """Stop or Delete of `job`, or of `session`: a session with a job is
-    its job's; one that no job owns is the owner's only."""
+    """Stop or Delete of `job`, or of `session`, locally or on a `remote` server."""
     user = request.user
+    remote_name = request.POST.get("remote", "").strip()
     job_id = request.POST.get("job", "")
     session_id = request.POST.get("session", "")
+    if remote_name:
+        if not session_id:
+            return _error("Name a remote session.", 400)
+        try:
+            _, client = client_for_user_remote(user, remote_name)
+            res = (client.stop_session(session_id) if kind == "stop"
+                   else client.delete_session(session_id))
+        except RemoteError as error:
+            return _error(error.message, error.status or 502)
+        get_remote_cache().invalidate(user.username, remote_name)
+        default_text = (f"Stopped {session_id} on {remote_name}." if kind == "stop"
+                        else f"Deleted {session_id} on {remote_name}.")
+        return JsonResponse({"text": res.get("text") or default_text, "remote": remote_name})
     session = None
     if job_id:
         job = visible_jobs(user).filter(pk=job_id).first()

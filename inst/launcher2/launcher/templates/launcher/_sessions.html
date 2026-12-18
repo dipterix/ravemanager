@@ -3,6 +3,7 @@
   <thead>
     <tr>
       <th>Job ID</th>
+      {% if has_remotes %}<th class="launcher-fit">Server</th>{% endif %}
       <th>Type</th>
       <th>Meta Data</th>
       <th>Profile</th>
@@ -15,6 +16,7 @@
     {% for row in session_rows %}
     <tr>
       <td class="launcher-job-id">{% if row.job_label %}{{ row.job_label }}{% else %}<span class="text-muted" title="No job: started outside the launcher">-</span>{% endif %}</td>
+      {% if has_remotes %}<td class="launcher-fit">{% if row.remote %}<span class="badge text-bg-info">{{ row.remote }}</span>{% else %}<span class="badge text-bg-secondary">local</span>{% endif %}</td>{% endif %}
       <td class="launcher-job-type">RAVE Session</td>
       <td class="launcher-session-id">{{ row.id }}</td>
       <td class="launcher-session-profile">{% if row.profile.muted %}<span class="text-muted" title="{{ row.profile.title }}">{{ row.profile.text }}</span>{% else %}<span title="{{ row.profile.title }}">{{ row.profile.text }}</span>{% endif %}</td>
@@ -23,16 +25,16 @@
       <td class="launcher-fit">
         <div class="launcher-icon-buttons">
           {% if row.busy %}
-          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Stop" aria-label="Stop" data-launcher-action="stop" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}"{% if not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-stop" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Stop" aria-label="Stop" data-launcher-action="stop" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-remote="{{ row.remote }}"{% if not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-stop" aria-hidden="true"></i></button>
           {% else %}
-          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-start" title="{% if can_start %}Start{% else %}{{ cannot_start }}{% endif %}" aria-label="Start" data-launcher-action="start" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-profile="{{ row.profile.text }}" data-launcher-host="{{ row.host }}" data-launcher-port="{{ row.port }}"{% if not can_start %} aria-disabled="true"{% endif %}><i class="fas fa-play" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-start" title="{% if row.remote or can_start %}Start{% else %}{{ cannot_start }}{% endif %}" aria-label="Start" data-launcher-action="start" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-remote="{{ row.remote }}" data-launcher-profile="{{ row.profile.text }}" data-launcher-host="{{ row.host }}" data-launcher-port="{{ row.port }}"{% if not row.remote and not can_start %} aria-disabled="true"{% endif %}><i class="fas fa-play" aria-hidden="true"></i></button>
           {% endif %}
           <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-browse" title="{% if row.running %}Open in browser{% else %}Open in browser (once it runs){% endif %}" aria-label="Open in browser" data-launcher-action="browse" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-url="{{ row.url }}"{% if not row.url %} aria-disabled="true"{% endif %}><i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i></button>
-          <button type="button" class="btn btn-sm launcher-icon-button" title="Show log" aria-label="Show log" data-launcher-action="log" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}"><i class="fas fa-file-lines" aria-hidden="true"></i></button>
-          {% if owner_here %}
+          <button type="button" class="btn btn-sm launcher-icon-button" title="Show log" aria-label="Show log" data-launcher-action="log" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-remote="{{ row.remote }}"><i class="fas fa-file-lines" aria-hidden="true"></i></button>
+          {% if owner_here and not row.remote %}
           <button type="button" class="btn btn-sm launcher-icon-button" title="Open folder in Finder" aria-label="Open folder in Finder" data-launcher-action="reveal" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}"{% if not row.folder %} aria-disabled="true"{% endif %}><i class="fas fa-folder-open" aria-hidden="true"></i></button>
           {% endif %}
-          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="{% if row.busy %}Delete (stop it first){% else %}Delete{% endif %}" aria-label="Delete" data-launcher-action="delete" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-confirm="Delete?"{% if row.busy or not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-trash-can" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="{% if row.busy %}Delete (stop it first){% else %}Delete{% endif %}" aria-label="Delete" data-launcher-action="delete" data-launcher-job="{{ row.job }}" data-launcher-session="{{ row.id }}" data-launcher-remote="{{ row.remote }}" data-launcher-confirm="Delete?"{% if row.busy or not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-trash-can" aria-hidden="true"></i></button>
         </div>
       </td>
     </tr>
@@ -41,4 +43,7 @@
 </table>
 {% else %}
 <p class="text-muted my-1">No sessions yet. New session makes one and starts it.</p>
+{% endif %}
+{% if remote_notes %}
+<div class="small text-muted mt-2">{% for note in remote_notes %}<span class="me-3"><strong>{{ note.name }}</strong>: {{ note.text }}</span>{% endfor %}</div>
 {% endif %}

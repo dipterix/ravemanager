@@ -125,10 +125,12 @@ class AdminToolsTests(TestCase):
     def test_the_owner_has_five_cards_in_order_and_links_to_the_admin_pages(self):
         text = self.page()
         self.assertEqual(re.findall(r'<div id="(launcher_\w+)" class="card ', text),
-                         ["launcher_profile", "launcher_users_card", "launcher_groups_card",
+                         ["launcher_remotes_card", "launcher_tokens_card",
+                          "launcher_profile", "launcher_users_card", "launcher_groups_card",
                           "launcher_admin_jobs_card", "launcher_settings"])
         self.assertEqual(re.findall(r'<h5 class="card-title">([^<]*?)\s*(?:<|$)', text),
-                         ["RAVE Profile", "Users", "Groups", "Jobs", "Launcher settings"])
+                         ["Remote Server", "API Tokens",
+                          "RAVE Profile", "Users", "Groups", "Jobs", "Launcher settings"])
         # Add user and Add group open the dialog; the admin pages edit every table
         users = card(text, "launcher_users_card")
         self.assertIn('data-launcher-admin="user-add"', users)
@@ -137,11 +139,11 @@ class AdminToolsTests(TestCase):
         self.assertIn('data-launcher-admin="group-add"', groups)
         self.assertIn('href="/admin/auth/group/"', groups)
         self.assertIn('<dialog id="launcher_admin_dialog"', text)
-        # the nav: Admin Tools is this page; no Other launchers, no Admin
-        self.assertInHTML('<a href="/admin-tools/" class="nav-link active"'
-                          ' title="Admin Tools" aria-current="page"><i class="fas'
+        # the nav: Tools is this page; no Other launchers, no Admin
+        self.assertInHTML('<a href="/tools/" class="nav-link active"'
+                          ' title="Tools" aria-current="page"><i class="fas'
                           ' fa-screwdriver-wrench" aria-hidden="true"></i><span'
-                          ' class="launcher-nav-label">Admin Tools</span></a>', text)
+                          ' class="launcher-nav-label">Tools</span></a>', text)
         self.assertNotIn('href="/launchers/"', text)
         self.assertNotIn('href="/admin/"', text)
 
@@ -149,7 +151,15 @@ class AdminToolsTests(TestCase):
         self.alice.is_staff = True
         self.alice.save()
         client = self.remote()
-        self.assertEqual(client.get("/admin-tools/").status_code, 403)
+        # Non-superusers open Tools (/tools/) and see only Remote Server & API Tokens
+        response = client.get("/tools/")
+        self.assertEqual(response.status_code, 200)
+        text = response.content.decode()
+        self.assertEqual(re.findall(r'<div id="(launcher_\w+)" class="card ', text),
+                         ["launcher_remotes_card", "launcher_tokens_card"])
+        for hidden in ("launcher_profile", "launcher_users_card", "launcher_groups_card",
+                       "launcher_admin_jobs_card", "launcher_settings"):
+            self.assertNotIn(f'id="{hidden}"', text)
         urls = ["/admin-tools/user/add/", f"/admin-tools/user/{self.bob.pk}/",
                 f"/admin-tools/user/{self.bob.pk}/active/",
                 f"/admin-tools/user/{self.bob.pk}/delete/", "/admin-tools/group/add/",
@@ -163,7 +173,7 @@ class AdminToolsTests(TestCase):
         self.assertEqual(client.get("/admin-tools/user/add/").status_code, 403)
         self.assertTrue(User.objects.get(pk=self.bob.pk).is_active)
         self.assertTrue(Group.objects.filter(pk=self.lab.pk).exists())
-        # an admin (a superuser) from another computer uses it
+        # an admin (a superuser) from another computer sees admin cards
         self.assertIn('id="launcher_users_card"', self.page(self.remote(self.carol)))
 
     # ---- Users --------------------------------------------------------------------------

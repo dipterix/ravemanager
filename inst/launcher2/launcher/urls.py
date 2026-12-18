@@ -1,7 +1,7 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
-from . import about_views, admin_views, config_views, profile_views, views
+from . import about_views, admin_views, api_views, config_views, profile_views, remote_views, views
 
 app_name = "launcher"
 
@@ -17,6 +17,14 @@ urlpatterns = [
     path("state/", views.state, name="state"),
     path("_session-auth/<str:ident>/", views.session_auth, name="session_auth"),
     path("logs/<str:kind>/<str:ident>/", views.log, name="log"),
+    path("logs/remote/<str:remote>/<str:kind>/<str:ident>/", views.remote_log, name="remote_log"),
+    path("tools/", admin_views.admin_tools_page, name="tools"),
+    path("tools/remotes/add/", remote_views.remote_add, name="remote_add"),
+    path("tools/remotes/<str:name>/", remote_views.remote_edit, name="remote_edit"),
+    path("tools/remotes/<str:name>/test/", remote_views.remote_test, name="remote_test"),
+    path("tools/remotes/<str:name>/delete/", remote_views.remote_delete, name="remote_delete"),
+    path("tools/tokens/add/", remote_views.token_add, name="token_add"),
+    path("tools/tokens/<int:pk>/revoke/", remote_views.token_revoke, name="token_revoke"),
     path("admin-tools/", admin_views.admin_tools_page, name="admin_tools"),
     path("admin-tools/user/add/", admin_views.user_add, name="admin_user_add"),
     path("admin-tools/user/<int:pk>/", admin_views.user_edit, name="admin_user"),
@@ -47,6 +55,18 @@ urlpatterns = [
     path("about/modules/", about_views.modules, name="about_modules"),
     path("about/module/<str:ident>/", about_views.module, name="about_module"),
     path("about/open-logs/", about_views.open_logs, name="about_open_logs"),
+    # Host REST API (Bearer token authenticated, for `rave remote` and remote launchers)
+    path("api/v1/whoami/", api_views.whoami, name="api_whoami"),
+    path("api/v1/profiles/", api_views.profiles_list, name="api_profiles"),
+    path("api/v1/status/", api_views.status, name="api_status"),
+    path("api/v1/sessions/start/", api_views.session_start, name="api_session_start"),
+    path("api/v1/sessions/<str:ident>/stop/", api_views.session_stop, name="api_session_stop"),
+    path("api/v1/sessions/<str:ident>/delete/", api_views.session_delete, name="api_session_delete"),
+    path("api/v1/jobs/", api_views.jobs_list, name="api_jobs"),
+    path("api/v1/jobs/<str:ident>/", api_views.job_show, name="api_job_show"),
+    path("api/v1/jobs/<str:ident>/stop/", api_views.job_stop, name="api_job_stop"),
+    path("api/v1/jobs/<str:ident>/delete/", api_views.job_delete, name="api_job_delete"),
+    path("api/v1/logs/<str:kind>/<str:ident>/", api_views.log_tail, name="api_log_tail"),
     # the old Profile page and Settings page are cards of Admin Tools
     path("profile/", RedirectView.as_view(url="/admin-tools/", query_string=True,
                                           permanent=False), name="profile"),
