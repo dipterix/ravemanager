@@ -68,18 +68,17 @@ change the limit, and work not saved in them is lost. To keep them, write
 the line \code{SessionMaxDays: 0} into the file \file{settings.dcf} in
 \code{home} before the first start.
 
-At its first start with \verb{Caddy} (see \code{caddy}), the launcher
-also asks the certificate service in
-\code{CertBroker} (\url{https://cert.dipterix.org} by default) for an
-\verb{HTTPS} certificate, made for this launcher's own name under
+\verb{HTTPS} is off by default (\code{HTTPS: no} in \file{settings.dcf}),
+because some browsers with Secure DNS enabled block private-network DNS
+answers. When turned on in Admin Tools (or with \code{HTTPS: auto} to
+request a certificate automatically) with \verb{Caddy} (see \code{caddy}),
+the launcher asks \code{CertBroker} (\url{https://cert.dipterix.org} by
+default) for an \verb{HTTPS} certificate for its own name under
 \verb{local.dipterix.org}. The private key is made on this computer and
-never leaves it, but the name and this computer's private network address
-become public in \verb{DNS}, and the name in Certificate Transparency
-logs. When that works, the launcher serves its pages over \verb{HTTPS}
-too, through \verb{Caddy}; without internet, it serves them over
-\verb{HTTP} only, and its settings page can request a certificate later.
-To prevent the request, write the line \code{HTTPS: no} into
-\file{settings.dcf} before the first start.
+never leaves it, while the name and this computer's private network address
+become public in \verb{DNS}, and the name in Certificate Transparency logs.
+When active, \verb{Caddy} serves both the launcher and its 'RAVE' sessions
+over \verb{HTTPS}.
 }
 \examples{
 if (interactive()) {

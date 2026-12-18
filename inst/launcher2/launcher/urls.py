@@ -15,6 +15,7 @@ urlpatterns = [
     path("apps/reveal/", views.reveal, name="reveal"),
     path("switch-user/", views.switch_user, name="switch_user"),
     path("state/", views.state, name="state"),
+    path("_session-auth/<str:ident>/", views.session_auth, name="session_auth"),
     path("logs/<str:kind>/<str:ident>/", views.log, name="log"),
     path("admin-tools/", admin_views.admin_tools_page, name="admin_tools"),
     path("admin-tools/user/add/", admin_views.user_add, name="admin_user_add"),

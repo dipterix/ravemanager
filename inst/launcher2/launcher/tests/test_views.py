@@ -921,3 +921,77 @@ class ViewTests(TestCase):
                     self.assertRegex(text, r'<link rel="icon" href="/static/[^"]+">')
                     self.assertIn('<script src="/static/launcher/launcher.js" defer></script>',
                                   text)
+
+    def test_apps_and_session_auth_use_https_proxy_when_https_is_available(self):
+        from launcher.frontend import set_frontend
+
+        class ActiveFront:
+            def __init__(self, base):
+                self.base = base
+
+            def https_url(self, path="/"):
+                return self.base + path
+
+            def state(self):
+                return {"running": True, "url": self.base + "/", "error": "", "note": ""}
+
+        self.addCleanup(set_frontend, None)
+        set_frontend(ActiveFront("https://abc.local.dipterix.org"))
+        # S1 is running on 127.0.0.1/0.0.0.0; make S3 running on a LAN-only IP (not loopback-reachable)
+        Session.objects.filter(id=S1).update(host="0.0.0.0", port=18001, status="running",
+                                             url="http://127.0.0.1:18001/")
+        Session.objects.filter(id=S2).update(host="127.0.0.1", port=18002, status="running",
+                                             url="http://127.0.0.1:18002/", user=self.alice)
+        Session.objects.filter(id=S3).update(host="192.168.1.20", port=18003, status="running",
+                                             url="http://192.168.1.20:18003/")
+        page = self.client.get("/apps/").content.decode()
+        self.assertIn(f"https://abc.local.dipterix.org/s/{S1}/", page)
+        self.assertIn(f'data-launcher-url="https://abc.local.dipterix.org/s/{S1}/"', page)
+        self.assertIn("HTTPS via launcher", page)
+        self.assertNotIn('id="launcher_start_host"', page)
+        # LAN-only running session warns to restart for HTTPS instead of broken proxy link
+        self.assertIn("Restart for HTTPS", page)
+        self.assertIn(f'href="http://192.168.1.20:18003/"', page)
+        # Starting a session while HTTPS is active pins host to 127.0.0.1 and omits --open
+        resp = self.client.post("/apps/start/", {"profile": LAB, "host": "0.0.0.0", "port": ""})
+        self.assertEqual(resp.status_code, 202)
+        words = self.words(resp)
+        self.assertIn("--host=127.0.0.1", words)
+        self.assertNotIn("--open", words)
+        # Toast loopback URL is rewritten to the HTTPS proxy URL
+        t = Toast.objects.create(level="success", user=self.owner, job=J2,
+                                 text=f"{S1} runs at http://127.0.0.1:18001/.")
+        data = self.client.get("/state/", {"after": t.pk - 1}).json()
+        self.assertEqual(data["toasts"][0]["text"],
+                         f"{S1} runs at https://abc.local.dipterix.org/s/{S1}/.")
+        # /_session-auth/ rejects plain HTTP
+        self.assertEqual(self.client.get(f"/_session-auth/{S1}/").status_code, 404)
+        # Owner over HTTPS (on loopback) gets upstream for S1 (0.0.0.0 -> 127.0.0.1), not LAN-only S3
+        with override_settings(ALLOWED_HOSTS=["abc.local.dipterix.org", "testserver", "127.0.0.1"]):
+            ok = self.client.get(f"/_session-auth/{S1}/", secure=True,
+                                 HTTP_HOST="abc.local.dipterix.org")
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(ok["X-Rave-Upstream"], "127.0.0.1:18001")
+            lan = self.client.get(f"/_session-auth/{S3}/", secure=True,
+                                  HTTP_HOST="abc.local.dipterix.org")
+            self.assertEqual(lan.status_code, 404)
+            # Remote alice sees her own S2 (127.0.0.1 -> 127.0.0.1) but not owner's S1
+            alice = self.remote()
+            a_ok = alice.get(f"/_session-auth/{S2}/", secure=True,
+                             HTTP_HOST="abc.local.dipterix.org")
+            self.assertEqual((a_ok.status_code, a_ok["X-Rave-Upstream"]), (200, "127.0.0.1:18002"))
+            self.assertEqual(alice.get(f"/_session-auth/{S1}/", secure=True,
+                                       HTTP_HOST="abc.local.dipterix.org").status_code, 404)
+            # Anonymous navigation redirects to login with ?next=/s/<id>/; non-navigation gets 401
+            anon = Client(REMOTE_ADDR=REMOTE)
+            redir = anon.get(f"/_session-auth/{S2}/", secure=True,
+                             HTTP_HOST="abc.local.dipterix.org",
+                             HTTP_SEC_FETCH_MODE="navigate",
+                             HTTP_X_FORWARDED_URI=f"/s/{S2}/?module=import_signals")
+            self.assertEqual(redir.status_code, 302)
+            self.assertEqual(
+                redir["Location"],
+                f"/accounts/login/?next=/s/{S2}/%3Fmodule%3Dimport_signals",
+            )
+            self.assertEqual(anon.get(f"/_session-auth/{S2}/", secure=True,
+                                      HTTP_HOST="abc.local.dipterix.org").status_code, 401)

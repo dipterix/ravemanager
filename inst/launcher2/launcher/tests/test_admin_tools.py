@@ -642,8 +642,18 @@ class AdminToolsTests(TestCase):
                                     self.settings_values(Port="18443", HttpsPort="18443"))
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["errors"], {"HttpsPort": [SAME_PORTS]})
+        response = self.client.post("/admin-tools/settings/",
+                                    self.settings_values(Port="18765", HttpsPort="443"))
+        self.assertEqual(response.status_code, 200, response.content)
 
     def test_https_auto_shows_as_the_current_value(self):
+        # default is no
+        text = card(self.page(), "launcher_settings")
+        select = re.search(r'<select name="HTTPS".*?</select>', text, re.S).group(0)
+        self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ["yes", "no"])
+        self.assertIn('value="no" selected', select)
+        # explicit auto in settings.dcf still displays as current
+        DcfFile(self.data / "settings.dcf").write({"HTTPS": "auto"})
         text = card(self.page(), "launcher_settings")
         select = re.search(r'<select name="HTTPS".*?</select>', text, re.S).group(0)
         self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ["yes", "no", "auto"])
@@ -658,7 +668,7 @@ class AdminToolsTests(TestCase):
         self.assertIn(f"<code>{name}</code>", https)
         self.assertIn('data-launcher-https-valid="0"', https)
         self.assertIn("There is no certificate yet.", https)
-        self.assertIn("A certificate is requested at the next start.", https)
+        self.assertIn("Off (HTTPS: no).", https)
         self.assertIn('data-launcher-https="request"', https)
         self.assertIn(">Request a certificate</button>", https)
         self.assertNotIn('data-launcher-https="update-ip"', https)
@@ -669,6 +679,21 @@ class AdminToolsTests(TestCase):
                       https)
         self.assertIn('data-launcher-https="update-ip"', https)
         self.assertIn("it failed", https)
+        # while running, Name is a clickable link with the full HTTPS URL (including port)
+        from launcher.frontend import set_frontend
+
+        class RunningFront:
+            def state(self):
+                return {"running": True, "url": f"https://{name}:8443/", "error": "", "note": ""}
+
+            def https_url(self, path="/"):
+                return f"https://{name}:8443{path}"
+
+        self.addCleanup(set_frontend, None)
+        set_frontend(RunningFront())
+        https = card(self.page(), "launcher_settings")
+        self.assertIn(f'<dt>Name</dt>\n    <dd><a href="https://{name}:8443/" target="_blank" '
+                      f'rel="noopener">https://{name}:8443/</a></dd>', https)
         self.assertIn('<dialog id="launcher_https_dialog"', self.page())
 
     def test_the_https_dialog(self):

@@ -3,13 +3,13 @@
   <h6 class="launcher-https-title">HTTPS</h6>
   <dl class="launcher-https-list">
     <dt>Name</dt>
-    <dd><code>{{ https.name }}</code></dd>
+    <dd>{% if https.running and https.url %}<a href="{{ https.url }}" target="_blank" rel="noopener">{{ https.url }}</a>{% else %}<code>{{ https.name }}</code>{% endif %}</dd>
     <dt>Address</dt>
     <dd>{% if https.address %}{{ https.address }}{% if not https.address_is_mine %} <span class="text-warning">(no longer this Mac's)</span>{% endif %}{% else %}none yet{% endif %}</dd>
     <dt>Certificate</dt>
     <dd>{% if https.valid_until %}valid until {{ https.valid_until|date:"Y-m-d H:i" }}{% else %}{{ https.problem }}{% endif %}</dd>
     <dt>Now</dt>
-    <dd>{% if https.running %}serves <a href="{{ https.url }}">{{ https.url }}</a><br><span class="small text-muted">Open this address (or the launcher's plain HTTP address, which redirects here); opening <code>https://&lt;IP&gt;:&lt;port&gt;/</code> directly triggers a browser certificate warning because public certificates cannot be issued for private IP addresses.</span>{% elif https.error %}<span class="text-danger">{{ https.error }}</span>{% elif https.note %}{{ https.note }}{% elif https.setting == "auto" %}A certificate is requested at the next start.{% elif https.setting == "no" %}Off (HTTPS: no).{% else %}Off until the next start.{% endif %}</dd>
+    <dd>{% if https.running %}serves <a href="{{ https.url }}" target="_blank" rel="noopener">{{ https.url }}</a><br><span class="small text-muted">Open this address (or the launcher's plain HTTP address, which redirects here); opening <code>https://&lt;IP&gt;...</code> directly triggers a browser certificate warning because public certificates cannot be issued for private IP addresses.</span>{% elif https.error %}<span class="text-danger">{{ https.error }}</span>{% elif https.note %}{{ https.note }}{% elif https.setting == "auto" %}A certificate is requested at the next start.{% elif https.setting == "no" %}Off (HTTPS: no).{% else %}Off until the next start.{% endif %}</dd>
     {% if https.last_error %}
     <dt>Last request</dt>
     <dd><span class="text-danger">{{ https.last_error }}</span>{% if https.last_try %} ({{ https.last_try|date:"Y-m-d H:i" }}){% endif %}</dd>

@@ -194,9 +194,9 @@ _FIELDS = {
         "HTTPS must be yes or no (auto: request a certificate at the next start).",
     ),
     "HttpsPort": (
-        lambda v: _is_number(v, 1024, 65535),
+        lambda v: _is_number(v, 443, 443) or _is_number(v, 1024, 65535),
         int,
-        "HttpsPort must be a number from 1024 to 65535.",
+        "HttpsPort must be 443 or a number from 1024 to 65535.",
     ),
     "CertBroker": (
         is_broker,
@@ -240,7 +240,7 @@ class LauncherSettings:
         "LogKeepDays": "30",
         "OpenBrowser": "yes",
         "Debug": "no",
-        "HTTPS": "auto",
+        "HTTPS": "no",
         "HttpsPort": "8443",
         "CertBroker": "https://cert.dipterix.org",
     }

@@ -14,16 +14,18 @@ person's session listens.
 import os
 import re
 import subprocess
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
+from django.contrib.auth.decorators import login_not_required
 from django.db.models import Max
-from django.http import JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.http.request import split_domain_port
-from django.shortcuts import render
+from django.shortcuts import render, resolve_url
 from django.template.loader import render_to_string
 from django.views.decorators.http import require_GET, require_POST
 
@@ -32,8 +34,9 @@ from .actions import delete_words, get_runner, new_action, start_words, stop_wor
 from .auth import allowed_profile, owner_username, visible_jobs, visible_sessions
 from .config_views import NO_PROFILE, job_profile, job_types
 from .context import statusbar
+from .frontend import _is_navigation, get_frontend
 from .logs import read_log
-from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Profile, Toast, UserSettings
+from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Job, Profile, Toast, UserSettings
 from .net import ipv4_addresses, local_addresses, normal_address
 from .poller import get_poller
 
@@ -101,10 +104,50 @@ def _url_port(url: str):
         return None
 
 
+_LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "localhost", "0.0.0.0",
+                               "::", "[::]", "::1", "[::1]"})
+
+
+def _is_loopback_reachable(host: str) -> bool:
+    return (host or "").strip().lower() in _LOOPBACK_HOSTS
+
+
+def _https_base() -> str:
+    """https://<name>[:<HttpsPort>] when Caddy runs and resolves here, else ""."""
+    return get_frontend().https_url().rstrip("/")
+
+
+def session_upstream(session) -> str:
+    """Loopback dial address Caddy can reach for `session`, or "" when the
+    session has no port or listens exclusively on a non-loopback address
+    (macOS Local Network Privacy drops Caddy's outbound calls to LAN IPs)."""
+    port = session.port or _url_port(session.url)
+    if not port:
+        return ""
+    host = (session.host or "").strip().lower()
+    if host in ("", "127.0.0.1", "localhost", "0.0.0.0"):
+        return f"127.0.0.1:{port}"
+    if host in ("::", "[::]", "::1", "[::1]"):
+        return f"[::1]:{port}"
+    return ""
+
+
+def session_https_url(session, base: str = "") -> str:
+    """https://<name>[:<HttpsPort>]/s/<id>/ when HTTPS is available and Caddy
+    can reach `session` on loopback, else ""."""
+    if not base or not session_upstream(session):
+        return ""
+    return f"{base}/s/{session.id}/"
+
+
 def open_url(session, request) -> str:
-    """Where a person opens `session`: on this Mac its url, else
-    http://127.0.0.1:<port>/; elsewhere http://<request_host>:<port>/. ""
-    when its port is not known."""
+    """Where a person opens `session`: its HTTPS proxy URL when HTTPS is
+    available and the session is reachable on loopback; otherwise on this Mac
+    its url (else http://127.0.0.1:<port>/), and elsewhere
+    http://<request_host>:<port>/. "" when its port is not known."""
+    https_url = session_https_url(session, _https_base())
+    if https_url:
+        return https_url
     if _local(request):
         if session.url:
             return session.url
@@ -117,13 +160,24 @@ def open_url(session, request) -> str:
 # for a session on 0.0.0.0, ::, 127.0.0.1 or localhost; http://[::1]:<port>/
 # for one on ::1
 _LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]+)")
+_LOOPBACK_URL_SLASH = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):[0-9]+/?")
+_LOCAL_HINT = re.compile(r" Other computers on the network can open it on port [0-9]+ of this Mac\.")
+_SESSION_ID = re.compile(r"\b(session-[A-Za-z0-9_+-]+)")
 
 
-def remote_text(text: str, request) -> str:
-    """`text` (a toast's) as the person of `request` reads it. Not on this
-    Mac, each URL of this Mac's loopback uses the address they reached the
-    launcher at (request_host(), as open_url() does), with its own port; on
-    this Mac, `text` as it is."""
+def remote_text(text: str, request, session_id: str = "", https_base: str = "") -> str:
+    """`text` (a toast's) as the person of `request` reads it. When HTTPS is
+    available and the toast names a session's loopback URL, rewrite it to the
+    session's HTTPS proxy URL; otherwise, off this Mac rewrite each loopback
+    URL to request_host() with its own port, and on this Mac keep `text`."""
+    if https_base:
+        sid = session_id
+        if not sid:
+            found = _SESSION_ID.search(text)
+            sid = found.group(1) if found else ""
+        if sid and _LOOPBACK_URL_SLASH.search(text):
+            text = _LOOPBACK_URL_SLASH.sub(f"{https_base}/s/{sid}/", text)
+            return _LOCAL_HINT.sub("", text)
     if _local(request):
         return text
     host = request_host(request)
@@ -179,10 +233,24 @@ def _error(text: str, status: int) -> JsonResponse:
 
 # ---- the tables ------------------------------------------------------------
 
-def _session_row(session, jobs, profiles, request) -> dict:
+def _session_row(session, jobs, profiles, request, https_base: str = "") -> dict:
     job = jobs.get(session.job) if session.job else None
     status = session.status
     running = status == "running"
+    https_url = session_https_url(session, https_base)
+    https_note = ""
+    if https_url:
+        address = https_url
+        url = https_url if running else ""
+    elif https_base and status == "starting" and _is_loopback_reachable(session.host):
+        address = f"{https_base}/s/{session.id}/"
+        url = ""
+    else:
+        address = session_address(session.host, session.port)
+        url = open_url(session, request) if running else ""
+        if https_base and running and session.host and not _is_loopback_reachable(session.host):
+            https_note = (f"Listening only on {session.host}: stop and restart this "
+                          "session to serve it over HTTPS.")
     return {
         "id": session.id,
         "job_label": session.job,
@@ -192,8 +260,9 @@ def _session_row(session, jobs, profiles, request) -> dict:
         "running": running,
         "starting": status == "starting",
         "busy": status in SESSION_BUSY,
-        "address": session_address(session.host, session.port),
-        "url": open_url(session, request) if running else "",
+        "address": address,
+        "url": url,
+        "https_note": https_note,
         "profile": profile_cell(session.profile, profiles),
         "host": session.host,
         "port": "" if session.port is None else str(session.port),
@@ -230,8 +299,9 @@ def tables(request, jobs: list, can_start: bool) -> dict:
     profiles = {row.path: row for row in Profile.objects.all()}
     sessions = list(visible_sessions(request.user))
     shown = {session.job for session in sessions if session.job}
+    https_base = _https_base()
     return {
-        "session_rows": [_session_row(session, by_id, profiles, request)
+        "session_rows": [_session_row(session, by_id, profiles, request, https_base=https_base)
                          for session in sessions],
         "job_rows": [_job_row(job) for job in jobs
                      if job.type != "rave_session"
@@ -288,9 +358,21 @@ def _toasts(request) -> tuple[list[dict], int]:
     if not _WHOLE.fullmatch(text) or int(text) > newest:
         return [], newest
     after = int(text)
-    found = [{"id": toast.pk, "level": toast.level, "text": remote_text(toast.text, request),
+    pending = list(rows.filter(pk__gt=after).order_by("pk"))
+    https_base = _https_base()
+    sessions_by_job = {}
+    if https_base and pending:
+        job_ids = {toast.job for toast in pending if toast.job}
+        if job_ids:
+            sessions_by_job = dict(
+                Job.objects.filter(job__in=job_ids).values_list("job", "session_id")
+            )
+    found = [{"id": toast.pk, "level": toast.level,
+              "text": remote_text(toast.text, request,
+                                  session_id=sessions_by_job.get(toast.job, "") or "",
+                                  https_base=https_base),
               "job": toast.job, "action": toast.action_id}
-             for toast in rows.filter(pk__gt=after).order_by("pk")]
+             for toast in pending]
     return found, (found[-1]["id"] if found else after)
 
 
@@ -301,6 +383,8 @@ def apps(request):
     user = request.user
     jobs = list(visible_jobs(user))
     context = tables(request, jobs, _can_start(user))
+    https_base = _https_base()
+    context.update(https_active=bool(https_base), https_origin=https_base)
     if user.is_superuser:
         own = UserSettings.objects.filter(user=user).first()
         context.update(profiles=list(Profile.objects.all()), hosts=start_hosts(),
@@ -339,6 +423,36 @@ def state(request):
         data["admin_jobs_html"] = render_to_string(
             "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs)})
     return JsonResponse(data)
+
+
+@login_not_required
+@require_GET
+def session_auth(request, ident):
+    """Internal forward-auth check called by Caddy for /s/<ident>/ requests.
+
+    Returns 200 with X-Rave-Upstream when `ident` is a running session visible
+    to the caller and reachable on loopback; otherwise redirects browser
+    navigations to login (when anonymous) or returns 401/404. Only accepts
+    HTTPS-forwarded requests (Caddy).
+    """
+    if not request.is_secure():
+        return HttpResponse(status=404)
+    if not request.user.is_authenticated:
+        if _is_navigation(request):
+            forwarded = request.META.get("HTTP_X_FORWARDED_URI", "")
+            prefix = f"/s/{ident}/"
+            nxt = forwarded if forwarded.startswith(prefix) and not forwarded.startswith("//") else prefix
+            return HttpResponseRedirect(f"{resolve_url(settings.LOGIN_URL)}?next={quote(nxt)}")
+        return HttpResponse(status=401)
+    session = visible_sessions(request.user).filter(pk=ident, status="running").first()
+    if session is None:
+        return HttpResponse(status=404)
+    upstream = session_upstream(session)
+    if not upstream:
+        return HttpResponse(status=404)
+    response = HttpResponse(status=200)
+    response["X-Rave-Upstream"] = upstream
+    return response
 
 
 @require_GET
@@ -387,7 +501,10 @@ def start(request):
     if not _PORT.fullmatch(port) or (port and int(port) != 0
                                      and not 1024 <= int(port) <= 65535):
         return _error(PORT_TEXT, 400)
-    if user.is_superuser:
+    https_active = bool(_https_base())
+    if https_active:
+        host = "127.0.0.1"
+    elif user.is_superuser:
         host = request.POST.get("host", "")
         if host not in dict(start_hosts()):
             return _error(HOST_TEXT, 400)
@@ -412,7 +529,7 @@ def start(request):
     words = start_words(profile=profile, host=host, port=port, session=session,
                         owner=user.username,
                         client=normal_address(request.META.get("REMOTE_ADDR", "")),
-                        open_browser=_local(request))
+                        open_browser=_local(request) and not https_active)
     action = new_action(user, "start", session, words)
     get_runner().submit(action)
     return JsonResponse({"action": action.pk, "text": STARTING}, status=202)

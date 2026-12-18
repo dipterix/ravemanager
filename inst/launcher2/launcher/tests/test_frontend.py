@@ -26,8 +26,8 @@ from launcher.dcf import LauncherSettings, free_port
 from launcher.frontend import (
     LOCAL_ONLY, NO_ADDRESS, NO_CADDY, NOT_SET_UP, RESOLVE_FAIL_TTL, RESOLVE_TTL, Frontend,
     HttpsRedirectMiddleware,
-    caddy_config, caddy_listen, first_start, get_frontend, https_action, https_status,
-    set_frontend, upkeep,
+    caddy_config, caddy_listen, first_start, get_frontend, https_action, https_origin,
+    https_status, set_frontend, upkeep,
 )
 from launcher.management.commands.runlauncher import serve_options
 from launcher.models import Toast
@@ -87,9 +87,25 @@ class CaddyConfigTests(SimpleTestCase):
         self.assertEqual(server["automatic_https"], {"disable": True})
         self.assertEqual(server["tls_connection_policies"],
                          [{"fallback_sni": "abc.local.dipterix.org"}])
-        [route] = server["routes"]
-        self.assertEqual(route, {"handle": [{"handler": "reverse_proxy",
-                                             "upstreams": [{"dial": "127.0.0.1:18765"}]}]})
+        self.assertEqual(https_origin("abc.local.dipterix.org", 443), "https://abc.local.dipterix.org")
+        self.assertEqual(https_origin("abc.local.dipterix.org", 8443),
+                         "https://abc.local.dipterix.org:8443")
+        bare, session, launcher = server["routes"]
+        self.assertEqual(bare["handle"][0]["status_code"], 308)
+        self.assertTrue(bare["terminal"])
+        self.assertEqual(session["match"], [{"path_regexp": {"name": "s", "pattern": "^/s/([^/]+)(/.*)$"}}])
+        self.assertEqual(session["handle"][0], {"handler": "vars", "rave_upstream": ""})
+        self.assertEqual(session["handle"][1]["rewrite"],
+                         {"method": "GET", "uri": "/_session-auth/{http.regexp.s.1}/"})
+        self.assertEqual(session["handle"][1]["upstreams"], [{"dial": "127.0.0.1:18765"}])
+        self.assertEqual(session["handle"][2],
+                         {"handler": "rewrite", "strip_path_prefix": "/s/{http.regexp.s.1}"})
+        self.assertEqual(session["handle"][3],
+                         {"handler": "reverse_proxy",
+                          "upstreams": [{"dial": "{http.vars.rave_upstream}"}]})
+        self.assertTrue(session["terminal"])
+        self.assertEqual(launcher, {"handle": [{"handler": "reverse_proxy",
+                                                "upstreams": [{"dial": "127.0.0.1:18765"}]}]})
         # no trusted_proxies: Caddy drops the X-Forwarded-* a visitor sends
         self.assertNotIn("trusted_proxies", json.dumps(config))
 
@@ -367,7 +383,7 @@ class HttpsWorkTests(CaCase, TestCase):
     def test_status(self):
         with mock.patch.object(tls, "private_addresses", return_value=["192.168.1.20", "10.0.0.3"]):
             status = https_status()
-            self.assertEqual(status["setting"], "auto")
+            self.assertEqual(status["setting"], "no")
             self.assertEqual(status["problem"], "There is no certificate yet.")
             self.assertIsNone(status["valid_until"])
             self.assertEqual(status["suggested"], "192.168.1.20")
@@ -424,6 +440,10 @@ class HttpsUrlTests(CaCase, SimpleTestCase):
         with mock.patch.object(tls, "resolves_to", return_value=True) as resolves:
             self.assertEqual(front.https_url("/apps/"), f"https://{name}:18443/apps/")
         resolves.assert_called_once_with(name, "192.168.1.20")
+        # port 443 omits :443 from url() and https_url()
+        front.https_port = 443
+        self.assertEqual(front.url(), f"https://{name}/")
+        self.assertEqual(front.https_url("/apps/"), f"https://{name}/apps/")
         front.clear_resolved()
         self.assertIsNone(front._resolved)
         front.stop()
@@ -503,6 +523,10 @@ class HttpsRedirectTests(TestCase):
             # A host outside ALLOWED_HOSTS is left to Django's own host check (400)
             self.assertServed(self.answer(
                 secure=True, HTTP_HOST="other.example:18443", HTTP_SEC_FETCH_MODE="navigate"))
+            # /_session-auth/ internal forward-auth subrequests are never redirected
+            self.assertServed(self.answer(
+                path="/_session-auth/session-1/", secure=True,
+                HTTP_HOST="192.168.1.20:18443", HTTP_SEC_FETCH_MODE="navigate"))
         set_frontend(StubFrontend(""))
         self.assertServed(self.answer(HTTP_SEC_FETCH_MODE="navigate"))
 

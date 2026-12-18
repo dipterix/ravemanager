@@ -2967,20 +2967,50 @@ build_test_notarize_build <- function(b, pkg_signed = TRUE, identity = "Develope
 # HOME, answers `status` for every submission, and staples by appending a
 # line to the pkg, except that its first `staple_failures` staples fail as
 # they do before Apple's ticket is ready
-build_test_fake_xcrun <- function(tmp, status = "Accepted", staple_failures = 0L) {
+build_test_fake_xcrun <- function(tmp, status = "Accepted", staple_failures = 0L,
+                                  submit_empty = FALSE, info_events = character()) {
   calls <- file.path(tmp, "xcrun calls.txt")
   homes <- file.path(tmp, "xcrun homes.txt")
   staples <- file.path(tmp, "xcrun staples.txt")
+  infos <- file.path(tmp, "xcrun infos.txt")
   path <- file.path(tmp, "fake xcrun")
+  info_cases <- if (length(info_events)) {
+    vapply(seq_along(info_events), function(i) {
+      ev <- info_events[[i]]
+      if (identical(ev, "error")) {
+        sprintf("      %d) echo 'Error: HTTPError(NSURLErrorDomain Code=-1009)' >&2; exit 1 ;;", i)
+      } else if (identical(ev, "empty")) {
+        sprintf("      %d) ;;", i)
+      } else {
+        sprintf(paste0("      %d) printf '{\"id\":\"11111111-2222-3333-4444-555555555555\",",
+                       "\"status\":\"%s\"}\\n' ;;"), i, ev)
+      }
+    }, character(1L))
+  } else {
+    character()
+  }
+  submit_line <- if (submit_empty) {
+    "  'notarytool submit') echo 'Error: HTTPError(NSURLErrorDomain Code=-1009)' >&2; exit 1 ;;"
+  } else {
+    paste0("  'notarytool submit') echo 'Conducting pre-submission checks...' >&2; ",
+           "printf '{\"id\":\"11111111-2222-3333-4444-555555555555\",",
+           "\"message\":\"Successfully uploaded file\"}\\n' ;;")
+  }
   writeLines(c(
     "#!/bin/bash",
     sprintf("printf '%%s\\n' \"$*\" >> %s", shQuote(calls)),
     sprintf("printf '%%s\\n' \"$HOME\" >> %s", shQuote(homes)),
     'for last in "$@"; do :; done',
     'case "$1 $2" in',
-    sprintf(paste0("  'notarytool submit') echo 'Conducting pre-submission checks...' >&2; ",
-                   "printf '{\"id\":\"11111111-2222-3333-4444-555555555555\",\"message\":\"Processing complete\",",
-                   "\"status\":\"%s\"}\\n' ;;"), status),
+    submit_line,
+    "  'notarytool info')",
+    sprintf("    echo info >> %s", shQuote(infos)),
+    sprintf("    n=$(/usr/bin/wc -l < %s | /usr/bin/tr -d ' ')", shQuote(infos)),
+    '    case "$n" in',
+    info_cases,
+    sprintf(paste0("      *) printf '{\"id\":\"11111111-2222-3333-4444-555555555555\",",
+                   "\"message\":\"Processing complete\",\"status\":\"%s\"}\\n' ;;"), status),
+    "    esac ;;",
     sprintf("  'notarytool log') printf '{\"status\":\"%s\",\"issues\":null}\\n' > \"$last\" ;;", status),
     "  'stapler staple')",
     sprintf("    echo staple >> %s", shQuote(staples)),
@@ -3036,14 +3066,16 @@ test_that("the notarize stage sends the signed pkg, staples Apple's ticket and r
   id <- "11111111-2222-3333-4444-555555555555"
   calls <- build_test_xcrun_calls(xcrun)
   expect_identical(calls[[1]], paste("notarytool submit", pkg, "--keychain-profile rave notary --keychain", keychain,
-                                     "--wait --timeout 2h --output-format json"))
-  expect_identical(calls[[2]], paste("notarytool log", id, "--keychain-profile rave notary --keychain", keychain,
+                                     "--output-format json"))
+  expect_identical(calls[[2]], paste("notarytool info", id, "--keychain-profile rave notary --keychain", keychain,
+                                     "--output-format json"))
+  expect_identical(calls[[3]], paste("notarytool log", id, "--keychain-profile rave notary --keychain", keychain,
                                      file.path(b, "logs", paste0("notary-", id, ".json"))))
-  expect_identical(calls[3:4], paste("stapler", c("staple", "validate"), pkg))
-  expect_length(calls, 4L)
+  expect_identical(calls[4:5], paste("stapler", c("staple", "validate"), pkg))
+  expect_length(calls, 5L)
   # with the HOME build.sh was given, where Apple's tools find the account's
   # keychains, not the steps' own
-  expect_identical(build_test_xcrun_calls(xcrun, "homes"), rep(file.path(tmp, "home"), 4L))
+  expect_identical(build_test_xcrun_calls(xcrun, "homes"), rep(file.path(tmp, "home"), 5L))
   expect_identical(readLines(pkg), c("a signed product", "ticket"))
   expect_true(file.exists(file.path(b, "logs", paste0("notary-", id, ".json"))))
   state <- read.dcf(file.path(b, "state", "notarize.dcf"))
@@ -3061,7 +3093,7 @@ test_that("the notarize stage sends the signed pkg, staples Apple's ticket and r
                            RAVE_NOTARY_ISSUER = "issuer-uuid"))
   expect_identical(res$status, 0L, info = paste(res$stderr, collapse = "\n"))
   calls <- build_test_xcrun_calls(xcrun2)
-  expect_match(calls[[1]], " --key /keys/AuthKey_ABC.p8 --key-id ABC --issuer issuer-uuid --wait ", fixed = TRUE)
+  expect_match(calls[[1]], " --key /keys/AuthKey_ABC.p8 --key-id ABC --issuer issuer-uuid --output-format json", fixed = TRUE)
   expect_false(grepl("--keychain", calls[[1]], fixed = TRUE))
 })
 
@@ -3083,7 +3115,7 @@ test_that("stage notarize, run alone on the records of a build made with --no-no
   log <- readLines(file.path(b, "logs", "notarize.log"))
   expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
   expect_identical(sub(" .*$", "", sub("^(notarytool|stapler) ", "", build_test_xcrun_calls(xcrun))),
-                   c("submit", "log", "staple", "validate"))
+                   c("submit", "info", "log", "staple", "validate"))
   expect_identical(readLines(pkg), c("a signed product", "ticket"))
   expect_identical(unname(read.dcf(file.path(b, "state", "notarize.dcf"))[1, c("Notarized", "NotaryId")]),
                    c("true", "11111111-2222-3333-4444-555555555555"))
@@ -3108,7 +3140,7 @@ test_that("the notarize stage stops on Apple's or Gatekeeper's no, and skips or 
   expect_identical(res$status, 1L)
   expect_match(stderr_of(res), "Apple's notary service answered Invalid for submission 11111111-2222-3333-4444-555555555555",
                fixed = TRUE)
-  expect_identical(sub(" .*$", "", sub("^notarytool ", "", build_test_xcrun_calls(xcrun))), c("submit", "log"))
+  expect_identical(sub(" .*$", "", sub("^notarytool ", "", build_test_xcrun_calls(xcrun))), c("submit", "info", "log"))
   expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
 
   # Gatekeeper rejects the stapled pkg
@@ -3182,7 +3214,7 @@ test_that("the notarize stage tries stapler staple up to 5 times, as Apple's tic
   res <- notarize(b, xcrun)
   log <- readLines(file.path(b, "logs", "notarize.log"))
   expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
-  expect_identical(verbs(xcrun), c("submit", "log", "staple", "staple", "staple", "validate"))
+  expect_identical(verbs(xcrun), c("submit", "info", "log", "staple", "staple", "staple", "validate"))
   expect_identical(sum(grepl("stapler staple failed; trying again", log, fixed = TRUE)), 2L)
   expect_true(any(grepl("trying again (3 of 5)", log, fixed = TRUE)))
   expect_identical(readLines(pkg), c("a signed product", "ticket"))
@@ -3199,9 +3231,56 @@ test_that("the notarize stage tries stapler staple up to 5 times, as Apple's tic
     "stapler staple failed 5 times on ", file.path(b, "out", "RAVE-2026.12.5-R4.6-arm64.pkg"),
     ", although Apple accepted submission 11111111-2222-3333-4444-555555555555; Apple's ticket may not be",
     " ready yet: run stage notarize again later."), fixed = TRUE)
-  expect_identical(verbs(xcrun), c("submit", "log", rep("staple", 5L)))
+  expect_identical(verbs(xcrun), c("submit", "info", "log", rep("staple", 5L)))
   expect_identical(readLines(pkg), "a signed product")
   expect_false(file.exists(file.path(b, "state", "notarize.dcf")))
+})
+
+test_that("the notarize stage tolerates transient poll failures and ignores plutil stdout on empty JSON", {
+  build_test_installed_r()
+  tmp <- build_test_scratch()
+  stderr_of <- function(res) paste(res$stderr, collapse = "\n")
+  notarize <- function(b, xcrun) {
+    run_build(tmp, c("--stages", "notarize", "--build-dir", b, "--build-id", "2026.12.5"),
+              env = c(RAVE_BUILD_XCRUN = xcrun, RAVE_BUILD_SPCTL = build_test_fake_spctl(tmp),
+                      RAVE_NOTARY_PROFILE = "p", RAVE_BUILD_RETRY_WAIT = "0"))
+  }
+  verbs <- function(xcrun) sub("^[a-z]+ ([a-z]+) .*$", "\\1", build_test_xcrun_calls(xcrun))
+
+  # Empty submit.json on failure must not pass plutil's stdout error as a submission id
+  b <- file.path(tmp, "empty")
+  build_test_notarize_build(b)
+  dir.create(file.path(tmp, "empty xcrun"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "empty xcrun"), submit_empty = TRUE)
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "notarytool submit gave no submission id (exit status 1)", fixed = TRUE)
+  expect_false(grepl("Property List error", stderr_of(res), fixed = TRUE))
+  expect_identical(verbs(xcrun), "submit")
+
+  # Transient network drop and empty JSON during polling recover once Apple answers Accepted
+  b <- file.path(tmp, "flaky")
+  build_test_notarize_build(b)
+  dir.create(file.path(tmp, "flaky xcrun"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "flaky xcrun"),
+                                 info_events = c("In Progress", "error", "empty", "In Progress"))
+  res <- notarize(b, xcrun)
+  log <- readLines(file.path(b, "logs", "notarize.log"))
+  expect_identical(res$status, 0L, info = paste(c(res$stderr, log), collapse = "\n"))
+  expect_identical(verbs(xcrun), c("submit", rep("info", 5L), "log", "staple", "validate"))
+  expect_true(any(grepl("Submission id: 11111111-2222-3333-4444-555555555555", log, fixed = TRUE)))
+  expect_true(any(grepl("notarytool info failed for submission", log, fixed = TRUE)))
+
+  # 10 consecutive poll errors stop cleanly and name the submission id to check later
+  b <- file.path(tmp, "offline")
+  build_test_notarize_build(b)
+  dir.create(file.path(tmp, "offline xcrun"))
+  xcrun <- build_test_fake_xcrun(file.path(tmp, "offline xcrun"), info_events = rep("error", 12L))
+  res <- notarize(b, xcrun)
+  expect_identical(res$status, 1L)
+  expect_match(stderr_of(res), "notarytool info failed 10 times in a row for submission 11111111-2222-3333-4444-555555555555",
+               fixed = TRUE)
+  expect_identical(verbs(xcrun), c("submit", rep("info", 10L)))
 })
 
 # ---- Stages python and nodejs, and the CI cache --------------------------------------------

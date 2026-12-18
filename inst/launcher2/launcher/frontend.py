@@ -67,6 +67,11 @@ NO_ADDRESS = ("This Mac has no private network address (10.x, 172.16-31.x or 192
 LATER = "Admin Tools, Launcher settings can request a certificate later."
 
 
+def https_origin(name: str, port: int) -> str:
+    """https://<name> when port is 443, else https://<name>:<port>."""
+    return f"https://{name}" if int(port) == 443 else f"https://{name}:{port}"
+
+
 def caddy_listen(host: str, https_port: int):
     """Caddy's listen address for the launcher's Host: ":<port>" for every
     interface, "<host>:<port>" for one address, None for loopback."""
@@ -83,9 +88,62 @@ def caddy_listen(host: str, https_port: int):
 
 def caddy_config(folder, name: str, listen: str, upstream: str) -> dict:
     """Caddy's JSON config: no admin API, no certificates of its own (the
-    launcher's pair from load_files), HTTP/1.1 and 2 on `listen`, and every
-    request passed to `upstream`."""
+    launcher's pair from load_files), HTTP/1.1 and 2 on `listen`. Requests
+    under /s/<session-id>/ are checked with Django's /_session-auth/<id>/
+    (which returns X-Rave-Upstream on 200) and proxied straight to that
+    session's loopback upstream without ever reloading Caddy; everything
+    else goes to `upstream`."""
     folder = Path(folder)
+    session_bare = {
+        "match": [{"path_regexp": {"name": "sb", "pattern": "^/s/([^/]+)$"}}],
+        "handle": [{
+            "handler": "static_response",
+            "status_code": 308,
+            "headers": {"Location": ["/s/{http.regexp.sb.1}/"]},
+        }],
+        "terminal": True,
+    }
+    session_proxy = {
+        "match": [{"path_regexp": {"name": "s", "pattern": "^/s/([^/]+)(/.*)$"}}],
+        "handle": [
+            {"handler": "vars", "rave_upstream": ""},
+            {
+                "handler": "reverse_proxy",
+                "upstreams": [{"dial": upstream}],
+                "rewrite": {"method": "GET", "uri": "/_session-auth/{http.regexp.s.1}/"},
+                "headers": {
+                    "request": {
+                        "set": {
+                            "X-Forwarded-Method": ["{http.request.method}"],
+                            "X-Forwarded-Uri": ["{http.request.uri}"],
+                        },
+                        "delete": ["Upgrade", "Connection"],
+                    },
+                },
+                "handle_response": [{
+                    "match": {"status_code": [2]},
+                    "routes": [{
+                        "handle": [{
+                            "handler": "vars",
+                            "rave_upstream": "{http.reverse_proxy.header.X-Rave-Upstream}",
+                        }],
+                    }],
+                }],
+            },
+            {"handler": "rewrite", "strip_path_prefix": "/s/{http.regexp.s.1}"},
+            {
+                "handler": "reverse_proxy",
+                "upstreams": [{"dial": "{http.vars.rave_upstream}"}],
+            },
+        ],
+        "terminal": True,
+    }
+    launcher_route = {
+        "handle": [{
+            "handler": "reverse_proxy",
+            "upstreams": [{"dial": upstream}],
+        }],
+    }
     return {
         "admin": {"disabled": True, "config": {"persist": False}},
         "storage": {"module": "file_system", "root": str(folder / "caddy")},
@@ -103,12 +161,7 @@ def caddy_config(folder, name: str, listen: str, upstream: str) -> dict:
                         "protocols": ["h1", "h2"],
                         "automatic_https": {"disable": True},
                         "tls_connection_policies": [{"fallback_sni": name}],
-                        "routes": [{
-                            "handle": [{
-                                "handler": "reverse_proxy",
-                                "upstreams": [{"dial": upstream}],
-                            }],
-                        }],
+                        "routes": [session_bare, session_proxy, launcher_route],
                     },
                 },
             },
@@ -177,11 +230,11 @@ class Frontend:
             return self._process is not None and self._process.poll() is None
 
     def url(self) -> str:
-        """https://<name>:<HttpsPort>/ while Caddy runs, else ""."""
+        """https://<name>[:<HttpsPort>]/ while Caddy runs, else ""."""
         with self._lock:
             if not self.running():
                 return ""
-            return f"https://{self.name}:{self.https_port}/"
+            return f"{https_origin(self.name, self.https_port)}/"
 
     def clear_resolved(self) -> None:
         """Drop the cached DNS check (after start, stop or an address update)."""
@@ -209,7 +262,7 @@ class Frontend:
             cached = (name, bool(address) and tls.resolves_to(name, address), now)
             with self._lock:
                 self._resolved = cached
-        return f"https://{name}:{port}{path}" if cached[1] else ""
+        return f"{https_origin(name, port)}{path}" if cached[1] else ""
 
     def state(self) -> dict:
         """running, url, error (why HTTPS failed to start or stopped) and
@@ -287,6 +340,8 @@ class Frontend:
             return ""
         reason = _last_line(log_path, offset) or f"it exited with status {self._process.returncode}"
         self._close()
+        if self.https_port == 443 and self.listen != ":443" and "permission denied" in reason.lower():
+            reason += " (on macOS, port 443 requires Host 0.0.0.0 or ::)"
         return f"Caddy could not start: {reason}"
 
     def _stop_left_behind(self, config: Path) -> None:
@@ -418,6 +473,8 @@ class HttpsRedirectMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        if request.path.startswith("/_session-auth/"):
+            return self.get_response(request)
         if wants_https(request):
             target = get_frontend().https_url(request.get_full_path())
             if target:
@@ -602,6 +659,7 @@ def https_status(home=None, frontend=None, now=None) -> dict:
     return {
         "setting": launcher.https,
         "name": identity.name,
+        "https_port": launcher.https_port,
         "address": identity.address,
         "address_is_mine": bool(identity.address) and identity.address in local_addresses(),
         "valid_from": valid_from,

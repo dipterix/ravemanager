@@ -98,7 +98,7 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(settings.log_keep_days, 30)
         self.assertIs(settings.open_browser, True)
         self.assertIs(settings.debug, False)
-        self.assertEqual(settings.https, "auto")
+        self.assertEqual(settings.https, "no")
         self.assertEqual(settings.https_port, 8443)
         self.assertEqual(settings.cert_broker, "https://cert.dipterix.org")
         self.assertEqual(settings.secret_key, "")
@@ -114,7 +114,7 @@ class DcfTests(unittest.TestCase):
                 "LogKeepDays": "30",
                 "OpenBrowser": "yes",
                 "Debug": "no",
-                "HTTPS": "auto",
+                "HTTPS": "no",
                 "HttpsPort": "8443",
                 "CertBroker": "https://cert.dipterix.org",
             },
@@ -171,7 +171,7 @@ class DcfTests(unittest.TestCase):
             "Debug": ("maybe", "Debug must be yes or no."),
             "HTTPS": ("on", "HTTPS must be yes or no (auto: request a certificate at the next "
                             "start)."),
-            "HttpsPort": ("443", "HttpsPort must be a number from 1024 to 65535."),
+            "HttpsPort": ("80", "HttpsPort must be 443 or a number from 1024 to 65535."),
             "CertBroker": ("http://cert.dipterix.org",
                            "CertBroker must be an https address, such as https://cert.dipterix.org."),
             "Colour": ("blue", "Colour is not a launcher setting."),
@@ -202,7 +202,7 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(settings.problems(good), [])
         for field, value in (("Port", "1024"), ("Port", "65535"), ("Host", "::"),
                              ("AllowedHosts", "*"), ("Threads", "1"), ("HTTPS", "auto"),
-                             ("HTTPS", "YES"), ("CertBroker", "http://127.0.0.1:8000"),
+                             ("HTTPS", "YES"), ("HttpsPort", "443"), ("CertBroker", "http://127.0.0.1:8000"),
                              ("CertBroker", "https://10.0.0.1:8443")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(settings.problems({field: value}), [])

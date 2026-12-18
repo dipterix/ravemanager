@@ -49,7 +49,11 @@
         <p class="small text-muted launcher-field-help mb-0">The session keeps this profile.</p>
       </div>
       <div class="mb-3">
-        {% if is_owner %}
+        {% if https_active %}
+        <div class="form-label">Host</div>
+        <div class="launcher-start-host">HTTPS via launcher ({{ https_origin }}/s/&hellip;/)</div>
+        <p class="small text-muted launcher-field-help mb-0">The session listens only on this Mac (127.0.0.1) and is served over HTTPS by the launcher.</p>
+        {% elif is_owner %}
         <label class="form-label" for="launcher_start_host">Host</label>
         <select id="launcher_start_host" name="host" class="form-select">
           {% for value, label in hosts %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
@@ -63,7 +67,7 @@
       <div class="mb-3">
         <label class="form-label" for="launcher_start_port">Port</label>
         <input id="launcher_start_port" name="port" type="text" inputmode="numeric" class="form-control" placeholder="random" autocomplete="off">
-        <p class="small text-muted launcher-field-help mb-0">Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535.</p>
+        <p class="small text-muted launcher-field-help mb-0">{% if https_active %}Optional internal loopback port; leave empty, or 0, for a random free port.{% else %}Leave it empty, or 0, for a random free port; otherwise a number from 1024 to 65535.{% endif %}</p>
       </div>
     </div>
     <div class="launcher-dialog-footer">

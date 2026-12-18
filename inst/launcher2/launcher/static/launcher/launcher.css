@@ -360,6 +360,16 @@ dialog.launcher-dialog .launcher-dialog-footer {
   font-size: 0.85em;
 }
 
+.launcher-sessions td.launcher-session-address {
+  width: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.launcher-start-host {
+  overflow-wrap: anywhere;
+}
+
 .launcher-sessions .launcher-fit,
 .launcher-jobs .launcher-fit,
 .launcher-people .launcher-fit,

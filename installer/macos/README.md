@@ -337,13 +337,13 @@ As read from CRAN's R 4.6.2 arm64 installer:
   templates by name, pandoc, the app and the `rave` command; the three optional items,
   Python for RAVE, Node.js and Caddy, with their versions, ticked unless unticked under
   Customize); it works offline, and only the launcher, with Caddy, asks
-  `cert.dipterix.org` for a certificate at its first start; quit RAVE
+  `cert.dipterix.org` when HTTPS is enabled in Admin Tools; quit RAVE
   in every account first, since a build for the same R minor is replaced, while `data/`
   and `profiles/` stay; R `<x.y>` becomes the Mac's R.
 - ReadMe: starting RAVE; where things are (Python's, Node.js's, Caddy's and the bin
   folder included); Python and Node.js (`rave run <program>`, `rave configure python`, and
-  how to remove either); HTTPS for the launcher (the first-start request, what becomes
-  public, `HTTPS: no` to prevent it, and how to remove Caddy); using other folders for subject data (admins
+  how to remove either); HTTPS for the launcher (off by default with `HTTPS: no`, what becomes
+  public when enabled, and how to remove Caddy); using other folders for subject data (admins
   edit `paths/data`, `paths/raw` and `paths/bids` in `rave.dcf`; one account copies the
   file and sets `RAVE_PROFILE_PATH`, for example in `~/.Renviron`); who can change what;
   updating RAVE (`rave update`, `rave install r-<name>`); other RAVEs on this Mac (don't
@@ -1164,14 +1164,18 @@ Known limits:
 ### HTTPS for the launcher
 
 Caddy (the optional component `org.rave-ieeg.rave.caddy`, ticked by default) lets each
-account's launcher (launcher 2, `inst/launcher2/`) serve its pages over HTTPS beside HTTP.
-Caddy, a child of the launcher, ends TLS on `HttpsPort` (8443 by default) and passes the
-requests to the launcher's own port on `127.0.0.1`; the launcher trusts the forwarded
-headers only from `127.0.0.1`. RAVE sessions keep their HTTP addresses for now.
+account's launcher (launcher 2, `inst/launcher2/`) serve its pages and RAVE sessions over
+HTTPS beside HTTP. Caddy, a child of the launcher, ends TLS on `HttpsPort` (`8443` by
+default; `443` is also allowed so the URL omits the port, requiring `Host: 0.0.0.0` or `::`
+on macOS, as well as `1024`-`65535`) and passes requests to the launcher's own port on
+`127.0.0.1` (or, for `/s/<session-id>/`, straight to that session's loopback port after
+checking `/_session-auth/<session-id>/` with Django, with no Caddy reload). The launcher
+trusts the forwarded headers only from `127.0.0.1`.
 
-- The first start of a launcher with Caddy, when its `settings.dcf` has no `HTTPS` field
-  (`auto`), asks `https://cert.dipterix.org` for a certificate in the background, while
-  the launcher already serves HTTP. The launcher makes an ECDSA P-256 key with macOS's
+- Off by default: `settings.dcf` defaults to `HTTPS: no`, so a first start makes no network
+  request (some browsers' Secure DNS blocks private-network DNS names). Turning `HTTPS` on
+  in Admin Tools (or setting `HTTPS: auto` in `settings.dcf`) asks `https://cert.dipterix.org`
+  for a certificate. The launcher makes an ECDSA P-256 key with macOS's
   `/usr/bin/openssl`, and the key never leaves the Mac. It sends a certificate request,
   its install id and secret (from `<launcher home>/tls/identity.dcf`), and the private IPv4
   address of the default route's interface (or `Host`, when that is a private address).
@@ -1183,10 +1187,9 @@ headers only from `127.0.0.1`. RAVE sessions keep their HTTP addresses for now.
   Admin Tools, Launcher settings, shows the reason and can request a certificate again.
   The launcher never retries by itself. Without Caddy, it asks nothing, and `HTTPS` stays
   `auto` until a start that has Caddy.
-- What becomes public: the name `<id>.local.dipterix.org` and the Mac's private network
-  address, in public DNS, and the name in Certificate Transparency logs. To prevent it,
-  write `HTTPS: no` into the launcher's `settings.dcf` before its first start, or leave
-  Caddy out of the install.
+- What becomes public (only when enabled): the name `<id>.local.dipterix.org` and the Mac's
+  private network address, in public DNS, and the name in Certificate Transparency logs.
+  Leaving `HTTPS: no` (the default) or leaving Caddy out of the install avoids this.
 - Caddy follows the launcher's `Host`: with `127.0.0.1` (the default) the launcher serves
   only this Mac, Caddy does not start, and Admin Tools says so; with `0.0.0.0` or one of
   the Mac's addresses, Caddy listens there on `HttpsPort`.
@@ -2031,8 +2034,11 @@ already there is used again. The log has every downloaded file's SHA-256.
     `RAVE_NOTARY_KEY_ID` and `RAVE_NOTARY_ISSUER`. When one is missing it stops with a line
     that says what to do. `xcrun` runs with `HOME=$RAVE_BUILD_USER_HOME` (see Inputs).
     Then:
-    - `xcrun notarytool submit <pkg> --wait --timeout 2h --output-format json` sends the
-      pkg to Apple's notary service and waits for its answer;
+    - `xcrun notarytool submit <pkg> --output-format json` uploads the pkg to Apple's notary
+      service and prints the submission id immediately, then `notarytool info <id> --output-format json`
+      polls until Apple answers (up to 2 hours, `RAVE_BUILD_RETRY_WAIT` seconds apart, default 30,
+      tolerating up to 10 consecutive transient errors so a brief network drop does not discard
+      the submission);
     - `notarytool log <id>` saves Apple's log of the submission as
       `logs/notary-<id>.json`, and prints it;
     - an answer other than `Accepted` stops the stage: `Apple's notary service answered
@@ -2712,10 +2718,10 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
   `attributeSetting` 1 (ticked) or 0, and install with
   `sudo installer -applyChoiceChangesXML <file> -pkg <pkg> -target /`.
-- HTTPS: with Caddy installed, each account's launcher asks `https://cert.dipterix.org` for
-  a certificate at its first start, and its name and the Mac's private address become
-  public in DNS (see "HTTPS for the launcher"). Leaving Caddy out prevents that for every
-  account; `HTTPS: no` in a launcher's `settings.dcf` prevents it for one.
+- HTTPS: off by default (`HTTPS: no`). Only when enabled in Admin Tools (or set to
+  `HTTPS: auto`) with Caddy installed does the launcher ask `https://cert.dipterix.org` for
+  a certificate and publish its name and the Mac's private address in DNS (see "HTTPS for
+  the launcher").
 - Uninstall: `sudo /Applications/rave/r<x.y>/uninstall.sh --yes` (`--dry-run` lists what
   it would remove). It keeps R, `/Applications/rave/data`, `/Applications/rave/profiles`,
   the libraries for compiling, and each account's R settings, caches and logs; Uninstall

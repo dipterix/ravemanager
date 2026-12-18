@@ -2,9 +2,12 @@
 
 # Stage notarize of the RAVE installer build (installer/macos/build.sh runs it).
 #
-# Sends the signed pkg that stage pkg made to Apple's notary service and
-# waits for the answer (xcrun notarytool submit --wait), saves Apple's log of
-# the submission as $BUILD/logs/notary-<submission id>.json and prints it,
+# Sends the signed pkg that stage pkg made to Apple's notary service
+# (xcrun notarytool submit --output-format json) and polls
+# xcrun notarytool info <id> until Apple answers (up to 2 hours, tolerating up
+# to 10 consecutive transient failures, RAVE_BUILD_RETRY_WAIT seconds apart,
+# default 30), saves Apple's log of the submission as
+# $BUILD/logs/notary-<submission id>.json and prints it,
 # then staples Apple's ticket to the pkg (xcrun stapler staple, then
 # stapler validate), and asks Gatekeeper (spctl --assess --type install),
 # which must accept the pkg as a notarized Developer ID one.
@@ -111,20 +114,67 @@ work="${TMPDIR:-/tmp}/rave-notarize"
 /bin/rm -rf -- "$work"
 /bin/mkdir -p "$work" || fail "Cannot create $work"
 
-# A field of a JSON file ("" when it has none)
+# A field of a JSON file ("" when it has none; plutil prints parse errors to
+# stdout, so emit output only when plutil exits 0)
 json_field() {
-  /usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null
+  local out
+  [ -s "$1" ] || return 0
+  out=$(/usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null) || return 0
+  printf '%s\n' "$out"
 }
 
-echo "== notarytool submit $PKG_PATH (waits for Apple's answer)"
-HOME=$APPLE_HOME "$XCRUN" notarytool submit "$PKG_PATH" "${AUTH[@]}" --wait --timeout 2h --output-format json \
+echo "== notarytool submit $PKG_PATH"
+HOME=$APPLE_HOME "$XCRUN" notarytool submit "$PKG_PATH" "${AUTH[@]}" --output-format json \
   >"$work/submit.json"
 submit_status=$?
 /bin/cat "$work/submit.json"
 echo
 id=$(json_field "$work/submit.json" id)
-status=$(json_field "$work/submit.json" status)
 [ -n "$id" ] || fail "notarytool submit gave no submission id (exit status $submit_status); its output is in the log above."
+echo "Submission id: $id"
+
+poll_wait=${RAVE_BUILD_RETRY_WAIT:-30}
+case $poll_wait in
+  '' | *[!0-9]*) poll_wait=30 ;;
+esac
+deadline=$(($(/bin/date +%s) + 7200))
+max_errors=10
+errors=0
+status=""
+echo "== notarytool info $id (polling up to 2h)"
+while :; do
+  if HOME=$APPLE_HOME "$XCRUN" notarytool info "$id" "${AUTH[@]}" --output-format json \
+    >"$work/info.json"; then
+    status=$(json_field "$work/info.json" status)
+    case "$status" in
+      'In Progress')
+        errors=0
+        echo "Submission $id: In Progress (checking again in ${poll_wait}s)"
+        ;;
+      '')
+        errors=$((errors + 1))
+        [ "$errors" -lt "$max_errors" ] ||
+          fail "notarytool info returned no status $max_errors times in a row for submission $id; check it later with: xcrun notarytool info $id"
+        echo "notarytool info returned no status for submission $id (failure $errors of $max_errors); trying again in ${poll_wait}s." >&2
+        ;;
+      *)
+        errors=0
+        /bin/cat "$work/info.json"
+        echo
+        break
+        ;;
+    esac
+  else
+    info_status=$?
+    errors=$((errors + 1))
+    [ "$errors" -lt "$max_errors" ] ||
+      fail "notarytool info failed $max_errors times in a row for submission $id (last exit status $info_status); check it later with: xcrun notarytool info $id"
+    echo "notarytool info failed for submission $id (exit status $info_status, failure $errors of $max_errors); trying again in ${poll_wait}s." >&2
+  fi
+  [ "$(/bin/date +%s)" -lt "$deadline" ] ||
+    fail "Timed out waiting 2h for Apple's notary service on submission $id (last status: ${status:-unknown}); check it later with: xcrun notarytool info $id"
+  [ "$poll_wait" -eq 0 ] || /bin/sleep "$poll_wait"
+done
 
 notary_log="$BUILD/logs/notary-$id.json"
 echo "== notarytool log $id"

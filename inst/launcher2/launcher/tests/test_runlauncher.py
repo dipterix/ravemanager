@@ -141,6 +141,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(self.serve_calls[1][1]["listen"], "10.0.0.5:18765 127.0.0.1:18765")
 
     def test_a_first_start_requests_a_certificate_in_a_thread(self):
+        self.write_settings("Host: 127.0.0.1\nPort: 18765\nHTTPS: auto\n")
         out, _ = self.run_command("--no-browser")
         self.assertTrue(self.https_done.wait(5))
         self.assertEqual(self.https_calls, ["first start"])
@@ -150,6 +151,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(self.caddy.calls(), [])
 
     def test_a_first_start_without_caddy_requests_nothing_and_stays_auto(self):
+        self.write_settings("Host: 127.0.0.1\nPort: 18765\nHTTPS: auto\n")
         self.frontend.program = ""
         out, _ = self.run_command("--no-browser")
         self.assertFalse(self.https_done.wait(0.3))
@@ -157,10 +159,15 @@ class RunLauncherTests(TestCase):
         self.assertIn("HTTPS: Caddy is not installed, so no certificate is requested; the first "
                       f"start with Caddy requests one (HTTPS: no in {self.settings_path} "
                       "prevents it)", out)
-        self.assertNotIn("HTTPS:", self.settings_path.read_text())
+        self.assertIn("HTTPS: auto", self.settings_path.read_text())
         self.assertEqual(len(self.serve_calls), 1)
 
     def test_https_no_requests_nothing(self):
+        # default HTTPS is no (no settings file needed)
+        out, _ = self.run_command("--no-browser")
+        self.assertFalse(self.https_done.wait(0.3))
+        self.assertNotIn("HTTPS", out)
+        self.assertEqual(self.caddy.calls(), [])
         self.write_settings("Host: 0.0.0.0\nPort: 18765\nHTTPS: no\n")
         out, _ = self.run_command("--no-browser")
         self.assertFalse(self.https_done.wait(0.3))

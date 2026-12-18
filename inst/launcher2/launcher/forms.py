@@ -38,9 +38,11 @@ HELP = {
                     "at the sweep; 0 for never."),
     "OpenBrowser": "Open this page in the browser when the launcher starts.",
     "Debug": "Django's error pages with details. Keep it no unless you are fixing the launcher.",
-    "HTTPS": ("Also serve the launcher at https://<its name>:<HttpsPort>/ with a certificate "
-              "from CertBroker (see HTTPS below). auto: request one at the next start."),
-    "HttpsPort": "The port of HTTPS, from 1024 to 65535; not Port.",
+    "HTTPS": ("Serve the launcher and RAVE sessions over HTTPS with a certificate from "
+              "CertBroker (see HTTPS below). Off by default: some browsers with Secure DNS "
+              "(such as Firefox) block private-network DNS names."),
+    "HttpsPort": ("The port of HTTPS: 443 (omits the port from the URL; requires Host 0.0.0.0 "
+                  "or :: on macOS) or 1024 to 65535; not Port."),
     "CertBroker": ("Where certificates are requested. The private key never leaves this Mac; "
                    "the name and this Mac's address become public in DNS."),
 }

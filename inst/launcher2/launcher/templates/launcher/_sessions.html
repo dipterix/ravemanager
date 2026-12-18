@@ -6,7 +6,7 @@
       <th>Type</th>
       <th>Meta Data</th>
       <th>Profile</th>
-      <th class="launcher-fit">Address</th>
+      <th>Address</th>
       <th class="launcher-fit">Status</th>
       <th class="launcher-fit">Operation</th>
     </tr>
@@ -18,7 +18,7 @@
       <td class="launcher-job-type">RAVE Session</td>
       <td class="launcher-session-id">{{ row.id }}</td>
       <td class="launcher-session-profile">{% if row.profile.muted %}<span class="text-muted" title="{{ row.profile.title }}">{{ row.profile.text }}</span>{% else %}<span title="{{ row.profile.title }}">{{ row.profile.text }}</span>{% endif %}</td>
-      <td class="launcher-fit launcher-session-address">{% if not row.address %}<span class="text-muted" title="Not known: not started from the launcher, and not running">-</span>{% elif row.running and row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener" title="Open in browser">{{ row.address }}</a>{% elif row.starting %}<span class="text-muted" title="Starting here: a link once it runs">{{ row.address }}</span>{% else %}<span class="text-muted" title="Where its last start listened: it is not running">{{ row.address }}</span>{% endif %}</td>
+      <td class="launcher-fit launcher-session-address">{% if not row.address %}<span class="text-muted" title="Not known: not started from the launcher, and not running">-</span>{% elif row.running and row.url %}<a href="{{ row.url }}" target="_blank" rel="noopener" title="{{ row.https_note|default:'Open in browser' }}">{{ row.address }}</a>{% if row.https_note %}<br><span class="small text-warning">Restart for HTTPS</span>{% endif %}{% elif row.starting %}<span class="text-muted" title="Starting here: a link once it runs">{{ row.address }}</span>{% else %}<span class="text-muted" title="Where its last start listened: it is not running">{{ row.address }}</span>{% endif %}</td>
       <td class="launcher-fit"><span class="badge {{ row.badge }}">{{ row.status }}</span></td>
       <td class="launcher-fit">
         <div class="launcher-icon-buttons">
