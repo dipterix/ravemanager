@@ -1,0 +1,3 @@
+# Secrets for deploy.sh
+.env.deploy
+.env.*
