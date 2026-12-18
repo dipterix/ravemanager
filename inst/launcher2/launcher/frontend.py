@@ -11,6 +11,11 @@ Caddy listens where Host lets people in: every interface for 0.0.0.0 (or
 ::), only that address for another one, and nowhere for 127.0.0.1 (or ::1):
 a launcher that serves only this Mac is not opened to the network by HTTPS.
 
+While Caddy runs and the name resolves to this Mac, a page that a browser
+on another computer opens over plain HTTP is sent to the same page over
+HTTPS (HttpsRedirectMiddleware). This Mac's own 127.0.0.1 stays on HTTP:
+that traffic never leaves the Mac, and RAVE's app window loads it.
+
 Also the work around it:
 - runlauncher: configure() and start() before serving, stop() at the end;
   with HTTPS auto (the first start), first_start() in a thread;
@@ -30,6 +35,7 @@ from pathlib import Path
 
 from . import tls
 from .dcf import LauncherSettings
+from .net import normal_address
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +45,9 @@ STARTUP = 1.5
 STOP_WAIT = 5.0
 # caddy.log starts again when it is larger than this
 LOG_LIMIT = 1 << 20
+# Seconds between checks that the name still resolves to this Mac, for the
+# redirect to HTTPS
+RESOLVE_TTL = 600.0
 
 CONFIG = "caddy.json"
 LOG = "caddy.log"
@@ -150,6 +159,7 @@ class Frontend:
         self.name = ""
         self.error = ""
         self.note = ""
+        self._resolved = None  # (name, resolves, when) for https_url()
 
     def configure(self, host: str, port: int, https_port: int) -> None:
         """Where waitress serves (Host, Port) and where Caddy is to listen
@@ -169,6 +179,27 @@ class Frontend:
             if not self.running():
                 return ""
             return f"https://{self.name}:{self.https_port}/"
+
+    def https_url(self, path: str = "/") -> str:
+        """https://<name>:<HttpsPort><path> while Caddy runs and the name
+        resolves to this Mac's registered address here (checked again after
+        RESOLVE_TTL seconds), else "": where to send a page asked for over
+        HTTP. A name that does not resolve (DNS rebinding protection) keeps
+        visitors on HTTP rather than sending them nowhere."""
+        with self._lock:
+            if not self.running():
+                return ""
+            name, port, cached = self.name, self.https_port, self._resolved
+        now = time.monotonic()
+        if cached is None or cached[0] != name or now - cached[2] > RESOLVE_TTL:
+            try:
+                address = tls.Identity.load(self.folder).address
+            except OSError:
+                address = ""
+            cached = (name, bool(address) and tls.resolves_to(name, address), now)
+            with self._lock:
+                self._resolved = cached
+        return f"https://{name}:{port}{path}" if cached[1] else ""
 
     def state(self) -> dict:
         """running, url, error (why HTTPS failed to start or stopped) and
@@ -317,6 +348,47 @@ def set_frontend(frontend) -> None:
     global _frontend
     with _frontend_lock:
         _frontend = frontend
+
+
+# ---- HTTP to HTTPS -----------------------------------------------------------
+
+def wants_https(request) -> bool:
+    """Whether a request is a page that a browser on another computer opens
+    over plain HTTP: a GET or HEAD that did not come through Caddy, from an
+    address that is not this Mac's loopback, and a navigation
+    (Sec-Fetch-Mode: navigate; without that header, one that accepts
+    text/html). The pages' own calls (fetch) are left alone: a redirect to
+    another origin would fail them, and the page's next navigation moves it
+    to HTTPS."""
+    if request.method not in ("GET", "HEAD") or request.is_secure():
+        return False
+    try:
+        if ipaddress.ip_address(normal_address(request.META.get("REMOTE_ADDR", ""))).is_loopback:
+            return False
+    except ValueError:
+        pass
+    mode = request.META.get("HTTP_SEC_FETCH_MODE", "")
+    if mode:
+        return mode == "navigate"
+    return "text/html" in request.META.get("HTTP_ACCEPT", "")
+
+
+class HttpsRedirectMiddleware:
+    """Sends a page asked for over plain HTTP from another computer to the
+    same page over HTTPS (wants_https(), Frontend.https_url()), with a 302:
+    not a permanent redirect, which browsers would keep after HTTPS is
+    turned off."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if wants_https(request):
+            target = get_frontend().https_url(request.get_full_path())
+            if target:
+                from django.http import HttpResponseRedirect
+                return HttpResponseRedirect(target)
+        return self.get_response(request)
 
 
 # ---- the work around it ----------------------------------------------------

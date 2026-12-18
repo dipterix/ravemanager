@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.http import HttpResponse
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from launcher import frontend as frontend_module
 from launcher import tls
@@ -23,8 +24,9 @@ from launcher.actions import new_action, run_action
 from launcher.auth import owner_user
 from launcher.dcf import LauncherSettings, free_port
 from launcher.frontend import (
-    LOCAL_ONLY, NO_ADDRESS, NO_CADDY, NOT_SET_UP, Frontend, caddy_config, caddy_listen,
-    first_start, get_frontend, https_action, https_status, set_frontend, upkeep,
+    LOCAL_ONLY, NO_ADDRESS, NO_CADDY, NOT_SET_UP, RESOLVE_TTL, Frontend, HttpsRedirectMiddleware,
+    caddy_config, caddy_listen, first_start, get_frontend, https_action, https_status,
+    set_frontend, upkeep,
 )
 from launcher.management.commands.runlauncher import serve_options
 from launcher.models import Toast
@@ -393,6 +395,101 @@ def echo_app(environ, start_response):
                        "forwarded": environ.get("HTTP_X_FORWARDED_FOR")}).encode()
     start_response("200 OK", [("Content-Type", "application/json")])
     return [body]
+
+
+class HttpsUrlTests(CaCase, SimpleTestCase):
+    """Frontend.https_url(): where a page asked for over HTTP goes."""
+
+    def setUp(self):
+        self.make_scratch()
+
+    def test_only_while_caddy_runs_and_the_name_resolves_here(self):
+        name = self.pair()
+        tls.Identity.load(self.folder).save(Address="192.168.1.20")
+        front = self.frontend()
+        with mock.patch.object(tls, "resolves_to", return_value=True) as resolves:
+            self.assertEqual(front.https_url("/apps/"), "")  # not started
+            self.assertTrue(front.start())
+            self.assertEqual(front.https_url("/apps/?a=1"), f"https://{name}:18443/apps/?a=1")
+            self.assertEqual(front.https_url(), f"https://{name}:18443/")
+        # one lookup, kept for RESOLVE_TTL seconds
+        resolves.assert_called_once_with(name, "192.168.1.20")
+        front._resolved = (name, True, time.monotonic() - RESOLVE_TTL - 1)
+        with mock.patch.object(tls, "resolves_to", return_value=False) as resolves:
+            self.assertEqual(front.https_url("/apps/"), "")
+        resolves.assert_called_once_with(name, "192.168.1.20")
+        front.stop()
+        self.assertEqual(front.https_url("/apps/"), "")
+
+    def test_no_registered_address_means_no_redirect(self):
+        self.pair()
+        front = self.frontend()
+        self.assertTrue(front.start())
+        with mock.patch.object(tls, "resolves_to", return_value=True) as resolves:
+            self.assertEqual(front.https_url("/apps/"), "")
+        resolves.assert_not_called()
+
+
+class StubFrontend:
+    """Gives https_url() as a running Caddy whose name resolves would, or
+    "" (base "")."""
+
+    def __init__(self, base):
+        self.base = base
+
+    def https_url(self, path="/"):
+        return self.base + path if self.base else ""
+
+
+class HttpsRedirectTests(TestCase):
+    """HttpsRedirectMiddleware: pages that another computer opens over HTTP
+    go to HTTPS; this Mac's 127.0.0.1, the pages' own calls, other methods
+    and HTTPS requests do not."""
+
+    BASE = "https://abc.local.dipterix.org:18443"
+    REMOTE = "192.168.1.50"
+
+    def setUp(self):
+        set_frontend(StubFrontend(self.BASE))
+        self.addCleanup(set_frontend, None)
+        self.factory = RequestFactory()
+        self.middleware = HttpsRedirectMiddleware(lambda request: HttpResponse("page"))
+
+    def answer(self, method="get", path="/apps/?x=1", remote=REMOTE, secure=False, **headers):
+        request = getattr(self.factory, method)(path, REMOTE_ADDR=remote, secure=secure, **headers)
+        return self.middleware(request)
+
+    def assertRedirected(self, response, path="/apps/?x=1"):
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.BASE + path)
+
+    def assertServed(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"page")
+
+    def test_a_page_opened_from_another_computer_goes_to_https(self):
+        self.assertRedirected(self.answer(HTTP_SEC_FETCH_MODE="navigate"))
+        self.assertRedirected(self.answer(method="head", HTTP_SEC_FETCH_MODE="navigate"))
+        # a browser without Sec-Fetch headers: a page is what accepts text/html
+        self.assertRedirected(self.answer(HTTP_ACCEPT="text/html,application/xhtml+xml,*/*;q=0.8"))
+        self.assertRedirected(self.answer(remote="fd00::5", HTTP_SEC_FETCH_MODE="navigate"))
+
+    def test_what_stays_on_http(self):
+        for remote in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            with self.subTest(remote=remote):
+                self.assertServed(self.answer(remote=remote, HTTP_SEC_FETCH_MODE="navigate"))
+        self.assertServed(self.answer(HTTP_SEC_FETCH_MODE="cors"))
+        self.assertServed(self.answer(HTTP_SEC_FETCH_MODE="no-cors"))
+        self.assertServed(self.answer(HTTP_ACCEPT="application/json"))
+        self.assertServed(self.answer(method="post", HTTP_SEC_FETCH_MODE="navigate"))
+        self.assertServed(self.answer(secure=True, HTTP_SEC_FETCH_MODE="navigate"))
+        set_frontend(StubFrontend(""))
+        self.assertServed(self.answer(HTTP_SEC_FETCH_MODE="navigate"))
+
+    def test_the_launcher_redirects_before_asking_for_a_sign_in(self):
+        client = Client(REMOTE_ADDR=self.REMOTE)
+        response = client.get("/apps/", HTTP_SEC_FETCH_MODE="navigate")
+        self.assertRedirected(response, "/apps/")
 
 
 class TrustedProxyTests(SimpleTestCase):

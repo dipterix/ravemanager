@@ -1195,6 +1195,11 @@ headers only from `127.0.0.1`. RAVE sessions keep their HTTP addresses for now.
 - Caddy follows the launcher's `Host`: with `127.0.0.1` (the default) the launcher serves
   only this Mac, Caddy does not start, and Admin Tools says so; with `0.0.0.0` or one of
   the Mac's addresses, Caddy listens there on `HttpsPort`.
+- HTTP goes to HTTPS: while Caddy runs and the name resolves to the Mac, a page that a
+  browser on another computer opens at the HTTP address is sent to the same page at
+  `https://<id>.local.dipterix.org:<HttpsPort>/` (302). The Mac's own `127.0.0.1` stays on
+  HTTP (that traffic never leaves the Mac, and RAVE's app window loads it); the launcher
+  opens its HTTPS address in the browser at start when the name resolves.
 - Renewal: the launcher's 10-minute sweep renews a certificate with less than a third of
   its lifetime left, with a new key and the same name. A failure keeps the working
   certificate, and the next try is 6 hours later. When the Mac's address changes, the
@@ -1768,7 +1773,10 @@ already there is used again. The log has every downloaded file's SHA-256.
       missing. Then `validate_python()` must import everything but nipy and antspynet
       (not in this installer), and Jupyter's R kernel is registered inside the environment
       (`rpymat::jupyter_register_R(sys_prefix = TRUE)`; `configure_python()` registers it
-      only for the account that runs it).
+      only for the account that runs it). Launcher 2's packages, django, waitress,
+      whitenoise and psutil (`ravemanager::start_launcher2()` checks them), come from
+      conda-forge (`rpymat::add_packages()`), with numpy and scipy held at the versions
+      `configure_python()` installed, and must import, also in the offline run.
    4. The same again, offline (every proxy variable on a closed port): it must succeed and
       change nothing outside `pkgs/`, which shows that the environment is complete, so
       nothing needs the internet after the install.

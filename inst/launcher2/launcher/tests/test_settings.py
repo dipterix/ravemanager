@@ -166,6 +166,7 @@ class SettingsTests(SimpleTestCase):
     def test_the_middleware_apps_and_static_files_are_the_launchers(self):
         self.assertEqual(settings.MIDDLEWARE, [
             "django.middleware.security.SecurityMiddleware",
+            "launcher.frontend.HttpsRedirectMiddleware",
             "whitenoise.middleware.WhiteNoiseMiddleware",
             "django.contrib.sessions.middleware.SessionMiddleware",
             "django.middleware.common.CommonMiddleware",

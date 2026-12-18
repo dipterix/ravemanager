@@ -3,6 +3,7 @@
 .env.deploy
 .env.*
 deploy.sh
+deploy-wizard.sh
 count.sh
 test_broker.py
 .dockerignore
