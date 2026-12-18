@@ -96,6 +96,8 @@ _NUMBER = re.compile(r"[0-9]+")
 _HOST_NAME = re.compile(
     r"\.?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"
 )
+DEFAULT_HTTPS_PREFIX = "lab"
+_HTTPS_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,52}[a-z0-9])?")
 
 
 def _is_number(value: str, low: int, high: int | None = None) -> bool:
@@ -124,6 +126,15 @@ def _is_host(item: str) -> bool:
 
 def _host_list(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def is_https_prefix(value: str) -> bool:
+    """A 1-54 char lowercase DNS label prefix (a-z, 0-9, -, starting and
+    ending with a letter or digit, not starting with xn--). Paired with '-'
+    and an 8-char instance ID, it stays within DNS's 63-byte label limit.
+    Underscores are rejected because DNS hostnames and Let's Encrypt
+    certificates forbid them."""
+    return bool(_HTTPS_PREFIX.fullmatch(value)) and not value.startswith("xn--")
 
 
 def is_broker(value: str) -> bool:
@@ -198,6 +209,14 @@ _FIELDS = {
         int,
         "HttpsPort must be 443 or a number from 1024 to 65535.",
     ),
+    "HttpsPrefix": (
+        is_https_prefix,
+        lambda v: v,
+        "HttpsPrefix must be 1 to 54 lowercase letters (a-z), digits (0-9) and "
+        "hyphens (-), starting and ending with a letter or digit (not starting "
+        "with xn--); underscores (_) are not allowed in HTTPS certificates, "
+        "use hyphens (-) instead.",
+    ),
     "CertBroker": (
         is_broker,
         lambda v: v,
@@ -217,6 +236,7 @@ _ATTRIBUTES = {
     "Debug": "debug",
     "HTTPS": "https",
     "HttpsPort": "https_port",
+    "HttpsPrefix": "https_prefix",
     "CertBroker": "cert_broker",
 }
 
@@ -242,6 +262,7 @@ class LauncherSettings:
         "Debug": "no",
         "HTTPS": "no",
         "HttpsPort": "8443",
+        "HttpsPrefix": DEFAULT_HTTPS_PREFIX,
         "CertBroker": "https://cert.dipterix.org",
     }
 
@@ -256,6 +277,7 @@ class LauncherSettings:
     debug: bool
     https: str
     https_port: int
+    https_prefix: str
     cert_broker: str
     secret_key: str
 
@@ -318,20 +340,25 @@ def free_port(host: str = "127.0.0.1") -> int:
         return sock.getsockname()[1]
 
 
-def prepare_data_dir(folder: Path) -> LauncherSettings:
-    """Make the data folder; write SecretKey and Port when they are missing.
+def prepare_data_dir(folder: Path, *, broker_timeout: float = 10.0) -> LauncherSettings:
+    """Make the data folder; write SecretKey, Port and CertBroker when they are
+    missing.
 
-    Runs before Django starts (manage.py runlauncher). Once written, the two
-    are never changed. A Port that is empty, or one the Settings page would
-    refuse, is missing. The port is free on Host, else on 127.0.0.1 (a Host
-    that is not this Mac's then fails when the launcher starts, with its
-    message).
+    Runs before Django starts (manage.py runlauncher). Once written, they are
+    kept. A Port that is empty, or one the Settings page would refuse, is
+    missing. The port is free on Host, else on 127.0.0.1 (a Host that is not
+    this Mac's then fails when the launcher starts, with its message). When
+    CertBroker is missing (and no certificate exists yet), checks
+    https://cert.rave.wiki/health with a max `broker_timeout` seconds timeout
+    and falls back to https://cert.dipterix.org; an existing CertBroker (such
+    as a user's own cert server) is left untouched.
     """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     current = LauncherSettings(folder).load()
     fields = current.dcf.read()
     changed = False
+    pending_domain = None
     if current.port is None:
         try:
             port = free_port(current.host)
@@ -342,8 +369,30 @@ def prepare_data_dir(folder: Path) -> LauncherSettings:
     if not current.secret_key:
         fields["SecretKey"] = secrets.token_urlsafe(50)
         changed = True
+    if not is_broker(fields.get("CertBroker", "").strip()):
+        from .tls import (
+            CERT,
+            DEFAULT_BROKER,
+            PRIMARY_BROKER,
+            Identity,
+            choose_default_broker,
+            tls_dir,
+        )
+        if (tls_dir(folder) / CERT).exists():
+            fields["CertBroker"] = DEFAULT_BROKER
+        else:
+            broker, base_domain = choose_default_broker(timeout=broker_timeout)
+            fields["CertBroker"] = broker
+            if broker.rstrip("/") == PRIMARY_BROKER and base_domain:
+                pending_domain = base_domain
+        changed = True
     if changed:
         current.dcf.write(fields)
+    if pending_domain is not None:
+        from .tls import PRIMARY_BROKER, Identity, tls_dir
+        Identity.load(
+            tls_dir(folder), prefix=current.https_prefix, base_domain=pending_domain
+        ).save(Broker=PRIMARY_BROKER, BaseDomain=pending_domain)
     return current.load()
 
 

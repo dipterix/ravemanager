@@ -38,7 +38,7 @@ from launcher.dcf import DcfFile, LauncherSettings, free_port
 from launcher.frontend import first_start, get_frontend
 from launcher.models import Action
 from launcher.poller import get_poller
-from launcher.tls import Identity, resolves_to
+from launcher.tls import load_identity, resolves_to
 
 # Replaced by the tests.
 serve = waitress.serve
@@ -221,7 +221,7 @@ class Command(BaseCommand):
             opened = url
             if https_url:
                 self._say(f"HTTPS: {https_url}")
-                identity = Identity.load(frontend.folder)
+                identity = load_identity(frontend.folder.parent)
                 if resolves_to(identity.name, identity.address):
                     opened = https_url
             elif config.https == "yes":

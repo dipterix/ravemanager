@@ -395,6 +395,6 @@ def https_request(request):
 @owner_json
 def https_update_ip(request):
     """Update address of the HTTPS dialog: point the name at the address."""
-    name = tls.Identity.load(tls.tls_dir(settings.DATA_DIR)).name
+    name = tls.load_identity(settings.DATA_DIR).name
     address = request.POST.get("address", "").strip()
     return _https_action(request, "update-ip", HTTPS_UPDATING.format(name=name, address=address))

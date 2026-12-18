@@ -558,7 +558,7 @@ class AdminToolsTests(TestCase):
         values = {"Name": "Lab Launcher", "Host": "0.0.0.0", "Port": "18765",
                   "AllowedHosts": "lab.example.org, 10.0.0.5", "Threads": "4",
                   "SessionMaxDays": "3", "LogKeepDays": "10", "OpenBrowser": "no",
-                  "Debug": "no", "HTTPS": "no", "HttpsPort": "8443",
+                  "Debug": "no", "HTTPS": "no", "HttpsPort": "8443", "HttpsPrefix": "lab",
                   "CertBroker": "https://cert.dipterix.org", "default_profile": LAB}
         values.update(changes)
         return values
@@ -645,6 +645,17 @@ class AdminToolsTests(TestCase):
         response = self.client.post("/admin-tools/settings/",
                                     self.settings_values(Port="18765", HttpsPort="443"))
         self.assertEqual(response.status_code, 200, response.content)
+
+    def test_https_prefix_rejects_underscores_and_updates_name(self):
+        bad = self.client.post("/admin-tools/settings/",
+                               self.settings_values(HttpsPrefix="my_lab"))
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("underscores", bad.json()["errors"]["HttpsPrefix"][0])
+        ok = self.client.post("/admin-tools/settings/",
+                              self.settings_values(HttpsPrefix="my-lab"))
+        self.assertEqual(ok.status_code, 200, ok.content)
+        dialog = self.client.get("/admin-tools/https/").json()["dialog"]
+        self.assertRegex(dialog, r"<code>my-lab-[a-z2-7]{8}\.local\.dipterix\.org</code>")
 
     def test_https_auto_shows_as_the_current_value(self):
         # default is no

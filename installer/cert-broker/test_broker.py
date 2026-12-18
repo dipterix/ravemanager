@@ -45,19 +45,36 @@ def make_csr(names=(FQDN,), common_name=FQDN, key=None, ip=None):
 
 # ---- checks.py ------------------------------------------------------------------------
 
-def test_the_install_id_is_the_first_32_hex_of_the_secrets_sha256():
-    assert INSTALL_ID == __import__("hashlib").sha256(SECRET.encode()).hexdigest()[:32]
-    assert checks.INSTALL_ID_RE.fullmatch(INSTALL_ID)
+def test_the_install_id_and_legacy_id_follow_the_secret():
+    short = checks.short_id_of(SECRET)
+    assert checks.SHORT_ID_RE.fullmatch(short)
+    assert INSTALL_ID == f"lab-{short}"
     checks.check_install(INSTALL_ID, SECRET)
+    checks.check_install(f"my-lab-1-{short}", SECRET)
+    checks.check_install(f"a-{short}", SECRET)
+    checks.check_install(f"{'a' * 54}-{short}", SECRET)
+    legacy = checks.legacy_install_id_of(SECRET)
+    assert legacy == __import__("hashlib").sha256(SECRET.encode()).hexdigest()[:32]
+    assert checks.LEGACY_INSTALL_ID_RE.fullmatch(legacy)
+    checks.check_install(legacy, SECRET)
 
 
 @pytest.mark.parametrize("install_id, secret, status", [
     ("short", SECRET, 400),
     (INSTALL_ID.upper(), SECRET, 400),
+    (f"my_lab-{checks.short_id_of(SECRET)}", SECRET, 400),
+    (f"-lab-{checks.short_id_of(SECRET)}", SECRET, 400),
+    (f"lab--{checks.short_id_of(SECRET)}", SECRET, 400),
+    (f"xn--lab-{checks.short_id_of(SECRET)}", SECRET, 400),
+    (f"{'a' * 55}-{checks.short_id_of(SECRET)}", SECRET, 400),
+    ("lab-hia0sd78", SECRET, 400),  # 0 and 8 are not valid base32
+    ("lab-short", SECRET, 400),
     (INSTALL_ID, "", 403),
     (INSTALL_ID, "x" * 64, 403),
+    (INSTALL_ID, "caf\u00e9", 403),
     (INSTALL_ID, "cd" * 32, 403),
     (checks.install_id_of("cd" * 32), SECRET, 403),
+    (checks.legacy_install_id_of("cd" * 32), SECRET, 403),
 ])
 def test_a_secret_that_does_not_give_the_id_is_refused(install_id, secret, status):
     with pytest.raises(Refused) as caught:
@@ -171,7 +188,10 @@ def client(monkeypatch, tmp_path):
         outcome = calls.get("lego_outcome", (0, ""))
         if outcome[0] == 0:
             os.makedirs(os.path.join(root, "certificates"))
-            with open(os.path.join(root, "certificates", f"{FQDN}.crt"), "w") as f:
+            csr_file = cmd[cmd.index("--csr") + 1]
+            csr = x509.load_pem_x509_csr(open(csr_file, "rb").read())
+            cn = csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+            with open(os.path.join(root, "certificates", f"{cn}.crt"), "w") as f:
                 f.write("CERTIFICATE PEM\n")
         return subprocess.CompletedProcess(cmd, outcome[0], "", outcome[1])
 
@@ -187,6 +207,12 @@ def provision_body(**changes):
             "csr_pem": make_csr()}
     body.update(changes)
     return body
+
+
+def test_health_reports_base_domain(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "base_domain": checks.BASE_DOMAIN}
 
 
 def test_provision_checks_then_writes_the_name_and_returns_the_certificate(client):
@@ -264,6 +290,17 @@ def test_provision_and_update_accept_whitelisted_public_ip(client, monkeypatch, 
     body = {"install_id": INSTALL_ID, "install_secret": SECRET, "lan_ip": "203.0.113.99"}
     assert client.post("/update-ip", json=body).status_code == 200
     assert client.post("/provision", json=provision_body(lan_ip="198.51.100.1")).status_code == 400
+
+
+def test_provision_accepts_legacy_32_hex_id_and_custom_prefix(client):
+    for ident in (checks.legacy_install_id_of(SECRET), checks.install_id_of(SECRET, "neuro-2")):
+        fqdn = checks.fqdn_of(ident)
+        response = client.post(
+            "/provision",
+            json=provision_body(install_id=ident, csr_pem=make_csr(names=(fqdn,), common_name=fqdn)),
+        )
+        assert response.status_code == 200
+        assert response.json()["fqdn"] == fqdn
 
 
 def test_upsert_keeps_or_sets_the_comment(monkeypatch):

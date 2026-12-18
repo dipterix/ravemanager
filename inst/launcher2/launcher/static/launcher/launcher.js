@@ -1864,6 +1864,9 @@
     request('POST', URLS.adminSettings, new FormData(form)).then(function (answer) {
       if (answer.ok) {
         showToast('success', answer.data.text);
+        if (httpsUi) {
+          refreshHttps();
+        }
       } else {
         showToast('danger', refusedText(form, answer.data, answer.status));
       }

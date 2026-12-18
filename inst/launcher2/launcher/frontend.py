@@ -256,7 +256,7 @@ class Frontend:
         ttl = RESOLVE_TTL if (cached is not None and cached[1]) else RESOLVE_FAIL_TTL
         if cached is None or cached[0] != name or now - cached[2] > ttl:
             try:
-                address = tls.Identity.load(self.folder).address
+                address = tls.load_identity(self.folder.parent).address
             except OSError:
                 address = ""
             cached = (name, bool(address) and tls.resolves_to(name, address), now)
@@ -304,7 +304,7 @@ class Frontend:
         if not self.program:
             return NO_CADDY
         try:
-            identity = tls.Identity.load(self.folder)
+            identity = tls.load_identity(self.folder.parent)
             tls.check_pair(self.folder, identity.name)
         except tls.TlsError as error:
             return f"HTTPS is off: {error}"
@@ -544,9 +544,10 @@ def first_start(home=None, frontend=None) -> str:
     address = choose_address(launcher.host)
     try:
         if address is None:
-            tls.Identity.load(folder).save(LastError=NO_ADDRESS, LastTry=tls.stamp(time.time()))
+            tls.load_identity(home).save(LastError=NO_ADDRESS, LastTry=tls.stamp(time.time()))
             raise tls.TlsError(NO_ADDRESS)
-        tls.request_certificate(folder, launcher.cert_broker, address)
+        tls.request_certificate(folder, launcher.cert_broker, address,
+                                prefix=launcher.https_prefix)
     except tls.TlsError as error:
         LauncherSettings(home).update({"HTTPS": "no"})
         text = f"HTTPS is off: {error} {LATER}"
@@ -554,7 +555,7 @@ def first_start(home=None, frontend=None) -> str:
         return text
     LauncherSettings(home).update({"HTTPS": "yes"})
     frontend.start()
-    name = tls.Identity.load(folder).name
+    name = tls.load_identity(home).name
     text = (ready_text(frontend, name, address) +
             f" {name} and this Mac's address {address} are now in public DNS.")
     _toast("success" if frontend.running() else "info", text)
@@ -572,16 +573,18 @@ def https_action(words) -> str:
     launcher = LauncherSettings(home).load()
     folder = tls.tls_dir(home)
     if verb == "request":
-        tls.request_certificate(folder, launcher.cert_broker, address)
+        tls.request_certificate(folder, launcher.cert_broker, address,
+                                prefix=launcher.https_prefix)
         if launcher.https != "yes":
             LauncherSettings(home).update({"HTTPS": "yes"})
         frontend = get_frontend()
         frontend.restart()
-        return ready_text(frontend, tls.Identity.load(folder).name, address)
+        return ready_text(frontend, tls.load_identity(home).name, address)
     if verb == "update-ip":
-        tls.update_address(folder, launcher.cert_broker, address)
+        tls.update_address(folder, launcher.cert_broker, address,
+                           prefix=launcher.https_prefix)
         get_frontend().clear_resolved()
-        return f"{tls.Identity.load(folder).name} now points at {address}."
+        return f"{tls.load_identity(home).name} now points at {address}."
     raise tls.TlsError(f"There is no HTTPS action {verb or 'without a name'}.")
 
 
@@ -597,7 +600,7 @@ def upkeep(clock=time.time) -> str:
         return ""
     folder = tls.tls_dir(home)
     frontend = get_frontend()
-    identity = tls.Identity.load(folder)
+    identity = tls.load_identity(home)
     mine = local_addresses()
     problems = []
     if identity.address and identity.address not in mine:
@@ -607,12 +610,13 @@ def upkeep(clock=time.time) -> str:
                             "this Mac's address; choose one in Admin Tools, Launcher settings.")
         else:
             try:
-                tls.update_address(folder, launcher.cert_broker, address)
+                tls.update_address(folder, launcher.cert_broker, address,
+                                   prefix=launcher.https_prefix)
                 frontend.clear_resolved()
                 _toast("info", f"{identity.name} now points at {address}, this Mac's new address.")
             except tls.TlsError as error:
                 problems.append(f"The address of {identity.name} was not updated: {error}")
-            identity = tls.Identity.load(folder)
+            identity = tls.load_identity(home)
     now = clock()
     if (folder / tls.CERT).exists():
         try:
@@ -623,7 +627,8 @@ def upkeep(clock=time.time) -> str:
             address = (identity.address if identity.address in mine
                        else choose_address(launcher.host)) or identity.address
             try:
-                certificate = tls.request_certificate(folder, launcher.cert_broker, address, clock)
+                certificate = tls.request_certificate(
+                    folder, launcher.cert_broker, address, clock, prefix=launcher.https_prefix)
                 frontend.restart()
                 until = datetime.fromtimestamp(certificate.not_after, timezone.utc)
                 _toast("success", f"The certificate of {identity.name} was renewed; it is valid "
@@ -646,7 +651,7 @@ def https_status(home=None, frontend=None, now=None) -> dict:
     frontend = frontend or get_frontend()
     folder = tls.tls_dir(home)
     launcher = LauncherSettings(home).load()
-    identity = tls.Identity.load(folder)
+    identity = tls.load_identity(home)
     now = time.time() if now is None else now
     valid_from = valid_until = None
     try:

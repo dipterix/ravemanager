@@ -91,11 +91,15 @@ class FakeBroker:
     request of another key.
     """
 
-    def __init__(self, ca):
+    def __init__(self, ca, base_domain=BASE_DOMAIN):
         self.ca = ca
+        self.base_domain = base_domain
         self.requests = []
+        self.health_requests = 0
         self.reply = None
+        self.health_reply = None
         self.delay = 0.0
+        self.health_delay = 0.0
         self.name = None
         self.other_key = False
         self.url = ""
@@ -105,7 +109,7 @@ class FakeBroker:
     def answer(self, path, payload):
         if self.reply is not None:
             return self.reply
-        fqdn = "%s.%s" % (payload.get("install_id"), BASE_DOMAIN)
+        fqdn = "%s.%s" % (payload.get("install_id"), self.base_domain)
         if path == "/update-ip":
             return 200, {"status": "ok", "fqdn": fqdn, "lan_ip": payload.get("lan_ip")}
         if path != "/provision":
@@ -120,6 +124,28 @@ class FakeBroker:
         broker = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/health":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                broker.health_requests += 1
+                if broker.health_delay:
+                    time.sleep(broker.health_delay)
+                if broker.health_reply is not None:
+                    status, body = broker.health_reply
+                else:
+                    status, body = 200, {"status": "ok", "base_domain": broker.base_domain}
+                data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass
+
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 try:

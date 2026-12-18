@@ -141,6 +141,14 @@ class SettingsTests(SimpleTestCase):
         # no other name under local.dipterix.org: whoever holds one can point
         # it at this Mac
         self.assertNotIn(".local.dipterix.org", values["ALLOWED_HOSTS"])
+        self.assertRegex(name, r"^lab-[a-z2-7]{8}\.local\.dipterix\.org$")
+        with tempfile.TemporaryDirectory() as home:
+            DcfFile(Path(home) / "settings.dcf").write({"HttpsPrefix": "neuro-2",
+                                                        "CertBroker": "https://cert.rave.wiki"})
+            Identity.load(tls_dir(home)).save(Broker="https://cert.rave.wiki",
+                                              BaseDomain="local.rave.wiki")
+            rave_name = evaluate_settings(home)["ALLOWED_HOSTS"][-1]
+        self.assertRegex(rave_name, r"^neuro-2-[a-z2-7]{8}\.local\.rave\.wiki$")
         self.assertIs(values["DEBUG"], True)
         self.assertEqual(values["SECRET_KEY"], "k" * 60)
         # without a SecretKey in the file, a random one

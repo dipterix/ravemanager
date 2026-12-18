@@ -17,6 +17,7 @@ The files, in <launcher home>/tls:
 
 Pure Python: nothing from Django at module level.
 """
+import base64
 import hashlib
 import http.client
 import ipaddress
@@ -36,12 +37,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .dcf import DcfFile, is_broker
+from .dcf import DEFAULT_HTTPS_PREFIX, DcfFile, LauncherSettings, is_broker, is_https_prefix
 
 OPENSSL = "/usr/bin/openssl"
 ROUTE = "/sbin/route"
 BASE_DOMAIN = "local.dipterix.org"
+PRIMARY_BROKER = "https://cert.rave.wiki"
 DEFAULT_BROKER = "https://cert.dipterix.org"
+BROKER_HEALTH_TIMEOUT = 10.0
+SHORT_ID_LENGTH = 8
 # the broker waits for Let's Encrypt (DNS-01); Cloud Run stops it at 120 s
 TIMEOUT = 150.0
 # after a failed request, the upkeep tries again this much later: Let's
@@ -57,6 +61,9 @@ NEW_CERT = "cert.new.pem"
 CSR = "csr.pem"
 
 _SECRET = re.compile(r"[0-9a-f]{64}")
+_BASE_DOMAIN = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
+)
 _PRIVATE = tuple(ipaddress.ip_network(text)
                  for text in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 # one request or address update at a time in this process: they share the
@@ -80,13 +87,31 @@ def tls_dir(home) -> Path:
     return Path(home) / "tls"
 
 
-def install_id_of(secret: str) -> str:
-    """The first 32 hex digits of sha256(secret), as the broker checks."""
-    return hashlib.sha256(secret.encode("ascii")).hexdigest()[:32]
+def is_base_domain(value) -> bool:
+    """A valid lowercase multi-label DNS suffix (e.g. local.rave.wiki)."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip().rstrip(".").lower()
+    return 0 < len(text) <= 180 and bool(_BASE_DOMAIN.fullmatch(text))
 
 
-def name_of(install_id: str) -> str:
-    return f"{install_id}.{BASE_DOMAIN}"
+def short_id_of(secret: str) -> str:
+    """8-character lowercase base32 instance id derived from `secret`
+    (40 bits of SHA-256), as the broker checks."""
+    digest = hashlib.sha256(secret.encode("ascii")).digest()
+    return base64.b32encode(digest).decode("ascii").lower()[:SHORT_ID_LENGTH]
+
+
+def install_id_of(secret: str, prefix: str = DEFAULT_HTTPS_PREFIX) -> str:
+    """`<prefix>-<8-char base32>` install id derived from `secret`."""
+    chosen = (prefix or "").strip().lower()
+    if not is_https_prefix(chosen):
+        chosen = DEFAULT_HTTPS_PREFIX
+    return f"{chosen}-{short_id_of(secret)}"
+
+
+def name_of(install_id: str, base_domain: str = BASE_DOMAIN) -> str:
+    return f"{install_id}.{base_domain}"
 
 
 def stamp(seconds: float) -> str:
@@ -120,9 +145,15 @@ class Identity:
         self.fields: dict[str, str] = {}
 
     @classmethod
-    def load(cls, folder) -> "Identity":
+    def load(cls, folder, prefix: str | None = None, broker: str | None = None,
+             base_domain: str | None = None) -> "Identity":
         """Read identity.dcf; one with no good Secret (no file, say) is made
-        now and written. No network."""
+        now and written. No network.
+
+        A saved BaseDomain is used only when it came from PRIMARY_BROKER
+        (cert.rave.wiki) and `broker` is still PRIMARY_BROKER (or omitted),
+        leaving cert.dipterix.org and custom cert servers on BASE_DOMAIN.
+        """
         identity = cls(folder)
         fields = identity.dcf.read()
         secret = fields.get("Secret", "")
@@ -130,8 +161,28 @@ class Identity:
             identity.folder.mkdir(parents=True, exist_ok=True)
             secret = secrets.token_hex(32)
             fields = {"Secret": secret}
-        install_id = install_id_of(secret)
-        wanted = {"Secret": secret, "InstallId": install_id, "Name": name_of(install_id)}
+        chosen_prefix = (fields.get("Prefix", "") if prefix is None else prefix).strip().lower()
+        if not is_https_prefix(chosen_prefix):
+            chosen_prefix = DEFAULT_HTTPS_PREFIX
+        if base_domain is not None and is_base_domain(base_domain):
+            chosen_domain = base_domain.strip().rstrip(".").lower()
+        else:
+            saved_broker = fields.get("Broker", "").strip().rstrip("/")
+            saved_domain = fields.get("BaseDomain", "").strip().rstrip(".").lower()
+            active_broker = None if broker is None else broker.strip().rstrip("/")
+            if (saved_broker == PRIMARY_BROKER
+                    and (active_broker is None or active_broker == PRIMARY_BROKER)
+                    and is_base_domain(saved_domain)):
+                chosen_domain = saved_domain
+            else:
+                chosen_domain = BASE_DOMAIN
+        install_id = install_id_of(secret, chosen_prefix)
+        wanted = {
+            "Secret": secret,
+            "Prefix": chosen_prefix,
+            "InstallId": install_id,
+            "Name": name_of(install_id, chosen_domain),
+        }
         if any(fields.get(key) != value for key, value in wanted.items()):
             fields.update(wanted)
             identity.dcf.write(fields)
@@ -141,6 +192,10 @@ class Identity:
     @property
     def secret(self) -> str:
         return self.fields["Secret"]
+
+    @property
+    def prefix(self) -> str:
+        return self.fields.get("Prefix", DEFAULT_HTTPS_PREFIX)
 
     @property
     def install_id(self) -> str:
@@ -169,6 +224,14 @@ class Identity:
         fields.update(changes)
         self.dcf.write(fields)
         self.fields = fields
+
+
+def load_identity(home) -> Identity:
+    """Identity.load() using HttpsPrefix and CertBroker from `home`/settings.dcf."""
+    home = Path(home)
+    launcher = LauncherSettings(home).load()
+    return Identity.load(tls_dir(home), prefix=launcher.https_prefix,
+                         broker=launcher.cert_broker)
 
 
 # ---- openssl ---------------------------------------------------------------
@@ -371,6 +434,61 @@ def _detail(body: bytes) -> str:
     return one_line(detail) or "no reason given"
 
 
+def probe_broker(broker: str, timeout: float = BROKER_HEALTH_TIMEOUT) -> tuple[bool, str | None]:
+    """GET `<broker>/health` with a strict wall-clock cap of `timeout` seconds.
+
+    Returns (True, base_domain_or_None) only on HTTP 200 with a JSON object
+    whose `status` is "ok" and valid TLS; otherwise (False, None). Under test,
+    broker_url() refuses hosts other than 127.0.0.1 with no network call.
+    """
+    try:
+        url = broker_url(broker, "/health")
+    except TlsError:
+        return False, None
+    result: dict = {"ok": False, "domain": None}
+
+    def fetch() -> None:
+        request = urllib.request.Request(
+            url, method="GET",
+            headers={"Accept": "application/json", "User-Agent": "rave-launcher"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if getattr(response, "status", 200) != 200:
+                    return
+                body = response.read(65536)
+            data = json.loads(body.decode("utf-8"))
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
+            return
+        if isinstance(data, dict) and data.get("status") == "ok":
+            raw_domain = data.get("base_domain")
+            domain = raw_domain.strip().rstrip(".").lower() if is_base_domain(raw_domain) else None
+            result["ok"] = True
+            result["domain"] = domain
+
+    worker = threading.Thread(target=fetch, name="launcher-broker-health", daemon=True)
+    worker.start()
+    worker.join(timeout=timeout)
+    if worker.is_alive():
+        return False, None
+    return result["ok"], result["domain"]
+
+
+def choose_default_broker(
+    timeout: float = BROKER_HEALTH_TIMEOUT,
+    *,
+    primary: str | None = None,
+    fallback: str | None = None,
+) -> tuple[str, str | None]:
+    """Return `(primary, base_domain)` when `primary`/health answers ok within
+    `timeout` seconds, else `(fallback, None)`."""
+    primary_url = PRIMARY_BROKER if primary is None else primary
+    fallback_url = DEFAULT_BROKER if fallback is None else fallback
+    ok, domain = probe_broker(primary_url, timeout=timeout)
+    if ok:
+        return primary_url, domain
+    return fallback_url, None
+
+
 def post(broker: str, path: str, payload: dict, timeout: float | None = None) -> dict:
     """POST `payload` as JSON to the broker; its JSON object, else TlsError.
     `timeout` is TIMEOUT when None."""
@@ -405,7 +523,24 @@ def _check_address(address: str) -> None:
         raise TlsError(f"{address or 'No address'} is not a usable IPv4 address.")
 
 
-def request_certificate(folder, broker: str, address: str, clock=time.time) -> Certificate:
+def _identity_for_broker(folder, broker: str, prefix: str | None = None,
+                         base_domain: str | None = None) -> Identity:
+    """Load identity for `broker`, discovering BaseDomain from /health once
+    when `broker` is PRIMARY_BROKER (cert.rave.wiki) and none is cached yet."""
+    identity = Identity.load(folder, prefix=prefix, broker=broker, base_domain=base_domain)
+    normalized = (broker or "").strip().rstrip("/")
+    if (base_domain is None and normalized == PRIMARY_BROKER
+            and identity.fields.get("Broker", "").strip().rstrip("/") != PRIMARY_BROKER):
+        ok, probed = probe_broker(broker)
+        if ok and probed:
+            identity.save(Broker=PRIMARY_BROKER, BaseDomain=probed)
+            identity = Identity.load(folder, prefix=prefix, broker=broker, base_domain=probed)
+    return identity
+
+
+def request_certificate(folder, broker: str, address: str, clock=time.time,
+                        *, prefix: str | None = None,
+                        base_domain: str | None = None) -> Certificate:
     """Make a new key and CSR, have the broker point the name at `address`
     and sign the CSR, check the certificate, and make it and the key the
     pair (os.replace()).
@@ -418,7 +553,7 @@ def request_certificate(folder, broker: str, address: str, clock=time.time) -> C
     if not _busy.acquire(blocking=False):
         raise TlsError("A certificate request or address update runs already.")
     try:
-        identity = Identity.load(folder)
+        identity = _identity_for_broker(folder, broker, prefix=prefix, base_domain=base_domain)
         now = clock()
         new_key, csr, new_cert = folder / NEW_KEY, folder / CSR, folder / NEW_CERT
         try:
@@ -456,13 +591,14 @@ def request_certificate(folder, broker: str, address: str, clock=time.time) -> C
         _busy.release()
 
 
-def update_address(folder, broker: str, address: str) -> None:
+def update_address(folder, broker: str, address: str,
+                   *, prefix: str | None = None, base_domain: str | None = None) -> None:
     """Have the broker point the name at `address` (no new certificate);
     then Address is `address`. TlsError when that fails."""
     if not _busy.acquire(blocking=False):
         raise TlsError("A certificate request or address update runs already.")
     try:
-        identity = Identity.load(folder)
+        identity = _identity_for_broker(folder, broker, prefix=prefix, base_domain=base_domain)
         _check_address(address)
         post(broker, "/update-ip", {
             "install_id": identity.install_id,

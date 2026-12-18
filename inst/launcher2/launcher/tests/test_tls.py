@@ -2,6 +2,7 @@
 /usr/bin/openssl, the broker client against a stand-in broker at 127.0.0.1
 (tests/fake_broker.py), the swap of the pair, renewal timing and the
 addresses. No test reaches a real broker or changes DNS."""
+import base64
 import hashlib
 import os
 import tempfile
@@ -47,10 +48,11 @@ class IdentityTests(TlsCase):
     def test_made_once_and_kept(self):
         first = self.identity()
         self.assertRegex(first.secret, r"^[0-9a-f]{64}$")
-        self.assertEqual(first.install_id,
-                         hashlib.sha256(first.secret.encode("ascii")).hexdigest()[:32])
-        # the broker's own check: ^[a-z0-9]{12,32}$
-        self.assertRegex(first.install_id, r"^[a-z0-9]{12,32}$")
+        digest = hashlib.sha256(first.secret.encode("ascii")).digest()
+        short = base64.b32encode(digest).decode("ascii").lower()[:8]
+        self.assertEqual(first.prefix, "lab")
+        self.assertEqual(first.install_id, f"lab-{short}")
+        self.assertRegex(first.install_id, r"^lab-[a-z2-7]{8}$")
         self.assertEqual(first.name, first.install_id + ".local.dipterix.org")
         self.assertEqual(first.address, "")
         self.assertIsNone(first.last_try)
@@ -58,9 +60,10 @@ class IdentityTests(TlsCase):
         self.assertEqual((again.secret, again.name), (first.secret, first.name))
         text = (self.folder / "identity.dcf").read_text()
         self.assertIn("Secret: " + first.secret, text)
+        self.assertIn("Prefix: lab", text)
         self.assertIn("Name: " + first.name, text)
 
-    def test_id_and_name_follow_the_secret(self):
+    def test_id_and_name_follow_the_secret_and_prefix(self):
         self.folder.mkdir(parents=True)
         secret = "ab" * 32
         (self.folder / "identity.dcf").write_text(
@@ -69,6 +72,23 @@ class IdentityTests(TlsCase):
         self.assertEqual(identity.install_id, tls.install_id_of(secret))
         self.assertEqual(identity.name, tls.install_id_of(secret) + ".local.dipterix.org")
         self.assertEqual(identity.address, "10.0.0.2")
+        renamed = tls.Identity.load(self.folder, prefix="neuro-1")
+        self.assertEqual(renamed.prefix, "neuro-1")
+        self.assertEqual(renamed.install_id, f"neuro-1-{tls.short_id_of(secret)}")
+        self.assertEqual(renamed.name, f"neuro-1-{tls.short_id_of(secret)}.local.dipterix.org")
+        # invalid prefix falls back to lab
+        fallback = tls.Identity.load(self.folder, prefix="bad_prefix")
+        self.assertEqual(fallback.prefix, "lab")
+
+    def test_saved_base_domain_applies_only_to_primary_broker(self):
+        identity = self.identity()
+        identity.save(Broker=tls.PRIMARY_BROKER, BaseDomain="local.rave.wiki")
+        primary = tls.Identity.load(self.folder, broker=tls.PRIMARY_BROKER)
+        self.assertTrue(primary.name.endswith(".local.rave.wiki"))
+        dipterix = tls.Identity.load(self.folder, broker=tls.DEFAULT_BROKER)
+        self.assertTrue(dipterix.name.endswith(".local.dipterix.org"))
+        custom = tls.Identity.load(self.folder, broker="https://cert.example.org")
+        self.assertTrue(custom.name.endswith(".local.dipterix.org"))
 
     def test_a_broken_secret_makes_a_new_identity(self):
         self.folder.mkdir(parents=True)
@@ -399,3 +419,52 @@ class AddressTests(SimpleTestCase):
     def test_one_line(self):
         self.assertEqual(tls.one_line("a\n  b\tc "), "a b c")
         self.assertEqual(tls.one_line("x" * 10, limit=4), "xxxx...")
+
+
+class BrokerProbeTests(TlsCase):
+    def test_probe_broker_healthy_and_base_domain(self):
+        self.assertEqual(tls.probe_broker(self.broker.url), (True, "local.dipterix.org"))
+        self.broker.health_reply = (200, {"status": "ok", "base_domain": "local.rave.wiki"})
+        self.assertEqual(tls.probe_broker(self.broker.url), (True, "local.rave.wiki"))
+        self.broker.health_reply = (200, {"status": "ok"})
+        self.assertEqual(tls.probe_broker(self.broker.url), (True, None))
+        self.broker.health_reply = (200, {"status": "ok", "base_domain": "bad_domain"})
+        self.assertEqual(tls.probe_broker(self.broker.url), (True, None))
+
+    def test_probe_broker_refuses_unhealthy_and_non_local_under_test(self):
+        for reply in ((500, {"status": "error"}), (200, {"status": "degraded"}),
+                      (200, b"<html>ok</html>"), (404, {"detail": "nope"})):
+            self.broker.health_reply = reply
+            self.assertEqual(tls.probe_broker(self.broker.url), (False, None))
+        # under test, real broker hostnames are skipped without network
+        self.assertEqual(tls.probe_broker("https://cert.rave.wiki"), (False, None))
+        self.assertEqual(tls.choose_default_broker(), (tls.DEFAULT_BROKER, None))
+
+    def test_probe_broker_honors_wall_clock_timeout(self):
+        self.broker.health_delay = 1.0
+        started = time.monotonic()
+        self.assertEqual(tls.probe_broker(self.broker.url, timeout=0.2), (False, None))
+        self.assertLess(time.monotonic() - started, 0.8)
+
+    def test_choose_default_broker_prefers_healthy_primary(self):
+        self.broker.health_reply = (200, {"status": "ok", "base_domain": "local.rave.wiki"})
+        self.assertEqual(
+            tls.choose_default_broker(primary=self.broker.url, fallback=tls.DEFAULT_BROKER),
+            (self.broker.url, "local.rave.wiki"),
+        )
+        self.broker.health_reply = (503, {"detail": "down"})
+        self.assertEqual(
+            tls.choose_default_broker(primary=self.broker.url, fallback=tls.DEFAULT_BROKER),
+            (tls.DEFAULT_BROKER, None),
+        )
+
+    def test_request_certificate_discovers_primary_base_domain_only(self):
+        rave_broker = FakeBroker(self.ca, base_domain="local.rave.wiki").start()
+        self.addCleanup(rave_broker.stop)
+        with mock.patch.object(tls, "PRIMARY_BROKER", rave_broker.url):
+            cert = tls.request_certificate(self.folder, rave_broker.url, "192.168.1.20",
+                                           prefix="beauchamp")
+            identity = tls.Identity.load(self.folder, broker=rave_broker.url)
+        self.assertRegex(identity.name, r"^beauchamp-[a-z2-7]{8}\.local\.rave\.wiki$")
+        self.assertEqual(cert.names, (identity.name,))
+        self.assertEqual(rave_broker.health_requests, 1)

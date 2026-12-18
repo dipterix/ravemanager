@@ -57,7 +57,8 @@ def _https_name() -> list[str]:
     name: another name under local.dipterix.org can be pointed at this Mac
     by whoever holds it."""
     try:
-        return [Identity.load(tls_dir(DATA_DIR)).name]
+        return [Identity.load(tls_dir(DATA_DIR), prefix=LAUNCHER.https_prefix,
+                              broker=LAUNCHER.cert_broker).name]
     except OSError:
         return []
 

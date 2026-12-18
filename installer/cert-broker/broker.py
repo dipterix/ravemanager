@@ -8,7 +8,7 @@ import requests
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from checks import Refused, check_csr, check_install, check_lan_ip, fqdn_of
+from checks import BASE_DOMAIN, Refused, check_csr, check_install, check_lan_ip, fqdn_of
 
 app = FastAPI()
 
@@ -99,7 +99,7 @@ def place_account_key(root: str) -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "base_domain": BASE_DOMAIN}
 
 
 @app.post("/update-ip")

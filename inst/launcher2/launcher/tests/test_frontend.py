@@ -275,6 +275,13 @@ class HttpsWorkTests(CaCase, TestCase):
         first_start()
         self.assertEqual(self.broker.requests[0][1]["lan_ip"], "10.0.0.7")
 
+    def test_first_start_uses_https_prefix(self):
+        self.write_settings("HttpsPrefix: neuro-3\n")
+        first_start()
+        ident = self.broker.requests[0][1]["install_id"]
+        self.assertRegex(ident, r"^neuro-3-[a-z2-7]{8}$")
+        self.assertEqual(https_status()["name"], f"{ident}.local.dipterix.org")
+
     def test_first_start_uses_a_public_host(self):
         self.write_settings("Host: 203.0.113.10\n")
         self.mocks["resolves_to"].return_value = False

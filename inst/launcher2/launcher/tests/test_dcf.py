@@ -100,6 +100,7 @@ class DcfTests(unittest.TestCase):
         self.assertIs(settings.debug, False)
         self.assertEqual(settings.https, "no")
         self.assertEqual(settings.https_port, 8443)
+        self.assertEqual(settings.https_prefix, "lab")
         self.assertEqual(settings.cert_broker, "https://cert.dipterix.org")
         self.assertEqual(settings.secret_key, "")
         self.assertEqual(
@@ -116,6 +117,7 @@ class DcfTests(unittest.TestCase):
                 "Debug": "no",
                 "HTTPS": "no",
                 "HttpsPort": "8443",
+                "HttpsPrefix": "lab",
                 "CertBroker": "https://cert.dipterix.org",
             },
         )
@@ -172,6 +174,13 @@ class DcfTests(unittest.TestCase):
             "HTTPS": ("on", "HTTPS must be yes or no (auto: request a certificate at the next "
                             "start)."),
             "HttpsPort": ("80", "HttpsPort must be 443 or a number from 1024 to 65535."),
+            "HttpsPrefix": (
+                "my_lab",
+                "HttpsPrefix must be 1 to 54 lowercase letters (a-z), digits (0-9) and "
+                "hyphens (-), starting and ending with a letter or digit (not starting "
+                "with xn--); underscores (_) are not allowed in HTTPS certificates, "
+                "use hyphens (-) instead.",
+            ),
             "CertBroker": ("http://cert.dipterix.org",
                            "CertBroker must be an https address, such as https://cert.dipterix.org."),
             "Colour": ("blue", "Colour is not a launcher setting."),
@@ -197,18 +206,24 @@ class DcfTests(unittest.TestCase):
             "Debug": "yes",
             "HTTPS": "No",
             "HttpsPort": "9443",
+            "HttpsPrefix": "my-lab-1",
             "CertBroker": "https://cert.example.org/",
         }
         self.assertEqual(settings.problems(good), [])
         for field, value in (("Port", "1024"), ("Port", "65535"), ("Host", "::"),
                              ("AllowedHosts", "*"), ("Threads", "1"), ("HTTPS", "auto"),
-                             ("HTTPS", "YES"), ("HttpsPort", "443"), ("CertBroker", "http://127.0.0.1:8000"),
+                             ("HTTPS", "YES"), ("HttpsPort", "443"), ("HttpsPrefix", "a"),
+                             ("HttpsPrefix", "a" * 54), ("CertBroker", "http://127.0.0.1:8000"),
                              ("CertBroker", "https://10.0.0.1:8443")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(settings.problems({field: value}), [])
         for field, value in (("Port", "65536"), ("Port", "1023"), ("Port", "abc"), ("Port", "0"),
                              ("Name", "two\nlines"), ("Threads", "65"), ("Host", ""),
-                             ("HttpsPort", ""), ("HTTPS", ""), ("CertBroker", ""),
+                             ("HttpsPort", ""), ("HTTPS", ""), ("HttpsPrefix", ""),
+                             ("HttpsPrefix", "Lab"), ("HttpsPrefix", "my_lab"),
+                             ("HttpsPrefix", "-lab"), ("HttpsPrefix", "lab-"),
+                             ("HttpsPrefix", "xn--lab"), ("HttpsPrefix", "a" * 55),
+                             ("CertBroker", ""),
                              ("CertBroker", "http://localhost:8000"),
                              ("CertBroker", "https://a b"), ("CertBroker", "cert.dipterix.org")):
             with self.subTest(field=field, value=value):
@@ -248,8 +263,9 @@ class DcfTests(unittest.TestCase):
         fields = DcfFile(folder / "settings.dcf").read()
         self.assertEqual(fields["Port"], "18765")
         self.assertEqual(fields["SecretKey"], first.secret_key)
+        self.assertEqual(fields["CertBroker"], "https://cert.dipterix.org")
 
-        # a Port already set stays
+        # a Port already set stays; CertBroker is written when missing
         kept = self.folder / "kept"
         kept.mkdir()
         DcfFile(kept / "settings.dcf").write({"Port": "19000", "Name": "Lab"})
@@ -259,7 +275,8 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(settings.port, 19000)
         self.assertGreaterEqual(len(settings.secret_key), 50)
         self.assertEqual(
-            list(DcfFile(kept / "settings.dcf").read()), ["Port", "Name", "SecretKey"]
+            list(DcfFile(kept / "settings.dcf").read()),
+            ["Port", "Name", "SecretKey", "CertBroker"],
         )
 
         # an empty Port is missing; the port is free on the settings' Host,
@@ -277,6 +294,39 @@ class DcfTests(unittest.TestCase):
                     settings = prepare_data_dir(empty)
                 self.assertEqual(free_port.call_args_list, calls)
                 self.assertEqual(settings.port, effects[-1])
+
+    def test_prepare_data_dir_picks_primary_broker_once_and_keeps_custom(self):
+        from launcher import tls
+
+        primary = self.folder / "primary"
+        with mock.patch.object(dcf, "free_port", return_value=18765), \
+                mock.patch.object(tls, "choose_default_broker",
+                                  return_value=(tls.PRIMARY_BROKER, "local.rave.wiki")) as choose:
+            loaded = prepare_data_dir(primary)
+            prepare_data_dir(primary)
+        choose.assert_called_once_with(timeout=10.0)
+        self.assertEqual(loaded.cert_broker, tls.PRIMARY_BROKER)
+        self.assertTrue(tls.load_identity(primary).name.endswith(".local.rave.wiki"))
+
+        # custom cert server is left untouched and never probed
+        custom = self.folder / "custom"
+        custom.mkdir()
+        DcfFile(custom / "settings.dcf").write({"Port": "18765", "SecretKey": "k" * 60,
+                                                "CertBroker": "https://cert.myuni.edu"})
+        with mock.patch.object(tls, "choose_default_broker") as choose:
+            loaded = prepare_data_dir(custom)
+        choose.assert_not_called()
+        self.assertEqual(loaded.cert_broker, "https://cert.myuni.edu")
+
+        # existing certificate keeps cert.dipterix.org without probing
+        existing = self.folder / "existing"
+        (existing / "tls").mkdir(parents=True)
+        (existing / "tls" / "cert.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+        DcfFile(existing / "settings.dcf").write({"Port": "18765", "SecretKey": "k" * 60})
+        with mock.patch.object(tls, "choose_default_broker") as choose:
+            loaded = prepare_data_dir(existing)
+        choose.assert_not_called()
+        self.assertEqual(loaded.cert_broker, tls.DEFAULT_BROKER)
 
     def test_data_dir_follows_the_environment(self):
         default = Path.home() / "Library" / "Application Support" / "RAVE" / "launcher2"

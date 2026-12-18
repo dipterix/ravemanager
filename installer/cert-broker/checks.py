@@ -13,9 +13,11 @@ A certificate request (CSR) must name the install's own name and nothing
 else; otherwise the broker would get a certificate for any name of the
 zone (the Cloudflare token answers DNS challenges for all of it).
 """
+import base64
 import hashlib
 import hmac
 import ipaddress
+import os
 from pathlib import Path
 import re
 
@@ -23,8 +25,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 
-BASE_DOMAIN = "local.dipterix.org"
-INSTALL_ID_RE = re.compile(r"^[a-z0-9]{12,32}$")
+BASE_DOMAIN = (
+    os.environ.get("BASE_DOMAIN", "local.dipterix.org").strip().rstrip(".").lower()
+    or "local.dipterix.org"
+)
+DEFAULT_PREFIX = "lab"
+SHORT_ID_LENGTH = 8
+LEGACY_INSTALL_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+PREFIX_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,52}[a-z0-9])?$")
+SHORT_ID_RE = re.compile(r"^[a-z2-7]{8}$")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_IPS_PATH = Path(__file__).resolve().with_name("allowed_ips.txt")
 NOT_ALLOWED = "IP address is not in the certificate broker's allowlist"
@@ -41,9 +50,20 @@ class Refused(Exception):
         self.detail = detail
 
 
-def install_id_of(secret: str) -> str:
-    """The install id that `secret` (64 hex characters) gives."""
+def legacy_install_id_of(secret: str) -> str:
+    """The legacy install id: first 32 hex characters of SHA-256 of `secret`."""
     return hashlib.sha256(secret.encode("ascii")).hexdigest()[:32]
+
+
+def short_id_of(secret: str) -> str:
+    """The 8-character lowercase base32 instance id (40 bits of SHA-256)."""
+    digest = hashlib.sha256(secret.encode("ascii")).digest()
+    return base64.b32encode(digest).decode("ascii").lower()[:SHORT_ID_LENGTH]
+
+
+def install_id_of(secret: str, prefix: str = DEFAULT_PREFIX) -> str:
+    """The install id (`<prefix>-<8-char base32>`) that `secret` gives."""
+    return f"{prefix}-{short_id_of(secret)}"
 
 
 def fqdn_of(install_id: str) -> str:
@@ -51,12 +71,26 @@ def fqdn_of(install_id: str) -> str:
 
 
 def check_install(install_id: str, secret: str) -> None:
-    """The id has the broker's format and the secret gives it."""
-    if not INSTALL_ID_RE.fullmatch(install_id or ""):
-        raise Refused(400, "Invalid install_id format")
+    """The id has the broker's format and the secret gives it.
+
+    Accepts both `<prefix>-<8-char base32>` (1-54 char DNS label prefix of
+    a-z, 0-9, -, not starting with xn--) and the legacy 32-hex SHA-256 format.
+    """
+    value = install_id or ""
+    if LEGACY_INSTALL_ID_RE.fullmatch(value):
+        legacy = True
+        actual = value
+    else:
+        prefix, sep, suffix = value.rpartition("-")
+        if (not sep or not PREFIX_RE.fullmatch(prefix) or prefix.startswith("xn--")
+                or not SHORT_ID_RE.fullmatch(suffix)):
+            raise Refused(400, "Invalid install_id format")
+        legacy = False
+        actual = suffix
     if not SECRET_RE.fullmatch(secret or ""):
         raise Refused(403, "install_secret must be 64 hex characters")
-    if not hmac.compare_digest(install_id_of(secret), install_id):
+    expected = legacy_install_id_of(secret) if legacy else short_id_of(secret)
+    if not hmac.compare_digest(expected, actual):
         raise Refused(403, "install_secret does not belong to this install_id")
 
 

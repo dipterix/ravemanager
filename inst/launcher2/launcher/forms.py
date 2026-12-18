@@ -18,8 +18,8 @@ from .dcf import LauncherSettings
 from .models import GroupPermission, GroupSettings, UserPermission, UserSettings
 from .permissions import GROUP_UMASK, ITEMS, USER_MODE, mode_text
 
-SAVED = ("Saved. Host, Port, AllowedHosts, Threads, Debug, HTTPS: no and HttpsPort take "
-         "effect after a restart.")
+SAVED = ("Saved. Host, Port, AllowedHosts, Threads, Debug, HTTPS: no, HttpsPort and "
+         "HttpsPrefix take effect after a restart.")
 SAME_PORTS = "HttpsPort must not be the same as Port."
 
 HELP = {
@@ -43,7 +43,13 @@ HELP = {
               "(such as Firefox) block private-network DNS names."),
     "HttpsPort": ("The port of HTTPS: 443 (omits the port from the URL; requires Host 0.0.0.0 "
                   "or :: on macOS) or 1024 to 65535; not Port."),
-    "CertBroker": ("Where certificates are requested. The private key never leaves this Mac; "
+    "HttpsPrefix": ("Prefix before the 8-character instance ID in the HTTPS name (default: lab). "
+                    "Use lowercase letters (a-z), digits (0-9) and hyphens (-); underscores are "
+                    "not allowed in HTTPS certificates. After changing it, request a new "
+                    "certificate and restart."),
+    "CertBroker": ("Where certificates are requested (first launch checks "
+                   "https://cert.rave.wiki/health with a 10 s timeout and falls back to "
+                   "https://cert.dipterix.org). The private key never leaves this Mac; "
                    "the name and this Mac's address become public in DNS."),
 }
 
