@@ -10,7 +10,7 @@ import json
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.core.validators import MaxValueValidator
-from django.db import models
+from django.db import models, transaction
 
 # a session that runs or starts is stopped, not started or deleted
 SESSION_BUSY = ("running", "starting")
@@ -82,7 +82,9 @@ class Job(models.Model):
 
 class Session(models.Model):
     """One session of `rave status --json` (its 12 keys), plus
-    `user` (its job's, else the owner), `created_at` and `changed`."""
+    `user` (its job's, else the owner), optional `group` (chosen at launch;
+    None means private to its user and superusers), `created_at` and
+    `changed`."""
 
     id = models.CharField(max_length=64, primary_key=True)
     created = models.TextField(blank=True)
@@ -98,6 +100,9 @@ class Session(models.Model):
     job = models.CharField(max_length=40, blank=True)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     created_at = models.DateTimeField(null=True, blank=True)
     changed = models.DateTimeField(auto_now=True)
@@ -223,6 +228,9 @@ class Action(models.Model):
 
     created = models.DateTimeField(auto_now_add=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     kind = models.CharField(max_length=20)
     target = models.CharField(max_length=64, blank=True)
     words = models.TextField(default="[]")
@@ -232,6 +240,32 @@ class Action(models.Model):
 
     def __str__(self):
         return f"{self.kind} {self.target}".strip()
+
+
+class PendingSessionGroup(models.Model):
+    """Group chosen when starting a new RAVE session, held by its `job` id
+    until the poller copies the matching Session row and applies it."""
+
+    job = models.CharField(max_length=40, primary_key=True)
+    group = models.ForeignKey(Group, on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    @classmethod
+    def assign(cls, job_id: str, group_id: int | None, session_id: str = "") -> None:
+        """Apply `group_id` to any existing Session matching `session_id` or
+        `job_id`, or store it until the poller creates that Session row."""
+        if not group_id or (not job_id and not session_id):
+            return
+        with transaction.atomic():
+            if job_id:
+                cls.objects.update_or_create(job=job_id, defaults={"group_id": group_id})
+            updated = 0
+            if session_id:
+                updated += Session.objects.filter(pk=session_id).update(group_id=group_id)
+            if job_id:
+                updated += Session.objects.filter(job=job_id).update(group_id=group_id)
+            if updated and job_id:
+                cls.objects.filter(job=job_id).delete()
 
 
 class Fact(models.Model):

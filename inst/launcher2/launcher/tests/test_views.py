@@ -26,7 +26,7 @@ from launcher import poller as poller_module
 from launcher.actions import ActionRunner, set_runner, start_words
 from launcher.auth import owner_user, owner_username
 from launcher.models import (
-    Action, Fact, GroupPermission, GroupSettings, Job, Profile, Session, Toast,
+    Action, Fact, GroupPermission, GroupSettings, Job, PendingSessionGroup, Profile, Session, Toast,
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -149,9 +149,12 @@ class ViewTests(TestCase):
         self.assertIn("Install py-numpy", other_jobs)
         self.assertNotIn("Install r-foo", sessions)
         self.assertNotIn(J2, other_jobs)
-        # the old columns and texts
-        for column in ("Job ID", "Type", "Meta Data", "Profile", "Address", "Status", "Operation"):
-            self.assertRegex(sessions, rf"<th[^>]*>{column}</th>")
+        # the old columns and texts, plus Owner (Group:User)
+        for column in ("Job ID", "Type", "Meta Data", "Owner (Group:User)", "Profile", "Address",
+                       "Status", "Operation"):
+            self.assertRegex(sessions, rf"<th[^>]*>{re.escape(column)}</th>")
+        self.assertIn(f'<td class="launcher-session-owner">-:{owner_username()}</td>', sessions)
+        self.assertIn('<td class="launcher-session-owner">-:alice</td>', sessions)
         for column in ("Job ID", "Type", "What", "Owner", "Created", "Status", "Operation"):
             self.assertRegex(other_jobs, rf"<th[^>]*>{column}</th>")
         self.assertIn("RAVE Session", sessions)
@@ -658,6 +661,162 @@ class ViewTests(TestCase):
         response = Client(REMOTE_ADDR=REMOTE).post("/apps/stop/", {"job": J3})
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response["Location"].startswith("/accounts/login/"))
+
+    def test_group_session_choice_visibility_and_read_launch_only_access(self):
+        from launcher.frontend import set_frontend
+
+        class ActiveFront:
+            def https_url(self, path="/"):
+                return "https://abc.local.dipterix.org" + path
+
+            def state(self):
+                return {"running": True, "url": "https://abc.local.dipterix.org/", "error": "", "note": ""}
+
+        lab = Group.objects.get(name="lab")
+        beta = Group.objects.create(name="beta")
+        GroupSettings.objects.create(group=beta, profile=LAB, enabled=True)
+        off = Group.objects.create(name="off")
+        GroupSettings.objects.create(group=off, profile=LAB, enabled=False)
+        bob = User.objects.create_user("bob", password="pw")
+        carol = User.objects.create_user("carol", password="pw")
+        self.alice.groups.add(off)
+        bob.groups.add(lab, beta, off)
+        carol.groups.add(beta)
+
+        bob_log = self.home / "bob.log"
+        bob_log.write_text("bob output\n", encoding="utf-8")
+        Job.objects.create(job="job-bob-run", type="rave_session", status="running",
+                           owner="bob", user=bob, session_id="session-bob-run", log=str(bob_log))
+        Job.objects.create(job="job-bob-stop", type="rave_session", status="stopped",
+                           owner="bob", user=bob, session_id="session-bob-stop")
+        Session.objects.create(id="session-bob-run", status="running", host="127.0.0.1",
+                               port=18011, job="job-bob-run", user=bob, group=lab)
+        Session.objects.create(id="session-bob-stop", status="stopped", host="127.0.0.1",
+                               port=18012, job="job-bob-stop", user=bob, group=lab)
+        Session.objects.create(id="session-bob-beta", status="running", host="127.0.0.1",
+                               port=18013, user=bob, group=beta)
+        Session.objects.create(id="session-bob-priv", status="running", host="127.0.0.1",
+                               port=18014, user=bob, group=None)
+        Session.objects.create(id="session-bob-off", status="running", host="127.0.0.1",
+                               port=18015, user=bob, group=off)
+        Session.objects.create(id="session-carol-beta", status="running", host="127.0.0.1",
+                               port=18016, user=carol, group=beta)
+
+        alice_cli = self.remote()
+        page = alice_cli.get("/apps/").content.decode()
+        # Start dialog offers None (only me) and enabled groups only, defaulting to lab
+        self.assertIn('<select id="launcher_start_group"', page)
+        self.assertIn('<option value="lab" selected>lab</option>', page)
+        self.assertIn('<option value="">None (only me)</option>', page)
+        self.assertNotIn('<option value="beta"', page)
+        self.assertNotIn('<option value="off"', page)
+
+        sessions = table_of(page, "launcher-sessions")
+        self.assertIn("session-bob-run", sessions)
+        self.assertIn("session-bob-stop", sessions)
+        self.assertIn('<td class="launcher-session-owner">lab:bob</td>', sessions)
+        for hidden in ("session-bob-beta", "session-bob-priv", "session-bob-off",
+                       "session-carol-beta"):
+            self.assertNotIn(hidden, sessions)
+
+        # Bob's Stop and Delete buttons are disabled for Alice; Start is enabled
+        stop_btn = re.search(
+            r'<button[^>]*data-launcher-action="stop"[^>]*data-launcher-session="session-bob-run"[^>]*>',
+            sessions,
+        ).group(0)
+        self.assertIn('aria-disabled="true"', stop_btn)
+        self.assertIn("Only the session&#x27;s owner can stop or delete it.", stop_btn)
+        del_btn = re.search(
+            r'<button[^>]*data-launcher-action="delete"[^>]*data-launcher-session="session-bob-stop"[^>]*>',
+            sessions,
+        ).group(0)
+        self.assertIn('aria-disabled="true"', del_btn)
+        start_btn = re.search(
+            r'<button[^>]*data-launcher-action="start"[^>]*data-launcher-session="session-bob-stop"[^>]*>',
+            sessions,
+        ).group(0)
+        self.assertNotIn("aria-disabled", start_btn)
+        self.assertIn('data-launcher-group="lab"', start_btn)
+
+        # Alice can read Bob's session log (falling back to its job log), not his job directly
+        r_log = alice_cli.get("/logs/session/session-bob-run/")
+        self.assertEqual((r_log.status_code, r_log.json()["text"]), (200, "bob output\n"))
+        self.assertEqual(alice_cli.get("/logs/job/job-bob-run/").status_code, 404)
+        self.assertEqual(alice_cli.get("/logs/session/session-bob-beta/").status_code, 404)
+
+        # /_session-auth/ allows lab session, denies beta/private/disabled
+        self.addCleanup(set_frontend, None)
+        set_frontend(ActiveFront())
+        with override_settings(ALLOWED_HOSTS=["abc.local.dipterix.org", "testserver", "127.0.0.1"]):
+            ok = alice_cli.get("/_session-auth/session-bob-run/", secure=True,
+                               HTTP_HOST="abc.local.dipterix.org")
+            self.assertEqual((ok.status_code, ok["X-Rave-Upstream"]), (200, "127.0.0.1:18011"))
+            for hidden in ("session-bob-beta", "session-bob-priv", "session-bob-off"):
+                self.assertEqual(
+                    alice_cli.get(f"/_session-auth/{hidden}/", secure=True,
+                                  HTTP_HOST="abc.local.dipterix.org").status_code,
+                    404,
+                )
+
+        # Alice cannot stop, delete, or stop-all Bob's lab sessions
+        for url in ("/apps/stop/", "/apps/delete/"):
+            for sid in ("session-bob-run", "session-bob-stop"):
+                resp = alice_cli.post(url, {"session": sid})
+                self.assertEqual(resp.status_code, 403)
+                self.assertEqual(resp.json()["error"],
+                                 "Only the session's owner can stop or delete it.")
+            self.assertEqual(alice_cli.post(url, {"job": "job-bob-run"}).status_code, 404)
+        self.assertEqual(alice_cli.post("/apps/stop-all/", {"what": "sessions"}).status_code, 200)
+        self.assertFalse(Action.objects.exists())
+
+        # Alice can launch Bob's stopped lab session without stealing ownership or changing its group
+        r_start = alice_cli.post("/apps/start/", {"session": "session-bob-stop", "group": ""})
+        self.assertEqual(r_start.status_code, 202)
+        self.assertIn("--owner=bob", self.words(r_start))
+        self.assertEqual(Session.objects.get(pk="session-bob-stop").group, lab)
+
+        # Choosing a group on a new local start: omitted -> lab, "" -> private, invalid -> 403
+        r_def = alice_cli.post("/apps/start/", {})
+        self.assertEqual(r_def.status_code, 202)
+        act_def = Action.objects.get(pk=r_def.json()["action"])
+        self.assertEqual(act_def.group, lab)
+        r_priv = alice_cli.post("/apps/start/", {"group": ""})
+        self.assertEqual(r_priv.status_code, 202)
+        self.assertIsNone(Action.objects.get(pk=r_priv.json()["action"]).group)
+        self.assertEqual(alice_cli.post("/apps/start/", {"group": "beta"}).status_code, 403)
+        self.assertEqual(alice_cli.post("/apps/start/", {"group": "off"}).status_code, 403)
+
+        # run_action records PendingSessionGroup and apply_status attaches it to the new Session
+        self.fake.set(
+            "job-start",
+            out=json.dumps({"job": "job-261218-190000-NEW1", "status": "starting", "session_id": ""}),
+            status=0,
+        )
+        actions.run_action(act_def.pk)
+        self.assertEqual(
+            PendingSessionGroup.objects.get(job="job-261218-190000-NEW1").group, lab
+        )
+        st = canned("status")
+        st["jobs"].append({
+            **st["jobs"][2], "job": "job-261218-190000-NEW1", "owner": "alice",
+            "status": "running", "session_id": "session-261218-190000-EST-NEW1",
+        })
+        st["sessions"].append({
+            **st["sessions"][1], "id": "session-261218-190000-EST-NEW1",
+            "status": "running", "job": "job-261218-190000-NEW1",
+        })
+        apply_status(st, ChangeConfirmer(), baseline=True)
+        new_sess = Session.objects.get(pk="session-261218-190000-EST-NEW1")
+        self.assertEqual((new_sess.user, new_sess.group), (self.alice, lab))
+        self.assertFalse(PendingSessionGroup.objects.filter(job="job-261218-190000-NEW1").exists())
+
+        # Kicking Alice out of lab revokes access to Bob's sessions immediately
+        Session.objects.create(id="session-bob-run2", status="running", host="127.0.0.1",
+                               port=18019, user=bob, group=lab)
+        self.alice.groups.remove(lab)
+        self.assertNotIn("session-bob-run2", alice_cli.get("/apps/").content.decode())
+        self.assertEqual(alice_cli.post("/apps/start/", {"session": "session-bob-run2"}).status_code, 403)
+        self.assertEqual(alice_cli.post("/apps/stop/", {"session": "session-bob-run2"}).status_code, 404)
 
     def test_stop_all_stops_what_the_card_shows_with_one_rave_job_stop(self):
         # RAVE Sessions: S1 runs under J2; S2 and S3 are stopped

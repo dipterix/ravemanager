@@ -516,3 +516,9 @@ class ConfigurationTests(TestCase):
         response = self.remote().post("/configuration/run/", {"action": "update_rave",
                                                               "path": LAB})
         self.assertEqual(response.status_code, 202)
+        # a permissive group umask (such as 0000) also works with no ItemPermission row
+        ItemPermission.objects.filter(item="config.update_rave").delete()
+        group.launcher_umasks.filter(item="config.update_rave").update(umask=0)
+        response = self.remote().post("/configuration/run/", {"action": "update_rave",
+                                                              "path": LAB})
+        self.assertEqual(response.status_code, 202)

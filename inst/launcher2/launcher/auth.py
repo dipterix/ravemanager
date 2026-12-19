@@ -10,6 +10,8 @@ import pwd
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.models import Group
+from django.db.models import Q
 
 from .models import GroupSettings, Job, Profile, Session, UserSettings
 from .net import local_addresses, normal_address
@@ -103,45 +105,107 @@ def _profile_slug(profile: Profile) -> str:
     return base or f"profile-{profile.pk}"
 
 
-def allowed_profiles(user) -> list[Profile]:
-    """Ordered Profile rows `user` is allowed to start RAVE sessions with.
+def _match_profile(path: str, all_rows: list[Profile]) -> Profile | None:
+    """Find the Profile matching `path` by exact string or resolved realpath."""
+    wanted = (path or "").strip()
+    if not wanted:
+        return None
+    for row in all_rows:
+        if row.path == wanted:
+            return row
+    real = os.path.realpath(wanted)
+    for row in all_rows:
+        if row.path and os.path.realpath(row.path) == real:
+            return row
+    return None
 
-    Superusers may use every listed Profile. Other active users must belong to
-    at least one enabled group and may use their default profile (when set and
-    listed) plus the profiles of their enabled groups.
+
+def launcher_default_profile(all_rows: list[Profile] | None = None) -> str | None:
+    """The host's launcher-settings default profile path: the owner account's
+    UserSettings.default_profile when set and listed, else the first listed
+    Profile (or None when no Profile exists)."""
+    rows = list(Profile.objects.all()) if all_rows is None else all_rows
+    if not rows:
+        return None
+    own = UserSettings.objects.filter(user__username=owner_username()).first()
+    if own is not None and own.default_profile:
+        matched = _match_profile(own.default_profile, rows)
+        if matched is not None:
+            return matched.path
+    return rows[0].path
+
+
+def _enabled_user_groups(user) -> list[GroupSettings]:
+    return list(
+        GroupSettings.objects.filter(group__user=user, enabled=True).order_by("group__name")
+    )
+
+
+def default_profile_for(user) -> str | None:
+    """The server-assigned default profile path for `user`, or None if `user`
+    cannot start remote RAVE sessions.
+
+    Non-superusers must belong to at least one enabled group. Precedence for
+    both superusers and non-superusers:
+      1. User's own default profile (UserSettings.default_profile)
+      2. First enabled group's profile (ordered by group name)
+      3. Launcher settings default (owner's default profile, else first Profile)
+    """
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
+        return None
+    all_rows = list(Profile.objects.all())
+    if not all_rows:
+        return None
+    groups = _enabled_user_groups(user)
+    if not user.is_superuser and not groups:
+        return None
+    own = UserSettings.objects.filter(user=user).first()
+    if own is not None and own.default_profile:
+        matched = _match_profile(own.default_profile, all_rows)
+        if matched is not None:
+            return matched.path
+    for gs in groups:
+        if gs.profile:
+            matched = _match_profile(gs.profile, all_rows)
+            if matched is not None:
+                return matched.path
+    return launcher_default_profile(all_rows)
+
+
+def allowed_profiles(user) -> list[Profile]:
+    """Ordered Profile rows assigned to `user` for remote RAVE sessions.
+
+    Remote callers (including superusers) may ONLY use profiles explicitly
+    assigned via their user default profile or their enabled groups; when
+    neither is set, they fall back solely to the launcher settings default.
     """
     if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
         return []
     all_rows = list(Profile.objects.all())
-    if user.is_superuser:
-        return all_rows
-    groups = list(GroupSettings.objects.filter(group__user=user, enabled=True).order_by("group__name"))
-    if not groups:
+    if not all_rows:
         return []
-    by_path = {row.path: row for row in all_rows}
-    ordered_paths: list[str] = []
+    groups = _enabled_user_groups(user)
+    if not user.is_superuser and not groups:
+        return []
+    ordered: list[Profile] = []
+    seen_paths: set[str] = set()
+
+    def add(row: Profile | None) -> None:
+        if row is not None and row.path not in seen_paths:
+            seen_paths.add(row.path)
+            ordered.append(row)
+
     own = UserSettings.objects.filter(user=user).first()
-    if own is not None and own.default_profile and own.default_profile in by_path:
-        ordered_paths.append(own.default_profile)
+    if own is not None and own.default_profile:
+        add(_match_profile(own.default_profile, all_rows))
     for gs in groups:
-        if gs.profile and gs.profile in by_path and gs.profile not in ordered_paths:
-            ordered_paths.append(gs.profile)
-    return [by_path[p] for p in ordered_paths]
-
-
-def default_profile_for(user) -> str | None:
-    """The server-selected default profile path for `user`, or None if `user`
-    cannot start RAVE sessions."""
-    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
-        return None
-    if user.is_superuser:
-        own = UserSettings.objects.filter(user=user).first()
-        if own is not None and own.default_profile:
-            if Profile.objects.filter(path=own.default_profile).exists():
-                return own.default_profile
-        first = Profile.objects.first()
-        return first.path if first is not None else None
-    return allowed_profile(user)
+        if gs.profile:
+            add(_match_profile(gs.profile, all_rows))
+    if not ordered:
+        fallback = launcher_default_profile(all_rows)
+        if fallback:
+            add(_match_profile(fallback, all_rows))
+    return ordered
 
 
 def public_profiles(user) -> list[dict]:
@@ -191,9 +255,73 @@ def visible_jobs(user):
     return rows if user.is_superuser else rows.filter(user=user)
 
 
+def start_groups_for(user) -> list[Group]:
+    """Enabled Groups `user` may assign to a newly launched RAVE session,
+    ordered by name. Superusers may pick any enabled group; other active users
+    may pick only enabled groups they belong to."""
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
+        return []
+    qs = Group.objects.filter(groupsettings__enabled=True)
+    if not user.is_superuser:
+        qs = qs.filter(user=user)
+    return list(qs.order_by("name").distinct())
+
+
+def default_group_for(user) -> Group | None:
+    """Default Group for a newly launched session when `group` is omitted: the
+    user's own first enabled group by name, else None (private)."""
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
+        return None
+    return (
+        Group.objects.filter(groupsettings__enabled=True, user=user)
+        .order_by("name")
+        .first()
+    )
+
+
+def resolve_session_group(user, group_name: str | None) -> tuple[bool, Group | None]:
+    """Resolve a requested session group name (`None` = omitted -> default,
+    `""` = explicit private / no group, non-empty = must be in
+    `start_groups_for(user)`). Returns `(ok, group)`."""
+    if group_name is None:
+        return True, default_group_for(user)
+    wanted = group_name.strip()
+    if not wanted:
+        return True, None
+    for group in start_groups_for(user):
+        if group.name == wanted:
+            return True, group
+    return False, None
+
+
 def visible_sessions(user):
-    """Every Session row for a superuser; else the user's own."""
-    rows = Session.objects.all()
+    """Every Session row for a superuser; else the user's own plus sessions
+    assigned to an enabled group that `user` belongs to."""
+    rows = Session.objects.select_related("user", "group")
     if not user.is_authenticated:
         return rows.none()
-    return rows if user.is_superuser else rows.filter(user=user)
+    if user.is_superuser:
+        return rows
+    group_ids = list(
+        GroupSettings.objects.filter(group__user=user, enabled=True)
+        .values_list("group_id", flat=True)
+    )
+    if not group_ids:
+        return rows.filter(user=user)
+    return rows.filter(Q(user=user) | Q(group_id__in=group_ids))
+
+
+def can_manage_session(user, session) -> bool:
+    """Whether `user` may stop or delete `session` (its owner or a superuser)."""
+    if not getattr(user, "is_authenticated", False) or session is None:
+        return False
+    return bool(user.is_superuser or session.user_id == user.pk)
+
+
+def session_owner_label(session) -> str:
+    """Format a session's owner as `<group>:<username>`, or `-:<username>`
+    when the session has no group. Returns `""` when it has no linked user."""
+    if session is None or session.user_id is None or session.user is None:
+        return ""
+    prefix = session.group.name if session.group_id and session.group else "-"
+    return f"{prefix}:{session.user.username}"

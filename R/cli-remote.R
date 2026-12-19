@@ -777,7 +777,7 @@ cli_remote_session <- function(words, options, ctx) {
     return(0L)
   }
   if (identical(sub, "start")) {
-    cli_allow(options, c(remote_target_opts, "profile", "session", "port"), "remote session start")
+    cli_allow(options, c(remote_target_opts, "profile", "session", "port", "group"), "remote session start")
     target <- remote_resolve_target(options, ctx)
     body <- list()
     prof <- command_option(options, "profile")
@@ -787,6 +787,7 @@ cli_remote_session <- function(words, options, ctx) {
     if (nzchar(prof)) body$profile <- prof
     if (nzchar(sess)) body$session <- sess
     if (nzchar(port)) body$port <- port
+    if ("group" %in% names(options)) body$group <- options[["group"]]
     res <- remote_http(target, "POST", "/api/v1/sessions/start/", body = body)
     if (ctx$json) {
       cli_out(cli_json(res))

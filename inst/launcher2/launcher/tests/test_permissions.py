@@ -5,7 +5,9 @@ The rule: a superuser may do everything. For anyone else the digit is the
 owner's when they are the item's owner or have a UserPermission row for it,
 the group's when they are in the item's group, else other's; they have that
 digit of the item's mode AND that digit of their own mode without their
-groups' umasks (OR'ed).
+groups' umasks (OR'ed). When an admin item has no ItemPermission row and one
+of their groups has a GroupPermission row for it, the group's digit of their
+own mode without the umasks applies directly.
 """
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
@@ -143,6 +145,46 @@ class PermissionTests(TestCase):
         self.assertTrue(self.rights().run(ADMIN_ITEM))
         # bob is not in lab: other's digit, 4
         self.assertEqual(self.rights(self.bob).digit(ADMIN_ITEM), 4)
+
+    def test_a_group_umask_without_an_item_row_controls_an_admin_item(self):
+        perm = GroupPermission.objects.create(group=self.lab, item=ADMIN_ITEM, umask=0o000)
+        self.assertEqual(self.rights().digit(ADMIN_ITEM), 7)
+        self.assertTrue(self.rights().run(ADMIN_ITEM))
+        self.assertEqual(self.rights(self.bob).digit(ADMIN_ITEM), 4)
+        self.assertFalse(self.rights(self.bob).run(ADMIN_ITEM))
+        for umask, expected_digit, can_view, can_run in (
+            (0o002, 7, True, True),
+            (0o022, 5, True, False),
+            (0o033, 4, True, False),
+            (0o077, 0, False, False),
+        ):
+            with self.subTest(umask=mode_text(umask)):
+                GroupPermission.objects.filter(pk=perm.pk).update(umask=umask)
+                rights = self.rights()
+                self.assertEqual(rights.digit(ADMIN_ITEM), expected_digit)
+                self.assertEqual((rights.view(ADMIN_ITEM), rights.run(ADMIN_ITEM)),
+                                 (can_view, can_run))
+        # a second group with no row still ORs in the default 0022
+        GroupPermission.objects.filter(pk=perm.pk).update(umask=0o000)
+        other = Group.objects.create(name="other")
+        self.alice.groups.add(other)
+        self.assertEqual(self.rights().digit(ADMIN_ITEM), 5)
+        self.assertFalse(self.rights().run(ADMIN_ITEM))
+        GroupPermission.objects.create(group=other, item=ADMIN_ITEM, umask=0o000)
+        self.assertTrue(self.rights().run(ADMIN_ITEM))
+        # an explicit UserPermission still overrides the group umask
+        user_perm = UserPermission.objects.create(user=self.alice, item=ADMIN_ITEM, mode=0o444)
+        self.assertEqual(self.rights().digit(ADMIN_ITEM), 4)
+        self.assertFalse(self.rights().run(ADMIN_ITEM))
+        user_perm.delete()
+        # an explicit ItemPermission still overrides the group-umask shortcut
+        item_perm = ItemPermission.objects.create(item=ADMIN_ITEM, mode=HIDDEN)
+        self.assertEqual(self.rights().digit(ADMIN_ITEM), 0)
+        self.assertFalse(self.rights().view(ADMIN_ITEM))
+        self.alice.groups.remove(other)
+        ItemPermission.objects.filter(pk=item_perm.pk).update(group=other, mode=0o774)
+        self.assertEqual(self.rights().digit(ADMIN_ITEM), 4)
+        self.assertFalse(self.rights().run(ADMIN_ITEM))
 
     def test_the_umasks_of_several_groups_are_ored(self):
         other = Group.objects.create(name="other")

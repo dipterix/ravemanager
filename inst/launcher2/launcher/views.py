@@ -1,7 +1,9 @@
 """The pages, and the JSON the pages fetch.
 
 Apps lists the RAVE sessions and the other jobs a person may see (every row
-for a superuser, their own for others); the card Jobs of Admin Tools lists
+for a superuser; for others, their own jobs plus their own RAVE sessions and
+sessions assigned to an enabled group they belong to, where group members may
+read and launch but not stop or delete another member's session); the card Jobs of Admin Tools lists
 every job. Start, Stop and Delete become Action
 rows that the runner's worker threads give to `rave` (launcher/actions.py),
 so those requests answer 202 at once; only ids of rows a person may see
@@ -31,7 +33,17 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import lifecycle
 from .actions import delete_words, get_runner, new_action, start_words, stop_words
-from .auth import allowed_profile, owner_username, visible_jobs, visible_sessions
+from .auth import (
+    allowed_profile,
+    can_manage_session,
+    default_group_for,
+    owner_username,
+    resolve_session_group,
+    session_owner_label,
+    start_groups_for,
+    visible_jobs,
+    visible_sessions,
+)
 from .config_views import NO_PROFILE, job_profile, job_types
 from .context import statusbar
 from .frontend import _is_navigation, get_frontend
@@ -47,6 +59,7 @@ PROFILE_TEXT = "Choose a profile from the list."
 CANNOT_START = ("Your account cannot start RAVE sessions: ask the owner to add you to an "
                 "enabled group.")
 OWNER_ONLY = "Only the owner can stop or delete a session that no job owns."
+SESSION_OWNER_ONLY = "Only the session's owner can stop or delete it."
 ONLY_HERE = "Open folder works only on this Mac."
 OFFSET_TEXT = "The offset must be a whole number of bytes."
 STARTING = "Starting a RAVE session..."
@@ -252,10 +265,16 @@ def _session_row(session, jobs, profiles, request, https_base: str = "") -> dict
         if https_base and running and session.host and not _is_loopback_reachable(session.host):
             https_note = (f"Listening only on {session.host}: stop and restart this "
                           "session to serve it over HTTPS.")
+    is_owner = can_manage_session(request.user, session)
+    # a session that no job owns: `rave session stop|delete`, superuser only
+    can_stop = bool(is_owner and (job is not None or request.user.is_superuser))
+    stop_reason = "" if can_stop else (OWNER_ONLY if is_owner else SESSION_OWNER_ONLY)
     return {
         "id": session.id,
         "job_label": session.job,
         "job": job.job if job is not None else "",
+        "owner": session_owner_label(session),
+        "group": session.group.name if session.group_id and session.group else "",
         "status": status,
         "badge": badge(status),
         "running": running,
@@ -267,8 +286,9 @@ def _session_row(session, jobs, profiles, request, https_base: str = "") -> dict
         "profile": profile_cell(session.profile, profiles),
         "host": session.host,
         "port": "" if session.port is None else str(session.port),
-        # a session that no job owns: `rave session stop|delete`, owner only
-        "can_stop": job is not None or request.user.is_superuser,
+        "can_stop": can_stop,
+        "can_delete": can_stop,
+        "stop_reason": stop_reason,
         "folder": bool(session.path),
         "remote": "",
     }
@@ -281,10 +301,15 @@ def _remote_session_row(snap: dict, sess: dict) -> dict:
     busy = bool(sess.get("busy", status in SESSION_BUSY))
     url = str(sess.get("url") or "")
     prof_text = str(sess.get("profile") or "")
+    can_stop = bool(sess.get("can_stop", True))
+    can_delete = bool(sess.get("can_delete", can_stop))
+    stop_reason = str(sess.get("stop_reason") or ("" if can_stop else SESSION_OWNER_ONLY))
     return {
         "id": str(sess.get("id") or ""),
         "job_label": str(sess.get("job_label") or sess.get("job") or ""),
         "job": str(sess.get("job") or ""),
+        "owner": str(sess.get("owner") or ""),
+        "group": str(sess.get("group") or ""),
         "status": status,
         "badge": badge(status),
         "running": running,
@@ -300,7 +325,9 @@ def _remote_session_row(snap: dict, sess: dict) -> dict:
         },
         "host": "",
         "port": "",
-        "can_stop": bool(sess.get("can_stop", True)),
+        "can_stop": can_stop,
+        "can_delete": can_delete,
+        "stop_reason": stop_reason,
         "folder": False,
         "remote": snap["name"],
     }
@@ -448,6 +475,8 @@ def _remote_server_options(user) -> list[dict]:
             "url": snap.get("url", ""),
             "remote_user": snap.get("remote_user", ""),
             "profiles": snap.get("profiles") or [],
+            "groups": snap.get("groups"),
+            "default_group": str(snap.get("default_group") or ""),
             "can_start": bool(snap.get("can_start", True)),
             "https_active": bool(snap.get("https_active", False)),
             "ok": bool(snap.get("ok", False)),
@@ -463,12 +492,15 @@ def apps(request):
     remote_servers = _remote_server_options(user)
     context = tables(request, jobs, can_start_local)
     https_base = _https_base()
+    def_group = default_group_for(user)
     context.update(
         https_active=bool(https_base),
         https_origin=https_base,
         can_start_local=can_start_local,
         can_start_any=bool(can_start_local or remote_servers),
         remote_servers=remote_servers,
+        start_groups=[g.name for g in start_groups_for(user)],
+        default_group=def_group.name if def_group is not None else "",
     )
     if user.is_superuser:
         own = UserSettings.objects.filter(user=user).first()
@@ -563,7 +595,9 @@ def log(request, kind, ident):
     offset = request.GET.get("offset", "0")
     if not _WHOLE.fullmatch(offset):
         return _error(OFFSET_TEXT, 400)
-    path = getattr(row, name)
+    path = getattr(row, name) or ""
+    if not path and kind == "session" and row.job:
+        path = Job.objects.filter(pk=row.job).values_list("log", flat=True).first() or ""
     if not path:
         return JsonResponse({"text": "", "offset": 0, "reset": False, "path": ""})
     text, offset, reset = read_log(path, int(offset))
@@ -615,12 +649,16 @@ def start(request):
 
     if remote_name:
         remote_profile = request.POST.get("profile", "").strip()
+        remote_kwargs = {}
+        if not session and "group" in request.POST:
+            remote_kwargs["group"] = request.POST.get("group", "")
         try:
             _, client = client_for_user_remote(user, remote_name)
             res = client.start_session(
                 profile="" if session else remote_profile,
                 session=session,
                 port=str(int(port)) if port else "",
+                **remote_kwargs,
             )
         except RemoteError as error:
             return _error(error.message, error.status or 502)
@@ -644,26 +682,43 @@ def start(request):
             return _error(HOST_TEXT, 400)
     else:
         host = remote_host(request)
+    session_obj = None
+    chosen_group = None
     if session:
-        if not visible_sessions(user).filter(pk=session).exists():
+        session_obj = visible_sessions(user).filter(pk=session).first()
+        if session_obj is None:
             return _error(f"No session {session}.", 404)
         # rave starts it with its own profile
         profile = ""
-    elif user.is_superuser:
-        profile = request.POST.get("profile", "")
-        if not Profile.objects.filter(path=profile).exists():
-            return _error(PROFILE_TEXT, 400)
+    else:
+        if user.is_superuser:
+            profile = request.POST.get("profile", "")
+            if not Profile.objects.filter(path=profile).exists():
+                return _error(PROFILE_TEXT, 400)
+        raw_group = request.POST.get("group") if "group" in request.POST else None
+        ok, chosen_group = resolve_session_group(user, raw_group)
+        if not ok:
+            return _error(
+                f"Group '{(raw_group or '').strip()}' is not available for {user.username}.",
+                403,
+            )
     if port:
         port = str(int(port))
     elif session:
         # the dialog's empty port is a random one: without --port, rave
         # would start the session again on the port of its last start
         port = "0"
+    session_owner = (
+        session_obj.user.username
+        if (session_obj is not None and not user.is_superuser
+            and session_obj.user_id and session_obj.user_id != user.pk)
+        else user.username
+    )
     words = start_words(profile=profile, host=host, port=port, session=session,
-                        owner=user.username,
+                        owner=session_owner,
                         client=normal_address(request.META.get("REMOTE_ADDR", "")),
                         open_browser=_local(request) and not https_active)
-    action = new_action(user, "start", session, words)
+    action = new_action(user, "start", session, words, group=chosen_group)
     get_runner().submit(action)
     return JsonResponse({"action": action.pk, "text": STARTING}, status=202)
 
@@ -697,6 +752,8 @@ def _stop_or_delete(request, kind: str) -> JsonResponse:
         session = visible_sessions(user).filter(pk=session_id).first()
         if session is None:
             return _error(f"No session {session_id}.", 404)
+        if not can_manage_session(user, session):
+            return _error(SESSION_OWNER_ONLY, 403)
         job = visible_jobs(user).filter(pk=session.job).first() if session.job else None
         if job is None and not user.is_superuser:
             return _error(OWNER_ONLY, 403)
@@ -743,6 +800,8 @@ def stop_all(request):
                if job.type == "rave_session" and job.status in JOB_STOPPABLE]
         known = {job.job for job in jobs}
         for session in visible_sessions(user).filter(status__in=SESSION_BUSY):
+            if not can_manage_session(user, session):
+                continue
             if session.job and session.job in known:
                 if session.job not in ids:
                     ids.append(session.job)

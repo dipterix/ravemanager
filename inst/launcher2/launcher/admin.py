@@ -211,7 +211,7 @@ class JobAdmin(ReadOnlyAdmin):
 
 @admin.register(Session)
 class SessionAdmin(ReadOnlyAdmin):
-    list_display = ["id", "status", "host", "port", "job", "user", "created"]
+    list_display = ["id", "status", "host", "port", "job", "user", "group", "created"]
     list_filter = ["status"]
 
 

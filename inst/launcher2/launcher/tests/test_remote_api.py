@@ -230,6 +230,96 @@ class HostRestApiTests(TestCase):
             )
             self.assertEqual(r3.status_code, 403)
 
+    def test_remote_profile_enforcement_and_three_step_precedence(self):
+        from launcher.auth import owner_user
+
+        User = get_user_model()
+        owner = owner_user()
+        UserSettings.objects.create(user=owner, default_profile=self.p2.path)
+
+        # 1. Superuser with modified default_profile (p2) cannot run unassigned builtin p1
+        UserSettings.objects.create(user=self.admin, default_profile=self.p2.path)
+        r_prof = self.client.get("/api/v1/profiles/", **self._auth(self.admin_raw))
+        self.assertEqual(r_prof.status_code, 200)
+        self.assertEqual(
+            r_prof.json()["profiles"],
+            [{"name": "clinical", "label": "Clinical Lab", "default": True}],
+        )
+        with override_settings(RAVE_COMMAND=self.fake.path):
+            r_ok = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({}),
+                content_type="application/json", **self._auth(self.admin_raw),
+            )
+            self.assertEqual(r_ok.status_code, 202)
+            self.assertIn(f"--profile={self.p2.path}", self.fake.calls()[-1])
+
+            r_deny = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"profile": "rave"}),
+                content_type="application/json", **self._auth(self.admin_raw),
+            )
+            self.assertEqual(r_deny.status_code, 403)
+
+        # 2. Superuser without user default -> enabled group default -> launcher settings default
+        UserSettings.objects.filter(user=self.admin).delete()
+        r_launcher = self.client.get("/api/v1/profiles/", **self._auth(self.admin_raw))
+        self.assertEqual([p["name"] for p in r_launcher.json()["profiles"]], ["clinical"])
+
+        g3 = Group.objects.create(name="gamma")
+        GroupSettings.objects.create(group=g3, profile=self.p3.path, enabled=True)
+        self.admin.groups.add(g3)
+        r_group = self.client.get("/api/v1/profiles/", **self._auth(self.admin_raw))
+        self.assertEqual([p["name"] for p in r_group.json()["profiles"]], ["secret"])
+
+        # 3. Non-superuser in enabled group with empty profile falls back to launcher default
+        dave = User.objects.create_user(username="dave", password="pw")
+        dave_raw, dp, dd = generate_api_token()
+        ApiToken.objects.create(user=dave, name="d", prefix=dp, token_hash=dd, scopes="remote")
+        # No enabled group -> cannot start / empty profiles
+        self.assertEqual(self.client.get("/api/v1/profiles/", **self._auth(dave_raw)).json()["profiles"], [])
+        g_empty = Group.objects.create(name="empty")
+        GroupSettings.objects.create(group=g_empty, profile="", enabled=True)
+        dave.groups.add(g_empty)
+        self.assertEqual(
+            [p["name"] for p in self.client.get("/api/v1/profiles/", **self._auth(dave_raw)).json()["profiles"]],
+            ["clinical"],
+        )
+
+    def test_session_start_host_selection_for_https_and_http_only(self):
+        with (
+            override_settings(
+                RAVE_COMMAND=self.fake.path,
+                ALLOWED_HOSTS=["192.168.0.100", "127.0.0.1", "lab.local.dipterix.org", "testserver"],
+            ),
+            mock.patch("launcher.api_views.local_addresses", return_value=frozenset({"127.0.0.1", "::1", "192.168.0.100"})),
+        ):
+            # HTTP-only accessed at non-loopback local IP -> binds that IP
+            r_ip = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({}),
+                content_type="application/json", HTTP_HOST="192.168.0.100:53347",
+                **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r_ip.status_code, 202)
+            self.assertIn("--host=192.168.0.100", self.fake.calls()[-1])
+
+            # HTTP-only accessed at 127.0.0.1 -> binds 0.0.0.0 (never pinned to localhost)
+            r_lo = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({}),
+                content_type="application/json", HTTP_HOST="127.0.0.1:53347",
+                **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r_lo.status_code, 202)
+            self.assertIn("--host=0.0.0.0", self.fake.calls()[-1])
+
+            # HTTPS active -> stays on 127.0.0.1 for Caddy proxy
+            with mock.patch("launcher.api_views._https_base", return_value="https://lab.local.dipterix.org"):
+                r_tls = self.client.post(
+                    "/api/v1/sessions/start/", data=json.dumps({}),
+                    content_type="application/json", HTTP_HOST="lab.local.dipterix.org",
+                    secure=True, **self._auth(self.alice_raw),
+                )
+                self.assertEqual(r_tls.status_code, 202)
+                self.assertIn("--host=127.0.0.1", self.fake.calls()[-1])
+
     def test_job_show_and_cross_user_isolation(self):
         Job.objects.create(
             job="job-alice-1", type="rave_session", status="running",
@@ -244,29 +334,109 @@ class HostRestApiTests(TestCase):
         Session.objects.create(
             id="session-a1", status="running", host="127.0.0.1", port=17283,
             url="http://127.0.0.1:17283/", profile=self.p1.path, job="job-alice-1",
-            user=self.alice,
+            user=self.alice, group=self.g2,
         )
         Session.objects.create(
             id="session-b1", status="running", host="127.0.0.1", port=17284,
             url="http://127.0.0.1:17284/", profile=self.p1.path, job="job-bob-1",
-            user=self.bob,
+            user=self.bob, group=self.g1,
+        )
+        Session.objects.create(
+            id="session-b-priv", status="running", host="127.0.0.1", port=17285,
+            url="http://127.0.0.1:17285/", profile=self.p1.path,
+            user=self.bob, group=None,
         )
 
-        # Alice sees only her own session in /status/
+        # Alice is in alpha & beta: sees her beta session and Bob's alpha session (not Bob's private)
         r = self.client.get("/api/v1/status/", **self._auth(self.alice_raw))
         self.assertEqual(r.status_code, 200)
-        self.assertEqual([s["id"] for s in r.json()["sessions"]], ["session-a1"])
-        # Profile is safe label, not path
-        self.assertEqual(r.json()["sessions"][0]["profile"], "Default RAVE")
+        body = r.json()
+        self.assertEqual(body["groups"], ["alpha", "beta"])
+        self.assertEqual(body["default_group"], "alpha")
+        by_id = {s["id"]: s for s in body["sessions"]}
+        self.assertEqual(set(by_id), {"session-a1", "session-b1"})
+        self.assertEqual(by_id["session-a1"]["profile"], "Default RAVE")
+        self.assertEqual(by_id["session-a1"]["owner"], "beta:alice")
+        self.assertTrue(by_id["session-a1"]["can_stop"])
+        self.assertTrue(by_id["session-a1"]["can_delete"])
+        self.assertEqual(by_id["session-b1"]["owner"], "alpha:bob")
+        self.assertFalse(by_id["session-b1"]["can_stop"])
+        self.assertFalse(by_id["session-b1"]["can_delete"])
 
-        # Alice can query her own job, not Bob's
+        # Bob is only in alpha: cannot see Alice's beta session
+        r_bob = self.client.get("/api/v1/status/", **self._auth(self.bob_raw))
+        self.assertEqual({s["id"] for s in r_bob.json()["sessions"]},
+                         {"session-b1", "session-b-priv"})
+
+        # Alice can query her own job and Bob's shared rave_session job, not Bob's install job
         r_ok = self.client.get("/api/v1/jobs/job-alice-1/?timeout=1", **self._auth(self.alice_raw))
         self.assertEqual(r_ok.status_code, 200)
         self.assertEqual(r_ok.json()["status"], "running")
         self.assertFalse(r_ok.json()["timed_out"])
 
-        r_no = self.client.get("/api/v1/jobs/job-bob-1/", **self._auth(self.alice_raw))
-        self.assertEqual(r_no.status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/v1/jobs/job-bob-1/", **self._auth(self.alice_raw)).status_code,
+            200,
+        )
+        Job.objects.create(job="job-bob-install", type="install", status="running",
+                           owner="bob", user=self.bob)
+        self.assertEqual(
+            self.client.get("/api/v1/jobs/job-bob-install/", **self._auth(self.alice_raw)).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/jobs/job-alice-1/", **self._auth(self.bob_raw)).status_code,
+            404,
+        )
+
+        # Alice cannot stop or delete Bob's shared session, nor stop/delete his job
+        self.assertEqual(
+            self.client.post("/api/v1/sessions/session-b1/stop/", **self._auth(self.alice_raw)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/sessions/session-b1/delete/", **self._auth(self.alice_raw)).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/jobs/job-bob-1/stop/", **self._auth(self.alice_raw)).status_code,
+            404,
+        )
+
+        # API session start validates and records chosen group, and preserves owner on shared restart
+        from launcher.models import PendingSessionGroup
+        with override_settings(RAVE_COMMAND=self.fake.path):
+            r_bad = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"group": "beta"}),
+                content_type="application/json", **self._auth(self.bob_raw),
+            )
+            self.assertEqual(r_bad.status_code, 403)
+            r_beta = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"group": "beta"}),
+                content_type="application/json", **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r_beta.status_code, 202)
+            self.assertEqual(PendingSessionGroup.objects.get(job=r_beta.json()["job"]).group, self.g2)
+            PendingSessionGroup.objects.all().delete()
+            r_priv = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"group": ""}),
+                content_type="application/json", **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r_priv.status_code, 202)
+            self.assertFalse(PendingSessionGroup.objects.exists())
+            r_restart = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"session": "session-b1"}),
+                content_type="application/json", **self._auth(self.alice_raw),
+            )
+            self.assertEqual(r_restart.status_code, 202)
+            self.assertIn("--owner=bob", self.fake.calls()[-1])
+            # Kicked-out user cannot even restart their own stopped session via API
+            self.bob.groups.clear()
+            r_kicked = self.client.post(
+                "/api/v1/sessions/start/", data=json.dumps({"session": "session-b1"}),
+                content_type="application/json", **self._auth(self.bob_raw),
+            )
+            self.assertEqual(r_kicked.status_code, 403)
 
     def test_log_tail_caps_at_1000_lines_and_hides_server_path(self):
         log_file = Path(self.tmp.name) / "big.log"
@@ -381,10 +551,14 @@ class ToolsAndAppsRemoteUiTests(TestCase):
                     {"name": "rave", "label": "Default RAVE", "default": True},
                     {"name": "clinical", "label": "Clinical Lab", "default": False},
                 ],
+                "groups": ["alpha", "beta"],
+                "default_group": "alpha",
                 "sessions": [{
                     "id": "session-261218-100000-EST-ABCD",
                     "job": "job-261218-100000-0001",
                     "job_label": "job-261218-100000-0001",
+                    "owner": "alpha:alice",
+                    "group": "alpha",
                     "status": "running",
                     "running": True,
                     "starting": False,
@@ -405,6 +579,7 @@ class ToolsAndAppsRemoteUiTests(TestCase):
             self.assertEqual(resp.status_code, 200)
             html = resp.content.decode()
             self.assertIn("session-261218-100000-EST-ABCD", html)
+            self.assertIn("alpha:alice", html)
             self.assertIn("lab1", html)
             self.assertIn("https://lab1.local.dipterix.org:8443/s/session-261218-100000-EST-ABCD/", html)
             self.assertIn('id="launcher_start_server"', html)
@@ -422,6 +597,10 @@ class ToolsAndAppsRemoteUiTests(TestCase):
                 self.assertEqual(r_start.status_code, 202)
                 self.assertEqual(r_start.json()["job"], "job-remote-9")
                 m_start.assert_called_once_with(profile="clinical", session="", port="")
+                m_start.reset_mock()
+                r_start_g = alice_cli.post("/apps/start/", {"remote": "lab1", "profile": "clinical", "group": "beta"})
+                self.assertEqual(r_start_g.status_code, 202)
+                m_start.assert_called_once_with(profile="clinical", session="", port="", group="beta")
 
             with mock.patch("launcher.remote_client.RemoteClient.tail_log",
                             return_value={"text": "hello\nworld\n", "lines": 2, "truncated": False, "label": "job-1 (log)"}) as m_log:

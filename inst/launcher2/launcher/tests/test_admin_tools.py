@@ -489,6 +489,19 @@ class AdminToolsTests(TestCase):
         self.assertEqual((response.status_code, response.json()),
                          (404, {"error": NO_GROUP.format(pk=9999)}))
 
+    def test_group_umask_0000_saves_and_grants_admin_item_to_member(self):
+        response = self.client.post(f"/admin-tools/group/{self.lab.pk}/", {
+            "name": "lab", "profile": LAB, "enabled": "on", "members": [self.alice.pk],
+            "umask_config_update_rave": "0000"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(GroupPermission.objects.get(group=self.lab, item="config.update_rave").umask, 0)
+        group_html = self.client.get(f"/admin-tools/group/{self.lab.pk}/").json()["html"]
+        group_values = {row[0]: value_of(row[2]) for row in re.findall(MODE_ROW, group_html)}
+        self.assertEqual(group_values["umask_config_update_rave"], "0000")
+        user_html = self.client.get(f"/admin-tools/user/{self.alice.pk}/").json()["html"]
+        now = {row[0]: row[3] for row in re.findall(MODE_ROW, user_html)}
+        self.assertEqual(now["mode_config_update_rave"], "sees, runs")
+
     def test_disable_and_enable_a_group(self):
         url = f"/admin-tools/group/{self.lab.pk}/enabled/"
         response = self.client.post(url, {"value": "0"})

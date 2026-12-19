@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from .auth import owner_user
 from .dcf import LauncherSettings
-from .models import Fact, Job, Profile, Session, Toast
+from .models import JOB_ACTIVE, Fact, Job, PendingSessionGroup, Profile, Session, Toast
 from .rave import JOB_KEYS, PROFILE_KEYS, SESSION_KEYS, RaveCommand, RaveError, rave_command
 
 FAST = 3.0
@@ -245,9 +245,30 @@ def apply_status(payload: dict, confirmer: ChangeConfirmer, baseline: bool = Fal
                  for user in get_user_model().objects.filter(username__in=labels)}
         jobs, jobs_written, jobs_deleted = _copy(
             Job, _JOB_FIELDS, payload["jobs"], lambda values: named.get(values["owner"], owner))
-        _, sessions_written, sessions_deleted = _copy(
+        sessions, sessions_written, sessions_deleted = _copy(
             Session, _SESSION_FIELDS, payload["sessions"],
             lambda values: jobs[values["job"]].user if values["job"] in jobs else owner)
+        pending = dict(PendingSessionGroup.objects.values_list("job", "group_id"))
+        if pending:
+            applied = []
+            for row in sessions.values():
+                gid = pending.get(row.job) if row.job else None
+                if gid is not None:
+                    if row.group_id != gid:
+                        row.group_id = gid
+                        row.save(update_fields=["group", "changed"])
+                        sessions_written += 1
+                    applied.append(row.job)
+            if applied:
+                PendingSessionGroup.objects.filter(job__in=applied).delete()
+            ended = [
+                jid for jid in pending
+                if jid not in applied and jid in jobs and jobs[jid].status not in JOB_ACTIVE
+            ]
+            if ended:
+                PendingSessionGroup.objects.filter(job__in=ended).delete()
+            cutoff = timezone.now() - timedelta(days=TOAST_DAYS)
+            PendingSessionGroup.objects.filter(created__lt=cutoff).delete()
     statuses = {ident: row.status for ident, row in jobs.items()}
     toasts = []
     if baseline:

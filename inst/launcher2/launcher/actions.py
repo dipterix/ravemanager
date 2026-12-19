@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.utils import timezone
 
-from .models import Action, Toast
+from .models import Action, PendingSessionGroup, Toast
 from .rave import RaveError, rave_command
 from .tls import TlsError
 
@@ -41,10 +41,10 @@ def delete_words(job="", session=""):
     return ["session", "delete", session]
 
 
-def new_action(user, kind, target, words):
+def new_action(user, kind, target, words, group=None):
     return Action.objects.create(
         user=user, kind=kind, target=target, words=json.dumps(list(words)),
-        status="queued")
+        status="queued", group=group)
 
 
 def _job_of(action) -> dict:
@@ -116,6 +116,17 @@ def run_action(action_id, rave=None):
         _unexpected(action, error)
     action.finished = timezone.now()
     action.save(update_fields=["status", "output", "finished"])
+    if (action.kind == "start" and action.status == "done"
+            and action.group_id is not None and not action.target):
+        try:
+            info = _job_of(action)
+            PendingSessionGroup.assign(
+                str(info.get("job") or ""),
+                action.group_id,
+                str(info.get("session_id") or ""),
+            )
+        except Exception:
+            logger.exception("Could not assign group for start action %s", action.pk)
     try:
         level, text = action_toast(action)
         job = _toast_job(action)

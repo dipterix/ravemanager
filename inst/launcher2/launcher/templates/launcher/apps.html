@@ -66,6 +66,22 @@
         </select>
         <p class="small text-muted launcher-field-help mb-0">By default, the remote server chooses your default profile.</p>
       </div>
+      <div class="mb-3" data-launcher-local-group-box>
+        <label class="form-label" for="launcher_start_group">Group</label>
+        <select id="launcher_start_group" name="group" class="form-select" data-launcher-new data-launcher-default="{{ default_group }}">
+          <option value=""{% if not default_group %} selected{% endif %}>None (only me)</option>
+          {% for name in start_groups %}<option value="{{ name }}"{% if name == default_group %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+        <div class="launcher-start-group" data-launcher-restart-group hidden></div>
+        <p class="small text-muted launcher-field-help mb-0" data-launcher-group-help>Members of this enabled group can view, open and start this session; only you can stop or delete it.</p>
+      </div>
+      <div class="mb-3" data-launcher-remote-group-box hidden>
+        <label class="form-label" for="launcher_start_remote_group">Group</label>
+        <select id="launcher_start_remote_group" name="remote_group" class="form-select" disabled>
+          <option value="">Default (server chooses)</option>
+        </select>
+        <p class="small text-muted launcher-field-help mb-0">Members of this enabled group on the remote server can view, open and start this session.</p>
+      </div>
       <div class="mb-3" data-launcher-local-host>
         {% if https_active %}
         <div class="form-label">Host</div>

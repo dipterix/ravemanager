@@ -494,6 +494,28 @@
     showTable('launcher_admin_jobs', data.admin_jobs_html);
     if (Array.isArray(data.remote_servers)) {
       remoteServers = data.remote_servers;
+      var startDlg = document.getElementById('launcher_start');
+      if (startDlg && startDlg.open) {
+        var sForm = startDlg.querySelector('form');
+        var rSel = sForm && sForm.elements.namedItem('remote_profile');
+        var rGroup = sForm && sForm.elements.namedItem('remote_group');
+        var hRem = sForm && sForm.elements.namedItem('remote');
+        var isRestart = sForm && sForm.elements.namedItem('session').value !== '';
+        var srvInfo = hRem && hRem.value ? findRemoteServer(hRem.value) : null;
+        var needProf = rSel && !rSel.value && rSel.options.length <= 1;
+        var needGroup = rGroup && rGroup.disabled && srvInfo && srvInfo.ok && Array.isArray(srvInfo.groups);
+        if (hRem && hRem.value && !isRestart && (needProf || needGroup)) {
+          var prevProf = rSel ? rSel.value : '';
+          var prevGroup = (rGroup && !rGroup.disabled) ? rGroup.value : null;
+          syncStartServer(startDlg, false);
+          if (rSel && prevProf) {
+            selectValue(rSel, prevProf);
+          }
+          if (rGroup && prevGroup !== null && !rGroup.disabled) {
+            selectValue(rGroup, prevGroup);
+          }
+        }
+      }
     }
   }
 
@@ -917,8 +939,15 @@
     var localHost = dialog.querySelector('[data-launcher-local-host]');
     var remoteProfBox = dialog.querySelector('[data-launcher-remote-profile-box]');
     var remoteProfSelect = form.elements.namedItem('remote_profile');
+    var localGroupBox = dialog.querySelector('[data-launcher-local-group-box]');
+    var localGroupSelect = form.elements.namedItem('group');
+    var remoteGroupBox = dialog.querySelector('[data-launcher-remote-group-box]');
+    var remoteGroupSelect = form.elements.namedItem('remote_group');
     if (localFields) {
       localFields.hidden = isRemote && !restart;
+    }
+    if (localGroupBox) {
+      localGroupBox.hidden = isRemote && !restart;
     }
     if (localHost) {
       localHost.hidden = isRemote;
@@ -926,31 +955,84 @@
     if (remoteProfBox) {
       remoteProfBox.hidden = !(isRemote && !restart);
     }
+    if (remoteGroupBox) {
+      remoteGroupBox.hidden = !(isRemote && !restart);
+    }
     var localProfile = form.elements.namedItem('profile');
     if (localProfile) {
       localProfile.disabled = restart || isRemote;
+    }
+    if (localGroupSelect) {
+      localGroupSelect.disabled = restart || isRemote;
     }
     if (remoteProfSelect) {
       remoteProfSelect.disabled = !(isRemote && !restart);
       if (isRemote && !restart) {
         var srv = findRemoteServer(chosenRemote);
         var list = srv && Array.isArray(srv.profiles) ? srv.profiles : [];
+        var defItem = null;
+        for (var p = 0; p < list.length; p++) {
+          if (list[p] && list[p]['default']) {
+            defItem = list[p];
+            break;
+          }
+        }
+        if (!defItem && list.length === 1) {
+          defItem = list[0];
+        }
         remoteProfSelect.textContent = '';
         var defOpt = document.createElement('option');
         defOpt.value = '';
-        defOpt.textContent = 'Default (server chooses)';
+        if (list.length === 1 && defItem) {
+          defOpt.textContent = (defItem.label || defItem.name) + ' (default)';
+        } else if (defItem) {
+          defOpt.textContent = 'Default — ' + (defItem.label || defItem.name);
+        } else {
+          defOpt.textContent = 'Default (server chooses)';
+        }
         remoteProfSelect.appendChild(defOpt);
         if (list.length > 1) {
           list.forEach(function (item) {
-            if (!item || !item.name) {
+            if (!item || !item.name || item === defItem || item['default']) {
               return;
             }
             var opt = document.createElement('option');
             opt.value = item.name;
-            opt.textContent = (item.label || item.name) + (item['default'] ? ' (default)' : '');
+            opt.textContent = item.label || item.name;
             remoteProfSelect.appendChild(opt);
           });
         }
+      }
+    }
+    if (remoteGroupSelect) {
+      if (isRemote && !restart) {
+        var rSrv = findRemoteServer(chosenRemote);
+        remoteGroupSelect.textContent = '';
+        if (rSrv && rSrv.ok && Array.isArray(rSrv.groups)) {
+          var noneOpt = document.createElement('option');
+          noneOpt.value = '';
+          noneOpt.textContent = 'None (only me)';
+          remoteGroupSelect.appendChild(noneOpt);
+          rSrv.groups.forEach(function (name) {
+            if (!name) {
+              return;
+            }
+            var gOpt = document.createElement('option');
+            gOpt.value = name;
+            gOpt.textContent = name;
+            remoteGroupSelect.appendChild(gOpt);
+          });
+          selectValue(remoteGroupSelect, rSrv.default_group || '');
+          remoteGroupSelect.disabled = false;
+        } else {
+          var waitOpt = document.createElement('option');
+          waitOpt.value = '';
+          waitOpt.textContent = 'Default (server chooses)';
+          remoteGroupSelect.appendChild(waitOpt);
+          remoteGroupSelect.disabled = true;
+        }
+      } else {
+        remoteGroupSelect.disabled = true;
       }
     }
   }
@@ -991,6 +1073,21 @@
     if (own) {
       own.hidden = !restart;
       own.textContent = restart ? button.getAttribute('data-launcher-profile') || '' : '';
+    }
+    var groupSelect = form.elements.namedItem('group');
+    if (groupSelect && !restart) {
+      selectValue(groupSelect, groupSelect.getAttribute('data-launcher-default') || '');
+    }
+    var restartGroup = dialog.querySelector('[data-launcher-restart-group]');
+    if (restartGroup) {
+      restartGroup.hidden = !restart;
+      restartGroup.textContent = restart ? (button.getAttribute('data-launcher-group') || 'None (only me)') : '';
+    }
+    var groupHelp = dialog.querySelector('[data-launcher-group-help]');
+    if (groupHelp) {
+      groupHelp.textContent = restart
+        ? 'The session keeps this group.'
+        : 'Members of this enabled group can view, open and start this session; only you can stop or delete it.';
     }
     var serverSelect = form.elements.namedItem('server');
     if (serverSelect && !restart) {
@@ -1039,10 +1136,18 @@
         if (rProf && !rProf.disabled && rProf.value) {
           fields.profile = rProf.value;
         }
+        var rGroup = form.elements.namedItem('remote_group');
+        if (rGroup && !rGroup.disabled && !fields.session) {
+          fields.group = rGroup.value;
+        }
       } else {
         var profile = form.elements.namedItem('profile');
         if (profile && !profile.disabled) {
           fields.profile = profile.value;
+        }
+        var group = form.elements.namedItem('group');
+        if (group && !group.disabled && !fields.session) {
+          fields.group = group.value;
         }
         var host = form.elements.namedItem('host');
         if (host) {
