@@ -7,7 +7,8 @@
 3. Groups: every group, with Edit (name, profile, switch, members, umasks),
    Disable (or Enable) and Delete; Add group in the footer.
 4. Jobs: every job, as Apps shows them, with Stop, Show log and Delete
-   (Apps' own actions; /state/?tables=admin draws it again).
+   (Apps' own actions; /state/?tables=admin draws it again); Stop all and
+   Delete inactive in its header act on every person's jobs and sessions.
 5. Launcher settings: settings.dcf, with Save and Restart; then HTTPS:
    the certificate's state, with Request (and Update address). Their dialog
    comes from GET /admin-tools/https/ ({html, dialog, valid}); its POST to
@@ -42,9 +43,13 @@ from .models import GroupSettings, Profile, UserSettings
 from .permissions import Rights
 from .profile_views import profile_context
 from .remote_views import remote_rows, token_rows
-from .views import admin_job_rows, profile_cell
+from .views import (
+    admin_job_rows, ended_targets, jobs_and_sessions, profile_cell, stop_targets, submit_all,
+)
 
-OWNER_ONLY = "Only the owner uses Admin Tools."
+OWNER_ONLY = "Only the owner uses this card of Settings."
+NOTHING_RUNS = "Nothing is running."
+NOTHING_ENDED = "Nothing has ended."
 NOT_SAVED = "Not saved."
 SETTINGS_FAILED = "The settings were not saved: {error}"
 NO_USER = "There is no user {pk}."
@@ -348,6 +353,43 @@ def group_delete(request, pk):
     name = group.name
     group.delete()
     return _changed(request, f"Deleted the group {name}.")
+
+
+# ---- Jobs: Stop all and Delete inactive ---------------------------------------------
+
+@require_POST
+@owner_json
+def jobs_stop_all(request):
+    """Stop all (the card Jobs): every job of every person that is queued,
+    starts or runs, and the job of each session that runs or starts, by one
+    `rave job stop --by=<owner> <job>...`; each session that runs or starts
+    and that no job owns by `rave session stop <id>` (stop_targets() "all").
+    A running install or update is not stopped: `rave job stop` says why (it
+    needs --force). 202 {action, text}; 200 {text} when nothing runs."""
+    ids, orphans = stop_targets(request.user, "all")
+    if not ids and not orphans:
+        return JsonResponse({"text": NOTHING_RUNS})
+    pk = submit_all(request.user, "stop", "all-running",
+                    ["job", "stop", f"--by={request.user.username}"], ids, orphans)
+    return JsonResponse({"action": pk, "text": f"Stopping {jobs_and_sessions(ids, orphans)}..."},
+                        status=202)
+
+
+@require_POST
+@owner_json
+def jobs_delete_inactive(request):
+    """Delete inactive (the card Jobs): every job of every person that has
+    ended (done, failed or stopped), by one `rave job delete <job>...`, which
+    deletes a session job with its session's folder and log; each session
+    that no job owns and that neither runs nor starts by `rave session delete
+    <id>` (ended_targets()). `rave` refuses any that became active since. 202
+    {action, text}; 200 {text} when nothing has ended."""
+    ids, orphans = ended_targets(request.user)
+    if not ids and not orphans:
+        return JsonResponse({"text": NOTHING_ENDED})
+    pk = submit_all(request.user, "delete", "all-inactive", ["job", "delete"], ids, orphans)
+    return JsonResponse({"action": pk, "text": f"Deleting {jobs_and_sessions(ids, orphans)}..."},
+                        status=202)
 
 
 # ---- Launcher settings -------------------------------------------------------------

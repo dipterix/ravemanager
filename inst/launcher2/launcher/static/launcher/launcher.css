@@ -196,19 +196,21 @@ body.launcher-frame .shidashi-content {
   margin-left: 0.25rem;
 }
 
-/* Background Jobs: Hide inactive hides the rows of the jobs that have ended
-   (the card's class, so it holds when the table is drawn again); with no
-   active row, a line takes the table's place */
-.launcher-jobs-none-active {
+/* Apps: Hide inactive hides the rows of a card's table that are not active
+   (RAVE sessions that neither run nor start, jobs that have ended), by a
+   class of the card, so it holds when the table is drawn again; with no
+   active row, a line takes the table's place. Only Apps' cards get the
+   class: the card Jobs of Admin Tools shows every row */
+.launcher-none-active {
   display: none;
 }
 
-#launcher_jobs_card.launcher-hide-inactive tr.launcher-job-inactive,
-#launcher_jobs_card.launcher-hide-inactive table.launcher-jobs-all-inactive {
+.launcher-hide-inactive tr.launcher-row-inactive,
+.launcher-hide-inactive table.launcher-all-inactive {
   display: none;
 }
 
-#launcher_jobs_card.launcher-hide-inactive .launcher-jobs-none-active {
+.launcher-hide-inactive .launcher-none-active {
   display: block;
 }
 

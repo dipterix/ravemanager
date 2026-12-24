@@ -389,9 +389,10 @@ def tables(request, jobs: list, can_start: bool) -> dict:
         "has_remotes": bool(remote_snaps),
         "remote_notes": remote_notes,
         "job_rows": job_rows,
-        # Hide inactive (Background Jobs): when no row is active, hiding the
-        # inactive ones leaves a line in place of the table
-        "all_inactive": bool(job_rows) and not any(row["active"] for row in job_rows),
+        # Hide inactive (RAVE Sessions, Background Jobs): when no row of a
+        # table is active, hiding the inactive ones leaves a line in its place
+        "sessions_all_inactive": bool(session_rows) and not any(row["busy"] for row in session_rows),
+        "jobs_all_inactive": bool(job_rows) and not any(row["active"] for row in job_rows),
         "can_start": can_start,
         "cannot_start": CANNOT_START,
         # Open folder: a superuser on this Mac
@@ -794,23 +795,24 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" + ("" if count == 1 else "s")
 
 
-@require_POST
-def stop_all(request):
-    """Stop all of a card of Apps: `what` is sessions (RAVE Sessions) or jobs
-    (Background Jobs), of those the person sees. Every job is stopped by one
-    `rave job stop --by=<user> <job>...`; a session that no job owns (the
-    owner's only) by `rave session stop <id>`. A running install or update
-    is not stopped: `rave job stop` says why (it needs --force). 202 {action,
-    text}; 200 {text} when nothing runs."""
-    user = request.user
-    what = request.POST.get("what", "")
-    if what not in NOTHING_TO_STOP:
-        return _error(STOP_WHAT, 400)
+def stop_targets(user, what: str) -> tuple[list, list]:
+    """What Stop all stops of the rows `user` sees: (job ids, ids of the
+    sessions that no job owns). `what` is sessions (RAVE Sessions: the
+    session jobs that are queued, start or run, and the job of each session
+    that runs or starts), jobs (Background Jobs: the other jobs that are
+    queued, start or run) or all (the card Jobs of Settings: both). Only a
+    superuser stops a session that no job owns."""
     jobs = list(visible_jobs(user))
-    orphans = []
     if what == "sessions":
         ids = [job.job for job in jobs
                if job.type == "rave_session" and job.status in JOB_STOPPABLE]
+    elif what == "jobs":
+        ids = [job.job for job in jobs
+               if job.type != "rave_session" and job.status in JOB_STOPPABLE]
+    else:
+        ids = [job.job for job in jobs if job.status in JOB_STOPPABLE]
+    orphans = []
+    if what != "jobs":
         known = {job.job for job in jobs}
         for session in visible_sessions(user).filter(status__in=SESSION_BUSY):
             if not can_manage_session(user, session):
@@ -820,22 +822,70 @@ def stop_all(request):
                     ids.append(session.job)
             elif user.is_superuser:
                 orphans.append(session.id)
-        word = "session"
-    else:
-        ids = [job.job for job in jobs
-               if job.type != "rave_session" and job.status in JOB_STOPPABLE]
-        word = "job"
-    if not ids and not orphans:
-        return JsonResponse({"text": NOTHING_TO_STOP[what]})
+    return ids, orphans
+
+
+def ended_targets(user) -> tuple[list, list]:
+    """What Delete inactive (the card Jobs of Settings) deletes of the rows
+    `user` sees: (ids of the jobs that ended, a session job too: not queued,
+    starting, running or stopping, and not the job of a session that runs or
+    starts; ids of the sessions that no job owns and that neither run nor
+    start, a superuser's alone)."""
+    jobs = list(visible_jobs(user))
+    sessions = list(visible_sessions(user))
+    busy = {session.job for session in sessions if session.job and session.status in SESSION_BUSY}
+    ids = [job.job for job in jobs if job.status not in JOB_ACTIVE and job.job not in busy]
+    known = {job.job for job in jobs}
+    orphans = [session.id for session in sessions
+               if user.is_superuser and session.status not in SESSION_BUSY
+               and not (session.job and session.job in known)]
+    return ids, orphans
+
+
+def submit_all(user, kind: str, target: str, words: list, ids: list, orphans: list) -> int:
+    """Stop all and Delete inactive: one Action `kind` ("stop" or "delete"),
+    target `target`, of `words` and then the job ids `ids`, and one of each
+    session id of `orphans` (`rave session stop|delete <id>`), given to the
+    runner. Returns the pk of the first; `ids` or `orphans` is not empty."""
     actions = []
     if ids:
-        actions.append(new_action(user, "stop", f"all-{what}",
-                                  ["job", "stop", f"--by={user.username}", *ids]))
-    actions += [new_action(user, "stop", ident, stop_words(session=ident)) for ident in orphans]
+        actions.append(new_action(user, kind, target, [*words, *ids]))
+    one = stop_words if kind == "stop" else delete_words
+    actions += [new_action(user, kind, ident, one(session=ident)) for ident in orphans]
     for action in actions:
         get_runner().submit(action)
+    return actions[0].pk
+
+
+def jobs_and_sessions(ids: list, orphans: list) -> str:
+    """"2 jobs and 1 session", "2 jobs" or "1 session": `ids` are jobs, and
+    `orphans` sessions that no job owns."""
+    parts = [_plural(len(ids), "job")] if ids else []
+    if orphans:
+        parts.append(_plural(len(orphans), "session"))
+    return " and ".join(parts)
+
+
+@require_POST
+def stop_all(request):
+    """Stop all of a card of Apps: `what` is sessions (RAVE Sessions) or jobs
+    (Background Jobs), of those the person sees (stop_targets()). Every job is
+    stopped by one `rave job stop --by=<user> <job>...`; a session that no job
+    owns (the owner's only) by `rave session stop <id>`. A running install or
+    update is not stopped: `rave job stop` says why (it needs --force). 202
+    {action, text}; 200 {text} when nothing runs."""
+    user = request.user
+    what = request.POST.get("what", "")
+    if what not in NOTHING_TO_STOP:
+        return _error(STOP_WHAT, 400)
+    ids, orphans = stop_targets(user, what)
+    if not ids and not orphans:
+        return JsonResponse({"text": NOTHING_TO_STOP[what]})
+    pk = submit_all(user, "stop", f"all-{what}", ["job", "stop", f"--by={user.username}"],
+                    ids, orphans)
+    word = "session" if what == "sessions" else "job"
     text = f"Stopping {_plural(len(ids) + len(orphans), word)}..."
-    return JsonResponse({"action": actions[0].pk, "text": text}, status=202)
+    return JsonResponse({"action": pk, "text": text}, status=202)
 
 
 @require_POST

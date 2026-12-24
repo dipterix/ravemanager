@@ -606,7 +606,7 @@ same folder, unless the second can't write to it and so falls back to a folder o
 
   ```
   <profile> has no RAVE pipelines in its R data folder, <folder>, so RAVE cannot start with it.
-  Choose it on the Configuration page and run Update RAVE, which installs them.
+  Choose it on the Profile page and run Update RAVE, which installs them.
   ```
 
   `rave update --profile <copy>`, or Update RAVE in the launcher with the profile chosen,

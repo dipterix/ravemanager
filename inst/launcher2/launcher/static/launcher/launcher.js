@@ -36,10 +36,15 @@
  *   Run POSTs /configuration/run/, as the Configuration page's buttons do.
  * - Restart of a failed job (a row of Background Jobs, or of Jobs on Admin
  *   Tools) POSTs /apps/restart-job/; for a job that changes packages while
- *   RAVE sessions run, the answer asks first, as for New job. Hide inactive
- *   (Background Jobs) hides the rows of the jobs that have ended, by a class
- *   of the card, so it holds when the table is drawn again; the choice is
- *   kept in localStorage, and the button says how many rows it hides.
+ *   RAVE sessions run, the answer asks first, as for New job.
+ * - Stop all and Delete inactive (the card Jobs of Settings, the owner's)
+ *   POST /admin-tools/jobs/stop-all/ and /admin-tools/jobs/delete-inactive/:
+ *   every person's jobs and sessions that run, or that have ended.
+ * - Hide inactive, one in the header of each card of Apps: RAVE Sessions
+ *   hides the sessions that neither run nor start, Background Jobs the jobs
+ *   that have ended. A class of the card hides them, so it holds when the
+ *   table is drawn again; each card's choice is kept in localStorage, and
+ *   its button says how many rows it hides.
  * - Switch user (the status bar's first entry): its dialog POSTs a name and
  *   a password to /switch-user/; the page loads again as that person. When
  *   it fails, the person stays who they were, and the dialog says why.
@@ -99,6 +104,8 @@
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
     stopAll: '/apps/stop-all/',
+    adminStopAll: '/admin-tools/jobs/stop-all/',
+    adminDeleteInactive: '/admin-tools/jobs/delete-inactive/',
     restartJob: '/apps/restart-job/',
     restart: '/admin-tools/restart/',
     switchUser: '/switch-user/',
@@ -154,7 +161,8 @@
     terminal: 'launcher2.terminal',
     log: 'launcher2.terminal.log',
     after: 'launcher2.toast_after',
-    inactive: 'launcher2.jobs.inactive'
+    sessionsInactive: 'launcher2.sessions.inactive',
+    jobsInactive: 'launcher2.jobs.inactive'
   };
 
   function logError(error) {
@@ -463,44 +471,65 @@
     tablesDrawn[id] = html;
   }
 
-  // ---- Background Jobs: Hide inactive ---------------------------------------------
+  // ---- Apps: Hide inactive -----------------------------------------------------------
 
-  // While the card has the class launcher-hide-inactive, the rows of the jobs
-  // that have ended (done, failed or stopped) are hidden (launcher.css)
-  var hideInactive = false;
+  // The cards with a Hide inactive switch, by id: while a card has the class
+  // launcher-hide-inactive, the rows of its table that are not active are
+  // hidden (launcher.css). Each card keeps its own choice.
+  var INACTIVE = {
+    launcher_sessions_card: {
+      key: KEYS.sessionsInactive,
+      hide: 'Hide the RAVE sessions that neither run nor start',
+      show: 'Show the RAVE sessions that neither run nor start again'
+    },
+    launcher_jobs_card: {
+      key: KEYS.jobsInactive,
+      hide: 'Hide the jobs that have ended: done, failed or stopped',
+      show: 'Show the jobs that have ended again'
+    }
+  };
+  var hideInactive = {};
 
   function showInactiveSwitch() {
-    var card = document.getElementById('launcher_jobs_card');
-    if (!card) {
-      return;
-    }
-    card.classList.toggle('launcher-hide-inactive', hideInactive);
-    var button = card.querySelector('[data-launcher-action="toggle-inactive"]');
-    if (!button) {
-      return;
-    }
-    var hidden = card.querySelectorAll('#launcher_jobs tr.launcher-job-inactive').length;
-    button.setAttribute('aria-pressed', hideInactive ? 'true' : 'false');
-    button.title = hideInactive ? 'Show the jobs that have ended again'
-      : 'Hide the jobs that have ended: done, failed or stopped';
-    var icon = button.querySelector('i');
-    if (icon) {
-      icon.className = 'fas ' + (hideInactive ? 'fa-eye' : 'fa-eye-slash');
-    }
-    var label = button.querySelector('.launcher-inactive-label');
-    if (label) {
-      label.textContent = hideInactive ? 'Show inactive (' + hidden + ')' : 'Hide inactive';
-    }
+    Object.keys(INACTIVE).forEach(function (id) {
+      var card = document.getElementById(id);
+      if (!card) {
+        return;
+      }
+      var hide = Boolean(hideInactive[id]);
+      card.classList.toggle('launcher-hide-inactive', hide);
+      var button = card.querySelector('[data-launcher-action="toggle-inactive"]');
+      if (!button) {
+        return;
+      }
+      var hidden = card.querySelectorAll('tr.launcher-row-inactive').length;
+      button.setAttribute('aria-pressed', hide ? 'true' : 'false');
+      button.title = hide ? INACTIVE[id].show : INACTIVE[id].hide;
+      var icon = button.querySelector('i');
+      if (icon) {
+        icon.className = 'fas ' + (hide ? 'fa-eye' : 'fa-eye-slash');
+      }
+      var label = button.querySelector('.launcher-inactive-label');
+      if (label) {
+        label.textContent = hide ? 'Show inactive (' + hidden + ')' : 'Hide inactive';
+      }
+    });
   }
 
-  function toggleInactive() {
-    hideInactive = !hideInactive;
-    save('localStorage', KEYS.inactive, hideInactive ? 'hide' : 'show');
+  // The switch of the card `id`
+  function toggleInactive(id) {
+    if (!Object.prototype.hasOwnProperty.call(INACTIVE, id)) {
+      return;
+    }
+    hideInactive[id] = !hideInactive[id];
+    save('localStorage', INACTIVE[id].key, hideInactive[id] ? 'hide' : 'show');
     showInactiveSwitch();
   }
 
   function initInactive() {
-    hideInactive = load('localStorage', KEYS.inactive) === 'hide';
+    Object.keys(INACTIVE).forEach(function (id) {
+      hideInactive[id] = load('localStorage', INACTIVE[id].key) === 'hide';
+    });
     showInactiveSwitch();
   }
 
@@ -607,8 +636,8 @@
     }
     showTable('launcher_sessions', data.sessions_html);
     showTable('launcher_jobs', data.jobs_html);
-    showInactiveSwitch();
     showTable('launcher_admin_jobs', data.admin_jobs_html);
+    showInactiveSwitch();
     if (Array.isArray(data.remote_servers)) {
       remoteServers = data.remote_servers;
       var startDlg = document.getElementById('launcher_start');
@@ -1617,8 +1646,13 @@
       openNewJob();
     } else if (action === 'stop-all') {
       send(URLS.stopAll, { what: button.getAttribute('data-launcher-what') || '' });
+    } else if (action === 'stop-everything') {
+      send(URLS.adminStopAll, {});
+    } else if (action === 'delete-inactive') {
+      send(URLS.adminDeleteInactive, {});
     } else if (action === 'toggle-inactive') {
-      toggleInactive();
+      var card = button.closest('.card');
+      toggleInactive(card ? card.id : '');
     } else if (action === 'restart-job') {
       restartJob(button, { job: job });
     } else if (action === 'start') {

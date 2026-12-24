@@ -1,6 +1,5 @@
 {% if job_rows %}
-{% if all_inactive %}<p class="text-muted mb-0 launcher-jobs-none-active">No active background jobs.</p>{% endif %}
-<table class="table table-sm table-hover align-middle mb-0 launcher-jobs{% if all_inactive %} launcher-jobs-all-inactive{% endif %}">
+<table class="table table-sm table-hover align-middle mb-0 launcher-jobs{% if jobs_all_inactive %} launcher-all-inactive{% endif %}">
   <thead>
     <tr>
       <th>Job ID</th>
@@ -14,7 +13,7 @@
   </thead>
   <tbody>
     {% for row in job_rows %}
-    <tr{% if not row.active %} class="launcher-job-inactive"{% endif %}>
+    <tr{% if not row.active %} class="launcher-row-inactive"{% endif %}>
       <td class="launcher-job-id">{{ row.job }}</td>
       <td class="launcher-job-type">{{ row.type }}</td>
       <td>{{ row.title }}</td>
@@ -33,6 +32,7 @@
     {% endfor %}
   </tbody>
 </table>
+{% if jobs_all_inactive %}<p class="text-muted mb-0 launcher-none-active">No active background jobs.</p>{% endif %}
 {% else %}
 <p class="text-muted mb-0">No background jobs.</p>
 {% endif %}

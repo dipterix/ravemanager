@@ -1,5 +1,5 @@
 {% if session_rows %}
-<table class="table table-sm table-hover align-middle mb-0 launcher-sessions">
+<table class="table table-sm table-hover align-middle mb-0 launcher-sessions{% if sessions_all_inactive %} launcher-all-inactive{% endif %}">
   <thead>
     <tr>
       <th>Job ID</th>
@@ -15,7 +15,7 @@
   </thead>
   <tbody>
     {% for row in session_rows %}
-    <tr>
+    <tr{% if not row.busy %} class="launcher-row-inactive"{% endif %}>
       <td class="launcher-job-id">{% if row.job_label %}{{ row.job_label }}{% else %}<span class="text-muted" title="No job: started outside the launcher">-</span>{% endif %}</td>
       {% if has_remotes %}<td class="launcher-fit">{% if row.remote %}<span class="badge text-bg-info">{{ row.remote }}</span>{% else %}<span class="badge text-bg-secondary">local</span>{% endif %}</td>{% endif %}
       <td class="launcher-job-type">RAVE Session</td>
@@ -43,6 +43,7 @@
     {% endfor %}
   </tbody>
 </table>
+{% if sessions_all_inactive %}<p class="text-muted my-1 launcher-none-active">No RAVE session is running.</p>{% endif %}
 {% else %}
 <p class="text-muted my-1">No sessions yet. New session makes one and starts it.</p>
 {% endif %}

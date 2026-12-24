@@ -52,14 +52,14 @@ class Item:
 
 
 ITEMS = {
-    "config.subjects": Item("Configuration: Add new subjects", NORMAL),
-    "config.templates": Item("Configuration: Templates (add)", NORMAL),
-    "config.template_default": Item("Configuration: Templates (make a template brain the default)",
+    "config.subjects": Item("Profile: Add new subjects", NORMAL),
+    "config.templates": Item("Profile: Templates (add)", NORMAL),
+    "config.template_default": Item("Profile: Templates (make a template brain the default)",
                                     ADMIN),
-    "config.snippets": Item("Configuration: Code snippets", ADMIN),
-    "config.r_packages": Item("Configuration: R packages (add, reinstall)", ADMIN),
-    "config.python_packages": Item("Configuration: Python packages (add)", ADMIN),
-    "config.update_rave": Item("Configuration: Update RAVE", ADMIN),
+    "config.snippets": Item("Profile: Code snippets", ADMIN),
+    "config.r_packages": Item("Profile: R packages (add, reinstall)", ADMIN),
+    "config.python_packages": Item("Profile: Python packages (add)", ADMIN),
+    "config.update_rave": Item("Profile: Update RAVE", ADMIN),
 }
 
 

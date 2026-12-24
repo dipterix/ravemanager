@@ -122,11 +122,11 @@ class ConfigurationTests(TestCase):
         self.assertNotContains(response, 'id="launcher_settings"')
         self.assertNotContains(response, "Restart")
         self.assertNotIn("SecretKey", text)
-        # the nav: Configuration is this page; Settings is gone
+        # the nav: Profile is this page; the old Settings page is gone
         self.assertInHTML('<a href="/configuration/" class="nav-link active"'
-                          ' title="Configuration" aria-current="page"><i class="fas fa-gear"'
+                          ' title="Profile" aria-current="page"><i class="fas fa-gear"'
                           ' aria-hidden="true"></i><span class="launcher-nav-label">'
-                          'Configuration</span></a>', text)
+                          'Profile</span></a>', text)
         self.assertNotContains(response, 'href="/settings/"')
         # no line in the page says anything: toasts do
         self.assertNotContains(response, "alert")
@@ -650,11 +650,11 @@ class ConfigurationTests(TestCase):
         html = self.client.get("/state/?tables=1").json()["jobs_html"]
         self.assertEqual(self.restart_buttons(html), expected_owner)
         # the rows of jobs that ended are marked inactive; a running one is not
-        inactive = re.findall(r'<tr class="launcher-job-inactive">\s*<td class="launcher-job-id">'
+        inactive = re.findall(r'<tr class="launcher-row-inactive">\s*<td class="launcher-job-id">'
                               r'([^<]+)</td>', html)
         self.assertEqual(sorted(inactive), ["job-261224-140000-AAAA", "job-261224-140000-BBBB",
                                             "job-261224-140000-CCCC"])
-        self.assertNotIn("launcher-jobs-none-active", html)
+        self.assertNotIn("launcher-none-active", html)
         # Admin Tools' card Jobs: the same buttons
         page = self.client.get("/tools/").content.decode()
         self.assertEqual(self.restart_buttons(page), expected_owner)
@@ -664,8 +664,8 @@ class ConfigurationTests(TestCase):
                                                       "job-261224-140000-BBBB": False,
                                                       "job-261224-140000-CCCC": False})
         # none of hers is active: Hide inactive leaves a line in place of the table
-        self.assertIn("launcher-jobs-none-active", html)
-        self.assertIn("launcher-jobs-all-inactive", html)
+        self.assertIn("launcher-none-active", html)
+        self.assertIn("launcher-all-inactive", html)
 
     def test_make_default_sets_the_profile_s_template_brain(self):
         self.fake.set("profile-set", out=json.dumps({"path": LAB, "saved": True, "problems": []}))

@@ -88,6 +88,10 @@ def action_toast(action):
                 count, "" if count == 1 else "s")
         return "success", "The report is ready."
     lines = [line.strip() for line in action.output.splitlines() if line.strip()]
+    if action.kind == "delete" and action.target == "all-inactive":
+        # Delete inactive (Settings, the card Jobs): how many, not a line a job
+        count = sum(line.startswith("Deleted ") for line in lines)
+        return "success", "Deleted %d job%s." % (count, "" if count == 1 else "s")
     # Stop all: a line a job
     return "success", ("\n" if action.target.startswith("all-") else " ").join(lines)
 

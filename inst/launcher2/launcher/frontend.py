@@ -64,7 +64,7 @@ NO_CADDY = ("Caddy is not installed, so HTTPS is off. It comes with the RAVE ins
             "(its Caddy component).")
 NO_ADDRESS = ("This Mac has no network IPv4 address on its default route, "
               "so no certificate was requested.")
-LATER = "Admin Tools, Launcher settings can request a certificate later."
+LATER = "Launcher settings, on the Settings page, can request a certificate later."
 
 
 def https_origin(name: str, port: int) -> str:
@@ -607,7 +607,7 @@ def upkeep(clock=time.time) -> str:
         address = choose_address(launcher.host)
         if address is None:
             problems.append(f"{identity.name} points at {identity.address}, which is no longer "
-                            "this Mac's address; choose one in Admin Tools, Launcher settings.")
+                            "this Mac's address; choose one in Launcher settings, on the Settings page.")
         else:
             try:
                 tls.update_address(folder, launcher.cert_broker, address,

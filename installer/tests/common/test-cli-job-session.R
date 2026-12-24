@@ -574,7 +574,7 @@ test_that("a profile whose R data folder has no pipelines is refused, with how t
   expect_identical(r$messages, paste(
     sprintf("fresh (User) has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.",
             gsub("/+", "/", own_data)),
-    "Choose it on the Configuration page and run Update RAVE, which installs them."
+    "Choose it on the Profile page and run Update RAVE, which installs them."
   ))
   expect_identical(ravemanager:::job_list_ids(paths), character())
   # nothing was made by checking

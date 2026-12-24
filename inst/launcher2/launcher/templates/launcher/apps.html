@@ -1,12 +1,13 @@
 {% extends "launcher/base.html" %}
 {% block title %}Apps{% endblock %}
 {% block content %}
-<div class="card card-single ravedash-input-card" data-title="RAVE Sessions">
+<div id="launcher_sessions_card" class="card card-single ravedash-input-card" data-title="RAVE Sessions">
   <div class="card-header">
     <h5 class="card-title">RAVE Sessions</h5>
     <div class="card-tools">
       <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new" data-launcher-job="" data-launcher-session=""{% if not can_start_any %} aria-disabled="true" title="{{ cannot_start }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New session</button>
       <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-all" data-launcher-what="sessions" data-launcher-confirm="Stop all?" title="Stop every RAVE session in this table that runs or starts"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-action="toggle-inactive" aria-pressed="false" title="Hide the RAVE sessions that neither run nor start"><i class="fas fa-eye-slash" aria-hidden="true"></i> <span class="launcher-inactive-label">Hide inactive</span></button>
     </div>
   </div>
   <div class="card-body">
@@ -173,7 +174,7 @@
         </div>
         <label class="form-label" for="launcher_job_template_name">Template</label>
         <input id="launcher_job_template_name" name="name" type="text" class="form-control" placeholder="N27" autocomplete="off" spellcheck="false">
-        <p class="small text-muted launcher-field-help mb-0">The name of a template RAVE offers; Configuration lists them.</p>
+        <p class="small text-muted launcher-field-help mb-0">The name of a template RAVE offers; the Profile page lists them.</p>
       </fieldset>
       <fieldset class="launcher-job-fields" data-launcher-job-fields="add_subject" hidden disabled>
         <div class="mb-3">
@@ -187,7 +188,7 @@
         <div data-launcher-job-method-fields="sample">
           <label class="form-label" for="launcher_job_subject_what">Sample subject or URL</label>
           <input id="launcher_job_subject_what" name="what" type="text" class="form-control" placeholder="demo, or https://..." autocomplete="off" spellcheck="false">
-          <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (Configuration lists them), or a URL that starts with http:// or https://.</p>
+          <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (the Profile page lists them), or a URL that starts with http:// or https://.</p>
         </div>
         <div data-launcher-job-method-fields="archive" hidden>
           <label class="form-label" for="launcher_job_subject_archive">Archive on this Mac</label>

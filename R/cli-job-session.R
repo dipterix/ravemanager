@@ -196,7 +196,7 @@ session_job_check <- function(words, options, ctx) {
       !dir.exists(file.path(r_data, "R", "raveio", "rave-pipelines"))) {
     stop(paste(
       sprintf("%s has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.", label, r_data),
-      "Choose it on the Configuration page and run Update RAVE, which installs them."
+      "Choose it on the Profile page and run Update RAVE, which installs them."
     ), call. = FALSE)
   }
   if (restart && !identical(folder(profile), row$root)) {
