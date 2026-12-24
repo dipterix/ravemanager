@@ -71,15 +71,18 @@ profile; default is <code>TRUE</code></p></dd>
 <code>R_USER_CONFIG_DIR</code> to a folder for the current user under the profile's
 <code>share_root</code>; default is <code>TRUE</code>. Set it to <code>FALSE</code> to keep the <code>R</code>
 configuration folder as it is. A profile made by the <code>RAVE</code> installer (one
-with a <code>build/root</code> field) always keeps it as it is</p></dd>
+with a <code>build/root</code> field) ignores this argument. A profile that names
+the folder itself (see 'Details') uses that folder, whatever this argument
+is</p></dd>
 
 
 <dt id="arg-set-cache-dir">set_cache_dir<a class="anchor" aria-label="anchor" href="#arg-set-cache-dir"></a></dt>
 <dd><p>whether to set the environment variable
 <code>R_USER_CACHE_DIR</code> to a folder for the current user under the profile's
 <code>share_root</code>; default is <code>TRUE</code>. Set it to <code>FALSE</code> to keep the <code>R</code> cache
-folder as it is. A profile made by the <code>RAVE</code> installer always keeps it as
-it is</p></dd>
+folder as it is. A profile made by the <code>RAVE</code> installer ignores this
+argument. A profile that names the folder itself (see 'Details') uses that
+folder, whatever this argument is</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -87,6 +90,21 @@ it is</p></dd>
     <p><code>make_profile</code> returns the path of the profile file. <code>use_profile</code>
 returns the path of the applied profile invisibly, or <code>NULL</code> when the
 profile cannot be found or <code>RAVE</code> is not installed</p>
+    </div>
+    <div class="section level2">
+    <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
+    <p>A profile may name the folders in which <code>R</code> keeps the files of its
+packages (see <code><a href="https://rdrr.io/r/tools/userdir.html" class="external-link">tools::R_user_dir()</a></code>), with three fields under <code>paths</code>:
+<code>r_user_data</code> (sets <code>R_USER_DATA_DIR</code>; <code>RAVE</code> keeps its pipelines and
+modules there), <code>r_user_config</code> (sets <code>R_USER_CONFIG_DIR</code>; settings and
+module registries) and <code>r_user_cache</code> (sets <code>R_USER_CACHE_DIR</code>; code
+snippets). A value starts with <code>/</code> or <code>~/</code>, and <code>{user}</code> in it stands for
+the account name. A folder that is missing is made; one that cannot be
+made or written to is not used, with a warning. Without <code>r_user_data</code>,
+the data folder is <code>UserPreferences/shared/data</code> under the profile's
+<code>share_root</code>. The template brains of the 3D viewer are always in that
+shared folder, whatever the data folder is, so no profile needs its own
+copy.</p>
     </div>
 
     <div class="section level2">

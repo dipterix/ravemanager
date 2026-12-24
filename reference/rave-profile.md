@@ -38,20 +38,39 @@ use_profile(
   folder for the current user under the profile's `share_root`; default
   is `TRUE`. Set it to `FALSE` to keep the `R` configuration folder as
   it is. A profile made by the `RAVE` installer (one with a `build/root`
-  field) always keeps it as it is
+  field) ignores this argument. A profile that names the folder itself
+  (see 'Details') uses that folder, whatever this argument is
 
 - set_cache_dir:
 
   whether to set the environment variable `R_USER_CACHE_DIR` to a folder
   for the current user under the profile's `share_root`; default is
   `TRUE`. Set it to `FALSE` to keep the `R` cache folder as it is. A
-  profile made by the `RAVE` installer always keeps it as it is
+  profile made by the `RAVE` installer ignores this argument. A profile
+  that names the folder itself (see 'Details') uses that folder,
+  whatever this argument is
 
 ## Value
 
 `make_profile` returns the path of the profile file. `use_profile`
 returns the path of the applied profile invisibly, or `NULL` when the
 profile cannot be found or `RAVE` is not installed
+
+## Details
+
+A profile may name the folders in which `R` keeps the files of its
+packages (see
+[`tools::R_user_dir()`](https://rdrr.io/r/tools/userdir.html)), with
+three fields under `paths`: `r_user_data` (sets `R_USER_DATA_DIR`;
+`RAVE` keeps its pipelines and modules there), `r_user_config` (sets
+`R_USER_CONFIG_DIR`; settings and module registries) and `r_user_cache`
+(sets `R_USER_CACHE_DIR`; code snippets). A value starts with `/` or
+`~/`, and `{user}` in it stands for the account name. A folder that is
+missing is made; one that cannot be made or written to is not used, with
+a warning. Without `r_user_data`, the data folder is
+`UserPreferences/shared/data` under the profile's `share_root`. The
+template brains of the 3D viewer are always in that shared folder,
+whatever the data folder is, so no profile needs its own copy.
 
 ## Examples
 
