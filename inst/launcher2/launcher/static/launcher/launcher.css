@@ -956,6 +956,11 @@ body.launcher-frame {
   list-style: none;
 }
 
+.launcher-menu-disabled > summary {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
 .launcher-menu > summary::-webkit-details-marker {
   display: none;
 }

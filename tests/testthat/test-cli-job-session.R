@@ -1190,6 +1190,7 @@ test_that("a comment whose settings cannot be loaded fails the job with what the
   expect_false(any(c("FromComment", "CommentModule") %in% names(record)))
   asNamespace("withr")$local_envvar(FAKE_RAVE_STATUS = NA)
   cleared <- ravemanager:::job_restart_cleared
+  expect_true(all(c("FromComment", "CommentModule") %in% cleared))
   ravemanager:::job_update(job, stats::setNames(rep("", length(cleared)), cleared), fx$paths)
   expect_true(js_run(fx, job))
   again <- ravemanager:::job_read(job, fx$paths)

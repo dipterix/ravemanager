@@ -83,12 +83,22 @@ def comment_dirs() -> dict:
 
 def folder_of(row):
     """The folder of a Comment row: <root of its source>/<session id>/<comment
-    id>, each name checked again; None when one is not such a name."""
+    id>, each name checked again and never following a symlink outside its
+    root; None when one is not such a name."""
     root = comment_dirs().get(row.source)
     if (root is None or not SESSION_NAME.fullmatch(row.session_id or "")
             or not COMMENT_ID.fullmatch(row.comment_id or "")):
         return None
-    return root / row.session_id / row.comment_id
+    session_dir = root / row.session_id
+    folder = session_dir / row.comment_id
+    try:
+        if session_dir.is_symlink() or folder.is_symlink():
+            return None
+        if not folder.resolve().is_relative_to(root.resolve()):
+            return None
+    except OSError:
+        return None
+    return folder
 
 
 def read_json(path):
@@ -221,7 +231,6 @@ def can_reproduce(folder, meta: dict) -> bool:
 def row_values(folder, meta: dict, replies: list) -> dict:
     """What a Comment row holds of the comment in `folder`."""
     folder = Path(folder)
-    files = _dict(meta.get("files"))
     module = module_of(meta)
     tags = clean_tags(meta.get("tags"))
     subject, key = subject_of(meta)
@@ -238,8 +247,8 @@ def row_values(folder, meta: dict, replies: list) -> dict:
         "module_id": module,
         "module_label": _string(_dict(meta.get("context")).get("module_label")) or module,
         "preview": " ".join(_string(meta.get("comment")).split())[:PREVIEW_CHARS],
-        "figures": len(_strings(files.get("figures"))),
-        "tables": len(_strings(files.get("tables"))),
+        "figures": len(image_names(folder, meta)[1]),
+        "tables": len(listed_files(folder, meta, "tables")),
         "replies": len(replies),
         "has_settings": can_reproduce(folder, meta),
     }
@@ -253,23 +262,37 @@ _scan_lock = threading.Lock()
 def _listing(root):
     """The comment folders under `root`: ({relpath: (session, comment id,
     folder)}, the names of the session folders that could not be listed);
-    None when `root` itself cannot be listed."""
+    None when `root` itself cannot be listed. Symlinks are never followed."""
+    sessions = []
     try:
-        sessions = [entry for entry in os.scandir(root)
-                    if SESSION_NAME.fullmatch(entry.name) and entry.is_dir()]
+        with os.scandir(root) as it:
+            for entry in it:
+                if not SESSION_NAME.fullmatch(entry.name):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        sessions.append(entry)
+                except OSError:
+                    continue
     except OSError:
         return None
     found, unread = {}, set()
     for session in sessions:
         try:
-            entries = list(os.scandir(session.path))
+            with os.scandir(session.path) as it:
+                entries = list(it)
         except OSError:
             unread.add(session.name)
             continue
         for entry in entries:
-            if COMMENT_ID.fullmatch(entry.name) and entry.is_dir():
-                found[f"{session.name}/{entry.name}"] = (
-                    session.name, entry.name, Path(entry.path))
+            if not COMMENT_ID.fullmatch(entry.name):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    found[f"{session.name}/{entry.name}"] = (
+                        session.name, entry.name, Path(entry.path))
+            except OSError:
+                continue
     return found, unread
 
 
@@ -290,14 +313,17 @@ def _scan_source(source: str, root: Path, summary: dict) -> None:
         return
     found, unread = listing
     existing = {row.relpath: row for row in Comment.objects.filter(source=source)}
-    new, changed = [], []
+    new, changed, missing_meta = [], [], set()
     for relpath, (session, ident, folder) in found.items():
         # the times first: a file that changes while it is read is read
         # again at the next scan
         stamps = (_stamp(folder / "meta.json"), _stamp(folder / "replies.json"))
         row = existing.get(relpath)
-        if not stamps[0] or (row is not None
-                             and (row.meta_stamp, row.replies_stamp) == stamps):
+        if not stamps[0]:
+            if row is not None:
+                missing_meta.add(row.pk)
+            continue
+        if row is not None and (row.meta_stamp, row.replies_stamp) == stamps:
             continue
         meta = read_meta(folder)
         if meta is None:
@@ -318,11 +344,15 @@ def _scan_source(source: str, root: Path, summary: dict) -> None:
         else:
             changed.append((row, values))
     gone = [row.pk for relpath, row in existing.items()
-            if relpath not in found and row.session_id not in unread]
-    orphans = [row for row in existing.values() if row.user_id is None]
+            if (relpath not in found or row.pk in missing_meta)
+            and row.session_id not in unread]
+    gone_set = set(gone)
+    orphans = [row for row in existing.values()
+               if row.user_id is None and row.pk not in gone_set]
     if not (new or changed or gone or orphans):
         return
     owners = _owners(source)
+    orphan_ids = {row.pk for row in orphans}
     with transaction.atomic():
         for row in [*new, *orphans]:
             owner = owners.get(row.session_id, owners.get(None))
@@ -333,7 +363,10 @@ def _scan_source(source: str, root: Path, summary: dict) -> None:
         for row, values in changed:
             for name, value in values.items():
                 setattr(row, name, value)
-            row.save()
+            fields = [*values, "indexed"]
+            if row.pk in orphan_ids and row.user_id is not None:
+                fields.extend(("user", "group"))
+            row.save(update_fields=fields)
         saved = {row.pk for row, _ in changed}
         for row in orphans:
             if row.user_id is not None and row.pk not in saved:
@@ -366,31 +399,36 @@ def last_scan():
 
 def index_one(row):
     """Read one comment's row again (after `rave comment edit|reply`). Gives
-    the row; None when its folder is gone while its root is there: then the
-    row is deleted. A row whose folder cannot be reached, or whose record
-    cannot be read or indexed, is given as it is."""
-    folder = folder_of(row)
-    if folder is None or not folder.is_dir():
-        root = comment_dirs().get(row.source)
-        if folder is None or (root is not None and root.is_dir()):
-            row.delete()
-            return None
-        return row
-    stamps = (_stamp(folder / "meta.json"), _stamp(folder / "replies.json"))
-    meta = read_meta(folder)
-    if meta is None:
-        return row
-    try:
-        values = row_values(folder, meta, read_replies(folder))
-    except Exception:
-        logger.warning("The comment %s (%s) cannot be indexed.", row.relpath, row.source,
-                       exc_info=True)
-        return row
-    values.update(meta_stamp=stamps[0], replies_stamp=stamps[1])
-    for name, value in values.items():
-        setattr(row, name, value)
-    row.save()
-    return row
+    the row; None when its folder or meta.json is gone while its root is
+    there: then the row is deleted. A row whose folder cannot be reached, or
+    whose record cannot be read or indexed, is given as it is."""
+    with _scan_lock:
+        folder = folder_of(row)
+        if folder is None or not folder.is_dir() or not (folder / "meta.json").is_file():
+            root = comment_dirs().get(row.source)
+            if folder is None or (root is not None and root.is_dir()):
+                Comment.objects.filter(pk=row.pk).delete()
+                return None
+            return row
+        stamps = (_stamp(folder / "meta.json"), _stamp(folder / "replies.json"))
+        meta = read_meta(folder)
+        if meta is None:
+            return row
+        try:
+            values = row_values(folder, meta, read_replies(folder))
+        except Exception:
+            logger.warning("The comment %s (%s) cannot be indexed.", row.relpath, row.source,
+                           exc_info=True)
+            return row
+        values.update(meta_stamp=stamps[0], replies_stamp=stamps[1])
+        with transaction.atomic():
+            fresh = Comment.objects.filter(pk=row.pk).first()
+            if fresh is None:
+                return None
+            for name, value in values.items():
+                setattr(fresh, name, value)
+            fresh.save(update_fields=[*values, "indexed"])
+            return fresh
 
 
 # ---- one comment, for its panel ---------------------------------------------

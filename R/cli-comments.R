@@ -18,6 +18,10 @@
 # The names shidashi gives a comment's folder, and this file a reply
 comment_id_pattern <- "^comment-[0-9]{6}T[0-9]{6}-[a-z0-9]{4}$"
 reply_id_pattern <- "^reply-[0-9]{6}T[0-9]{6}-[a-z0-9]{4}$"
+# shidashi's digest of the state key (subject code for subject modules; "*"
+# for group modules; comment_no_state_key before a subject was loaded)
+comment_subject_key_pattern <- "^[0-9a-f]{32}$"
+comment_no_state_key <- "db41907f4f43686fe19edc3d7eb1082"
 
 # `x` when it is one string, else ""
 comment_string <- function(x) {
@@ -28,8 +32,9 @@ comment_string <- function(x) {
 # comment (comment_id_pattern) with a meta.json; stops otherwise
 comment_folder <- function(path) {
   path <- as.character(path)
+  meta_file <- if (length(path) == 1L && !is.na(path)) file.path(path, "meta.json") else ""
   if (length(path) != 1L || is.na(path) || !dir.exists(path) || !grepl(comment_id_pattern, basename(path)) ||
-      !file.exists(file.path(path, "meta.json"))) {
+      !file.exists(meta_file) || dir.exists(meta_file)) {
     stop(sprintf("%s is not a comment's folder.", paste(path, collapse = " ")), call. = FALSE)
   }
   normalizePath(path)
@@ -82,7 +87,20 @@ comment_pipeline_settings <- function(folder, meta = comment_meta(folder)) {
     settings <- tryCatch(as.list(asNamespace("ravepipeline")$load_yaml(file)), error = function(e) NULL)
   }
   if (!is.list(settings) || !length(settings)) {
-    settings <- if (is.list(meta$pipeline_settings)) meta$pipeline_settings else list()
+    # simplifyVector = TRUE turns JSON arrays of scalars into atomic vectors,
+    # matching ravepipeline::load_yaml() on pipeline-settings.yaml
+    simplified <- tryCatch(
+      asNamespace("jsonlite")$fromJSON(
+        file.path(folder, "meta.json"), simplifyVector = TRUE, simplifyDataFrame = FALSE, simplifyMatrix = FALSE
+      ),
+      error = function(e) NULL
+    )
+    fallback <- if (is.list(simplified) && is.list(simplified$pipeline_settings)) {
+      simplified$pipeline_settings
+    } else {
+      meta$pipeline_settings
+    }
+    settings <- if (is.list(fallback)) fallback else list()
   }
   names <- names(settings)
   if (is.null(names)) {
@@ -194,14 +212,22 @@ cli_comment_edit <- function(words, options, ctx) {
   }
   text <- NULL
   if ("comment" %in% given) {
+    if (is.null(input$comment)) {
+      stop("rave comment edit: `comment` cannot be null.", call. = FALSE)
+    }
     text <- trimws(paste(as.character(unlist(input$comment)), collapse = "\n"))
   }
   tags <- NULL
   if ("tags" %in% given) {
+    if (is.null(input$tags)) {
+      stop("rave comment edit: `tags` cannot be null.", call. = FALSE)
+    }
     tags <- as.character(unlist(input$tags))
   }
-  store <- comment_store_for(folder)
-  store$update(basename(folder), comment = text, tags = tags)
+  with_file_lock(file.path(dirname(folder), "tags.json"), {
+    store <- comment_store_for(folder)
+    store$update(basename(folder), comment = text, tags = tags)
+  })
   meta <- comment_meta(folder)
   if (ctx$json) {
     cli_out(cli_json(list(
@@ -234,9 +260,10 @@ comment_replies <- function(folder, strict = FALSE) {
     }
     return(list())
   }
+  fields <- c("id", "author", "created_at", "updated_at", "text")
   replies <- replies[vapply(replies, function(reply) is.list(reply) && nzchar(comment_string(reply$id)), NA)]
   lapply(replies, function(reply) {
-    lapply(reply[c("id", "author", "created_at", "updated_at", "text")], comment_string)
+    stats::setNames(lapply(fields, function(name) comment_string(reply[[name]])), fields)
   })
 }
 
@@ -439,21 +466,55 @@ comment_md_table <- function(header, rows) {
   c(line(header), paste0("|", paste(rep("---", length(header)), collapse = "|"), "|"), vapply(rows, line, ""))
 }
 
+# The subject code of a comment's record (matching launcher/comments.py's
+# subject_of()): "" when the comment has no subject state (a group module's
+# "*", or comment_no_state_key before a subject was loaded); else
+# `state_content`, falling back to `pipeline_settings$subject_code`
+comment_subject <- function(meta, saved = if (is.list(meta$pipeline_settings)) meta$pipeline_settings else list()) {
+  key <- comment_string(meta$digest)
+  if (!grepl(comment_subject_key_pattern, key) || identical(key, comment_no_state_key)) {
+    return("")
+  }
+  subject <- trimws(comment_string(meta$state_content))
+  if (!nzchar(subject)) {
+    subject <- trimws(comment_string(saved$subject_code))
+  }
+  gsub("[[:space:]]+", " ", subject)
+}
+
 # The files a comment's record lists under `key` ("screenshot", "figures",
 # "tables"), as paths relative to its folder: only plain ones (no "..", not
-# absolute) that are there
+# absolute, no symlinks pointing outside `folder`) that are regular files inside
+# `folder`
 comment_listed_files <- function(folder, meta, key) {
   files <- if (is.list(meta$files)) as.character(unlist(meta$files[[key]])) else character()
-  files <- files[!is.na(files) & nzchar(files) & !startsWith(files, "/") & !grepl("(^|/)[.][.](/|$)", files)]
-  files[file.exists(file.path(folder, files)) & !dir.exists(file.path(folder, files))]
+  files <- files[!is.na(files) & nzchar(files) & !startsWith(files, "/") &
+                   !grepl("\\", files, fixed = TRUE) & !grepl("(^|/)[.][.](/|$)", files)]
+  if (!length(files)) {
+    return(character())
+  }
+  inside <- tryCatch(normalizePath(folder, mustWork = TRUE), error = function(e) "")
+  if (!nzchar(inside)) {
+    return(character())
+  }
+  prefix <- paste0(sub("/+$", "", inside), "/")
+  keep <- vapply(files, function(name) {
+    path <- file.path(folder, name)
+    if (!file.exists(path) || dir.exists(path)) {
+      return(FALSE)
+    }
+    resolved <- tryCatch(normalizePath(path, mustWork = TRUE), error = function(e) "")
+    nzchar(resolved) && startsWith(resolved, prefix)
+  }, FALSE, USE.NAMES = FALSE)
+  files[keep]
 }
 
 # The Markdown of one comment of a report, as lines: the heading "<number>.
 # <module> - <subject>", who wrote it and when, its tags, project, session
 # and id, its text as a quote, the replies, the screenshot and the figures
 # (copied to <output>/report_images/<number>-<id>/, which the lines name), the
-# tables (the first 20 rows of each), the inputs and outputs of the commented
-# area and the saved settings of the pipeline.
+# tables (the first 20 rows and 30 columns of each), the inputs and outputs of
+# the commented area and the saved settings of the pipeline.
 comment_report_section <- function(folder, number, output) {
   id <- basename(folder)
   meta <- comment_meta(folder)
@@ -463,8 +524,12 @@ comment_report_section <- function(folder, number, output) {
   if (!nzchar(module)) {
     module <- comment_module_id(meta)
   }
-  subject <- comment_string(saved$subject_code)
+  subject <- comment_subject(meta, saved)
   heading <- paste(c(if (nzchar(module)) module else "Comment", if (nzchar(subject)) subject), collapse = " - ")
+  author <- trimws(comment_string(meta$author))
+  if (!nzchar(author)) {
+    author <- "unknown"
+  }
   tags <- as.character(unlist(meta$tags))
   facts <- c(
     Tags = paste(tags, collapse = ", "), Project = comment_string(saved$project_name),
@@ -474,7 +539,7 @@ comment_report_section <- function(folder, number, output) {
   facts <- facts[nzchar(facts)]
   lines <- c(
     sprintf("# %d\\. %s", number, comment_md_text(heading)), "",
-    sprintf("**%s**, %s", comment_md_text(comment_string(meta$author)),
+    sprintf("**%s**, %s", comment_md_text(author),
             comment_md_text(comment_time_text(meta$created_at))), "",
     paste0("- ", names(facts), ": ", vapply(facts, comment_md_text, "")), "",
     comment_md_quote(meta$comment), ""
@@ -484,19 +549,24 @@ comment_report_section <- function(folder, number, output) {
   if (length(replies)) {
     lines <- c(lines, "## Replies", "")
     for (reply in replies) {
+      reply_author <- trimws(comment_string(reply$author))
+      if (!nzchar(reply_author)) {
+        reply_author <- "unknown"
+      }
       lines <- c(
         lines,
-        sprintf("**%s**, %s", comment_md_text(reply$author), comment_md_text(comment_time_text(reply$created_at))),
+        sprintf("**%s**, %s", comment_md_text(reply_author), comment_md_text(comment_time_text(reply$created_at))),
         "", comment_md_quote(reply$text), ""
       )
     }
   }
 
-  # Images: copied under names of this file's own making
+  # Images: copied under names of this file's own making (no SVG, which can
+  # carry scripts: matching launcher/comments.py's IMAGE_TYPES)
   files_dir <- file.path("report_images", sprintf("%03d-%s", number, id))
   image <- function(file, name, label) {
     extension <- tolower(tools::file_ext(file))
-    if (!extension %in% c("png", "jpg", "jpeg", "gif", "svg", "webp")) {
+    if (!extension %in% c("png", "jpg", "jpeg", "gif", "webp")) {
       return(character())
     }
     target <- file.path(files_dir, paste0(name, ".", extension))
@@ -523,20 +593,30 @@ comment_report_section <- function(folder, number, output) {
 
   tables <- comment_listed_files(folder, meta, "tables")
   shown <- unlist(lapply(seq_along(tables), function(i) {
+    table_path <- file.path(folder, tables[[i]])
+    large <- isTRUE(file.size(table_path) > 5 * 1024 * 1024)
     data <- tryCatch(
-      utils::read.csv(file.path(folder, tables[[i]]), check.names = FALSE, colClasses = "character",
-                      na.strings = character(), encoding = "UTF-8"),
+      utils::read.csv(table_path, check.names = FALSE, colClasses = "character",
+                      na.strings = character(), encoding = "UTF-8",
+                      nrows = if (large) 21L else -1L),
       error = function(e) NULL
     )
     if (is.null(data) || !ncol(data)) {
       return(character())
     }
+    names(data)[[1L]] <- sub("^\ufeff", "", names(data)[[1L]])
+    if (ncol(data) > 30L) {
+      data <- data[, seq_len(30L), drop = FALSE]
+    }
     first <- utils::head(data, 20L)
     rows <- lapply(seq_len(nrow(first)), function(j) vapply(first[j, , drop = TRUE], as.character, ""))
+    more_note <- if (nrow(data) > 20L) {
+      c(if (large) "The first 20 rows." else sprintf("The first 20 of %d rows.", nrow(data)), "")
+    }
     c(
       sprintf("Table %d: %s", i, comment_md_text(basename(tables[[i]]))), "",
       comment_md_table(names(data), rows), "",
-      if (nrow(data) > 20L) c(sprintf("The first 20 of %d rows.", nrow(data)), "")
+      more_note
     )
   }))
   if (length(shown)) {
@@ -560,14 +640,25 @@ comment_report_section <- function(folder, number, output) {
   }
 
   settings_file <- file.path(folder, "pipeline-settings.yaml")
-  if (file.exists(settings_file)) {
+  settings_lang <- "yaml"
+  text <- character()
+  if (file.exists(settings_file) && !dir.exists(settings_file)) {
     text <- tryCatch(readLines(settings_file, warn = FALSE, encoding = "UTF-8"), error = function(e) character())
-    if (length(text)) {
-      # A fence longer than any run of "~" in the text
-      runs <- regmatches(text, gregexpr("~+", text))
-      fence <- strrep("~", max(3L, nchar(unlist(runs))) + 1L)
-      lines <- c(lines, "## Pipeline settings", "", paste0(fence, "yaml"), text, fence, "")
+  }
+  if (!length(text) && length(saved)) {
+    settings_lang <- "json"
+    text <- strsplit(comment_json(saved), "\r?\n")[[1]]
+  }
+  if (length(text)) {
+    joined <- paste(text, collapse = "\n")
+    if (nchar(joined) > 200000L) {
+      joined <- paste0(substr(joined, 1L, 200000L), "\n... (cut: the export has all of it)")
+      text <- strsplit(joined, "\n", fixed = TRUE)[[1]]
     }
+    # A fence longer than any run of "~" in the text
+    runs <- regmatches(text, gregexpr("~+", text))
+    fence <- strrep("~", max(3L, nchar(unlist(runs))) + 1L)
+    lines <- c(lines, "## Pipeline settings", "", paste0(fence, settings_lang), text, fence, "")
   }
   lines
 }
@@ -636,6 +727,7 @@ cli_comment_report <- function(words, options, ctx) {
   }
   dir.create(output, recursive = TRUE, showWarnings = FALSE)
   output <- normalizePath(output)
+  unlink(file.path(output, "report_images"), recursive = TRUE)
   markdown <- file.path(output, "report.md")
   write_lines_atomic(markdown, enc2utf8(comment_report_markdown(folders, output, title, comment_string(input$by))))
 

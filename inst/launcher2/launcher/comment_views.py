@@ -47,6 +47,7 @@ from django.views.decorators.http import require_GET, require_POST
 from . import comments
 from .actions import get_runner, new_action, start_words
 from .auth import (
+    allowed_profile,
     can_edit_comment,
     default_profile_for,
     resolve_session_group,
@@ -60,10 +61,14 @@ from .views import CANNOT_START, _error, _https_base, _local, remote_host
 PER_PAGE = 25
 REPORT_FORMATS = ("html", "zip")
 REPORT_TITLE = "RAVE comments"
+MAX_FILTER_TAGS = 50
+MAX_IDS = 5000
 
 NO_COMMENT = "There is no such comment."
 GONE = "This comment's files are no longer there. Update the table."
 NOTHING_TICKED = "Tick the comments first."
+TOO_MANY_TAGS = f"Choose at most {MAX_FILTER_TAGS} tags."
+TOO_MANY_IDS = "Too many comments ticked at once; use Select all instead."
 DAY_TEXT = "A date must be a day, as 2026-12-22."
 SUBJECT_TEXT = "Choose a subject from the list."
 PAGE_TEXT = "The page must be a number."
@@ -123,6 +128,8 @@ class Filters:
         self.start = _day(params.get("from", ""))
         self.end = _day(params.get("to", ""))
         self.tags = comments.clean_tags(params.getlist("tag"))
+        if len(self.tags) > MAX_FILTER_TAGS:
+            raise Refused(TOO_MANY_TAGS)
         self.subject = params.get("subject", "").strip()
         if self.subject and not comments.SUBJECT_KEY.fullmatch(self.subject):
             raise Refused(SUBJECT_TEXT)
@@ -176,6 +183,8 @@ def _ids(text: str) -> list:
         if not piece.isdigit() or len(piece) > 18:
             raise Refused(NOTHING_TICKED)
         found.append(int(piece))
+        if len(found) > MAX_IDS:
+            raise Refused(TOO_MANY_IDS)
     return found
 
 
@@ -198,7 +207,8 @@ def menus(user) -> dict:
     person sees. {"tags": [...], "subjects": [{"key", "label"}]}"""
     rows = visible_comments(user)
     tags = set()
-    for text in rows.exclude(tags_text="").values_list("tags", flat=True).distinct():
+    for text in (rows.exclude(tags_text="").order_by()
+                 .values_list("tags", flat=True).distinct()):
         try:
             tags.update(tag for tag in json.loads(text) if isinstance(tag, str))
         except (ValueError, TypeError):
@@ -498,14 +508,23 @@ def archive(request):
     wanted = request.POST.get("archive", "1") != "0"
     ids = list(rows.values_list("pk", flat=True))
     if wanted:
-        marked = set(CommentArchive.objects.filter(user=request.user, comment_id__in=ids)
-                     .values_list("comment_id", flat=True))
+        marked = set()
+        for start in range(0, len(ids), 500):
+            marked.update(
+                CommentArchive.objects.filter(
+                    user=request.user, comment_id__in=ids[start:start + 500]
+                ).values_list("comment_id", flat=True)
+            )
         new = [CommentArchive(user=request.user, comment_id=pk) for pk in ids if pk not in marked]
-        CommentArchive.objects.bulk_create(new, ignore_conflicts=True)
+        CommentArchive.objects.bulk_create(new, batch_size=500, ignore_conflicts=True)
         count = len(new)
         text = f"Archived {_plural(count, 'comment')}." if count else "Archived already."
     else:
-        count = CommentArchive.objects.filter(user=request.user, comment_id__in=ids).delete()[0]
+        count = 0
+        for start in range(0, len(ids), 500):
+            count += CommentArchive.objects.filter(
+                user=request.user, comment_id__in=ids[start:start + 500]
+            ).delete()[0]
         text = f"Unarchived {_plural(count, 'comment')}." if count else "Not archived."
     return JsonResponse({"text": text, "count": count})
 
@@ -520,7 +539,8 @@ def _zip_folder(archive_file, folder, prefix: str) -> int:
     Left out: hidden files and folders, links, and SKIPPED_ENDINGS."""
     added = 0
     for where, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders if not name.startswith("."))
+        folders[:] = sorted(name for name in folders
+                            if not name.startswith(".") and not name.endswith(SKIPPED_ENDINGS))
         for name in sorted(names):
             path = os.path.join(where, name)
             if (name.startswith(".") or name.endswith(SKIPPED_ENDINGS)
@@ -553,19 +573,23 @@ def export(request):
         return _back_with(request, refused.text)
     scratch = tempfile.TemporaryFile()
     added = 0
-    with zipfile.ZipFile(scratch, "w", zipfile.ZIP_DEFLATED) as archive_file:
-        for row in rows.iterator():
-            folder = comments.folder_of(row)
-            if folder is None or not folder.is_dir():
-                continue
-            prefix = f"{row.session_id}/{row.comment_id}"
-            if row.source == "vanilla":
-                prefix = f"vanilla/{prefix}"
-            added += _zip_folder(archive_file, folder, prefix)
-    if not added:
+    try:
+        with zipfile.ZipFile(scratch, "w", zipfile.ZIP_DEFLATED) as archive_file:
+            for row in rows.iterator():
+                folder = comments.folder_of(row)
+                if folder is None or not folder.is_dir():
+                    continue
+                prefix = f"{row.session_id}/{row.comment_id}"
+                if row.source == "vanilla":
+                    prefix = f"vanilla/{prefix}"
+                added += _zip_folder(archive_file, folder, prefix)
+        if not added:
+            scratch.close()
+            return _back_with(request, GONE)
+        scratch.seek(0)
+    except Exception:
         scratch.close()
-        return _back_with(request, GONE)
-    scratch.seek(0)
+        raise
     return FileResponse(scratch, as_attachment=True, filename=_stamp_name("rave-comments", "zip"),
                         content_type="application/zip")
 
@@ -625,16 +649,30 @@ def report_file(request, pk):
     if action is None or not html.is_file():
         return _back_with(request, REPORT_GONE)
     if action.target != "zip":
-        return FileResponse(open(html, "rb"), as_attachment=True, content_type="text/html",
-                            filename=_stamp_name("rave-comments-report", "html", action.created))
+        try:
+            handle = open(html, "rb")
+        except OSError:
+            return _back_with(request, REPORT_GONE)
+        response = FileResponse(
+            handle, as_attachment=True, content_type="text/html",
+            filename=_stamp_name("rave-comments-report", "html", action.created))
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
     scratch = tempfile.TemporaryFile()
-    with zipfile.ZipFile(scratch, "w", zipfile.ZIP_DEFLATED) as archive_file:
-        archive_file.write(html, "report.html")
-        if (folder / "report.md").is_file():
-            archive_file.write(folder / "report.md", "report.md")
-        if (folder / "report_images").is_dir():
-            _zip_folder(archive_file, folder / "report_images", "report_images")
-    scratch.seek(0)
+    try:
+        with zipfile.ZipFile(scratch, "w", zipfile.ZIP_DEFLATED) as archive_file:
+            archive_file.write(html, "report.html")
+            if (folder / "report.md").is_file():
+                archive_file.write(folder / "report.md", "report.md")
+            if (folder / "report_images").is_dir():
+                _zip_folder(archive_file, folder / "report_images", "report_images")
+        scratch.seek(0)
+    except OSError:
+        scratch.close()
+        return _back_with(request, REPORT_GONE)
+    except Exception:
+        scratch.close()
+        raise
     return FileResponse(scratch, as_attachment=True, content_type="application/zip",
                         filename=_stamp_name("rave-comments-report", "zip", action.created))
 
@@ -657,9 +695,14 @@ def reproduce(request, pk):
         return refused
     if not row.has_settings:
         return _error(NO_SETTINGS.format(ident=row.comment_id), 400)
-    profile = default_profile_for(user)
-    if profile is None:
-        return _error(NO_PROFILE if user.is_superuser else CANNOT_START, 403)
+    if user.is_superuser:
+        profile = default_profile_for(user)
+        if profile is None:
+            return _error(NO_PROFILE, 403)
+    else:
+        profile = allowed_profile(user)
+        if profile is None:
+            return _error(CANNOT_START, 403)
     group = None
     if row.group_id is not None and user.groups.filter(pk=row.group_id).exists():
         ok, group = resolve_session_group(user, row.group.name)

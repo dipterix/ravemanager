@@ -374,6 +374,67 @@ class IndexTests(CommentCase):
                 setattr(broken, field, value)
                 self.assertIsNone(comments.folder_of(broken))
 
+    def test_symlinked_comment_and_session_folders_are_ignored(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        target = make_comment(outside, session=S_ALICE, ident=C2)
+        os.makedirs(self.launcher / S_ALICE, exist_ok=True)
+        os.symlink(target, self.launcher / S_ALICE / C2)
+        os.symlink(outside / S_ALICE, self.launcher / S_BOB)
+        self.assertEqual(comments.scan()["added"], 0)
+        self.assertEqual(Comment.objects.count(), 0)
+        fake_row = Comment(source="launcher", relpath=f"{S_ALICE}/{C2}",
+                           session_id=S_ALICE, comment_id=C2)
+        self.assertIsNone(comments.folder_of(fake_row))
+        fake_session_row = Comment(source="launcher", relpath=f"{S_BOB}/{C2}",
+                                   session_id=S_BOB, comment_id=C2)
+        self.assertIsNone(comments.folder_of(fake_session_row))
+
+    def test_deleting_meta_json_removes_the_row_on_scan_and_index_one(self):
+        folder1 = make_comment(self.launcher, ident=C1)
+        folder2 = make_comment(self.launcher, ident=C2)
+        comments.scan()
+        os.unlink(os.path.join(folder1, "meta.json"))
+        self.assertEqual(comments.scan()["removed"], 1)
+        self.assertFalse(Comment.objects.filter(comment_id=C1).exists())
+        os.unlink(os.path.join(folder2, "meta.json"))
+        self.assertIsNone(comments.index_one(self.row(C2)))
+        self.assertFalse(Comment.objects.filter(comment_id=C2).exists())
+
+    def test_row_counts_only_valid_figures_and_tables_inside_the_folder(self):
+        folder = make_comment(self.launcher)
+        (Path(folder) / "figures" / "vector.svg").write_text("<svg></svg>")
+        rewrite_meta(folder, files={
+            "screenshot": "screenshot.png",
+            "figures": [
+                "figures/figure-01-power_explorer-brain_viewer.png",
+                "figures/vector.svg",
+                "figures/missing.png",
+                "../escape.png",
+            ],
+            "tables": ["tables/table-01-electrodes.csv", "/etc/hosts"],
+        })
+        comments.scan()
+        row = self.row()
+        self.assertEqual((row.figures, row.tables), (1, 1))
+
+    def test_index_one_does_not_overwrite_owner_or_reinsert_deleted_row(self):
+        folder = make_comment(self.launcher, session=S_UNKNOWN, ident=C4)
+        comments.scan()
+        stale = self.row(C4)
+        self.assertIsNone(stale.user_id)
+        # another scan adopted the orphan after its session became known
+        Session.objects.create(id=S_UNKNOWN, user=self.bob)
+        comments.scan()
+        rewrite_meta(folder, comment="edited")
+        refreshed = comments.index_one(stale)
+        self.assertEqual(refreshed.user, self.bob)
+        self.assertEqual(refreshed.preview, "edited")
+        # deleting the row concurrently must not be undone by index_one()
+        Comment.objects.filter(pk=refreshed.pk).delete()
+        self.assertIsNone(comments.index_one(refreshed))
+        self.assertFalse(Comment.objects.filter(pk=refreshed.pk).exists())
+
 
 class AccessTests(CommentCase):
     def setUp(self):
@@ -602,11 +663,17 @@ class TableTests(PageCase):
         for query, text in (({"from": "yesterday"}, "A date must be a day, as 2026-12-22."),
                             ({"to": "2026-13-45"}, "A date must be a day, as 2026-12-22."),
                             ({"subject": "DemoSubject"}, "Choose a subject from the list."),
-                            ({"page": "two"}, "The page must be a number.")):
+                            ({"page": "two"}, "The page must be a number."),
+                            ({"tag": [f"t{i}" for i in range(51)]}, "Choose at most 50 tags.")):
             with self.subTest(query=query):
                 response = self.table(**query)
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"], text)
+
+    def test_admin_lists_comments_and_archives_read_only(self):
+        for model in ("comment", "commentarchive"):
+            self.assertEqual(self.client.get(f"/admin/launcher/{model}/").status_code, 200)
+            self.assertEqual(self.client.get(f"/admin/launcher/{model}/add/").status_code, 403)
 
     def test_the_table_comes_in_pages_of_25(self):
         Session.objects.create(id="session-261201-090000-EST-MANY", user=self.alice)
@@ -952,6 +1019,10 @@ class ExportTests(PageCase):
         for name in ("replies.json.lock", "meta.json.tmp", ".DS_Store"):
             with open(os.path.join(self.f1, name), "w") as handle:
                 handle.write("x")
+        lock_dir = os.path.join(self.f1, "edit.lock")
+        os.mkdir(lock_dir)
+        with open(os.path.join(lock_dir, "pid"), "w") as handle:
+            handle.write("1234")
         os.symlink("/etc/hosts", os.path.join(self.f1, "figures", "hosts.png"))
         response = self.remote(self.alice).get("/comments/export/", {"ids": str(self.pk(C1))})
         prefix = f"{S_ALICE}/{C1}/"
@@ -1091,6 +1162,7 @@ class ReportTests(PageCase):
         response = alice.get(f"/comments/report/{action.pk}/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "text/html")
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
         self.assertRegex(response["Content-Disposition"],
                          r'^attachment; filename="rave-comments-report-\d{8}-\d{6}\.html"$')
         self.assertEqual(b"".join(response.streaming_content), b"<html>the report</html>")
@@ -1183,6 +1255,15 @@ class ReproduceTests(PageCase):
         response = self.remote(self.bob).post(f"/comments/{self.pk(C4)}/reproduce/")
         self.assertEqual(response.status_code, 403)
         self.assertIn("cannot start RAVE sessions", response.json()["error"])
+        # a user in an enabled group with no profile cannot start sessions either
+        # (same rule as Apps' allowed_profile())
+        empty_group = Group.objects.create(name="viewers")
+        GroupSettings.objects.create(group=empty_group, profile="", enabled=True)
+        self.bob.groups.add(empty_group)
+        response = self.remote(self.bob).post(f"/comments/{self.pk(C4)}/reproduce/")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("cannot start RAVE sessions", response.json()["error"])
+        self.bob.groups.remove(empty_group)
         self.assertEqual(self.remote(self.bob).post(
             f"/comments/{self.pk(C1)}/reproduce/").status_code, 404)
         Profile.objects.all().delete()

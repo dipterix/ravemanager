@@ -309,12 +309,15 @@ profile_comment_dir <- function(config, home = Sys.getenv("HOME")) {
   value <- paths$comments
   if (!is.character(value) || length(value) != 1 || is.na(value) || !nzchar(value)) {
     build_root <- if (is.list(config) && is.list(config$build)) config$build$root
-    if (!length(build_root)) {
+    if (!is.character(build_root) || length(build_root) != 1 || is.na(build_root) || !nzchar(build_root)) {
       return(NULL)
     }
     value <- profile_default_comments
   }
   if (identical(value, "~") || startsWith(value, "~/")) {
+    if (!is.character(home) || length(home) != 1 || is.na(home) || !nzchar(home)) {
+      return(NULL)
+    }
     value <- paste0(home, substring(value, 2L))
   }
   file_path(value)

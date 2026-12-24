@@ -134,6 +134,12 @@ test_that("comment edit changes the text and the tags through shidashi's store, 
   run <- run_comment("edit", folder, input_file(list(text = "x")))
   expect_identical(run$status, 1L)
   expect_match(run$err, "rave comment edit: the input has neither `comment` nor `tags`.", fixed = TRUE)
+  run <- run_comment("edit", folder, input_file(list(comment = NULL)))
+  expect_identical(run$status, 1L)
+  expect_match(run$err, "rave comment edit: `comment` cannot be null.", fixed = TRUE)
+  run <- run_comment("edit", folder, input_file(list(tags = NULL)))
+  expect_identical(run$status, 1L)
+  expect_match(run$err, "rave comment edit: `tags` cannot be null.", fixed = TRUE)
 })
 
 test_that("comment edit says to update RAVE when its shidashi cannot change comments", {
@@ -204,6 +210,21 @@ test_that("comment reply adds replies in order, and lets only its author change 
   expect_identical(ravemanager:::comment_replies(folder), changed)
 })
 
+test_that("comment_replies() keeps named fields when optional keys are absent in replies.json", {
+  skip_if_not_installed("jsonlite")
+  folder <- make_test_comment(comment_root())
+  replies_file <- file.path(folder, "replies.json")
+  writeLines('{"replies": [{"id": "reply-261222T140200-abcd", "author": "bob", "text": "one"}]}', replies_file)
+  parsed <- ravemanager:::comment_replies(folder)
+  expect_length(parsed, 1L)
+  expect_identical(names(parsed[[1]]), c("id", "author", "created_at", "updated_at", "text"))
+  expect_identical(parsed[[1]][c("created_at", "updated_at")], list(created_at = "", updated_at = ""))
+  run <- run_comment("reply", folder, input_file(list(author = "carol", text = "two")))
+  expect_identical(run$status, 0L)
+  saved <- read_json(replies_file)$replies
+  expect_identical(names(saved[[1]]), c("id", "author", "created_at", "updated_at", "text"))
+})
+
 test_that("replies that cannot be read are not written over", {
   skip_if_not_installed("jsonlite")
   folder <- make_test_comment(comment_root())
@@ -271,11 +292,15 @@ test_that("comment_apply_settings() loads the saved settings into the session's 
   expect_error(ravemanager:::comment_apply_settings(folder, file.path(root, "session two"), open = fake$open),
                "has no module power_explorer.", fixed = TRUE)
 
-  # without the file, the record's copy
+  # without the file, the record's copy (JSON scalar arrays simplify to atomic vectors)
   unlink(file.path(folder, "pipeline-settings.yaml"))
+  meta <- read_json(file.path(folder, "meta.json"))
+  meta$pipeline_settings <- list(project_name = "demo", subject_code = "DemoSubject", electrodes = list(1L, 2L, 3L))
+  writeLines(as.character(asNamespace("jsonlite")$toJSON(meta, auto_unbox = TRUE, null = "null", pretty = TRUE)),
+             file.path(folder, "meta.json"))
   fake <- fake_pipeline(module_dir)
   ravemanager:::comment_apply_settings(folder, session, open = fake$open)
-  expect_identical(fake$seen$settings, list(project_name = "demo", subject_code = "DemoSubject"))
+  expect_identical(fake$seen$settings, list(project_name = "demo", subject_code = "DemoSubject", electrodes = 1:3))
   # no settings at all, and a module that cannot be a folder's name
   bare <- ravemanager:::comment_folder(make_test_comment(root, id = "comment-261222T103500-7qju", settings = NULL))
   expect_error(ravemanager:::comment_apply_settings(bare, session, open = fake$open),
@@ -383,17 +408,41 @@ test_that("the Markdown of a report escapes what people typed and shows every pa
   at <- which(lines == "## Pipeline settings")
   expect_identical(lines[at + 2:5], c("~~~~yaml", "project_name: demo", "subject_code: DemoSubject", "~~~~"))
 
-  # a file the record lists outside the comment's folder is not copied
+  # a file the record lists outside the comment's folder, a symlink outside it,
+  # or an SVG is not copied
   odd <- ravemanager:::comment_folder(make_test_comment(
-    root, id = "comment-261222T103500-odd2", settings = NULL,
-    meta = list(files = list(screenshot = "../../secret.png", figures = list("/etc/hosts", "figures/gone.png")))
+    root, id = "comment-261222T103500-odd2", settings = NULL, author = "",
+    meta = list(files = list(
+      screenshot = "../../secret.png",
+      figures = list("/etc/hosts", "figures/gone.png", "figures/link.png", "figures/script.svg")
+    ))
   ))
   writeBin(tiny_png(), file.path(root, "secret.png"))
+  file.symlink(file.path(root, "secret.png"), file.path(odd, "figures", "link.png"))
+  writeLines("<svg><script>alert(1)</script></svg>", file.path(odd, "figures", "script.svg"))
   lines <- ravemanager:::comment_report_section(odd, 1L, output)
   expect_false(any(grepl("![", lines, fixed = TRUE)))
   expect_false(dir.exists(file.path(output, "report_images", paste0("001-", basename(odd)))))
   expect_false("## Pipeline settings" %in% lines)
   expect_identical(lines[[1]], "# 1\\. Power Explorer")
+  expect_true(any(startsWith(lines, "**unknown**, ")))
+
+  # subject comes from state_content (not group "*" or NO_STATE_KEY), and
+  # meta$pipeline_settings is shown as JSON when pipeline-settings.yaml is absent
+  state_only <- ravemanager:::comment_folder(make_test_comment(
+    root, id = "comment-261222T103500-st01", settings = NULL,
+    meta = list(state_content = "Sub01")
+  ))
+  expect_identical(ravemanager:::comment_report_section(state_only, 1L, output)[[1]],
+                   "# 1\\. Power Explorer \\- Sub01")
+  group_comment <- ravemanager:::comment_folder(make_test_comment(
+    root, id = "comment-261222T103500-gr01",
+    meta = list(digest = "*", state_content = NULL)
+  ))
+  unlink(file.path(group_comment, "pipeline-settings.yaml"))
+  group_lines <- ravemanager:::comment_report_section(group_comment, 1L, output)
+  expect_identical(group_lines[[1]], "# 1\\. Power Explorer")
+  expect_true("~~~~json" %in% group_lines)
 })
 
 test_that("comment report writes the Markdown, the pictures and one HTML file", {
@@ -438,10 +487,11 @@ test_that("comment report writes the Markdown, the pictures and one HTML file", 
   expect_true(grepl("My &quot;report&quot; &lt;i&gt;x&lt;/i&gt;|My \"report\" &lt;i&gt;x&lt;/i&gt;", html))
   expect_true(grepl("Project Overview", html, fixed = TRUE))
 
-  # the plain output is the HTML file's path
+  # the plain output is the HTML file's path, and stale report_images are cleared
   run <- run_comment("report", paste0("--output=", output), input_file(list(comments = list(two))))
   expect_identical(run[c("status", "out")], list(status = 0L, out = json$html))
   expect_false(any(grepl("Power Explorer", readLines(json$markdown), fixed = TRUE)))
+  expect_false(dir.exists(file.path(output, "report_images", paste0("001-", basename(one)))))
 
   run <- run_comment("report", input_file(list(comments = list(one))))
   expect_match(run$err, "rave comment report needs --output=<folder>.", fixed = TRUE)

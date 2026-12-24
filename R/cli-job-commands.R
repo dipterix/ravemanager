@@ -62,7 +62,7 @@ job_start_runner <- function(job, ctx) {
 # restart (job_restart()) clears them
 job_restart_cleared <- c(
   "RunnerPid", "Pid", "Started", "URL", "StopRequested", "StoppedBy", "Error", "ExitStatus", "Finished",
-  "Message", "Warnings"
+  "Message", "Warnings", "FromComment", "CommentModule"
 )
 
 # Starts session job `job` again, for `rave job start --type=rave_session

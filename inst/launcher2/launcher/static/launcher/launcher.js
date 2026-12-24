@@ -461,6 +461,39 @@
   var toastAfter = null;
   // action key -> what to do when the action's toast comes
   var actionDone = {};
+  // recently arrived toasts (bounded), so a callback registered after an
+  // action already finished during a concurrent /state/ poll still fires
+  var RECENT_TOASTS = 20;
+  var recentActionToasts = {};
+  var recentActionOrder = [];
+  var recentJobToasts = {};
+  var recentJobOrder = [];
+
+  function rememberToast(map, order, key, toast) {
+    if (!key) {
+      return;
+    }
+    if (!Object.prototype.hasOwnProperty.call(map, key)) {
+      order.push(key);
+      while (order.length > RECENT_TOASTS) {
+        delete map[order.shift()];
+      }
+    }
+    map[key] = toast;
+  }
+
+  function onActionDone(key, done) {
+    if (!key) {
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(recentActionToasts, key)) {
+      var toast = recentActionToasts[key];
+      delete recentActionToasts[key];
+      done(toast);
+    } else {
+      actionDone[key] = done;
+    }
+  }
 
   // The tab's last toast id, when its last /state/ was less than a minute ago
   function loadAfter() {
@@ -492,10 +525,18 @@
       data.toasts.forEach(function (toast) {
         var action = actionKey(toast);
         showToast(toast.level, toast.text, toast.job || action, [action]);
-        if (action && actionDone[action]) {
-          var done = actionDone[action];
-          delete actionDone[action];
-          done(toast);
+        if (action) {
+          if (actionDone[action]) {
+            var done = actionDone[action];
+            delete actionDone[action];
+            done(toast);
+          } else {
+            rememberToast(recentActionToasts, recentActionOrder, action, toast);
+          }
+        }
+        if (toast.job && (toast.level === 'success' || toast.level === 'danger' ||
+            (toast.level === 'info' && /\bwas stopped\b/.test(String(toast.text || ''))))) {
+          rememberToast(recentJobToasts, recentJobOrder, toast.job, toast);
         }
         commentsToast(toast);
       });
@@ -2647,6 +2688,18 @@
     for (var j = 0; j < buttons.length; j++) {
       buttons[j].disabled = number === 0;
     }
+    var reportMenu = commentsUi.root.querySelector('[data-launcher-comments-report-menu]');
+    if (reportMenu) {
+      reportMenu.classList.toggle('launcher-menu-disabled', number === 0);
+      var summary = reportMenu.querySelector('summary');
+      if (summary) {
+        summary.setAttribute('aria-disabled', number === 0 ? 'true' : 'false');
+        summary.tabIndex = number === 0 ? -1 : 0;
+      }
+      if (number === 0) {
+        reportMenu.removeAttribute('open');
+      }
+    }
   }
 
   function showLastReport(url) {
@@ -2744,6 +2797,20 @@
     showCommentMenus(data.tags, data.subjects);
     if (!commentsUi.count) {
       commentsUi.allMatching = false;
+      commentsUi.ticked = {};
+    } else if (commentsUi.page === 1) {
+      var shown = commentsUi.box.querySelectorAll('[data-launcher-comment-tick]');
+      if (shown.length >= commentsUi.count) {
+        var present = {};
+        for (var i = 0; i < shown.length; i++) {
+          present[shown[i].value] = true;
+        }
+        Object.keys(commentsUi.ticked).forEach(function (id) {
+          if (!present[id]) {
+            delete commentsUi.ticked[id];
+          }
+        });
+      }
     }
     markOpenComment();
     syncComments();
@@ -2763,15 +2830,19 @@
       : request('GET', URLS.commentsTable + '?' + params.toString());
     return asked.then(function (answer) {
       commentsUi.loading--;
+      if (options.update && answer.ok && answer.data.text) {
+        showToast('success', answer.data.text, 'comments-update');
+      }
       // A newer request counts: the filters changed meanwhile
       if (token !== commentsUi.token) {
+        // The scan just finished: redraw once so the newer view sees it
+        if (options.update && answer.ok) {
+          loadComments({ quiet: true });
+        }
         return;
       }
       if (answer.ok && typeof answer.data.html === 'string') {
         drawComments(answer.data);
-        if (options.update) {
-          showToast('success', answer.data.text, 'comments-update');
-        }
       } else if (!options.quiet) {
         showToast('danger', answer.data.error || statusText(answer.status), 'comments-table');
       }
@@ -2871,19 +2942,23 @@
     if (button) {
       button.disabled = true;
     }
-    request('POST', url, fields).then(function (answer) {
+    var restore = function () {
       if (button) {
         button.disabled = false;
+        if (commentsUi && commentsUi.root.contains(button)) {
+          syncComments();
+        }
       }
+    };
+    request('POST', url, fields).then(function (answer) {
+      restore();
       if (answer.ok) {
         done(answer.data);
       } else {
         showToast('danger', answer.data.error || statusText(answer.status));
       }
     }, function () {
-      if (button) {
-        button.disabled = false;
-      }
+      restore();
       showToast('danger', NO_ANSWER);
     }).catch(logError);
   }
@@ -2921,8 +2996,12 @@
     if (!id || (kind !== 'edit' && kind !== 'reply')) {
       return;
     }
+    var submit = form.querySelector('[type="submit"]');
+    if (submit && submit.disabled) {
+      return;
+    }
     var url = URLS.comments + encodeURIComponent(id) + '/' + kind + '/';
-    commentPost(url, new URLSearchParams(new FormData(form)), form.querySelector('[type="submit"]'),
+    commentPost(url, new URLSearchParams(new FormData(form)), submit,
       function (data) {
         if (commentsUi.open === id && typeof data.html === 'string') {
           var top = commentsUi.body.scrollTop;
@@ -2955,12 +3034,12 @@
       var key = actionKey(data);
       showToast('info', data.text, key);
       if (key && typeof data.url === 'string') {
-        actionDone[key] = function (toast) {
+        onActionDone(key, function (toast) {
           if (toast && toast.level === 'success') {
             showLastReport(data.url);
             window.location.assign(data.url);
           }
-        };
+        });
       }
       pollSoon();
     });
@@ -2975,11 +3054,16 @@
       var key = actionKey(data);
       showToast('info', data.text, key);
       if (key) {
-        actionDone[key] = function (toast) {
+        onActionDone(key, function (toast) {
           if (toast && toast.job && toast.level !== 'danger') {
             commentsUi.jobs[toast.job] = true;
+            if (Object.prototype.hasOwnProperty.call(recentJobToasts, toast.job)) {
+              var finished = recentJobToasts[toast.job];
+              delete recentJobToasts[toast.job];
+              commentsToast(finished);
+            }
           }
-        };
+        });
       }
       pollSoon();
     });
@@ -3008,7 +3092,8 @@
     if (!commentsUi || !toast || !toast.job || !commentsUi.jobs[toast.job]) {
       return;
     }
-    if (toast.level === 'danger') {
+    if (toast.level === 'danger' ||
+        (toast.level === 'info' && /\bwas stopped\b/.test(String(toast.text || '')))) {
       delete commentsUi.jobs[toast.job];
       return;
     }
@@ -3029,6 +3114,7 @@
     var afterBulk = function () {
       commentsUi.ticked = {};
       commentsUi.allMatching = false;
+      syncComments();
       loadComments();
       if (commentsUi.open) {
         openComment(commentsUi.open, true);

@@ -39,8 +39,8 @@
       <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="archive" title="Hide the ticked comments from your table (only yours)" disabled><i class="fas fa-box-archive" aria-hidden="true"></i> Archive</button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="unarchive" title="Show the ticked comments in your table again" disabled><i class="fas fa-box-open" aria-hidden="true"></i> Unarchive</button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="export" title="Download the ticked comments' folders as a zip" disabled><i class="fas fa-file-zipper" aria-hidden="true"></i> Export</button>
-      <details class="launcher-menu" data-launcher-comments-report-menu>
-        <summary class="btn btn-sm btn-outline-secondary" title="Make one report of the ticked comments"><i class="fas fa-file-lines" aria-hidden="true"></i> Report</summary>
+      <details class="launcher-menu launcher-menu-disabled" data-launcher-comments-report-menu>
+        <summary class="btn btn-sm btn-outline-secondary" title="Make one report of the ticked comments" aria-disabled="true" tabindex="-1"><i class="fas fa-file-lines" aria-hidden="true"></i> Report</summary>
         <div class="launcher-menu-list">
           <button type="button" class="btn btn-sm btn-link" data-launcher-comments="report" data-launcher-format="html" disabled>One HTML file</button>
           <button type="button" class="btn btn-sm btn-link" data-launcher-comments="report" data-launcher-format="zip" disabled>Zip: the HTML and its Markdown</button>

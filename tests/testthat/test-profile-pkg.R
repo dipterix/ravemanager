@@ -506,11 +506,11 @@ test_that("a pkg profile applies offline and leaves R's config and cache folders
   # Comments go to the account's RAVE folder, which is made; for this R only:
   # the saved settings keep ravepipeline's own folder
   comments <- file.path(fx$home, "Library", "Application Support", "RAVE", "comments")
-  expect_true(dir.exists(comments))
   skip_if_not(
     utils::packageVersion("ravepipeline") >= "0.2.0.18",
     "this ravepipeline has no comment_dir setting"
   )
+  expect_true(dir.exists(comments))
   expect_identical(out$comment_dir, normalizePath(comments))
   expect_false(identical(out$settings$comment_dir, normalizePath(comments)))
   expect_false(grepl("comments", paste(out$warnings, collapse = " "), fixed = TRUE))
@@ -1064,6 +1064,9 @@ test_that("profile_comment_dir() gives the field, the installer's default, or no
   expect_identical(dir(list(paths = list(comments = "/a/~/b"))), "/a/~/b")
   # another profile without the field keeps RAVE's own folder
   expect_null(dir(list(paths = list(data = "/d"))))
+  expect_null(dir(list(paths = list(), build = list(root = ""))))
+  expect_null(dir(list(paths = list(), build = list(root = NA_character_))))
+  expect_null(ravemanager:::profile_comment_dir(list(paths = list(comments = "~/c")), home = ""))
   expect_null(dir(list()))
   expect_null(dir(NULL))
 })
