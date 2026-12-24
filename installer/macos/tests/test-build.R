@@ -1016,6 +1016,12 @@ test_that("the smoke root is laid out like /Applications/rave, and RAVE's copies
     expect_true(file.exists(file.path(root, "ExternBin", "pandoc", "pandoc")))
     expect_true(file.exists(file.path(root, "UserPreferences", "shared", "data", "R", "threeBrain",
                                       "N27", "RAVE", "file.txt")))
+    # The folder of the accounts' own settings and cache folders (the
+    # profile's paths/r_user_config and paths/r_user_cache), which the
+    # postinstall makes in a real install
+    expect_identical(lay$users, file.path(root, "UserPreferences", "shared", "users"))
+    expect_true(dir.exists(lay$users))
+    expect_length(list.files(lay$users, all.files = TRUE, no.. = TRUE), 0L)
     expect_match(lay$home, " ", fixed = TRUE)
     # The smoke start's TMPDIR has no space or tab, or its R would not start
     expect_false(grepl("[[:space:]]", lay$tmp))
@@ -1058,25 +1064,32 @@ test_that("the smoke check lists changes in the smoke root's admin-controlled pa
   before <- smoke_snapshot(lay)
   # Paths relative to the smoke root; "." is the root itself
   expect_true(all(c(".", "current", "r4.6/bin/rave", "profiles/rave.dcf", "data/data_dir",
-                    "UserPreferences/shared/data/R/threeBrain",
+                    "UserPreferences/shared/data/R/threeBrain", "UserPreferences/shared/users",
                     "UserPreferences/shared/data/R/shidashi/bslib-bare/file.txt") %in% names(before)))
   expect_false(any(startsWith(names(before), "UserPreferences/shared/data/R/threeBrain/")))
   expect_identical(snapshot_changes(before, smoke_snapshot(lay)), character())
 
   # What any account may write at run time: subject data, the templates folder
-  # (threeBrain's caches, a new template), Finder's .DS_Store files, and the
-  # folders outside the root
+  # (threeBrain's caches, a new template), the account's own settings and
+  # cache folders, which the installer's profile names inside the root
+  # (RAVE's settings file, the link to the shared snippets), Finder's
+  # .DS_Store files, and the folders outside the root
   writeLines("x", file.path(lay$data[[1]], "subject.txt"))
   dir.create(file.path(lay$data[[2]], "sub", "deeper"), recursive = TRUE)
   writeLines("{}", file.path(lay$three_brain, "N27", "RAVE", "new.json"))
   dir.create(file.path(lay$three_brain, "fsaverage"))
+  own <- file.path(lay$users, "someone")
+  dir.create(file.path(own, "config", "R", "raveio"), recursive = TRUE)
+  writeLines("data_dir: x", file.path(own, "config", "R", "raveio", "settings.yaml"))
+  dir.create(file.path(own, "cache", "R", "raveio"), recursive = TRUE)
+  file.symlink(file.path(lay$shared, "R", "raveio"), file.path(own, "cache", "R", "raveio", "rave-gists-main"))
   writeLines("x", file.path(lay$build, ".DS_Store"))
   for (d in c(lay$runtime, lay$home, lay$tmp)) {
     writeLines("x", file.path(d, "new.txt"))
   }
   after <- smoke_snapshot(lay)
   expect_identical(snapshot_changes(before, after), character())
-  expect_false(any(grepl("subject|sub/deeper|N27|fsaverage|DS_Store", names(after))))
+  expect_false(any(grepl("subject|sub/deeper|N27|fsaverage|DS_Store|someone|settings.yaml", names(after))))
 
   # Changes to the admin-controlled parts: added, changed (size, time, mode,
   # link target) and removed

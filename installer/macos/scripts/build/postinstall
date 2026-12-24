@@ -12,7 +12,8 @@
 #      (folders already there keep their owner, mode and contents)
 #   2. the build, UserPreferences and ExternBin are admin-controlled, then
 #      all of UserPreferences/shared (the shared R data folder: pipelines,
-#      templates, snippets) is made writable by every account
+#      templates, snippets; and users/, where each account's own RAVE
+#      settings and cache folders go) is made writable by every account
 #   3. current -> r<x.y>, a relative link, replaced in one step
 #   4. profiles/rave.dcf is copied from the build's profile.dcf when missing;
 #      otherwise ravemanager adds the fields it lacks, and if that fails, the
@@ -32,6 +33,13 @@
 #   9. the build moved aside by the preinstall, and the builds for other R
 #      minors (folders r<a.b> that hold a BUILD file), are removed, and the
 #      receipts of those builds forgotten
+#  10. the account at the screen, when it has a RAVE of its own (installed
+#      without this installer, in its own R library), gets the profile
+#      local.dcf for it among its own profiles, and its template models are
+#      copied into UserPreferences/shared: the build's ravemanager does both
+#      (vanilla_setup()), in CRAN's R run as that account, never as root. A
+#      local.dcf that is there is kept. No new copy starts after 4 minutes,
+#      and the step is stopped at 5.
 # Only what RAVE cannot start without fails the install (exit 1): the build,
 # the root, current, and the profile when there is none. Any other step that
 # goes wrong is logged, and the install goes on. It ends by saying how long
@@ -46,8 +54,10 @@
 #
 # For tests, these replace the real paths: RAVE_ROOT (/Applications/rave),
 # RAVE_LINK_DIR (/usr/local/bin), RAVE_RLIB (R's own library) and RAVE_RSCRIPT
-# (CRAN's Rscript). Run by an account other than root, it changes no owners
-# and forgets no receipts.
+# (CRAN's Rscript); RAVE_CONSOLE_USER replaces the account at the screen
+# (empty: none), and RAVE_VANILLA_SECONDS the 5 minutes of step 10. Run by an
+# account other than root, it changes no owners, forgets no receipts, and
+# runs step 10 as itself.
 #
 # bash 3.2, the bash macOS ships.
 
@@ -163,7 +173,7 @@ for tree in "$BUILD" "$ROOT/UserPreferences" "$ROOT/ExternBin"; do
   admin_tree "$tree" || log "Cannot make $tree admin-controlled."
 done
 SHARED="$ROOT/UserPreferences/shared"
-if mkdir -p "$SHARED/data/R/threeBrain" && staff_tree "$SHARED"; then
+if mkdir -p "$SHARED/data/R/threeBrain" "$SHARED/users" && staff_tree "$SHARED"; then
   log "$SHARED is writable by every account."
 else
   log "Cannot make $SHARED writable by every account."
@@ -388,5 +398,96 @@ for other in "$ROOT"/r*; do
     log "Cannot remove the build for another R minor: $other"
   fi
 done
+
+# ---- 10. The account's own RAVE --------------------------------------------------
+
+# The account at the screen, or nothing (and status 1) when there is none: an
+# install over MDM or ssh, or at the login window
+console_account() {
+  local account
+  if [ -n "${RAVE_CONSOLE_USER+set}" ]; then
+    account="$RAVE_CONSOLE_USER"
+  else
+    account=$(stat -f %Su /dev/console 2>/dev/null)
+  fi
+  case "$account" in
+    "" | root | loginwindow | _mbsetupuser) return 1 ;;
+  esac
+  printf '%s\n' "$account"
+}
+
+# The build's ravemanager, with the build's library first (for the names of
+# the templates RAVE offers); what a plain R of the account has is asked of
+# an R of its own (plain_r_facts()). Arguments: the build's library, the
+# installer's profile, and the seconds after which no new copy starts and at
+# which a running copy is stopped.
+VANILLA_CODE='
+args <- commandArgs(TRUE)
+.libPaths(c(args[[1]], .libPaths()))
+ns <- loadNamespace("ravemanager", lib.loc = args[[1]])
+result <- ns$vanilla_setup(args[[2]], start_within = as.numeric(args[[3]]), stop_at = as.numeric(args[[4]]))
+writeLines(ns$vanilla_report(result))'
+
+# An account that has RAVE without this installer gets the profile local.dcf
+# for it, and its template models are copied into the shared folder, so no
+# profile downloads them again. R runs as the account, without its
+# ~/.Rprofile, never as root: the profile is the account's own file, and R
+# reads the account's ~/.Renviron. Other accounts run `rave profile vanilla`
+# themselves. Nothing here fails the install; what goes wrong is logged.
+own_rave() {
+  local account left budget out pid status line waited=0 stopped=no
+  if ! account=$(console_account); then
+    log "No account is at the screen, so no account was looked at for a RAVE of its own. An account that has one can run: rave profile vanilla"
+    return 0
+  fi
+  # Installer ends a script at 10 minutes: this step takes 5 of them at most,
+  # and what is left of 9 when the steps before it took long
+  left=$((540 - ($(date +%s) - START)))
+  budget="${RAVE_VANILLA_SECONDS:-300}"
+  [ "$budget" -le "$left" ] || budget="$left"
+  if [ "$left" -lt 60 ] || [ "$budget" -lt 1 ]; then
+    log "No time is left to look for $account's own RAVE. $account can run: rave profile vanilla"
+    return 0
+  fi
+  if ! out=$(mktemp "${TMPDIR:-/tmp}/rave-postinstall.XXXXXX"); then
+    log "Cannot make a temporary file, so $account's own RAVE was not looked for. $account can run: rave profile vanilla"
+    return 0
+  fi
+  # R runs from a folder every account can read
+  cd / || true
+  set -- "$RSCRIPT" --no-init-file -e "$VANILLA_CODE" "$BUILD/library" "$PROFILE" \
+    "$((budget * 4 / 5))" "$((budget > 10 ? budget - 10 : 1))"
+  if [ "$IS_ROOT" = true ]; then
+    /usr/bin/sudo -u "$account" -H /usr/bin/env PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" "$@" >"$out" 2>&1 </dev/null &
+  else
+    "$@" >"$out" 2>&1 </dev/null &
+  fi
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$budget" ]; then
+      stopped=yes
+      kill "$pid" 2>/dev/null
+      sleep 2
+      kill -9 "$pid" 2>/dev/null
+      break
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid" 2>/dev/null
+  status=$?
+  while IFS= read -r line || [ -n "$line" ]; do
+    log "$line"
+  done <"$out"
+  rm -f "$out"
+  if [ "$stopped" = yes ]; then
+    log "Looking for $account's own RAVE took longer than $budget s and was stopped. $account can run: rave profile vanilla"
+  elif [ "$status" -ne 0 ]; then
+    log "Looking for $account's own RAVE could not be finished (R ended with status $status). $account can run: rave profile vanilla"
+  fi
+  return 0
+}
+
+own_rave
 
 exit 0

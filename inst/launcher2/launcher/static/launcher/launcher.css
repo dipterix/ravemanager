@@ -652,11 +652,13 @@ pre.launcher-command {
   gap: 0.5rem;
 }
 
-dialog.launcher-dialog .launcher-profile-folders legend {
+dialog.launcher-dialog .launcher-profile-folders legend,
+dialog.launcher-dialog .launcher-profile-source legend {
   font-size: 1rem;
 }
 
-dialog.launcher-dialog .launcher-profile-folders code {
+dialog.launcher-dialog .launcher-profile-folders code,
+dialog.launcher-dialog .launcher-profile-source code {
   overflow-wrap: anywhere;
 }
 

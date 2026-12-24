@@ -10,11 +10,12 @@
 
 # A random free port at `host`, as an integer: httpuv's randomPort(). It
 # tries a port by starting an httpuv server there and stopping it, which
-# leaves the event loop of the later package (an input handler) in this R.
-# From then on, a socket read in this R that gets no data waits past its
-# timeout (port_answers() on a port that takes connections and never
-# replies: about 28 s instead of 1 s, measured), so tests call it only in a
-# child R.
+# leaves a job in the queue of the later package in this R; later runs it
+# only when R is idle. While a job waits there, R's own time limit never
+# ends a blocking socket read that gets no data (measured: 120 s on a port
+# that takes connections and never replies, with a limit of 1 s), so
+# port_answers() keeps its own clock. Tests call this function only in a
+# child R, so that no other read in the R that runs them loses its limit.
 session_random_port <- function(host = "127.0.0.1") {
   as.integer(asNamespace("httpuv")$randomPort(host = host))
 }
@@ -97,8 +98,10 @@ session_start_lock <- function(id, paths = rave_paths()) {
 #   is listed (list_profiles()) and keeps its sessions in the session's
 #   folder (profile_session_folder()); otherwise the one `rave` uses
 #   (pkg_profile_path()). It must have no problems (check_profile() with
-#   require_library), and for --session it must keep its sessions in the
-#   session's folder: the texts then name the listed profiles that do.
+#   require_library), its R data folder must hold RAVE's pipelines
+#   (R/raveio/rave-pipelines, which Update RAVE installs), and for --session
+#   it must keep its sessions in the session's folder: the texts then name
+#   the listed profiles that do.
 # - the host: --host, else for --session the host of its last start (its
 #   row, else its job's), else 127.0.0.1. The port: --port (empty or 0 is a
 #   random one), else for --session the port of its last start when it is
@@ -184,6 +187,17 @@ session_job_check <- function(words, options, ctx) {
   if (length(problems)) {
     stop(paste(c(sprintf("%s has problems, so RAVE cannot start with it:", label), problems), collapse = "\n"),
          call. = FALSE)
+  }
+  # RAVE's pipelines are in R's data folder, and a profile may name its own
+  # (paths/r_user_data), which Update RAVE fills: without them RAVE would
+  # start with no module
+  r_data <- tryCatch(unname(pkg_profile_env(profile)[["R_USER_DATA_DIR"]]), error = function(e) "")
+  if (length(r_data) == 1L && !is.na(r_data) && nzchar(r_data) &&
+      !dir.exists(file.path(r_data, "R", "raveio", "rave-pipelines"))) {
+    stop(paste(
+      sprintf("%s has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.", label, r_data),
+      "Choose it on the Configuration page and run Update RAVE, which installs them."
+    ), call. = FALSE)
   }
   if (restart && !identical(folder(profile), row$root)) {
     here <- profiles$label[vapply(profiles$path, function(path) identical(folder(path), row$root), NA)]

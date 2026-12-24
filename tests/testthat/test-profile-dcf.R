@@ -506,10 +506,12 @@ test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and
   again <- with_envvars(c(PATH = env[["PATH"]]), pkg_profile_env(path))
   expect_identical(again[["PATH"]], env[["PATH"]])
 
-  # What `rave` passes to use_profile() leaves R's config and cache folders alone
+  # What `rave` passes to use_profile() leaves R's config and cache folders
+  # alone, in a profile that names neither. RAVE_PROFILE_R_USER_DATA_DIR notes
+  # that R's data folder is the profile's
   expect_setequal(names(env), c(
-    "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "R_RPYMAT_CONDA_EXE",
-    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
+    "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "RAVE_PROFILE_R_USER_DATA_DIR",
+    "R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
   ))
   library_path <- normalizePath(file.path(fx$build, "library"))
   expect_identical(unname(env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]), rep(library_path, 3))
@@ -725,4 +727,312 @@ test_that("ensure_runtime_dir() uses the fallback when the folder cannot be crea
   expect_identical(used, fallback)
   expect_true(dir.exists(fallback))
   expect_false(dir.exists(path))
+})
+
+# ---- R's own folders: paths/r_user_data, paths/r_user_config, paths/r_user_cache ----
+
+test_that("profile_r_dirs() gives the folders a profile names for R's own files, `~` being the account's home", {
+  home <- "/Users/some one"
+  dirs <- function(paths) profile_r_dirs(list(paths = paths), home = home)
+  none <- c(data = "", config = "", cache = "")
+  expect_identical(dirs(list()), none)
+  expect_identical(dirs(list(r_user_data = "", r_user_config = NA_character_, r_user_cache = TRUE)), none)
+  expect_identical(
+    dirs(list(r_user_data = "/a b//data", r_user_config = "~/R config", r_user_cache = "~")),
+    c(data = "/a b/data", config = "/Users/some one/R config", cache = "/Users/some one")
+  )
+  # a `~` that is not the home folder stays; without a home, a `~` names nothing
+  expect_identical(dirs(list(r_user_cache = "/a/~/b"))[["cache"]], "/a/~/b")
+  expect_identical(profile_r_dirs(list(paths = list(r_user_cache = "~/c")), home = "")[["cache"]], "")
+  expect_identical(profile_r_dirs(NULL, home = home), none)
+  expect_identical(profile_r_dirs(list(paths = "not a list"), home = home), none)
+})
+
+test_that("a profile's paths/r_user_* fields give R its data, config and cache folders", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  fx <- new_test_root()
+  home <- file.path(dirname(fx$root), "home dir")
+  dir.create(home)
+  asNamespace("withr")$local_envvar(
+    HOME = home, R_USER_DATA_DIR = NA, R_USER_CONFIG_DIR = NA, R_USER_CACHE_DIR = NA,
+    RAVE_PROFILE_R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA,
+    RAVE_PROFILE_R_USER_CACHE_DIR = NA
+  )
+  fields <- design_fields(fx$root, fx$build)
+  shared <- file.path(normalizePath(fx$root), "UserPreferences", "shared", "data")
+  profile <- file.path(fx$root, "profiles", "rave.dcf")
+
+  # Without the fields: the data folder every account shares, and R's config
+  # and cache folders are left alone. The profile notes the folder it gave
+  env <- pkg_profile_env(write_test_profile(profile, fields))
+  expect_identical(env[["R_USER_DATA_DIR"]], shared)
+  expect_identical(env[["RAVE_PROFILE_R_USER_DATA_DIR"]], shared)
+  expect_false(any(c("R_USER_CONFIG_DIR", "R_USER_CACHE_DIR", "RAVE_PROFILE_R_USER_CONFIG_DIR",
+                     "RAVE_PROFILE_R_USER_CACHE_DIR") %in% names(env)))
+
+  # With them: the folders they name, `{user}` and `~` filled in; nothing is made
+  named <- c(
+    fields,
+    "paths/r_user_data" = file.path(fx$root, "my data"),
+    "paths/r_user_config" = file.path(fx$root, "UserPreferences", "shared", "users", "{user}", "config"),
+    "paths/r_user_cache" = "~/my cache"
+  )
+  env <- pkg_profile_env(write_test_profile(profile, named))
+  # the folders are named with single slashes (R's temporary folder has "//")
+  plain <- function(path) gsub("/+", "/", path)
+  data_dir <- plain(file.path(fx$root, "my data"))
+  config_dir <- plain(file.path(fx$root, "UserPreferences", "shared", "users", profile_user(), "config"))
+  cache_dir <- plain(file.path(home, "my cache"))
+  expect_identical(env[["R_USER_DATA_DIR"]], data_dir)
+  expect_identical(env[["R_USER_CONFIG_DIR"]], config_dir)
+  expect_identical(env[["R_USER_CACHE_DIR"]], cache_dir)
+  expect_identical(
+    unname(env[c("RAVE_PROFILE_R_USER_DATA_DIR", "RAVE_PROFILE_R_USER_CONFIG_DIR", "RAVE_PROFILE_R_USER_CACHE_DIR")]),
+    c(data_dir, config_dir, cache_dir)
+  )
+  expect_false(dir.exists(config_dir))
+  expect_false(dir.exists(file.path(fx$root, "my data")))
+
+  # An empty field is the same as no field
+  empty <- named
+  empty[c("paths/r_user_data", "paths/r_user_config", "paths/r_user_cache")] <- ""
+  env <- pkg_profile_env(write_test_profile(profile, empty))
+  expect_identical(env[["R_USER_DATA_DIR"]], shared)
+  expect_false("R_USER_CONFIG_DIR" %in% names(env))
+  expect_false("R_USER_CACHE_DIR" %in% names(env))
+})
+
+test_that("a profile that names no config or cache folder gives back the one another profile gave", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  fx <- new_test_root()
+  path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), design_fields(fx$root, fx$build))
+  # As in a `rave run` shell of a profile that named both folders
+  asNamespace("withr")$local_envvar(
+    R_USER_CONFIG_DIR = "/profile/config", RAVE_PROFILE_R_USER_CONFIG_DIR = "/profile/config",
+    R_USER_CACHE_DIR = "/profile/cache", RAVE_PROFILE_R_USER_CACHE_DIR = "/profile/cache"
+  )
+  env <- pkg_profile_env(path)
+  expect_true(all(c("R_USER_CONFIG_DIR", "R_USER_CACHE_DIR", "RAVE_PROFILE_R_USER_CONFIG_DIR",
+                    "RAVE_PROFILE_R_USER_CACHE_DIR") %in% names(env)))
+  expect_true(all(is.na(env[c("R_USER_CONFIG_DIR", "R_USER_CACHE_DIR", "RAVE_PROFILE_R_USER_CONFIG_DIR",
+                              "RAVE_PROFILE_R_USER_CACHE_DIR")])))
+
+  # A folder the account set itself since (in ~/.Renviron, say) is its own: left alone
+  asNamespace("withr")$local_envvar(R_USER_CONFIG_DIR = "/my own/config", R_USER_CACHE_DIR = "/my own/cache")
+  env <- pkg_profile_env(path)
+  expect_false("R_USER_CONFIG_DIR" %in% names(env))
+  expect_false("R_USER_CACHE_DIR" %in% names(env))
+})
+
+test_that("without build/root, set_config_dir and set_cache_dir still give each account a folder, unless the profile names one", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  asNamespace("withr")$local_envvar(
+    R_USER_CONFIG_DIR = NA, R_USER_CACHE_DIR = NA,
+    RAVE_PROFILE_R_USER_CONFIG_DIR = NA, RAVE_PROFILE_R_USER_CACHE_DIR = NA
+  )
+  fx <- new_test_root()
+  fields <- design_fields(fx$root, fx$build)
+  fields <- fields[names(fields) != "build/root"]
+  root <- normalizePath(fx$root)
+  env_of <- function(fields) {
+    config <- expand_profile_paths(read_profile(write_test_profile(file.path(fx$root, "lab.dcf"), fields)), user = "alice")
+    profile_env(config, profile_name = "lab.dcf", set_config_dir = TRUE, set_cache_dir = TRUE, user = "alice")
+  }
+  env <- env_of(fields)
+  expect_identical(env[["R_USER_CONFIG_DIR"]], file.path(root, "UserPreferences", "alice", "config"))
+  expect_identical(env[["R_USER_CACHE_DIR"]], file.path(root, "UserPreferences", "alice", "cache"))
+  env <- env_of(c(fields, "paths/r_user_config" = "/lab/{user}/config"))
+  expect_identical(env[["R_USER_CONFIG_DIR"]], "/lab/alice/config")
+  expect_identical(env[["R_USER_CACHE_DIR"]], file.path(root, "UserPreferences", "alice", "cache"))
+})
+
+test_that("account_r_dir() is R's own folder, never one an applied profile gave", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  asNamespace("withr")$local_envvar(
+    XDG_CACHE_HOME = NA, R_USER_CACHE_DIR = "/my own/cache", RAVE_PROFILE_R_USER_CACHE_DIR = NA
+  )
+  expect_identical(account_r_dir("cache"), "/my own/cache")
+  # another profile's note does not make the account's folder a profile's
+  asNamespace("withr")$local_envvar(RAVE_PROFILE_R_USER_CACHE_DIR = "/profile/cache")
+  expect_identical(account_r_dir("cache"), "/my own/cache")
+
+  asNamespace("withr")$local_envvar(R_USER_CACHE_DIR = "/profile/cache")
+  own <- account_r_dir("cache")
+  asNamespace("withr")$local_envvar(R_USER_CACHE_DIR = NA)
+  expect_identical(own, dirname(dirname(tools::R_user_dir("ravemanager", "cache"))))
+  expect_false(identical(own, "/profile/cache"))
+  # the variable is as it was
+  asNamespace("withr")$local_envvar(R_USER_CACHE_DIR = "/profile/cache")
+  account_r_dir("cache")
+  expect_identical(Sys.getenv("R_USER_CACHE_DIR"), "/profile/cache")
+})
+
+test_that("profile_problems() checks the shape of the paths/r_user_* fields when they are there", {
+  root <- tempfile("rave-r-dirs-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  for (key in c("r_user_data", "r_user_config", "r_user_cache")) {
+    problems <- function(value) {
+      paths <- list(share_root = root, runtime_root = "/r", data = "/d", raw = "/w", bids = "/b")
+      paths[[key]] <- value
+      profile_problems(list(paths = paths))
+    }
+    field <- paste0("paths/", key)
+    expect_identical(problems(NULL), character())
+    expect_identical(problems(""), character())
+    expect_identical(problems("~/Library/Caches/org.R-project.R"), character())
+    expect_identical(problems("/Applications/rave/UserPreferences/shared/users/{user}/config"), character())
+    expect_identical(problems("here/there"), sprintf("%s here/there must start with / or ~/", field))
+    expect_identical(problems("~other/x"), sprintf("%s ~other/x must start with / or ~/", field))
+    expect_match(problems("./x"), paste0("config.paths.", key), fixed = TRUE)
+    expect_match(problems(TRUE), paste0("config.paths.", key), fixed = TRUE)
+  }
+})
+
+test_that("a folder a profile names that the account has anyway is not noted as the profile's", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  fx <- new_test_root()
+  fields <- design_fields(fx$root, fx$build)
+  profile <- file.path(fx$root, "profiles", "rave.dcf")
+  own <- file.path(normalizePath(fx$root), "own cache")
+  dir.create(own)
+  # The account's own cache folder (set in ~/.Renviron, say), which the
+  # profile names too, written another way
+  asNamespace("withr")$local_envvar(
+    R_USER_CACHE_DIR = paste0(own, "/"), RAVE_PROFILE_R_USER_CACHE_DIR = "/another/profile"
+  )
+  env <- pkg_profile_env(write_test_profile(profile, c(fields, "paths/r_user_cache" = own)))
+  expect_identical(env[["R_USER_CACHE_DIR"]], own)
+  expect_true("RAVE_PROFILE_R_USER_CACHE_DIR" %in% names(env))
+  expect_true(is.na(env[["RAVE_PROFILE_R_USER_CACHE_DIR"]]))
+  # so the account's own folder is still known once the profile is applied
+  asNamespace("withr")$local_envvar(R_USER_CACHE_DIR = own, RAVE_PROFILE_R_USER_CACHE_DIR = NA)
+  expect_identical(account_r_dir("cache"), own)
+  expect_identical(current_r_dir("cache"), own)
+
+  # A folder that is not the account's is noted
+  other <- file.path(normalizePath(fx$root), "other cache")
+  env <- pkg_profile_env(write_test_profile(profile, c(fields, "paths/r_user_cache" = other)))
+  expect_identical(env[["RAVE_PROFILE_R_USER_CACHE_DIR"]], other)
+})
+
+test_that("ensure_profile_r_dirs() makes the folders a profile names, and drops one it cannot use, with a warning", {
+  skip_on_os("windows")
+  base <- tempfile("rave-r-dirs-")
+  dir.create(base)
+  on.exit(unlink(base, recursive = TRUE), add = TRUE)
+  home <- file.path(base, "home")
+  config <- list(paths = list(
+    share_root = base, r_user_data = file.path(base, "a", "data"), r_user_cache = "~/c"
+  ))
+  expect_silent(out <- ensure_profile_r_dirs(config, home = home))
+  expect_identical(out, config)
+  expect_true(dir.exists(file.path(base, "a", "data")))
+  expect_true(dir.exists(file.path(home, "c")))
+  # nothing is made for a profile that names no folder
+  expect_silent(expect_identical(ensure_profile_r_dirs(list(paths = list(share_root = base))),
+                                 list(paths = list(share_root = base))))
+
+  # A file is where the folder would be: it cannot be made
+  writeLines("x", file.path(base, "a file"))
+  config$paths$r_user_config <- file.path(base, "a file", "config")
+  expect_warning(
+    out <- ensure_profile_r_dirs(config, home = home),
+    "paths/r_user_config names .* for R's config files, which cannot be created"
+  )
+  expect_null(out$paths$r_user_config)
+  expect_identical(out$paths$r_user_data, config$paths$r_user_data)
+  expect_identical(out$paths$r_user_cache, "~/c")
+})
+
+test_that("same_folder() tells whether two paths name one folder", {
+  skip_on_os("windows")
+  base <- tempfile("rave-same-")
+  dir.create(file.path(base, "a"), recursive = TRUE)
+  on.exit(unlink(base, recursive = TRUE), add = TRUE)
+  file.symlink(file.path(base, "a"), file.path(base, "link"))
+  expect_true(same_folder(file.path(base, "a"), file.path(base, "a/")))
+  expect_true(same_folder(file.path(base, "a"), file.path(base, "link")))
+  expect_false(same_folder(file.path(base, "a"), file.path(base, "b")))
+  expect_true(same_folder(file.path(base, "missing"), file.path(base, "missing")))
+  expect_false(same_folder(file.path(base, "a"), ""))
+})
+
+test_that("link_shared_ants() links a profile's own data folder to the shared YAEL templates, and nothing else", {
+  skip_on_os("windows")
+  base <- normalizePath(tempfile("rave-ants-"), mustWork = FALSE)
+  dir.create(base)
+  base <- normalizePath(base)
+  on.exit(unlink(base, recursive = TRUE), add = TRUE)
+  shared <- file.path(base, "shared")
+  own <- file.path(base, "own")
+  data_dir <- file.path(base, "profile data")
+  for (folder in c(shared, own, data_dir)) {
+    dir.create(folder)
+  }
+  linked <- function(folder) {
+    target <- Sys.readlink(file.path(folder, "R", "rpyANTs"))
+    !is.na(target) && nzchar(target)
+  }
+  # The shared folder has no YAEL templates yet: no link (and no warning)
+  expect_silent(expect_false(link_shared_ants(data_dir, shared, own_data = own)))
+  expect_false(linked(data_dir))
+
+  dir.create(file.path(shared, "R", "rpyANTs", "templates"), recursive = TRUE)
+  # The shared folder itself, and the account's own R data folder: no link
+  expect_false(link_shared_ants(shared, shared, own_data = own))
+  expect_false(linked(shared))
+  expect_false(link_shared_ants(own, shared, own_data = own))
+  expect_false(file.exists(file.path(own, "R")))
+
+  expect_true(link_shared_ants(data_dir, shared, own_data = own))
+  expect_identical(normalizePath(file.path(data_dir, "R", "rpyANTs")), file.path(shared, "R", "rpyANTs"))
+  # at the next start the link is kept
+  expect_false(link_shared_ants(data_dir, shared, own_data = own))
+  expect_true(linked(data_dir))
+
+  # A link to a folder that is gone is the profile's: kept
+  other <- file.path(base, "other data")
+  dir.create(file.path(other, "R"), recursive = TRUE)
+  file.symlink(file.path(base, "gone"), file.path(other, "R", "rpyANTs"))
+  expect_false(link_shared_ants(other, shared, own_data = own))
+  expect_identical(Sys.readlink(file.path(other, "R", "rpyANTs")), file.path(base, "gone"))
+
+  # A link that cannot be made is a warning, not an error
+  blocked <- file.path(base, "blocked")
+  dir.create(file.path(blocked, "R"), recursive = TRUE)
+  Sys.chmod(file.path(blocked, "R"), "0555")
+  on.exit(Sys.chmod(file.path(blocked, "R"), "0755"), add = TRUE, after = FALSE)
+  skip_if(file.access(file.path(blocked, "R"), 2L) == 0L, "this account can write to a read-only folder")
+  expect_warning(made <- link_shared_ants(blocked, shared, own_data = own), "YAEL's templates could not be linked")
+  expect_false(made)
+})
+
+test_that("seed_build_profile(link = FALSE) unpacks the build's snippets though a shared folder is there", {
+  skip_on_os("windows")
+  base <- tempfile("rave-seed-")
+  build <- file.path(base, "r4.6")
+  dir.create(file.path(build, "share"), recursive = TRUE)
+  on.exit(unlink(base, recursive = TRUE), add = TRUE)
+  writeLines("zip", file.path(build, "share", "rave-gists.zip"))
+  shared <- shared_snippet_dir(build)
+  dir.create(shared, recursive = TRUE)
+  snippet_dir <- file.path(base, "cache", "R", "raveio", "rave-gists-main")
+  unpacked <- character()
+  stub <- function(path) {
+    unpacked <<- c(unpacked, path)
+    dir.create(snippet_dir, recursive = TRUE)
+  }
+  actions <- seed_build_profile(build, snippet_dir, install_snippet = stub, link = FALSE)
+  expect_match(actions, "^unpacked ")
+  expect_identical(unpacked, file.path(build, "share", "rave-gists.zip"))
+  expect_identical(Sys.readlink(snippet_dir), "")
+  # what the account has is kept at the next start
+  expect_identical(seed_build_profile(build, snippet_dir, install_snippet = stub, link = FALSE), character())
+  expect_length(unpacked, 1L)
 })

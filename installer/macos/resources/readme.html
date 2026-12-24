@@ -25,7 +25,7 @@ td { padding: 2px 10px 2px 0; vertical-align: top; }
 <tr><td><code>/Applications/rave/data</code></td><td>subject data: <code>data_dir</code>, <code>raw_dir</code> and <code>bids_dir</code>, shared by every account</td></tr>
 <tr><td><code>/Applications/rave/profiles/rave.dcf</code></td><td>RAVE's profile: where the subject data is, and RAVE's other folders</td></tr>
 <tr><td><code>/Applications/rave/r@R_MINOR@</code></td><td>RAVE for R @R_MINOR@: its R packages, the <code>rave</code> command and the uninstaller</td></tr>
-<tr><td><code>/Applications/rave/UserPreferences</code></td><td>RAVE's pipelines and brain templates</td></tr>
+<tr><td><code>/Applications/rave/UserPreferences</code></td><td>RAVE's pipelines and brain templates, and each account's RAVE settings</td></tr>
 <tr><td><code>/Applications/rave/ExternBin/pandoc</code></td><td>pandoc</td></tr>
 <tr><td><code>/Applications/rave/ExternBin/conda</code></td><td>Python for RAVE (optional): conda and RAVE's Python environment</td></tr>
 <tr><td><code>/Applications/rave/ExternBin/nodejs</code></td><td>Node.js (optional)</td></tr>
@@ -50,14 +50,14 @@ td { padding: 2px 10px 2px 0; vertical-align: top; }
 <p>Every account can use RAVE and write subject data in <code>/Applications/rave/data</code>. Only administrators can change RAVE's packages, pipelines and profile.</p>
 
 <h2>Updating RAVE</h2>
-<p>An administrator runs <code>rave update</code> in Terminal (it needs the internet), after RAVE has been quit in every account. <code>rave install r-&lt;name&gt;</code> adds an R package to RAVE. A newer RAVE installer replaces this RAVE and keeps the data and the profile.</p>
+<p>An administrator runs <code>rave update</code> in Terminal (it needs the internet). While RAVE is running it refuses: <code>rave update --stop-running</code> stops the running RAVE first, and <code>rave update --ignore-running</code> updates while it runs (RAVE sessions that are open keep the old packages until they are restarted). <code>rave install r-&lt;name&gt;</code> adds an R package to RAVE. A newer RAVE installer replaces this RAVE and keeps the data and the profile.</p>
 
 <h2>Other RAVEs on this Mac</h2>
-<p>An account should not use both this RAVE and a RAVE installed with <code>ravemanager::install()</code>: they share RAVE's settings, so starting one changes the folders of the other. Do not install this RAVE on a Mac that has RAVE from Homebrew (<code>rave-ieeg</code>).</p>
+<p>A RAVE installed with <code>ravemanager::install()</code> keeps working, in the same account too: this RAVE keeps its own settings for each account in <code>/Applications/rave/UserPreferences</code>. If your account has such a RAVE, the installer adds a profile named <code>local</code> for it, so the launcher can start it as well; in another account, run <code>rave profile vanilla</code> in Terminal once to add it. Do not install this RAVE on a Mac that has RAVE from Homebrew (<code>rave-ieeg</code>).</p>
 <p>In plain R, <code>ravemanager::use_profile("/Applications/rave/profiles/rave.dcf")</code> switches the session to this RAVE.</p>
 
 <h2>Removing RAVE</h2>
-<p>In Terminal: <code>sudo /Applications/rave/r@R_MINOR@/uninstall.sh</code>. It lists what it removes and asks first. It keeps R, <code>/Applications/rave/data</code>, <code>/Applications/rave/profiles</code> and the libraries for compiling.</p>
+<p>In Terminal: <code>sudo /Applications/rave/r@R_MINOR@/uninstall.sh</code>. It lists what it removes and asks first. It keeps R, <code>/Applications/rave/data</code>, <code>/Applications/rave/profiles</code> and the libraries for compiling. It removes <code>/Applications/rave/UserPreferences</code>, and with it each account's RAVE settings for this RAVE.</p>
 
 <h2>For IT</h2>
 <p>A silent install: <code>sudo installer -pkg RAVE-@BUILD_ID@-R@R_MINOR@-arm64.pkg -target /</code>. It needs no logged-in user.</p>

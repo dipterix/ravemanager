@@ -25,10 +25,10 @@ from launcher.actions import ActionRunner, action_toast, set_runner
 from launcher.auth import owner_user
 from launcher.config_views import (
     CONTROL, DASH, NO_NAMES, NO_PROFILE, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED, NOT_SAVED,
-    PROFILE_TEXT,
+    PROFILE_TEXT, RUNNING_CHOICE, running_choices,
 )
 from launcher.models import (
-    Action, Fact, GroupSettings, ItemPermission, Profile, UserPermission, UserSettings,
+    Action, Fact, GroupSettings, ItemPermission, Profile, Session, UserPermission, UserSettings,
 )
 from launcher.poller import set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -436,6 +436,76 @@ class ConfigurationTests(TestCase):
         self.assertEqual((response.status_code, response.json()), (400, {"error": PROFILE_TEXT}))
         self.assertEqual(Action.objects.count(), 0)
         self.assertEqual(self.client.get("/configuration/run/").status_code, 405)
+
+    def test_a_job_that_changes_packages_asks_about_the_sessions_that_run(self):
+        tail = [f"--owner={self.owner.username}", "--client=127.0.0.1", "--json"]
+        # every person's sessions count, and a starting one as a running one
+        Session.objects.create(id="session-a", status="running", user=self.alice)
+        Session.objects.create(id="session-b", status="starting", user=self.owner)
+        Session.objects.create(id="session-c", status="stopped", user=self.owner)
+        asked = {"error": "2 RAVE sessions are running.", "running": 2,
+                 "choices": ["stop", "ignore"]}
+        cases = [
+            ({"action": "update_rave"}, ["--type=update"]),
+            ({"action": "install_r", "names": "ggplot2"}, ["--type=install", "r-ggplot2"]),
+            ({"action": "install_python", "names": "nibabel", "via": "pip"},
+             ["--type=install", "pip-nibabel"]),
+            ({"action": "reinstall", "name": ["r-ggplot2", "py-nibabel"]},
+             ["--type=install", "r-ggplot2", "py-nibabel"]),
+        ]
+        for fields, words in cases:
+            with self.subTest(fields=fields):
+                fields = {**fields, "path": LAB}
+                # no choice: the question, and nothing starts
+                response = self.client.post("/configuration/run/", fields)
+                self.assertEqual((response.status_code, response.json()), (409, asked))
+                response = self.client.post("/configuration/run/", {**fields, "running": "kill"})
+                self.assertEqual((response.status_code, response.json()),
+                                 (400, {"error": RUNNING_CHOICE}))
+                # the choice is the option `rave job start` gets, after the type's words
+                for choice, option in (("stop", "--stop-running"), ("ignore", "--ignore-running")):
+                    response = self.client.post("/configuration/run/",
+                                                {**fields, "running": choice})
+                    self.assertEqual(response.status_code, 202, response.content)
+                    self.assertEqual(self.words(response),
+                                     [f"--profile={LAB}", "job", "start", *words, option, *tail])
+        self.assertEqual(Action.objects.count(), 2 * len(cases))
+
+        # a job that changes no packages starts while sessions run, and takes no choice
+        response = self.client.post("/configuration/run/", {
+            "action": "add_template", "name": "N27", "kind": "threebrain", "path": LAB,
+            "running": "stop"})
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(self.words(response), [f"--profile={LAB}", "job", "start",
+                                                "--type=add_template", "N27", *tail])
+
+        # on Windows only `stop` is offered, and taken
+        self.assertEqual((running_choices("nt"), running_choices("posix")),
+                         (["stop"], ["stop", "ignore"]))
+        Session.objects.filter(id="session-b").delete()
+        with mock.patch("launcher.config_views.running_choices", return_value=["stop"]):
+            response = self.client.post("/configuration/run/",
+                                        {"action": "update_rave", "path": LAB})
+            self.assertEqual((response.status_code, response.json()), (409, {
+                "error": "1 RAVE session is running.", "running": 1, "choices": ["stop"]}))
+            response = self.client.post("/configuration/run/", {
+                "action": "update_rave", "path": LAB, "running": "ignore"})
+            self.assertEqual((response.status_code, response.json()),
+                             (400, {"error": RUNNING_CHOICE}))
+            response = self.client.post("/configuration/run/", {
+                "action": "update_rave", "path": LAB, "running": "stop"})
+            self.assertEqual(response.status_code, 202, response.content)
+
+        # no session runs: as before, and a choice made anyway is passed on
+        Session.objects.all().update(status="stopped")
+        response = self.client.post("/configuration/run/", {"action": "update_rave", "path": LAB})
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(self.words(response),
+                         [f"--profile={LAB}", "job", "start", "--type=update", *tail])
+        response = self.client.post("/configuration/run/", {
+            "action": "update_rave", "path": LAB, "running": "stop"})
+        self.assertEqual(self.words(response), [f"--profile={LAB}", "job", "start", "--type=update",
+                                                "--stop-running", *tail])
 
     def test_a_job_s_toast_says_it_started_or_waits(self):
         job = {"job": "job-261217-100000-AAAA", "title": "Install r-ggplot2", "status": "running"}

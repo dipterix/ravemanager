@@ -29,11 +29,18 @@ kill_process_group <- function(pid) {
   invisible()
 }
 
-# A pkg profile (one with build/root) whose folders all live under `root`
+# A pkg profile (one with build/root) whose folders all live under `root`.
+# Its R data folder, the one every account shares under its share_root, has
+# RAVE's pipelines folder, as after an install: a session can start with it.
+# `pipelines = FALSE` leaves that folder out.
 make_test_profile <- function(root, name = "installer.dcf", extra = list(),
-                                  runtime = file.path(root, "runtime", "{user_md5}")) {
+                                  runtime = file.path(root, "runtime", "{user_md5}"), pipelines = TRUE) {
   share_root <- file.path(root, "share")
   dir.create(share_root, recursive = TRUE, showWarnings = FALSE)
+  if (pipelines) {
+    dir.create(file.path(share_root, "UserPreferences", "shared", "data", "R", "raveio", "rave-pipelines"),
+               recursive = TRUE, showWarnings = FALSE)
+  }
   fields <- c(
     "build/root" = root,
     "paths/share_root" = share_root,

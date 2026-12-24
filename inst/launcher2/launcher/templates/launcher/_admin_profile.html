@@ -1,4 +1,4 @@
-{# The card RAVE Profile of Admin Tools, and its dialogs Save As and Import #}
+{# The card RAVE Profile of Admin Tools, and its dialogs Save As and New profile #}
 <div id="launcher_profile" class="card card-single ravedash-input-card" data-title="RAVE Profile" data-launcher-path="{{ profile.path|default:'' }}" data-launcher-chosen="{{ chosen|default:'' }}">
   <div class="card-header">
     <h5 class="card-title">RAVE Profile</h5>
@@ -29,7 +29,7 @@
             {% for value, label in field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
           </select>
           {% else %}
-          <input id="launcher_profile_field_{{ forloop.counter }}" type="text" class="form-control" value="{{ field.value }}" data-launcher-field="{{ field.field }}" data-launcher-initial="{{ field.value }}" autocomplete="off" spellcheck="false">
+          <input id="launcher_profile_field_{{ forloop.counter }}" type="text" class="form-control" value="{{ field.value }}" data-launcher-field="{{ field.field }}" data-launcher-initial="{{ field.value }}"{% if field.empty %} placeholder="{{ field.empty }}" title="{{ field.empty }}"{% endif %} autocomplete="off" spellcheck="false">
           {% endif %}
         </div>
         {% endfor %}
@@ -88,11 +88,24 @@
 <dialog id="launcher_profile_import" class="launcher-dialog" aria-labelledby="launcher_profile_import_title">
   <form method="dialog" class="launcher-dialog-form" novalidate>
     <div class="launcher-dialog-header">
-      <h5 id="launcher_profile_import_title" class="launcher-dialog-title">Import a profile</h5>
+      <h5 id="launcher_profile_import_title" class="launcher-dialog-title">New profile</h5>
       <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
     </div>
     <div class="launcher-dialog-body">
-      <div class="mb-3">
+      {# what the new profile starts as: a copy of the default profile (the installer's), unless that one is not listed #}
+      <fieldset class="mb-3 launcher-profile-source">
+        <legend class="form-label">Start from</legend>
+        <div class="form-check">
+          <input id="launcher_profile_import_source_default" name="source" type="radio" class="form-check-input" value="default"{% if default_profile %} checked{% else %} disabled{% endif %}>
+          <label class="form-check-label" for="launcher_profile_import_source_default">The default profile (the admin's){% if default_profile %} (<code>{{ default_profile.path }}</code>){% else %} - none is listed{% endif %}</label>
+        </div>
+        <div class="form-check">
+          <input id="launcher_profile_import_source_file" name="source" type="radio" class="form-check-input" value="file"{% if not default_profile %} checked{% endif %}>
+          <label class="form-check-label" for="launcher_profile_import_source_file">A profile file</label>
+        </div>
+        <p class="small text-muted launcher-field-help mb-0">The new profile is a copy; change its fields on this page afterwards.</p>
+      </fieldset>
+      <div class="mb-3" data-launcher-profile-file{% if default_profile %} hidden{% endif %}>
         <label class="form-label" for="launcher_profile_import_file">Profile file</label>
         <input id="launcher_profile_import_file" name="file" type="file" class="form-control" accept=".dcf">
         <p class="small text-muted launcher-field-help mb-0">A RAVE profile: a <code>.dcf</code> file of <code>section/key: value</code> lines.</p>
@@ -100,13 +113,13 @@
       <div class="mb-3">
         <label class="form-label" for="launcher_profile_import_name">Name</label>
         <input id="launcher_profile_import_name" name="name" type="text" class="form-control" autocomplete="off" spellcheck="false">
-        <p class="small text-muted launcher-field-help mb-0">The file's name when empty. Letters, digits, '.', '_' and '-'; a name taken there is refused.</p>
+        <p class="small text-muted launcher-field-help mb-0">Letters, digits, '.', '_' and '-', starting with a letter or a digit; a name taken there is refused. With a profile file, an empty name means the file's name.</p>
       </div>
       {% include "launcher/_profile_folders.html" with prefix="launcher_profile_import" %}
     </div>
     <div class="launcher-dialog-footer">
       <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
-      <button type="submit" class="btn btn-primary">Import</button>
+      <button type="submit" class="btn btn-primary">Create</button>
     </div>
   </form>
 </dialog>

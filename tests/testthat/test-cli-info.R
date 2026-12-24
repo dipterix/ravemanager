@@ -377,6 +377,33 @@ test_that("snippets status tells whether the shared snippets are offered", {
   expect_false(parsed$offered)
 })
 
+test_that("snippets status reads the snippet folder of the profile's R cache folder", {
+  skip_if_not_installed("jsonlite")
+  ctx <- info_ctx()
+  cache <- file.path(cli_test_home(), "profile cache")
+  own <- file.path(cache, "R", "raveio", "rave-gists-main")
+  dir.create(own, recursive = TRUE)
+  mine <- file.path(cli_test_home(), "mine")
+  testthat::local_mocked_bindings(
+    cli_profile_path = function(ctx) "/p/profile.dcf",
+    profile_targets = function(path) {
+      c(library = "", python = "", data = "", conda_env = "", config = "", cache = cache)
+    },
+    account_snippet_dir = function() mine
+  )
+  parsed <- parse_json(run_info(ravemanager:::cli_snippets_status, character(), ctx, c(json = "true"))$lines)
+  expect_identical(parsed$own, own)
+  expect_true(parsed$own_exists)
+  expect_false(parsed$link)
+  lines <- run_info(ravemanager:::cli_snippets_status, character(), ctx)$lines
+  expect_true(any(grepl(own, lines, fixed = TRUE)))
+  # a profile that cannot be read: this R's own snippet folder
+  testthat::local_mocked_bindings(profile_targets = function(path) stop("bad profile"))
+  parsed <- parse_json(run_info(ravemanager:::cli_snippets_status, character(), ctx, c(json = "true"))$lines)
+  expect_identical(parsed$own, mine)
+  expect_false(parsed$own_exists)
+})
+
 test_that("module list and show read modules, and show says when it cannot", {
   skip_if_not_installed("yaml")
   skip_if_not_installed("jsonlite")

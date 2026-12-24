@@ -3,8 +3,8 @@ its routes and its template (_admin_profile.html). The old address /profile/
 takes the owner to Admin Tools.
 
 `rave` is the fake: `profile list` answers canned("profile-list"), `profile
-show` canned("profile-show") (mine, a profile of the account's own) unless a
-test sets another answer. The test client's requests come from 127.0.0.1:
+show` canned("profile-show") (mine, a profile of the account's own, with R's
+data and cache folders left empty) unless a test sets another answer. The test client's requests come from 127.0.0.1:
 the owner; alice signs in from another computer.
 """
 import json
@@ -24,9 +24,9 @@ from launcher.auth import owner_user
 from launcher.models import Fact, Profile, UserSettings
 from launcher.poller import set_poller
 from launcher.profile_views import (
-    CHECKED, CONTROL, FOLDER_TEXT, NO_FILE, NO_PROFILES, NOT_EDITABLE, NOT_LISTED, NOT_SAVED,
-    NOTHING, OWNER_ONLY, PROBLEMS, PROFILE_TEXT, SAVED_PROBLEMS, TOO_BIG, name_from_file,
-    page_url,
+    CHECKED, CONTROL, FOLDER_TEXT, NO_DEFAULT, NO_FILE, NO_NAME, NO_PROFILES, NOT_EDITABLE,
+    NOT_LISTED, NOT_SAVED, NOTHING, OWNER_ONLY, PROBLEMS, PROFILE_TEXT, SAVED_PROBLEMS, TOO_BIG,
+    name_from_file, page_url,
 )
 from launcher.rave import RaveCommand, RaveError
 from launcher.tests.fakes import canned, make_fake_rave, page_messages
@@ -39,17 +39,23 @@ DEFAULT = "/Applications/rave/profiles/rave.dcf"
 LAB = "/Applications/rave/profiles/lab.dcf"
 MINE = "/Users/someone/Library/Application Support/RAVE/profiles/mine.dcf"
 USER_FIELDS = ["paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
-               "paths/library", "paths/pandoc", "paths/conda_env"]
+               "paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache",
+               "paths/pandoc", "paths/conda_env"]
+# what only a profile of the account's own may change
+OWN_ONLY = USER_FIELDS[4:]
+POSTS = ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/",
+         "/profile/new/")
 
 
 def application_show(path=LAB, name="lab"):
     """canned("profile-show") as an application profile this account cannot
-    write: R library, pandoc and conda_env are read only there."""
+    write: the R library, R's own folders, pandoc and conda_env are read
+    only there."""
     shown = canned("profile-show")
     shown.update(name=name, kind="application", label=f"{name} (Application)", path=path,
                  writable=False)
     for item in shown["fields"]:
-        if item["field"] in ("paths/library", "paths/pandoc", "paths/conda_env"):
+        if item["field"] in OWN_ONLY:
             item["editable"] = False
     return shown
 
@@ -94,8 +100,9 @@ class ProfilePageTests(TestCase):
         response = client.get("/tools/")
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'id="launcher_profile"')
-        for url in ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/"):
-            response = self.post(url, {"path": MINE, "field:paths/data": "/x"}, client)
+        for url in POSTS:
+            response = self.post(url, {"path": MINE, "field:paths/data": "/x", "name": "x"},
+                                 client)
             self.assertEqual(response.status_code, 403, url)
             self.assertEqual(response.json(), {"error": OWNER_ONLY})
         self.assertEqual(self.fake.calls(), [])
@@ -110,13 +117,13 @@ class ProfilePageTests(TestCase):
         self.assertEqual(self.client.get("/profile/")["Location"], "/admin-tools/")
 
     def test_the_posts_take_post_only(self):
-        for url in ("/profile/check/", "/profile/save/", "/profile/save-as/", "/profile/import/"):
+        for url in POSTS:
             self.assertEqual(self.client.get(url).status_code, 405, url)
         self.assertEqual(self.client.post("/admin-tools/").status_code, 405)
 
     # ---- the page -----------------------------------------------------------------
 
-    def test_a_profile_of_the_account_s_own_shows_seven_fields(self):
+    def test_a_profile_of_the_account_s_own_shows_ten_fields(self):
         response = self.client.get(page_url(MINE))
         self.assertEqual(response.status_code, 200)
         # the profiles are listed again, then the one asked for is shown
@@ -143,8 +150,12 @@ class ProfilePageTests(TestCase):
                       '"/Users/someone/rave_data/data_dir"', text)
         self.assertInHTML('<label class="form-label" for="launcher_profile_field_1">Path to'
                           ' processing folder (<code>paths/data</code>)</label>', text)
-        self.assertInHTML('<label class="form-label" for="launcher_profile_field_7">Path to'
+        self.assertInHTML('<label class="form-label" for="launcher_profile_field_10">Path to'
                           " RAVE's conda environment (<code>paths/conda_env</code>)</label>", text)
+        # R's own folders come after the R library
+        self.assertInHTML('<label class="form-label" for="launcher_profile_field_6">Path to'
+                          " R&#x27;s data folder (pipelines and modules)"
+                          " (<code>paths/r_user_data</code>)</label>", text)
         # the template brain: a menu of the installed ones
         self.assertInHTML('<option value="N27" selected>N27</option>', text)
         self.assertInHTML('<option value="fsaverage">fsaverage</option>', text)
@@ -177,6 +188,42 @@ class ProfilePageTests(TestCase):
         self.assertEqual(page_messages(response), [])
         self.assertNotContains(response, "alert")
 
+    def box(self, text, field):
+        return re.search(rf'<input[^>]*data-launcher-field="{re.escape(field)}"[^>]*>',
+                         text).group(0)
+
+    def test_an_empty_box_says_in_grey_what_empty_means(self):
+        text = self.client.get(page_url(MINE)).content.decode()
+        # R's data and cache folders are empty in this profile
+        for field, folder in (
+                ("paths/r_user_data", "/Applications/rave/UserPreferences/shared/data"),
+                ("paths/r_user_cache", "/Users/someone/Library/Caches/org.R-project.R")):
+            box = self.box(text, field)
+            self.assertIn(' value="" ', box)
+            self.assertIn(f' placeholder="When empty: {folder}"', box)
+            # a box too narrow for the line shows it whole on hover
+            self.assertIn(f' title="When empty: {folder}"', box)
+        # a filled box keeps the line: it shows once the box is emptied
+        box = self.box(text, "paths/r_user_config")
+        self.assertIn(' value="/Applications/rave/UserPreferences/shared/users/{user}/config" ',
+                      box)
+        self.assertIn(' placeholder="When empty: /Users/someone/Library/Preferences/'
+                      'org.R-project.R"', box)
+        # a field whose empty value means nothing in particular has no such line
+        for field in ("paths/data", "paths/library", "paths/pandoc", "paths/conda_env"):
+            box = self.box(text, field)
+            self.assertNotIn("placeholder", box)
+            self.assertNotIn("title=", box)
+        # an answer of an older `rave`, without `default`: no line anywhere
+        shown = canned("profile-show")
+        for item in shown["fields"]:
+            del item["default"]
+        self.fake.set("profile-show", out=json.dumps(shown))
+        text = self.client.get(page_url(MINE)).content.decode()
+        self.assertEqual(re.findall(r'data-launcher-field="([^"]+)"', text), USER_FIELDS)
+        self.assertNotIn("placeholder", text)
+        self.assertNotIn("When empty", text)
+
     def test_an_application_profile_shows_four_fields_and_save_points_to_save_as(self):
         shown = application_show()
         shown["folders"]["application"]["writable"] = True
@@ -185,7 +232,12 @@ class ProfilePageTests(TestCase):
         text = response.content.decode()
         self.assertEqual(re.findall(r'data-launcher-field="([^"]+)"', text), USER_FIELDS[:4])
         self.assertInHTML('<span class="badge text-bg-secondary">Application</span>', text)
-        self.assertContains(response, "Read-only fields (9)")
+        self.assertContains(response, "Read-only fields (12)")
+        # R's own folders are read only there, with their values
+        self.assertInHTML("<tr><td>Path to R&#x27;s settings folder (RAVE settings and module"
+                          " registries) (<code>paths/r_user_config</code>)</td>"
+                          "<td>/Applications/rave/UserPreferences/shared/users/{user}/config</td>"
+                          "</tr>", text)
         save = re.search(r'<button[^>]*data-launcher-profile="save"[^>]*>', text).group(0)
         self.assertIn('aria-disabled="true"', save)
         self.assertIn("Save As saves a copy", save)
@@ -272,6 +324,14 @@ class ProfilePageTests(TestCase):
         self.assertEqual(response.json(), {"problems": [], "text": CHECKED})
         self.assertEqual(self.fake.calls(), [["profile", "check", MINE, "paths/data=/d/new",
                                               "paths/pandoc=/opt/pandoc", "--json"]])
+        # R's own folders are fields of the account's own profiles; an
+        # emptied one is passed empty
+        self.post("/profile/check/", {
+            "path": MINE, "field:paths/r_user_data": "~/R data",
+            "field:paths/r_user_config": "", "field:paths/r_user_cache": "/c"})
+        self.assertEqual(self.last_call(), [
+            "profile", "check", MINE, "paths/r_user_data=~/R data", "paths/r_user_config=",
+            "paths/r_user_cache=/c", "--json"])
         # problems: `rave` ends with status 1 and still answers
         self.fake.set("profile-check", out=json.dumps(
             {"path": MINE, "problems": ["paths/data: /d/new cannot be made."]}), status=1)
@@ -283,6 +343,12 @@ class ProfilePageTests(TestCase):
         cases = [
             ({"path": LAB, "field:paths/library": "/lib"},
              NOT_EDITABLE.format(field="paths/library")),
+            ({"path": LAB, "field:paths/r_user_data": "/d"},
+             NOT_EDITABLE.format(field="paths/r_user_data")),
+            ({"path": LAB, "field:paths/r_user_config": ""},
+             NOT_EDITABLE.format(field="paths/r_user_config")),
+            ({"path": LAB, "field:paths/r_user_cache": "/c"},
+             NOT_EDITABLE.format(field="paths/r_user_cache")),
             ({"path": MINE, "field:paths/nothing": "/x"},
              NOT_EDITABLE.format(field="paths/nothing")),
             ({"path": MINE, "field:paths/data": "/a\n/b"}, CONTROL.format(what="paths/data")),
@@ -438,6 +504,140 @@ class ProfilePageTests(TestCase):
             self.assertEqual(response.status_code, 400, fields)
             self.assertEqual(response.json(), {"error": error})
         self.assertEqual(self.fake.calls(), [])
+
+    # ---- [new profile] from the default profile ----------------------------------------
+
+    def new_profile_dialog(self, text):
+        return re.search(r'<dialog id="launcher_profile_import".*?</dialog>', text, re.S).group(0)
+
+    def source(self, dialog, which):
+        return re.search(rf'<input id="launcher_profile_import_source_{which}"[^>]*>',
+                         dialog).group(0)
+
+    def test_new_profile_starts_from_the_default_profile_unless_a_file_is_chosen(self):
+        dialog = self.new_profile_dialog(self.client.get(page_url(MINE)).content.decode())
+        self.assertIn(">New profile</h5>", dialog)
+        self.assertIn("Start from", dialog)
+        # the default profile (the admin's) is chosen, a file is the other
+        # choice, in that order
+        self.assertEqual(re.findall(r'name="source"[^>]*value="([^"]+)"', dialog),
+                         ["default", "file"])
+        default = self.source(dialog, "default")
+        self.assertIn(" checked", default)
+        self.assertNotIn("disabled", default)
+        self.assertNotIn(" checked", self.source(dialog, "file"))
+        self.assertInHTML(
+            '<label class="form-check-label" for="launcher_profile_import_source_default">'
+            f"The default profile (the admin's) (<code>{DEFAULT}</code>)</label>", dialog)
+        self.assertInHTML(
+            '<label class="form-check-label" for="launcher_profile_import_source_file">'
+            "A profile file</label>", dialog)
+        # the file box shows only once a file is the choice
+        block = re.search(r'<div[^>]*data-launcher-profile-file[^>]*>', dialog).group(0)
+        self.assertIn(" hidden", block)
+        self.assertIn('name="file" type="file"', dialog)
+        self.assertIn(">Create</button>", dialog)
+
+    def test_new_profile_offers_only_a_file_when_no_default_profile_is_listed(self):
+        # the installer's profile is not listed: a file is the only choice
+        rows = [item for item in canned("profile-list") if item["name"] != "default"]
+        self.fake.set("profile-list", out=json.dumps(rows))
+        dialog = self.new_profile_dialog(self.client.get(page_url(MINE)).content.decode())
+        default = self.source(dialog, "default")
+        self.assertIn(" disabled", default)
+        self.assertNotIn(" checked", default)
+        self.assertIn(" checked", self.source(dialog, "file"))
+        self.assertIn("The default profile (the admin's) - none is listed", dialog)
+        block = re.search(r'<div[^>]*data-launcher-profile-file[^>]*>', dialog).group(0)
+        self.assertNotIn("hidden", block)
+        # a profile an account named default is not the admin's
+        rows.append({"name": "default", "kind": "user", "label": "default (User)",
+                     "path": "/Users/someone/Library/Application Support/RAVE/profiles/default.dcf",
+                     "writable": True})
+        self.fake.set("profile-list", out=json.dumps(rows))
+        dialog = self.new_profile_dialog(self.client.get(page_url(MINE)).content.decode())
+        self.assertIn(" disabled", self.source(dialog, "default"))
+        # with no profile at all, too
+        Profile.objects.all().delete()
+        self.fake.set("profile-list", out="[]")
+        dialog = self.new_profile_dialog(self.client.get("/admin-tools/").content.decode())
+        self.assertIn(" disabled", self.source(dialog, "default"))
+        self.assertIn(" checked", self.source(dialog, "file"))
+
+    def test_new_from_the_default_copies_the_default_profile_under_the_name(self):
+        made = "/Users/someone/Library/Application Support/RAVE/profiles/lab3.dcf"
+        self.fake.set("profile-set", out=saved(made))
+        # what the page showed, and any change typed on it, is not part of it
+        response = self.post("/profile/new/", {
+            "name": " lab3 ", "to": "user", "path": MINE, "field:paths/data": "/elsewhere",
+            "overwrite": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"saved": True, "path": made, "redirect": page_url(made)})
+        self.assertEqual(self.fake.calls(), [
+            ["profile", "set", DEFAULT, "--as=lab3", "--to=user", "--json"],
+            ["profile", "list", "--json"],
+        ])
+        # the page it opens says so
+        response = self.client.get(page_url(MINE))
+        self.assertEqual(page_messages(response), [{"level": "success", "text": f"Saved {made}."}])
+        # into the application's folder; the account's own when none is named
+        self.post("/profile/new/", {"name": "shared", "to": "application"})
+        self.assertEqual(self.last_call(), ["profile", "list", "--json"])
+        self.assertIn(["profile", "set", DEFAULT, "--as=shared", "--to=application", "--json"],
+                      self.fake.calls())
+        self.post("/profile/new/", {"name": "own"})
+        self.assertIn(["profile", "set", DEFAULT, "--as=own", "--to=user", "--json"],
+                      self.fake.calls())
+
+    def test_new_from_the_default_answers_why_nothing_was_saved(self):
+        self.fake.set("profile-set", out=json.dumps({"path": DEFAULT, "saved": False, "problems": [
+            "lab exists already. Choose another name."]}), status=1)
+        response = self.post("/profile/new/", {"name": "lab"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "saved": False, "text": NOT_SAVED,
+            "problems": ["lab exists already. Choose another name."]})
+        # nothing changed: the profiles are not listed again
+        self.assertEqual(len(self.fake.calls()), 1)
+        # `rave` failing without an answer (the default profile's file is gone)
+        self.fake.set("profile-set", out="", err="rave profile: no profile file at /x\n",
+                      status=1)
+        response = self.post("/profile/new/", {"name": "lab"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": "rave profile: no profile file at /x"})
+
+    def test_new_from_the_default_refuses_no_name_another_folder_and_a_bad_name(self):
+        cases = [
+            ({}, NO_NAME),
+            ({"name": "   "}, NO_NAME),
+            ({"name": "x", "to": "system"}, FOLDER_TEXT),
+            ({"name": "a\nb"}, CONTROL.format(what="The name")),
+        ]
+        for fields, error in cases:
+            response = self.post("/profile/new/", fields)
+            self.assertEqual(response.status_code, 400, fields)
+            self.assertEqual(response.json(), {"error": error})
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_new_from_the_default_needs_the_default_profile_to_be_listed(self):
+        # the installer's profile is the first application profile named
+        # default; without it there is nothing to copy
+        Profile.objects.filter(path=DEFAULT).delete()
+        response = self.post("/profile/new/", {"name": "lab3"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"error": NO_DEFAULT})
+        Profile.objects.filter(path=MINE).update(name="default")
+        self.assertEqual(self.post("/profile/new/", {"name": "lab3"}).json(), {"error": NO_DEFAULT})
+        self.assertEqual(self.fake.calls(), [])
+        # two application profiles named default: the first listed is the
+        # installer's (`rave profile list` puts it first)
+        Profile.objects.create(position=-1, name="default", kind="application",
+                               label="default (Application)", path=DEFAULT, writable=False)
+        Profile.objects.filter(path=LAB).update(name="default")
+        self.fake.set("profile-set", out=saved("/x/lab3.dcf"))
+        self.post("/profile/new/", {"name": "lab3"})
+        self.assertEqual(self.fake.calls()[0],
+                         ["profile", "set", DEFAULT, "--as=lab3", "--to=user", "--json"])
 
     def test_name_from_file_makes_the_name_rave_would(self):
         self.assertEqual(name_from_file("lab.dcf"), "lab")

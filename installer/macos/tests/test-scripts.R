@@ -63,7 +63,10 @@ run_script <- function(fx, script, args = c("/tmp/RAVE.pkg", fx$build, "/", "/")
     RAVE_LINK_DIR = fx$link_dir,
     RAVE_RLIB = fx$rlib,
     RAVE_APP = fx$app,
-    RAVE_RSCRIPT = file.path(R.home("bin"), "Rscript")
+    RAVE_RSCRIPT = file.path(R.home("bin"), "Rscript"),
+    # No account at the screen: the postinstall's last step, which looks for
+    # the account's own RAVE, is skipped unless a test names an account
+    RAVE_CONSOLE_USER = ""
   )
   vars[names(env)] <- env
   vars <- vars[!is.na(vars)]
@@ -171,7 +174,10 @@ test_that("postinstall makes all of UserPreferences/shared writable by every acc
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$output, "UserPreferences/shared is writable by every account", fixed = TRUE)
 
-  for (path in c(shared, file.path(shared, "data"), file.path(shared, "data", "R"), folders)) {
+  # `users` is made: each account's own settings and cache folders go in it
+  # (paths/r_user_config and paths/r_user_cache of the installer's profile)
+  for (path in c(shared, file.path(shared, "data"), file.path(shared, "data", "R"), folders,
+                 file.path(shared, "users"))) {
     expect_match(acl(path), "group:staff allow", fixed = TRUE, info = path)
     expect_true(bitwAnd(as.integer(file.info(path)$mode), 16L) > 0L, info = path)
   }
@@ -188,6 +194,123 @@ test_that("postinstall makes all of UserPreferences/shared writable by every acc
   }
   expect_false(grepl("group:", acl(fx$outside), fixed = TRUE))
   expect_identical(format(file.info(fx$outside)$mode), "755")
+})
+
+# A RAVE installed without the installer, for the account whose home is the
+# fake root's scratch HOME: rave and ravemanager in an R library of its own
+# (given to R as R_LIBS_USER), and a template brain in R's own data folder.
+# The template brain the installer's profile names is put in the shared
+# folder, so the new profile has no problem. Returns the library.
+own_rave <- function(fx) {
+  own <- file.path(fx$tmp, "own library")
+  for (pkg in c("rave", "ravemanager")) {
+    dir.create(file.path(own, pkg), recursive = TRUE)
+    writeLines(c(paste("Package:", pkg), "Version: 0.0.1"), file.path(own, pkg, "DESCRIPTION"))
+  }
+  brain <- file.path(fx$home, "Library", "Application Support", "org.R-project.R", "R", "threeBrain",
+                     "templates", "bert", "mri")
+  dir.create(brain, recursive = TRUE)
+  writeLines("bert", file.path(brain, "T1.mgz"))
+  dir.create(file.path(fx$root, "UserPreferences", "shared", "data", "R", "threeBrain",
+                       "cvs_avg35_inMNI152", "mri"), recursive = TRUE)
+  own
+}
+
+local_profile <- function(fx) {
+  file.path(fx$home, "Library", "Application Support", "RAVE", "profiles", "local.dcf")
+}
+
+test_that("postinstall gives the account at the screen a local.dcf for its own RAVE, and copies its template models", {
+  fx <- install_root()
+  own <- own_rave(fx)
+  res <- postinstall(fx, env = c(R_LIBS_USER = own, RAVE_CONSOLE_USER = Sys.info()[["user"]]))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, paste("RAVE postinstall: Found RAVE in the R library", normalizePath(own)), fixed = TRUE)
+  expect_match(res$output, "RAVE postinstall: Saved ", fixed = TRUE)
+  expect_match(res$output, "RAVE postinstall:   template brain bert: copied", fixed = TRUE)
+  expect_false(grepl("has problems", res$output, fixed = TRUE), info = res$output)
+
+  expect_true(file.exists(local_profile(fx)))
+  record <- read.dcf(local_profile(fx))
+  expect_identical(unname(record[1, "paths/library"]), normalizePath(own))
+  expect_identical(
+    unname(record[1, "paths/r_user_data"]),
+    normalizePath(file.path(fx$home, "Library", "Application Support", "org.R-project.R"))
+  )
+  # The rest is the installer's
+  admin <- read.dcf(file.path(fx$root, "profiles", "rave.dcf"))
+  for (field in c("paths/share_root", "paths/pandoc", "paths/conda", "paths/runtime_root", "build/root")) {
+    expect_identical(unname(record[1, field]), unname(admin[1, field]), info = field)
+  }
+  shared <- file.path(fx$root, "UserPreferences", "shared", "data", "R", "threeBrain")
+  expect_identical(readLines(file.path(shared, "bert", "mri", "T1.mgz")), "bert")
+  # The account's own brain stays where it was
+  expect_true(file.exists(file.path(fx$home, "Library", "Application Support", "org.R-project.R", "R",
+                                    "threeBrain", "templates", "bert", "mri", "T1.mgz")))
+
+  # Installing again keeps the profile, changed or not
+  writeLines("paths/data: /my/own", local_profile(fx))
+  res <- postinstall(fx, env = c(R_LIBS_USER = own, RAVE_CONSOLE_USER = Sys.info()[["user"]]))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "RAVE postinstall: Kept ", fixed = TRUE)
+  expect_identical(readLines(local_profile(fx)), "paths/data: /my/own")
+})
+
+test_that("postinstall skips the account's own RAVE when no account is at the screen", {
+  fx <- install_root()
+  own <- own_rave(fx)
+  for (account in c("", "root", "loginwindow", "_mbsetupuser")) {
+    res <- postinstall(fx, env = c(R_LIBS_USER = own, RAVE_CONSOLE_USER = account))
+    expect_identical(res$status, 0L, info = res$output)
+    expect_match(res$output, "RAVE postinstall: No account is at the screen", fixed = TRUE, info = account)
+    expect_false(grepl("Found RAVE in the R library", res$output, fixed = TRUE), info = account)
+  }
+  expect_false(file.exists(local_profile(fx)))
+  expect_false(dir.exists(file.path(fx$root, "UserPreferences", "shared", "data", "R", "threeBrain", "bert")))
+})
+
+test_that("a failure while looking for the account's own RAVE does not fail the install", {
+  fx <- install_root()
+  own <- own_rave(fx)
+  # An Rscript that fails for this step only
+  rscript <- file.path(fx$tmp, "failing-rscript")
+  writeLines(c(
+    "#!/bin/bash",
+    "case \"$*\" in *vanilla_setup*) echo 'R is broken' >&2; exit 7 ;; esac",
+    sprintf("exec %s \"$@\"", shQuote(file.path(R.home("bin"), "Rscript")))
+  ), rscript)
+  Sys.chmod(rscript, "0755", use_umask = FALSE)
+  res <- postinstall(fx, env = c(R_LIBS_USER = own, RAVE_CONSOLE_USER = Sys.info()[["user"]],
+                                 RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "RAVE postinstall: R is broken", fixed = TRUE)
+  expect_match(res$output, "could not be finished (R ended with status 7)", fixed = TRUE)
+  expect_match(res$output, "rave profile vanilla", fixed = TRUE)
+  expect_false(file.exists(local_profile(fx)))
+  # The steps before it are done
+  expect_identical(Sys.readlink(file.path(fx$root, "current")), basename(fx$build))
+  expect_true(file.exists(file.path(fx$build, "UPDATED")))
+})
+
+test_that("the look for the account's own RAVE is stopped when it takes too long, and the install goes on", {
+  fx <- install_root()
+  own <- own_rave(fx)
+  # An Rscript that hangs for this step only
+  rscript <- file.path(fx$tmp, "hanging-rscript")
+  writeLines(c(
+    "#!/bin/bash",
+    "case \"$*\" in *vanilla_setup*) echo started; exec /bin/sleep 300 ;; esac",
+    sprintf("exec %s \"$@\"", shQuote(file.path(R.home("bin"), "Rscript")))
+  ), rscript)
+  Sys.chmod(rscript, "0755", use_umask = FALSE)
+  started <- Sys.time()
+  res <- postinstall(fx, env = c(R_LIBS_USER = own, RAVE_CONSOLE_USER = Sys.info()[["user"]],
+                                 RAVE_RSCRIPT = rscript, RAVE_VANILLA_SECONDS = "3"))
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 60)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, "RAVE postinstall: started", fixed = TRUE)
+  expect_match(res$output, "took longer than 3 s and was stopped", fixed = TRUE)
+  expect_false(file.exists(local_profile(fx)))
 })
 
 test_that("postinstall makes UserPreferences/shared even when the shared-data payload had no folder", {
@@ -617,6 +740,32 @@ test_that("uninstall --dry-run lists what it would remove, and removes nothing",
   expect_identical(listed_paths(res$output), sort(c(
     fx$build, file.path(fx$root, c("bin", "current", "UserPreferences", "ExternBin"))
   ), method = "radix"))
+})
+
+test_that("uninstall says that the accounts' RAVE settings inside UserPreferences are removed too", {
+  fx <- install_root()
+  expect_identical(postinstall(fx)$status, 0L)
+  users <- file.path(fx$root, "UserPreferences", "shared", "users")
+  said <- sprintf(
+    "It removes each account's RAVE settings and cache for the installer's profile too: they are in %s.", users
+  )
+  # No account has started RAVE yet: nothing to say
+  res <- uninstall(fx, "--dry-run")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(grepl("RAVE settings and cache", res$output, fixed = TRUE))
+
+  dir.create(file.path(users, "alice", "config", "R", "raveio"), recursive = TRUE)
+  writeLines("data_dir: /somewhere", file.path(users, "alice", "config", "R", "raveio", "settings.yaml"))
+  res <- uninstall(fx, "--dry-run")
+  expect_identical(res$status, 0L, info = res$output)
+  lines <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
+  expect_true(said %in% lines, info = res$output)
+  # Said before the question, after the list, which it does not join
+  expect_lt(match(said, lines), grep("^Nothing was removed", lines)[[1]])
+  expect_true(file.path(fx$root, "UserPreferences") %in% listed_paths(res$output))
+  expect_false(any(grepl("users$", listed_paths(res$output))))
+  # What stays is each account's own, in its home folder
+  expect_match(res$output, "in its home folder", fixed = TRUE)
 })
 
 test_that("uninstall forgets the receipts of every RAVE component, Python's, Node.js's and Caddy's too", {

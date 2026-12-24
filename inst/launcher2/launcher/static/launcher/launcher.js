@@ -101,6 +101,7 @@
     profileCheck: '/profile/check/',
     profileSave: '/profile/save/',
     profileSaveAs: '/profile/save-as/',
+    profileNew: '/profile/new/',
     profileImport: '/profile/import/',
     configuration: '/configuration/',
     configSection: '/configuration/section/',
@@ -962,6 +963,76 @@
     }
   }
 
+  // ---- A package change while RAVE sessions run -----------------------------------
+
+  // A job that changes packages (install, update) is refused while RAVE
+  // runs, unless it is told what to do about it. While sessions run, POST
+  // /configuration/run/ without the field `running` answers 409 {error,
+  // running, choices}: the dialog launcher_running then asks, and its answer
+  // ('stop' or 'ignore', one of `choices`) is posted again as that field.
+  var runningAsked = null;
+
+  // Sets a field of what request() posts: an object, FormData or
+  // URLSearchParams
+  function setField(fields, name, value) {
+    if (fields instanceof FormData || fields instanceof URLSearchParams) {
+      fields.set(name, value);
+    } else {
+      fields[name] = value;
+    }
+  }
+
+  // True when `answer` asks the question: the dialog opens, and
+  // `again(choice)` runs when a choice is made (never after Cancel)
+  function askRunning(answer, again) {
+    var dialog = document.getElementById('launcher_running');
+    var choices = answer.data ? answer.data.choices : null;
+    if (!dialog || answer.status !== 409 || !Array.isArray(choices)) {
+      return false;
+    }
+    dialog.querySelector('.launcher-running-text').textContent = String(answer.data.error || '');
+    var buttons = dialog.querySelectorAll('[data-launcher-running]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].hidden = choices.indexOf(buttons[i].getAttribute('data-launcher-running')) < 0;
+    }
+    runningAsked = again;
+    openDialog(dialog);
+    if (!dialog.hasAttribute('data-launcher-watched')) {
+      // After openDialog()'s own listener, which takes the toasts out of
+      // every dialog: one that is still open under this one gets them back
+      dialog.setAttribute('data-launcher-watched', '');
+      dialog.addEventListener('close', function () {
+        runningAsked = null;
+        var below = document.querySelector('dialog.launcher-dialog[open]');
+        if (below) {
+          placeToasts(below);
+        }
+      });
+    }
+    return true;
+  }
+
+  function initRunning() {
+    var dialog = document.getElementById('launcher_running');
+    if (!dialog) {
+      return;
+    }
+    dialog.addEventListener('click', function (evt) {
+      var target = evt.target;
+      var button = target && typeof target.closest === 'function'
+        ? target.closest('[data-launcher-running]') : null;
+      if (!button) {
+        return;
+      }
+      var again = runningAsked;
+      runningAsked = null;
+      closeDialog(dialog);
+      if (again) {
+        again(button.getAttribute('data-launcher-running'));
+      }
+    });
+  }
+
   // ---- the start dialog -------------------------------------------------------
 
   var remoteServers = [];
@@ -1317,25 +1388,34 @@
       }
       // FormData leaves out the disabled fields: the hidden types' and
       // methods', and the profile of a job that is about none
-      var fields = new FormData(form);
-      submit.disabled = true;
-      request('POST', URLS.configRun, fields).then(function (answer) {
-        if (answer.ok) {
-          closeDialog(dialog);
-          showToast('info', answer.data.text, actionKey(answer.data));
-          var inputs = form.querySelectorAll('fieldset input[type="text"]');
-          for (var i = 0; i < inputs.length; i++) {
-            inputs[i].value = '';
-          }
-          pollSoon();
-        } else {
-          dialogError(answer.data.error || statusText(answer.status));
+      postNewJob(dialog, form, submit, new FormData(form));
+    });
+  }
+
+  // Posts the New job form's `fields`; when RAVE sessions run and the job
+  // changes packages, once more with the choice of the dialog that asks
+  // (askRunning())
+  function postNewJob(dialog, form, submit, fields) {
+    submit.disabled = true;
+    request('POST', URLS.configRun, fields).then(function (answer) {
+      if (answer.ok) {
+        closeDialog(dialog);
+        showToast('info', answer.data.text, actionKey(answer.data));
+        var inputs = form.querySelectorAll('fieldset input[type="text"]');
+        for (var i = 0; i < inputs.length; i++) {
+          inputs[i].value = '';
         }
-      }, function () {
-        dialogError(NO_ANSWER);
-      }).catch(logError).then(function () {
-        submit.disabled = false;
-      });
+        pollSoon();
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        postNewJob(dialog, form, submit, fields);
+      })) {
+        dialogError(answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      dialogError(NO_ANSWER);
+    }).catch(logError).then(function () {
+      submit.disabled = false;
     });
   }
 
@@ -1490,6 +1570,7 @@
 
   var LEAVE_TEXT = 'The changes to this profile are not saved. Leave them?';
   var NO_FILE_TEXT = 'Choose a profile file to import.';
+  var NO_NAME_TEXT = 'Type a name for the profile.';
   var profile = null;
 
   // The name a file's name suggests, as `rave profile import` makes it: the
@@ -1688,28 +1769,52 @@
     sendDialog(dialog, URLS.profileSaveAs, fields);
   }
 
-  // An import opens the new profile: changes on this page are left, after
-  // asking
+  // What the New profile dialog starts from: a profile file (true), or
+  // the default profile, which the page offers first when it is listed
+  function startsFromFile(form) {
+    return checkedValue(form, 'source') !== 'default';
+  }
+
+  // The file box of the New profile dialog shows only for a profile file
+  function showProfileSource(dialog) {
+    var block = dialog.querySelector('[data-launcher-profile-file]');
+    if (block) {
+      block.hidden = !startsFromFile(dialog.querySelector('form'));
+    }
+  }
+
+  // A new profile, a copy of the default profile or of a profile file, opens
+  // once it is made: changes on this page are left, after asking. A copy of
+  // the default profile needs a name; a file's copy takes the file's.
   function submitImport(evt) {
     evt.preventDefault();
     var dialog = profile.importer;
     var form = dialog.querySelector('form');
+    var fromFile = startsFromFile(form);
     var file = form.elements.namedItem('file');
-    if (!file.files || !file.files.length) {
+    var name = form.elements.namedItem('name').value.trim();
+    if (fromFile && (!file.files || !file.files.length)) {
       dialogError(NO_FILE_TEXT);
+      return;
+    }
+    if (!fromFile && !name) {
+      dialogError(NO_NAME_TEXT);
       return;
     }
     if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
       return;
     }
     var fields = new FormData();
-    fields.append('file', file.files[0]);
-    fields.append('name', form.elements.namedItem('name').value.trim());
+    if (fromFile) {
+      fields.append('file', file.files[0]);
+    }
+    fields.append('name', name);
     fields.append('to', checkedValue(form, 'to') || 'user');
-    sendDialog(dialog, URLS.profileImport, fields);
+    sendDialog(dialog, fromFile ? URLS.profileImport : URLS.profileNew, fields);
   }
 
-  // The import dialog's name follows the file's until it is typed over
+  // The New profile dialog: its name follows the file's until it is typed
+  // over, and its file box follows "Start from"
   function initImportDialog() {
     var dialog = profile.importer;
     if (!dialog) {
@@ -1725,18 +1830,36 @@
         name.value = suggested;
       }
     });
+    form.addEventListener('change', function (evt) {
+      if (evt.target && evt.target.name === 'source') {
+        showProfileSource(dialog);
+      }
+    });
     form.addEventListener('submit', submitImport);
   }
 
+  // Opens the New profile dialog on what it needs first: the name for a copy
+  // of the default profile, the file for a profile file
+  function openNewProfile() {
+    var dialog = profile.importer;
+    if (!dialog) {
+      return;
+    }
+    // a browser may bring back an earlier choice of "Start from"
+    showProfileSource(dialog);
+    openProfileDialog(dialog, startsFromFile(dialog.querySelector('form'))
+      ? 'input[name="file"]' : 'input[name="name"]');
+  }
+
   // The menu shows this page's profile until another one opens; [new
-  // profile] opens the import dialog
+  // profile] opens the New profile dialog
   function chooseProfile() {
     var select = profile.select;
     var option = select.options[select.selectedIndex];
     var wanted = select.value;
     if (option && option.hasAttribute('data-launcher-new-profile')) {
       selectValue(select, profile.chosen);
-      openProfileDialog(profile.importer, 'input[name="file"]');
+      openNewProfile();
       return;
     }
     if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
@@ -1793,7 +1916,7 @@
       } else if (what === 'save-as') {
         openProfileDialog(profile.saveAs, 'input[name="name"]');
       } else if (what === 'import') {
-        openProfileDialog(profile.importer, 'input[name="file"]');
+        openNewProfile();
       }
     });
     window.addEventListener('beforeunload', function (evt) {
@@ -1999,7 +2122,10 @@
           done();
         }
         pollSoon();
-      } else {
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        startJob(fields, button, done);
+      })) {
         showToast('danger', answer.data.error || statusText(answer.status));
       }
     }, function () {
@@ -3437,6 +3563,7 @@
     initTerminal();
     initDialog();
     initNewJob();
+    initRunning();
     initSwitch();
     initProfile();
     initConfiguration();

@@ -105,6 +105,24 @@
   </dialog>
   {% endif %}
 
+  <dialog id="launcher_running" class="launcher-dialog" aria-labelledby="launcher_running_title">
+    <div class="launcher-dialog-form">
+      <div class="launcher-dialog-header">
+        <h5 id="launcher_running_title" class="launcher-dialog-title">RAVE is running</h5>
+        <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+      </div>
+      <div class="launcher-dialog-body">
+        <p class="launcher-running-text"></p>
+        <p class="small text-muted">Changing packages under a running RAVE can make it fail until it is restarted. Stopping ends every running RAVE session, of every person; what is not saved there is lost. Without stopping, the open sessions keep the old packages until they are restarted.</p>
+      </div>
+      <div class="launcher-dialog-footer">
+        <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+        <button type="button" class="btn btn-outline-primary" data-launcher-running="ignore">Go on without stopping</button>
+        <button type="button" class="btn btn-danger" data-launcher-running="stop">Stop them and go on</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="launcher_toasts" class="launcher-toasts" aria-live="polite" popover="manual"></div>
   {{ launcher_messages|json_script:"launcher_messages" }}
 

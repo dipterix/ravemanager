@@ -269,10 +269,146 @@ profile_conda <- function(config, profile_name) {
   list(exe = exe, prefix = prefix, environment = rpymat_env_folder(prefix))
 }
 
+# ---- R's own folders (tools::R_user_dir()) ------------------------------------
+#
+# R keeps each package's files in `<folder>/R/<package>`, in three folders:
+# data (RAVE's pipelines and modules), config (RAVE's settings, saved
+# preferences and module registries) and cache (the snippets). A profile may
+# name each of them: the fields paths/r_user_data, paths/r_user_config and
+# paths/r_user_cache.
+
+# The variables that tell R where the three folders are
+r_dir_variables <- c(data = "R_USER_DATA_DIR", config = "R_USER_CONFIG_DIR", cache = "R_USER_CACHE_DIR")
+
+# The profile fields that name them
+r_dir_fields <- c(data = "paths/r_user_data", config = "paths/r_user_config", cache = "paths/r_user_cache")
+
+# The variable in which profile_env() notes the folder a profile gave R: with
+# it, a folder a profile gave can be told from the account's own
+r_dir_note <- function(kind) {
+  paste0("RAVE_PROFILE_", r_dir_variables[[kind]])
+}
+
+# `value` with a leading `~` replaced by the account's home folder `home`;
+# "" when it starts with `~` and there is no home folder
+expand_home <- function(value, home = Sys.getenv("HOME")) {
+  if (identical(value, "~") || startsWith(value, "~/")) {
+    if (!is.character(home) || length(home) != 1 || is.na(home) || !nzchar(home)) {
+      return("")
+    }
+    value <- paste0(home, substring(value, 2L))
+  }
+  value
+}
+
+# The folder every account shares for R's data under a profile's root:
+# `<share_root>/UserPreferences/shared/data`. The template brains are always
+# in it (in R/threeBrain), whatever R's data folder is.
+shared_data_dir <- function(share_root) {
+  rave_root <- normalize_path(share_root, mustWork = FALSE)
+  normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
+}
+
+# The folders a profile names for R's own files, as c(data =, config =,
+# cache =): its fields paths/r_user_data, paths/r_user_config and
+# paths/r_user_cache, a leading `~` being the account's home folder `home`.
+# "" for a field that is missing or empty. `config` is the profile as
+# read_profile() gives it, its paths expanded. Nothing is made.
+profile_r_dirs <- function(config, home = Sys.getenv("HOME")) {
+  paths <- if (is.list(config) && is.list(config$paths)) config$paths else list()
+  vapply(r_dir_fields, function(field) {
+    value <- paths[[sub("^paths/", "", field)]]
+    if (!is.character(value) || length(value) != 1 || is.na(value) || !nzchar(value)) {
+      return("")
+    }
+    value <- expand_home(value, home)
+    if (nzchar(value)) file_path(value) else ""
+  }, "")
+}
+
+# Whether the folder R now has for `kind` ("data", "config" or "cache") is
+# one an applied profile gave it: the variable holds what profile_env() noted
+profile_gave_r_dir <- function(kind) {
+  noted <- Sys.getenv(r_dir_note(kind))
+  nzchar(noted) && identical(Sys.getenv(r_dir_variables[[kind]]), noted)
+}
+
+# The folder R has now for one kind of its files ("data", "config" or
+# "cache"): the one tools::R_user_dir() puts `R/<package>` in
+current_r_dir <- function(kind) {
+  dirname(dirname(tools::R_user_dir("ravemanager", which = kind)))
+}
+
+# R's own folder of one kind ("data", "config" or "cache") for this account:
+# the folder R has when no profile is applied, as plain R has it. A folder an
+# applied profile gave R (in this R, or in the shell of `rave run`) does not
+# count: R is asked without it.
+account_r_dir <- function(kind) {
+  variable <- r_dir_variables[[kind]]
+  if (profile_gave_r_dir(kind)) {
+    given <- Sys.getenv(variable)
+    Sys.unsetenv(variable)
+    on.exit(do.call(Sys.setenv, stats::setNames(list(given), variable)), add = TRUE)
+  }
+  current_r_dir(kind)
+}
+
+# Whether two paths name the same folder, links resolved; the folders need
+# not exist. An empty path names no folder.
+same_folder <- function(a, b) {
+  if (!nzchar(a) || !nzchar(b)) {
+    return(FALSE)
+  }
+  plain <- function(path) {
+    sub("(.)/+$", "\\1", normalize_path(path, winslash = "/", mustWork = FALSE))
+  }
+  identical(plain(a), plain(b))
+}
+
+# Makes the folders a profile names for R's own files (profile_r_dirs()) when
+# they are missing. A folder that cannot be made or written to is not used:
+# with a warning, the profile comes back without that field, so RAVE goes on
+# as it does for an empty field. Returns the profile.
+ensure_profile_r_dirs <- function(config, home = Sys.getenv("HOME")) {
+  dirs <- profile_r_dirs(config, home)
+  for (kind in names(dirs)) {
+    folder <- dirs[[kind]]
+    if (!nzchar(folder)) {
+      next
+    }
+    if (!dir.exists(folder)) {
+      dir.create(folder, showWarnings = FALSE, recursive = TRUE)
+    }
+    if (dir.exists(folder) && file.access(folder, 2L) == 0L) {
+      next
+    }
+    warning(sprintf(
+      "%s names %s for R's %s files, which cannot be %s. RAVE goes on as if the line were empty.",
+      r_dir_fields[[kind]], folder, kind, if (dir.exists(folder)) "written to" else "created"
+    ), call. = FALSE)
+    config$paths[[sub("^paths/", "", r_dir_fields[[kind]])]] <- NULL
+  }
+  config
+}
+
 # The environment variables `use_profile()` sets for a profile, as a named
 # character vector; NA means the variable is unset. `config` is the profile
 # with its paths expanded and checked; `profile_name` is the name or path
 # `use_profile()` was given. It changes nothing and makes no folder.
+#
+# R's own folders (R_USER_DATA_DIR, R_USER_CONFIG_DIR and R_USER_CACHE_DIR)
+# are the ones the profile names (profile_r_dirs()). Without paths/r_user_data,
+# the data folder is the one every account shares under the profile's root
+# (shared_data_dir()). Without paths/r_user_config or paths/r_user_cache, that
+# folder is left as the account has it, unless `set_config_dir` or
+# `set_cache_dir` asks for a folder of the account's under the root. Each
+# folder a profile gives is also noted (r_dir_note()), unless the account has
+# that folder anyway (account_r_dir()), and a profile that gives no config or
+# cache folder gives back (unsets) one that another applied profile gave. So
+# "left as the account has it" also holds in the shell of `rave run` and in
+# an R that applied another profile before, and the account's own folders
+# can still be told once a profile is applied. (What the account had set
+# itself before another profile's folder replaced it is not put back.)
 #
 # rpymat's conda variables come from profile_conda(). A profile made by the
 # RAVE installer (one with `build/root`) has its `paths/bin`, when the
@@ -285,8 +421,12 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
   paths <- config$paths
 
   rave_root <- normalize_path(paths$share_root, mustWork = FALSE)
+  named <- profile_r_dirs(config)
   # Data such as pipeline templates can be shared
-  r_data_path <- normalize_path(file_path(rave_root, "UserPreferences", "shared", "data"), mustWork = FALSE)
+  r_data_path <- shared_data_dir(paths$share_root)
+  if (nzchar(named[["data"]])) {
+    r_data_path <- normalize_path(named[["data"]], mustWork = FALSE)
+  }
 
   conda <- profile_conda(config, profile_name)
 
@@ -317,13 +457,28 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
     R_RPYMAT_CONDA_PREFIX = value(conda$prefix),
     QUARTO_PATH = value(quarto_path)
   )
-
-  # R's config and cache folders are each account's own
-  if (isTRUE(set_config_dir)) {
-    env[["R_USER_CONFIG_DIR"]] <- file.path(rave_root, "UserPreferences", user, "config")
+  # The folder is noted as the profile's, unless the account has it anyway
+  note <- function(kind, folder) {
+    if (same_folder(folder, account_r_dir(kind))) NA_character_ else folder
   }
-  if (isTRUE(set_cache_dir)) {
-    env[["R_USER_CACHE_DIR"]] <- file.path(rave_root, "UserPreferences", user, "cache")
+  env[[r_dir_note("data")]] <- note("data", value(r_data_path))
+
+  # R's config and cache folders: the profile's, else (when asked for) a
+  # folder of the account's under the root, else as the account has them
+  asked <- c(config = isTRUE(set_config_dir), cache = isTRUE(set_cache_dir))
+  for (kind in names(asked)) {
+    folder <- named[[kind]]
+    if (!nzchar(folder) && asked[[kind]]) {
+      folder <- file.path(rave_root, "UserPreferences", user, kind)
+    }
+    if (nzchar(folder)) {
+      env[[r_dir_variables[[kind]]]] <- folder
+      env[[r_dir_note(kind)]] <- note(kind, folder)
+    } else if (profile_gave_r_dir(kind)) {
+      # Another applied profile's folder is not the account's: given back
+      env[[r_dir_variables[[kind]]]] <- NA_character_
+      env[[r_dir_note(kind)]] <- NA_character_
+    }
   }
 
   # Child R processes (and installs) use the same single library
@@ -373,12 +528,28 @@ apply_env <- function(env) {
 #' `R_USER_CONFIG_DIR` to a folder for the current user under the profile's
 #' `share_root`; default is `TRUE`. Set it to `FALSE` to keep the `R`
 #' configuration folder as it is. A profile made by the `RAVE` installer (one
-#' with a `build/root` field) always keeps it as it is
+#' with a `build/root` field) ignores this argument. A profile that names
+#' the folder itself (see 'Details') uses that folder, whatever this argument
+#' is
 #' @param set_cache_dir whether to set the environment variable
 #' `R_USER_CACHE_DIR` to a folder for the current user under the profile's
 #' `share_root`; default is `TRUE`. Set it to `FALSE` to keep the `R` cache
-#' folder as it is. A profile made by the `RAVE` installer always keeps it as
-#' it is
+#' folder as it is. A profile made by the `RAVE` installer ignores this
+#' argument. A profile that names the folder itself (see 'Details') uses that
+#' folder, whatever this argument is
+#' @details
+#' A profile may name the folders in which `R` keeps the files of its
+#' packages (see [tools::R_user_dir()]), with three fields under `paths`:
+#' `r_user_data` (sets `R_USER_DATA_DIR`; `RAVE` keeps its pipelines and
+#' modules there), `r_user_config` (sets `R_USER_CONFIG_DIR`; settings and
+#' module registries) and `r_user_cache` (sets `R_USER_CACHE_DIR`; code
+#' snippets). A value starts with `/` or `~/`, and `{user}` in it stands for
+#' the account name. A folder that is missing is made; one that cannot be
+#' made or written to is not used, with a warning. Without `r_user_data`,
+#' the data folder is `UserPreferences/shared/data` under the profile's
+#' `share_root`. The template brains of the 3D viewer are always in that
+#' shared folder, whatever the data folder is, so no profile needs its own
+#' copy.
 #' @returns `make_profile` returns the path of the profile file. `use_profile`
 #' returns the path of the applied profile invisibly, or `NULL` when the
 #' profile cannot be found or `RAVE` is not installed
@@ -404,10 +575,11 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   validate_profile(config)
 
   # A profile made by the RAVE installer (it has `build/root`) never installs
-  # or downloads anything, whatever `auto_install` says. It also leaves R's
-  # config and cache folders where they are, whatever `set_config_dir` and
-  # `set_cache_dir` say: a standard account cannot create folders under the
-  # installer's admin-controlled root
+  # or downloads anything, whatever `auto_install` says. Its config and cache
+  # folders are the ones it names (paths/r_user_config, paths/r_user_cache),
+  # and without those lines they stay where they are, whatever
+  # `set_config_dir` and `set_cache_dir` say: a standard account cannot
+  # create folders under the installer's admin-controlled root
   build_root <- if (is.list(config$build)) config$build$root
   is_build_profile <- length(build_root) > 0
   if (is_build_profile) {
@@ -423,6 +595,10 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   on.exit(options(old_opt))
 
   dir_create2(config$paths$share_root)
+
+  # The folders the profile names for R's own files are made here; one that
+  # cannot be used is left out, with a warning
+  config <- ensure_profile_r_dirs(config)
 
   # R's folders, the library, conda, quarto, pandoc and PATH: all in one place,
   # so that `rave run` (pkg_profile_env()) gets the same values
@@ -494,13 +670,18 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
 
   # set 3D viewer: before any RAVE setting is saved, since saving one checks
   # the account's template brain in this folder (and resets it to N27 when it
-  # is not there)
-  rave_viewerdir <- tools::R_user_dir("threeBrain", "data")
+  # is not there). The template brains are in the folder every account shares
+  # under the profile's root, whatever R's data folder is: they hardly ever
+  # change, so no profile keeps (or downloads) its own
+  rave_viewerdir <- file.path(shared_data_dir(config$paths$share_root), "R", "threeBrain")
   if (!dir.exists(rave_viewerdir)) { dir_create2(rave_viewerdir) }
   options("threeBrain.template_dir" = normalizePath(rave_viewerdir, winslash = "/"))
 
   # set cache & session dir
   ravepipeline <- asNamespace("ravepipeline")
+  # Whether RAVE has no saved settings yet in R's config folder: the first
+  # setting saved below makes the file
+  new_settings <- !file.exists(file.path(ravepipeline$ravepipeline_config_dir(), "settings.yaml"))
   ravepipeline$raveio_setopt(key = "tensor_temp_path", value = rave_cache)
   ravepipeline$raveio_setopt(key = "ravedash_session_root", value = session_root)
 
@@ -541,11 +722,20 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   max_cores <- min(asNamespace("parallel")$detectCores(), 12)
   ravepipeline$raveio_setopt(key = "max_worker", value = max_cores)
 
-  # The RAVE installer's build ships the snippets; unpack them for this account
+  # The RAVE installer's build ships the snippets: link this account's snippet
+  # folder to the shared ones, or unpack them. A link is never put in the
+  # account's own R cache folder, which plain R (a RAVE installed without the
+  # installer) uses too
   if (is_build_profile) {
     seed_build_profile(
       build_root = build_root,
-      snippet_dir = ravepipeline$ravepipeline_cache_dir("rave-gists-main")
+      snippet_dir = ravepipeline$ravepipeline_cache_dir("rave-gists-main"),
+      link = !same_folder(current_r_dir("cache"), account_r_dir("cache"))
+    )
+    # YAEL templates: rpyANTs only looks in R's data folder
+    link_shared_ants(
+      data_dir = current_r_dir("data"),
+      shared_data = shared_data_dir(config$paths$share_root)
     )
   }
 
@@ -561,14 +751,16 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   }
 
   # The profile's template brain (`threeBrain/template_subject`) becomes the
-  # account's when the account's own is not installed. RAVE would otherwise
-  # fall back to N27, which the RAVE installer does not ship
+  # account's when RAVE had no saved settings yet (new settings say N27,
+  # which nobody chose), or when the account's own is not installed. RAVE
+  # would otherwise fall back to N27, which the RAVE installer does not ship
   template_subject <- config$threeBrain$template_subject
   if (is.character(template_subject) && length(template_subject) == 1 &&
       !is.na(template_subject) && nzchar(template_subject) &&
       dir.exists(file.path(rave_viewerdir, template_subject))) {
     current <- ravepipeline$raveio_getopt("threeBrain_template_subject", default = NA)
-    if (!(is.character(current) && length(current) == 1 && !is.na(current) &&
+    if (new_settings ||
+        !(is.character(current) && length(current) == 1 && !is.na(current) &&
           nzchar(current) && dir.exists(file.path(rave_viewerdir, current)))) {
       ravepipeline$raveio_setopt(key = "threeBrain_template_subject", value = template_subject)
     }

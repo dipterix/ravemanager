@@ -61,6 +61,7 @@ urlpatterns = [
     path("profile/check/", profile_views.profile_check, name="profile_check"),
     path("profile/save/", profile_views.profile_save, name="profile_save"),
     path("profile/save-as/", profile_views.profile_save_as, name="profile_save_as"),
+    path("profile/new/", profile_views.profile_new, name="profile_new"),
     path("profile/import/", profile_views.profile_import, name="profile_import"),
     path("configuration/", config_views.configuration_page, name="configuration"),
     path("configuration/section/<str:name>/", config_views.section, name="config_section"),

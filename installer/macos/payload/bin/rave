@@ -33,6 +33,11 @@ export LANG="${LANG:-en_US.UTF-8}"
 DONE_MESSAGE="Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
 OWN_DONE_MESSAGE="Done. RAVE started with this profile now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
 
+# What install and update do about a RAVE that runs: "yes" once the command
+# was given --stop-running or --ignore-running (see check_running())
+STOP_RUNNING=""
+IGNORE_RUNNING=""
+
 usage() {
   cat <<'EOF'
 RAVE command-line interface (RAVE installer)
@@ -42,13 +47,18 @@ Usage:
   rave launcher [--no-browser]  Open the RAVE launcher
   rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
                                 R, Python, Node.js and pandoc come first
-  rave update                   Update RAVE's packages and pipelines in the
-                                profile's library (needs the internet)
+  rave update                   Update the profile's RAVE: its R packages,
+                                pipelines and snippets (needs the internet)
   rave install r-<name> | py-<name> | pip-<name>...
                                 Add R packages to the profile's library, or
                                 Python packages (py- with conda, pip- with
                                 pip) to its Python environment; numpy and
                                 scipy stay as they are (needs the internet)
+  rave update|install [--stop-running] [--ignore-running]
+                                While RAVE runs, both refuse, unless told to
+                                stop it first (--stop-running) or to go on
+                                (--ignore-running: open RAVE sessions keep
+                                the old packages until restarted)
   rave template add <name>...   Download brain templates: a threeBrain
                                 template such as N27, or ants-<name> for an
                                 ANTs template (needs the internet)
@@ -70,8 +80,14 @@ Usage:
                                 only with --force
   rave status [--json]          Count the RAVE sessions and jobs; with --json,
                                 list them all
-  rave profile list|show|check|set|import
+  rave profile list|show|check|set|import|vanilla
                                 List, show, check, change or import profiles
+  rave profile vanilla [--overwrite] [--dry-run]
+                                For a RAVE installed without the RAVE
+                                installer: make the profile local.dcf for it
+                                (one that is there is kept, unless
+                                --overwrite), and copy its brain templates
+                                into the folder every account shares
   rave info                     Show this installation and its profile
   rave package list [--python]  List the R packages installed in the
                                 profile's library, or with --python the
@@ -309,24 +325,62 @@ ravemanager:::record_additions($(r_string "$ROOT_DIR/profiles/additions.dcf"), c
     warn "RAVE is updated, but the change could not be recorded in $BUILD_DIR/UPDATED or $ROOT_DIR/profiles/additions.dcf."
 }
 
-# Replacing packages under a running RAVE can crash it, and install can do that
-# as well as update: pak upgrades the dependencies of what it installs. Every
-# `rave start` of this build has rave-pkg-start:<BuildId> on its command line.
-# The message repeats the command as it was given.
-require_not_running() {
-  local pids
-  pids=$(pgrep -d ', ' -f "rave-pkg-start:$BUILD_ID")
-  [ -z "$pids" ] ||
-    fail "RAVE is running (process $pids). Quit RAVE in every account, then run rave $COMMAND_LINE again."
+# The RAVEs of this build that run, as "<pid>, <pid>": every `rave start` of
+# this build has rave-pkg-start:<BuildId> on its command line. With $1 = yes,
+# those of every account; otherwise this account's.
+running_pids() {
+  if [ -n "${1:-}" ]; then
+    pgrep -d ', ' -f "rave-pkg-start:$BUILD_ID"
+  else
+    pgrep -d ', ' -U "$(id -u)" -f "rave-pkg-start:$BUILD_ID"
+  fi
 }
 
-# The same for a profile's own library or Python environment, which only this
-# account is expected to use: only this account's RAVE of this build counts
-require_not_running_here() {
-  local pids
-  pids=$(pgrep -d ', ' -U "$(id -u)" -f "rave-pkg-start:$BUILD_ID")
-  [ -z "$pids" ] ||
-    fail "RAVE is running (process $pids). Quit RAVE, then run rave $COMMAND_LINE again."
+# Whether packages may change under a running RAVE on this system. macOS and
+# Linux let a library file be replaced while a process has it loaded, so the
+# RAVE keeps what it has loaded. Windows locks the file: there the change
+# would fail part way.
+can_ignore_running() {
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN* | Windows*) return 1 ;;
+  esac
+  return 0
+}
+
+# Replacing packages under a running RAVE can make it fail until it is
+# restarted, and install can do that as well as update: pak upgrades the
+# dependencies of what it installs. So a RAVE of this build that runs refuses
+# the command: with $1 = yes one in any account (what every account shares
+# changes), otherwise one in this account (a profile's own library or Python
+# environment, which only this account is expected to use). The command goes
+# on when it was given (the maintainer's decision, 2026-12-23):
+# - --stop-running: the RAVEs are stopped first, each with the processes it
+#   started (ravemanager:::stop_build_sessions(), in an R of its own that
+#   reads no ~/.Rprofile; the code never names the session marker, as for
+#   CODE_SESSION_STOP). One that still runs afterwards (another account's:
+#   only that account or root can signal it) fails the command.
+# - --ignore-running: the RAVEs are left to run, where can_ignore_running().
+#   With --stop-running too, whatever still runs after the stop is ignored.
+# The messages repeat the command as it was given.
+check_running() {
+  local everyone="${1:-}" scope=FALSE pids
+  if [ -n "$IGNORE_RUNNING" ] && ! can_ignore_running; then
+    fail "--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be replaced there. Use --stop-running."
+  fi
+  pids=$(running_pids "$everyone")
+  [ -n "$pids" ] || return 0
+  if [ -n "$STOP_RUNNING" ]; then
+    [ -z "$everyone" ] || scope=TRUE
+    "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+quit(save = 'no', status = ravemanager:::stop_build_sessions($(r_string "$BUILD_ID"), everyone = $scope))" </dev/null
+    pids=$(running_pids "$everyone")
+    [ -n "$pids" ] || return 0
+    [ -n "$IGNORE_RUNNING" ] ||
+      fail "Could not stop RAVE (process $pids): it may run in another account. Quit RAVE there, or add --ignore-running: rave $COMMAND_LINE --ignore-running"
+    return 0
+  fi
+  [ -n "$IGNORE_RUNNING" ] ||
+    fail "RAVE is running (process $pids). Add --stop-running to stop it first, or --ignore-running to go on while it runs (open sessions keep the old packages until restarted): rave $COMMAND_LINE --stop-running"
 }
 
 # A profile's own library or Python environment ($1, named $2): this account
@@ -384,7 +438,9 @@ TARGETS
 # installer's Python are every account's: they need an administrator, and no
 # RAVE of this build may run in any account. A profile's own library or Python
 # environment needs only an account that can write to it, and no RAVE of this
-# build running in this account.
+# build running in this account. check_running() says what --stop-running and
+# --ignore-running do about a RAVE that runs; it comes last, so that nothing
+# is stopped for a command that is refused anyway.
 check_targets() {
   local shared=""
   if [ -n "$1" ] && [ -n "$SHARED_LIBRARY" ]; then shared=yes; fi
@@ -398,11 +454,7 @@ check_targets() {
   if [ -n "$2" ] && [ -n "$TARGET_PYTHON" ] && [ -z "$SHARED_PYTHON" ]; then
     require_writable "$TARGET_PYTHON" "Python environment"
   fi
-  if [ -n "$shared" ]; then
-    require_not_running
-  else
-    require_not_running_here
-  fi
+  check_running "$shared"
 }
 
 # The names among the arguments that went to what every account shares: r-
@@ -678,7 +730,7 @@ if (!ravemanager:::check_pkg_python()) { quit(save = 'no', status = 1L) }" </dev
 # Exit status 3 from R means the profile has no Python environment (it has
 # already said so).
 install_packages() {
-  local name has_r="" has_python="" status installed done_names
+  local name has_r="" has_python="" status installed done_names names=()
   if [ $# -eq 0 ]; then
     usage >&2
     exit 1
@@ -689,12 +741,27 @@ install_packages() {
         usage
         exit 0
         ;;
-      r-?*) has_r=yes ;;
-      py-?* | pip-?*) has_python=yes ;;
+      --stop-running) STOP_RUNNING=yes ;;
+      --ignore-running) IGNORE_RUNNING=yes ;;
+      r-?*)
+        has_r=yes
+        names+=("$name")
+        ;;
+      py-?* | pip-?*)
+        has_python=yes
+        names+=("$name")
+        ;;
       r- | py- | pip-) fail "\`$name\` needs a package name after it." ;;
       *) fail "Package names start with r-, py- or pip-, as in r-$name, py-$name or pip-$name." ;;
     esac
   done
+  # The package names alone from here on: --stop-running and --ignore-running
+  # are not packages, and are not recorded
+  if [ ${#names[@]} -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  set -- "${names[@]}"
 
   refuse_sudo
   check_build
@@ -925,11 +992,17 @@ refresh_r_library_copy() {
 }
 
 update_rave() {
-  local failed="RAVE did not finish updating. Check your internet connection and run rave update again."
-  if [ $# -gt 0 ]; then
-    usage >&2
-    exit 1
-  fi
+  local failed="RAVE did not finish updating. Check your internet connection and run rave update again." arg
+  for arg in "$@"; do
+    case "$arg" in
+      --stop-running) STOP_RUNNING=yes ;;
+      --ignore-running) IGNORE_RUNNING=yes ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
 
   refuse_sudo
   check_build
@@ -960,13 +1033,29 @@ $CODE_PROFILE
 if (!isTRUE(ravemanager::update_rave(lib_path = $TARGET_LIBRARY_R, python = FALSE))) { quit(save = 'no', status = 1L) }" ||
     fail "$failed"
 
+  if [ -n "$SHARED_LIBRARY" ]; then
+    refresh_r_library_copy
+    record_change update
+  fi
+
+  # The profile's snippets, as `rave snippets update` gets them: an update
+  # brings the whole profile up to date, its R packages, its pipelines (which
+  # update_rave() installs into the profile's R data folder) and its snippets.
+  # update_rave() downloads the snippets too, but into the folder of its own
+  # downloads, which it clears when it ends, so they never reach the folder
+  # RAVE reads. Here they go to the profile's R cache folder, in an R process
+  # of its own with the profile applied. It changes no package, so it carries
+  # no change marker, and when it fails the update still counts.
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+ravepipeline::update_local_snippet(force = TRUE)" ||
+    warn "RAVE is updated, but its snippets could not be refreshed. Run rave snippets update to try again."
+
   if [ -z "$SHARED_LIBRARY" ]; then
     printf '%s\n' "$OWN_DONE_MESSAGE"
-    return 0
+  else
+    printf '%s\n' "$DONE_MESSAGE"
   fi
-  refresh_r_library_copy
-  record_change update
-  printf '%s\n' "$DONE_MESSAGE"
 }
 
 # The options that come before the command (and --profile, also among its

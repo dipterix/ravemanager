@@ -127,6 +127,9 @@ test_that("write_lock", {
 design_profile <- function(root, runtime_root = "/tmp/tmp-rave-cache-{user_md5}") {
   c("paths/share_root" = root,
     "paths/library" = paste0(root, "/current/library"),
+    "paths/r_user_data" = paste0(root, "/UserPreferences/shared/data"),
+    "paths/r_user_config" = paste0(root, "/UserPreferences/shared/users/{user}/config"),
+    "paths/r_user_cache" = paste0(root, "/UserPreferences/shared/users/{user}/cache"),
     "paths/data" = paste0(root, "/data/data_dir"),
     "paths/raw" = paste0(root, "/data/raw_dir"),
     "paths/bids" = paste0(root, "/data/bids_dir"),

@@ -6,8 +6,9 @@
 # with --dry-run it only lists (and needs no sudo). It removes:
 #   - everything in /Applications/rave except data/ and profiles/: the builds,
 #     current, bin (links to RAVE's programs), UserPreferences (pipelines and
-#     templates) and ExternBin (pandoc, and Python, Node.js and Caddy when
-#     installed)
+#     templates, and in shared/users each account's RAVE settings and cache
+#     for the installer's profile, which it says before it asks) and ExternBin
+#     (pandoc, and Python, Node.js and Caddy when installed)
 #   - /Applications/RAVE.app, when it is RAVE's (bundle id org.rave-ieeg.RAVE)
 #   - /usr/local/bin/rave, when it links into /Applications/rave
 #   - ravemanager in R's library (of any R version), when it has the
@@ -15,9 +16,10 @@
 #   - the installer's receipts (pkgutil --forget), Python's, Node.js's and
 #     Caddy's included
 # It keeps R, /Applications/rave/data and /Applications/rave/profiles, the
-# libraries for compiling (/opt/R/arm64), and each account's R settings,
-# caches and logs. installer/macos/README.md ("Install, replace and
-# uninstall") says how to remove those too.
+# libraries for compiling (/opt/R/arm64), and what each account has in its
+# home folder: R's own settings and caches, its profiles and its logs.
+# installer/macos/README.md ("Install, replace and uninstall") says how to
+# remove those too.
 #
 # For tests, these replace the real paths: RAVE_ROOT (/Applications/rave),
 # RAVE_LINK_DIR (/usr/local/bin), RAVE_RLIB (R's library: then only that one
@@ -45,8 +47,8 @@ Options:
   -h, --help  Show this screen
 
 It keeps R, /Applications/rave/data, /Applications/rave/profiles, the
-libraries for compiling in /opt/R/arm64, and each account's R settings,
-caches and logs.
+libraries for compiling in /opt/R/arm64, and what each account has in its
+home folder: R's own settings and caches, its profiles and its logs.
 EOF
 }
 
@@ -147,7 +149,14 @@ if [ -n "$RECEIPTS" ]; then
   echo "It forgets the installer's receipts:"
   printf '%s\n' "$RECEIPTS" | sed 's/^/  /'
 fi
-echo "It keeps R, $ROOT/data, $ROOT/profiles, the libraries for compiling in /opt/R/arm64, and each account's R settings, caches and logs."
+# The accounts' own folders for the installer's profile (its
+# paths/r_user_config and paths/r_user_cache) are inside UserPreferences, so
+# they go with it: said here, since the list names only UserPreferences
+USERS="$ROOT/UserPreferences/shared/users"
+if [ -n "$(ls -A "$USERS" 2>/dev/null)" ]; then
+  echo "It removes each account's RAVE settings and cache for the installer's profile too: they are in $USERS."
+fi
+echo "It keeps R, $ROOT/data, $ROOT/profiles, the libraries for compiling in /opt/R/arm64, and what each account has in its home folder: R's own settings and caches, its profiles and its logs."
 
 if [ "$DRY_RUN" = true ]; then
   echo "Nothing was removed (--dry-run)."

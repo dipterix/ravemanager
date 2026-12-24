@@ -552,6 +552,44 @@ test_that("a profile with problems is refused with them, and no job is made", {
   expect_identical(ravemanager:::job_list_ids(paths), character())
 })
 
+test_that("a profile whose R data folder has no pipelines is refused, with how to get them, and no job is made", {
+  base <- cli_test_home()
+  paths <- js_paths(base)
+  root <- file.path(base, "apps rave")
+  fields <- ravemanager:::read_dcf_record(js_profile(root))
+  # a data folder of its own that Update RAVE has not filled yet
+  own_data <- file.path(base, "own data")
+  fields[["paths/r_user_data"]] <- own_data
+  dir.create(paths$profiles, recursive = TRUE)
+  fresh <- file.path(paths$profiles, "fresh.dcf")
+  ravemanager:::write_state_dcf(fresh, fields)
+  asNamespace("withr")$local_envvar(
+    RAVE_PKG_PROFILE = NA, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA,
+    R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_DATA_DIR = NA
+  )
+  expect_identical(ravemanager:::validate_profile_file(fresh), character())
+  r <- js_cli(c("job", "start", "--type=rave_session", "--wait", paste0("--profile=", fresh)), paths)
+  expect_identical(r$status, 1L)
+  expect_identical(r$out, character())
+  expect_identical(r$messages, paste(
+    sprintf("fresh (User) has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.",
+            gsub("/+", "/", own_data)),
+    "Choose it on the Configuration page and run Update RAVE, which installs them."
+  ))
+  expect_identical(ravemanager:::job_list_ids(paths), character())
+  # nothing was made by checking
+  expect_false(dir.exists(own_data))
+
+  # With the pipelines there, the check passes. The port is given by a
+  # stand-in: httpuv's randomPort() is never called in this R
+  # (session_random_port() says why)
+  dir.create(file.path(own_data, "R", "raveio", "rave-pipelines"), recursive = TRUE)
+  ctx <- js_ctx(paths, fresh)
+  testthat::local_mocked_bindings(choose_session_port = function(port, host = "127.0.0.1") 8123L)
+  checked <- ravemanager:::session_job_check(character(), c(port = "0"), ctx)
+  expect_null(checked$running)
+})
+
 test_that("--session uses the profile the session was started with when it is listed and keeps its sessions there, and its last address", {
   paths <- js_paths()
   p <- js_two_profiles(paths)

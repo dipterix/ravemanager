@@ -196,16 +196,26 @@ test_that("validate_profile_file() reports missing folders and an uninstalled te
   expect_identical(ravemanager:::validate_profile_file(ok, user = "alice"), character())
 })
 
-test_that("installed_template_subjects() lists template folders", {
+test_that("installed_template_subjects() lists the template brains: the folders that hold mri or surf", {
   root <- tempfile("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   expect_identical(ravemanager:::installed_template_subjects(profile), character())
   templates <- file.path(root, "share", "UserPreferences", "shared", "data", "R", "threeBrain")
-  dir.create(file.path(templates, "N27"), recursive = TRUE)
-  dir.create(file.path(templates, "fsaverage"))
+  dir.create(file.path(templates, "N27", "mri"), recursive = TRUE)
+  dir.create(file.path(templates, "fsaverage", "surf"), recursive = TRUE)
   file.create(file.path(templates, "readme.txt"))
+  # What is in that folder and is no brain: what unzipping leaves, the MNI
+  # template data, the electrode prototypes, a download that was cut short
+  file.create(file.path(templates, "fsaverage_fs.zip"))
+  dir.create(file.path(templates, "__MACOSX", "fsaverage"), recursive = TRUE)
+  dir.create(file.path(templates, "templates", "mni_icbm152_nlin_asym_09b"), recursive = TRUE)
+  dir.create(file.path(templates, "prototypes"))
+  dir.create(file.path(templates, "cvs_avg35_inMNI152"))
+  file.create(file.path(templates, "cvs_avg35_inMNI152", "mri"))
   expect_setequal(ravemanager:::installed_template_subjects(profile), c("fsaverage", "N27"))
+  expect_identical(ravemanager:::template_brain_names(templates), ravemanager:::installed_template_subjects(profile))
+  expect_identical(ravemanager:::template_brain_names(file.path(root, "nowhere")), character())
 })
 
 # ---- `rave profile` ----------------------------------------------------------
@@ -332,13 +342,14 @@ test_that("profile show marks the editable fields by kind and lists the problems
   expect_identical(json$templates, list())
   expect_identical(json$folders$user, list(path = world$paths$profiles, writable = TRUE))
   expect_identical(json$folders$application, list(path = world$root, writable = TRUE))
-  dir.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "N27"),
+  dir.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "N27", "mri"),
              recursive = TRUE)
   file.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "notes.txt"))
+  dir.create(file.path(world$root, "share", "UserPreferences", "shared", "data", "R", "threeBrain", "__MACOSX"))
   json <- parse_json(run_profile(world, "show", "lab", "--json")$out, simplifyVector = FALSE)
   expect_identical(json$templates, list("N27"))
   fields <- json$fields
-  expect_identical(names(fields[[1]]), c("field", "value", "description", "editable"))
+  expect_identical(names(fields[[1]]), c("field", "value", "description", "editable", "default"))
   editable <- vapply(fields, function(x) x$editable, NA)
   names(editable) <- vapply(fields, function(x) x$field, "")
   expect_true(editable[["paths/data"]])
@@ -367,7 +378,8 @@ test_that("profile show lists the comments folder, which nobody can change", {
   default <- "~/Library/Application Support/RAVE/comments"
   expect_identical(
     shown("lab")$field,
-    list(field = "paths/comments", value = default, description = "Path to comments folder", editable = FALSE)
+    list(field = "paths/comments", value = default, description = "Path to comments folder", editable = FALSE,
+         default = "")
   )
   expect_identical(shown("lab")$problems, NULL)
   text <- run_profile(world, "show", world$mine)$out
@@ -402,6 +414,116 @@ test_that("profile show lists the comments folder, which nobody can change", {
   record[["paths/comments"]] <- "comments"
   ravemanager:::write_state_dcf(world$lab, record)
   expect_identical(shown("lab")$problems, "paths/comments comments must start with / or ~/")
+})
+
+test_that("the account's own profiles can change R's folders; show says what an empty one means", {
+  skip_if_not_installed("jsonlite")
+  world <- profile_world()
+  asNamespace("withr")$local_envvar(
+    R_USER_DATA_DIR = NA, R_USER_CACHE_DIR = NA, R_USER_CONFIG_DIR = file.path(world$root, "my own config"),
+    RAVE_PROFILE_R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA, RAVE_PROFILE_R_USER_CACHE_DIR = NA
+  )
+  r_fields <- c("paths/r_user_data", "paths/r_user_config", "paths/r_user_cache")
+  expect_identical(ravemanager:::profile_editable("application"),
+                   c("paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject"))
+  expect_identical(
+    ravemanager:::profile_editable("user"),
+    c("paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
+      "paths/library", "paths/pandoc", "paths/conda_env", r_fields)
+  )
+  shown <- function(what) {
+    json <- parse_json(run_profile(world, "show", what, "--json")$out, simplifyVector = FALSE)
+    fields <- json$fields
+    names(fields) <- vapply(fields, function(x) x$field, "")
+    fields
+  }
+  # What an empty field means: the data folder every account shares under
+  # the profile's root, and R's own config and cache folders
+  defaults <- c(
+    file.path(normalizePath(file.path(world$root, "share")), "UserPreferences", "shared", "data"),
+    file.path(world$root, "my own config"),
+    ravemanager:::account_r_dir("cache")
+  )
+  mine <- shown(world$mine)
+  expect_identical(
+    mine[["paths/r_user_data"]],
+    list(field = "paths/r_user_data", value = "", description = "Path to R's data folder (pipelines and modules)",
+         editable = TRUE, default = defaults[[1]])
+  )
+  expect_identical(
+    mine[["paths/r_user_config"]],
+    list(field = "paths/r_user_config", value = "",
+         description = "Path to R's settings folder (RAVE settings and module registries)",
+         editable = TRUE, default = defaults[[2]])
+  )
+  expect_identical(
+    mine[["paths/r_user_cache"]],
+    list(field = "paths/r_user_cache", value = "", description = "Path to R's cache folder (snippets)",
+         editable = TRUE, default = defaults[[3]])
+  )
+  expect_identical(mine[["paths/library"]]$default, "")
+  text <- run_profile(world, "show", world$mine)$out
+  at <- which(text == "paths/r_user_config:  (can change)")
+  expect_length(at, 1L)
+  expect_identical(
+    text[at + 1:2],
+    c("    Path to R's settings folder (RAVE settings and module registries)",
+      paste("    When empty:", defaults[[2]]))
+  )
+  expect_identical(sum(startsWith(text, "    When empty: ")), 3L)
+
+  # An application profile does not show them, unless it has the lines; it
+  # cannot change them
+  expect_false(any(r_fields %in% names(shown("lab"))))
+  expect_false(any(grepl("When empty", run_profile(world, "show", "lab")$out, fixed = TRUE)))
+  refused <- run_profile(world, "set", "lab", "paths/r_user_data=/x")
+  expect_identical(refused$status, 1L)
+  expect_match(
+    refused$err,
+    "paths/r_user_data cannot be changed in this profile. These can: paths/data, paths/raw, paths/bids, threeBrain/template_subject.",
+    fixed = TRUE
+  )
+  record <- ravemanager:::read_state_dcf(world$lab)
+  record[["paths/r_user_config"]] <- "/Applications/rave/UserPreferences/shared/users/{user}/config"
+  ravemanager:::write_state_dcf(world$lab, record)
+  lab <- shown("lab")[["paths/r_user_config"]]
+  expect_identical(lab$value, "/Applications/rave/UserPreferences/shared/users/{user}/config")
+  expect_false(lab$editable)
+
+  # Saved in the account's own, `{user}` and `~` as typed; an empty value
+  # goes back to what empty means
+  folder <- file.path(world$root, "r folders", "{user}", "config")
+  run <- run_profile(world, "set", "mine", paste0("paths/r_user_config=", folder), "paths/r_user_cache=~/my cache")
+  expect_identical(run$status, 0L)
+  saved <- ravemanager:::read_state_dcf(world$mine)
+  expect_identical(saved[["paths/r_user_config"]], folder)
+  expect_identical(saved[["paths/r_user_cache"]], "~/my cache")
+  expect_identical(shown(world$mine)[["paths/r_user_config"]]$value, folder)
+  # nothing is made by saving
+  expect_false(dir.exists(file.path(world$root, "r folders")))
+  run <- run_profile(world, "set", "mine", "paths/r_user_config=")
+  expect_identical(run$status, 0L)
+  expect_identical(shown(world$mine)[["paths/r_user_config"]]$value, "")
+  expect_identical(ravemanager:::pkg_profile_env(world$mine)[["R_USER_CACHE_DIR"]],
+                   gsub("/+", "/", file.path(Sys.getenv("HOME"), "my cache")))
+
+  # Problems: the shape, and a folder that cannot be made or written to
+  bad <- run_profile(world, "check", "mine", "paths/r_user_data=here/there")
+  expect_identical(bad$status, 1L)
+  expect_identical(bad$out, "paths/r_user_data here/there must start with / or ~/")
+  blocker <- read_only_folder(world)
+  plain <- gsub("/+", "/", blocker)
+  bad <- run_profile(world, "check", "mine", paste0("paths/r_user_cache=", file.path(blocker, "{user}", "cache")))
+  expect_identical(
+    bad$out,
+    sprintf("paths/r_user_cache %s does not exist and cannot be created",
+            file.path(plain, ravemanager:::profile_user(), "cache"))
+  )
+  bad <- run_profile(world, "check", "mine", paste0("paths/r_user_data=", blocker))
+  expect_identical(bad$out, sprintf("paths/r_user_data %s cannot be written to", plain))
+  refused <- run_profile(world, "set", "mine", paste0("paths/r_user_data=", blocker))
+  expect_identical(refused$status, 1L)
+  expect_match(refused$err, "Not saved. Fix these problems first:", fixed = TRUE)
 })
 
 test_that("a profile without build/root shows no comments folder", {

@@ -16,7 +16,13 @@ start` checks the words with the old page's rules and messages, so the
 launcher checks only what makes a word safe to pass. Make default is `rave
 profile set` in the request, as the card RAVE Profile saves. New job (Apps,
 Background Jobs) posts to the same address with one of NEW_JOB_TYPES.
+
+A job that changes packages (CHANGES_PACKAGES) is refused by `rave` while RAVE
+runs, unless it is told to stop the running RAVEs first or to go on while
+they run. So while sessions run, such a button first gets a question (409),
+and the answer comes back as the field `running`.
 """
+import os
 import re
 
 from django.http import JsonResponse
@@ -26,7 +32,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .actions import new_action, get_runner
 from .auth import allowed_profile
-from .models import Profile, UserSettings
+from .models import SESSION_BUSY, Profile, Session, UserSettings
 from .net import normal_address
 from .permissions import Rights
 from .rave import RaveError, rave_command
@@ -52,6 +58,13 @@ NO_NAMES = "Type the names of the packages to add."
 NO_TEMPLATE = "Choose a template."
 NOT_SAVED = "Not saved."
 METHODS = ("sample", "archive", "openneuro")
+# The actions whose job changes packages: `rave install` and `rave update`
+# refuse while RAVE runs
+CHANGES_PACKAGES = ("install_r", "install_python", "reinstall", "update_rave")
+# What such a job does about the RAVE that runs: the field `running` of the
+# request, and the option `rave job start` gets for it
+RUNNING_OPTIONS = {"stop": "--stop-running", "ignore": "--ignore-running"}
+RUNNING_CHOICE = "Choose what to do about the RAVE sessions that run: stop them, or go on."
 VIA = {"conda": "py-", "pip": "pip-"}
 INSTALL_NAME = re.compile(r"(r|py|pip)-\S+")
 # a template's name starts with a letter: the other folders of the templates'
@@ -272,6 +285,22 @@ def _subject_job(source):
     return ["--type=add_subject", "--method=native", _value(source, "what", "The subject")]
 
 
+def running_choices(system: str | None = None) -> list[str]:
+    """What a job that changes packages may do about the RAVE sessions that
+    run: stop them first, or go on while they run. Not the latter on
+    Windows (`system`, os.name: "nt"), where a package that a running RAVE
+    has loaded cannot be replaced (`rave` refuses --ignore-running there)."""
+    if (os.name if system is None else system) == "nt":
+        return ["stop"]
+    return ["stop", "ignore"]
+
+
+def sessions_running_text(count: int) -> str:
+    if count == 1:
+        return "1 RAVE session is running."
+    return f"{count} RAVE sessions are running."
+
+
 def _template_job(source):
     name = _value(source, "name", "The template")
     if not name:
@@ -352,7 +381,13 @@ def _reinstall_words(request, rights) -> list[str]:
 def run(request):
     """A button of a card: the job its `action` names starts, for the profile
     `path` when it is about the profile. 202 {text} once it is handed to the
-    action runner; its toast comes when `rave job start` has answered."""
+    action runner; its toast comes when `rave job start` has answered.
+
+    A job that changes packages (CHANGES_PACKAGES) takes the field `running`,
+    one of running_choices(): `stop` stops the running RAVEs first, `ignore`
+    goes on while they run (RUNNING_OPTIONS). Without it, while any session
+    of any person is running or starting, nothing starts: 409 {error,
+    running: <how many>, choices}, and the page asks which it is to be."""
     user = request.user
     action = request.POST.get("action", "")
     if action not in JOBS:
@@ -366,6 +401,17 @@ def run(request):
         words = _reinstall_words(request, rights) if words_of is None else words_of(request.POST)
     except Refused as refused:
         return _error(str(refused), refused.status)
+    if action in CHANGES_PACKAGES:
+        choice = request.POST.get("running", "")
+        if choice:
+            if choice not in running_choices():
+                return _error(RUNNING_CHOICE)
+            words = [*words, RUNNING_OPTIONS[choice]]
+        else:
+            count = Session.objects.filter(status__in=SESSION_BUSY).count()
+            if count:
+                return JsonResponse({"error": sessions_running_text(count), "running": count,
+                                     "choices": running_choices()}, status=409)
     client = normal_address(request.META.get("REMOTE_ADDR", ""))
     words = [*_profile_words(path), "job", "start", *words, f"--owner={user.username}",
              f"--client={client}", "--json"]

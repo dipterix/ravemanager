@@ -231,14 +231,18 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
     }
   }
 
-  # The comments folder, in any profile: only the shape is checked (the
-  # folder is made when a session starts). Empty is the same as no field.
-  comments <- paths$comments
-  if (!is.null(comments) && !identical(comments, "")) {
-    problem <- path_problem(comments, "config.paths.comments")
-    if (!length(problem) && !startsWith(comments, "/") && !identical(comments, "~") &&
-        !startsWith(comments, "~/")) {
-      problem <- sprintf("paths/comments %s must start with / or ~/", comments)
+  # The comments folder and R's own folders (profile_r_dirs()), in any
+  # profile: only the shape is checked (the folders are made when a session
+  # starts). Empty is the same as no field.
+  for (key in c("comments", sub("^paths/", "", r_dir_fields))) {
+    folder <- paths[[key]]
+    if (is.null(folder) || identical(folder, "")) {
+      next
+    }
+    problem <- path_problem(folder, paste0("config.paths.", key))
+    if (!length(problem) && !startsWith(folder, "/") && !identical(folder, "~") &&
+        !startsWith(folder, "~/")) {
+      problem <- sprintf("paths/%s %s must start with / or ~/", key, folder)
     }
     problems <- c(problems, problem)
   }
@@ -445,12 +449,16 @@ pkg_python_environment <- function() {
 # Where the profile at `path` keeps what `rave install` and `rave update`
 # change, and what RAVE downloads for it, as c(library = <its R library>,
 # python = <its Python environment, "" when it has none or its folder is
-# missing>, data = <its R data folder, R_USER_DATA_DIR, where rpyANTs keeps
-# the ANTs templates>, conda_env = <the folder of the conda environment the
-# profile names (profile_conda()), there or not; "" when it names none>),
-# with every link in the library and the environments resolved. The
-# profile's variables are applied only while it looks, and put back after. A
-# profile that cannot be used is an error (pkg_profile_env()).
+# missing>, data = <its R data folder, R_USER_DATA_DIR, where RAVE keeps the
+# pipelines and rpyANTs the ANTs templates>, conda_env = <the folder of the
+# conda environment the profile names (profile_conda()), there or not; ""
+# when it names none>, config = <R's config folder with the profile: RAVE's
+# settings>, cache = <R's cache folder with it: the snippets>), with every
+# link in the library and the environments resolved. The config and cache
+# folders are the ones the profile names, else the account's own. The
+# profile's variables are applied only while it looks, and put back after;
+# no folder is made. A profile that cannot be used is an error
+# (pkg_profile_env()).
 profile_targets <- function(path) {
   path <- normalize_path(path, mustWork = TRUE)
   env <- pkg_profile_env(path)
@@ -468,7 +476,8 @@ profile_targets <- function(path) {
   }
   c(
     library = unname(env[["RAVE_LIB_PATH"]]), python = environment,
-    data = unname(env[["R_USER_DATA_DIR"]]), conda_env = named
+    data = unname(env[["R_USER_DATA_DIR"]]), conda_env = named,
+    config = current_r_dir("config"), cache = current_r_dir("cache")
   )
 }
 
@@ -703,8 +712,9 @@ shared_snippet_dir <- function(build_root) {
   file.path(dirname(build_root), "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
 }
 
-# This account's snippet folder, where ravepipeline keeps the snippets: in R's
-# cache folder, which a pkg profile leaves as it is
+# The snippet folder of this R, where ravepipeline keeps the snippets: in R's
+# cache folder as it is now, the applied profile's (paths/r_user_cache) or
+# the account's own
 account_snippet_dir <- function() {
   file.path(tools::R_user_dir("raveio", which = "cache"), "rave-gists-main")
 }
@@ -755,14 +765,17 @@ link_shared_dir <- function(target, link) {
 # Per-account set-up for a RAVE installer's build, when this account has no
 # snippets yet: link `snippet_dir` to the shared snippet folder (`shared_dir`,
 # in the root next to the build, writable by every account), or, when there is
-# none, unpack the archive the build ships. A folder or link that is there is
-# kept. Returns the actions taken, invisibly.
+# none, unpack the archive the build ships. With `link = FALSE` no link is
+# made, and the archive is unpacked: for a snippet folder in the account's
+# own R cache folder, which plain R uses too. A folder or link that is there
+# is kept. Returns the actions taken, invisibly.
 seed_build_profile <- function(build_root, snippet_dir,
                                shared_dir = shared_snippet_dir(build_root),
                                install_snippet = function(path) {
                                  ravepipeline <- asNamespace("ravepipeline")
                                  ravepipeline$install_snippet(path)
-                               }) {
+                               },
+                               link = TRUE) {
   actions <- character()
   snippets <- file.path(build_root, "share", "rave-gists.zip")
   # A link to a folder that is gone does not "exist", but is the account's
@@ -771,7 +784,7 @@ seed_build_profile <- function(build_root, snippet_dir,
   if (has_own) {
     return(invisible(actions))
   }
-  if (dir.exists(shared_dir)) {
+  if (isTRUE(link) && dir.exists(shared_dir)) {
     tryCatch({
       link_shared_dir(shared_dir, snippet_dir)
       actions <- c(actions, sprintf("linked %s to %s", snippet_dir, shared_dir))
@@ -792,6 +805,38 @@ seed_build_profile <- function(build_root, snippet_dir,
     })
   }
   invisible(actions)
+}
+
+# YAEL's templates for a profile with its own R data folder. rpyANTs keeps
+# them in `<R's data folder>/R/rpyANTs` and has no setting for another
+# folder, so when the profile's data folder `data_dir` has no `R/rpyANTs`,
+# it gets a link to the one every account shares (in `shared_data`), and the
+# templates are not downloaded again. Nothing is done when the data folder
+# is the shared one, when it is the account's own R data folder `own_data`
+# (a RAVE installed without the installer keeps its templates there), when
+# `R/rpyANTs` is there (a folder, a file or a link), or when the shared
+# folder has none. A link that cannot be made is a warning. Returns whether
+# a link was made, invisibly.
+link_shared_ants <- function(data_dir, shared_data, own_data = account_r_dir("data")) {
+  if (same_folder(data_dir, shared_data) || same_folder(data_dir, own_data)) {
+    return(invisible(FALSE))
+  }
+  link <- file.path(data_dir, "R", "rpyANTs")
+  target <- file.path(shared_data, "R", "rpyANTs")
+  existing <- Sys.readlink(link)
+  if (file.exists(link) || (!is.na(existing) && nzchar(existing)) || !dir.exists(target)) {
+    return(invisible(FALSE))
+  }
+  made <- tryCatch({
+    link_shared_dir(target, link)
+    TRUE
+  }, error = function(e) {
+    warning(sprintf(
+      "YAEL's templates could not be linked from %s to %s: %s", link, target, conditionMessage(e)
+    ), call. = FALSE)
+    FALSE
+  })
+  invisible(made)
 }
 
 # Makes this account's snippet folder a link to the shared one, the folder

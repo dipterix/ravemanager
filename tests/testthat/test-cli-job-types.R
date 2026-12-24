@@ -91,6 +91,50 @@ test_that("update, update_snippets and use_shared_snippets take no words", {
   }
 })
 
+test_that("install and update pass --stop-running and --ignore-running on to rave, and no other type takes them", {
+  expect_identical(check("update", `stop-running` = "true"), checked(c("update", "--stop-running"), "Update RAVE"))
+  expect_identical(
+    check("update", `ignore-running` = "true"),
+    checked(c("update", "--ignore-running"), "Update RAVE")
+  )
+  # Both, in bin/rave's order however they were given; the title names the
+  # packages alone
+  expect_identical(
+    check("install", c("r-foo", "py-numpy"), `ignore-running` = "true", `stop-running` = "true"),
+    checked(c("install", "r-foo", "py-numpy", "--stop-running", "--ignore-running"), "Install r-foo py-numpy")
+  )
+  for (option in c("stop-running", "ignore-running")) {
+    expect_error(
+      do.call(check, c(list("update"), stats::setNames(list("no"), option))),
+      sprintf("rave job start: --%s takes no value.", option), fixed = TRUE
+    )
+    for (type in c("update_snippets", "use_shared_snippets", "rave_session")) {
+      expect_error(
+        do.call(check, c(list(type), stats::setNames(list("true"), option))),
+        sprintf("rave: unknown option --%s for job start.", option), fixed = TRUE
+      )
+    }
+  }
+})
+
+test_that("--ignore-running is refused on Windows, where a loaded package cannot be replaced", {
+  words <- ravemanager:::job_running_words
+  both <- c(`stop-running` = "true", `ignore-running` = "true")
+  expect_identical(words(both, os = "unix"), c("--stop-running", "--ignore-running"))
+  expect_identical(words(both["stop-running"], os = "windows"), "--stop-running")
+  expect_identical(words(c(type = "update"), os = "windows"), character())
+  for (options in list(both, both["ignore-running"])) {
+    expect_error(
+      words(options, os = "windows"),
+      paste(
+        "rave job start: --ignore-running is not available on Windows: a package that a running RAVE",
+        "has loaded cannot be replaced there. Use --stop-running."
+      ),
+      fixed = TRUE
+    )
+  }
+})
+
 test_that("add_template takes the template brains threeBrain offers, and ANTs templates as ants-<name>", {
   testthat::local_mocked_bindings(offered_template_names = function() {
     list(threebrain = c("N27", "fsaverage"), ants = c("MNI152", "mni_icbm152_nlin_asym_09a"))
