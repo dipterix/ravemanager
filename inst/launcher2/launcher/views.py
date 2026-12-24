@@ -4,7 +4,8 @@ Apps lists the RAVE sessions and the other jobs a person may see (every row
 for a superuser; for others, their own jobs plus their own RAVE sessions and
 sessions assigned to an enabled group they belong to, where group members may
 read and launch but not stop or delete another member's session); the card Jobs of Admin Tools lists
-every job. Start, Stop and Delete become Action
+every job. Start, Stop and Delete (and Restart of a failed job,
+config_views.restart_job()) become Action
 rows that the runner's worker threads give to `rave` (launcher/actions.py),
 so those requests answer 202 at once; only ids of rows a person may see
 reach `rave`. /state/ is what the pages fetch every 3 s: it keeps the poller
@@ -44,7 +45,7 @@ from .auth import (
     visible_jobs,
     visible_sessions,
 )
-from .config_views import NO_PROFILE, job_profile, job_types
+from .config_views import NO_PROFILE, job_profile, job_types, restart_check
 from .context import statusbar
 from .frontend import _is_navigation, get_frontend
 from .logs import read_log
@@ -333,7 +334,11 @@ def _remote_session_row(snap: dict, sess: dict) -> dict:
     }
 
 
-def _job_row(job) -> dict:
+def _job_row(job, restart) -> dict:
+    """A row of _jobs.html; `restart` is restart_check() of the person who
+    sees the table: Restart is enabled when it finds nothing against it, and
+    its title says why not otherwise."""
+    reason = restart(job)
     return {
         "job": job.job,
         "type": job.type,
@@ -346,6 +351,8 @@ def _job_row(job) -> dict:
         "error": job.error,
         "can_stop": job.status in JOB_STOPPABLE,
         "active": job.status in JOB_ACTIVE,
+        "can_restart": not reason,
+        "restart_reason": reason,
     }
 
 
@@ -363,6 +370,10 @@ def tables(request, jobs: list, can_start: bool) -> dict:
     https_base = _https_base()
     session_rows = [_session_row(session, by_id, profiles, request, https_base=https_base)
                     for session in sessions]
+    restart = restart_check(request.user)
+    job_rows = [_job_row(job, restart) for job in jobs
+                if job.type != "rave_session"
+                or (job.job not in shown and job.status not in JOB_ACTIVE)]
     remote_snaps = get_remote_cache().snapshot(request.user)
     remote_notes = []
     for snap in remote_snaps:
@@ -377,9 +388,10 @@ def tables(request, jobs: list, can_start: bool) -> dict:
         "session_rows": session_rows,
         "has_remotes": bool(remote_snaps),
         "remote_notes": remote_notes,
-        "job_rows": [_job_row(job) for job in jobs
-                     if job.type != "rave_session"
-                     or (job.job not in shown and job.status not in JOB_ACTIVE)],
+        "job_rows": job_rows,
+        # Hide inactive (Background Jobs): when no row is active, hiding the
+        # inactive ones leaves a line in place of the table
+        "all_inactive": bool(job_rows) and not any(row["active"] for row in job_rows),
         "can_start": can_start,
         "cannot_start": CANNOT_START,
         # Open folder: a superuser on this Mac
@@ -387,12 +399,13 @@ def tables(request, jobs: list, can_start: bool) -> dict:
     }
 
 
-def admin_job_rows(jobs: list) -> list[dict]:
+def admin_job_rows(jobs: list, user) -> list[dict]:
     """The rows of the card Jobs (Admin Tools): every job, a session's job
-    too, named by its session."""
+    too, named by its session; Restart as `user` may use it."""
+    restart = restart_check(user)
     rows = []
     for job in jobs:
-        row = _job_row(job)
+        row = _job_row(job, restart)
         if job.type == "rave_session" and job.session_id:
             row["title"] = job.session_id
         rows.append(row)
@@ -539,7 +552,7 @@ def state(request):
         data["remote_servers"] = _remote_server_options(user)
     elif wanted == "admin" and user.is_superuser:
         data["admin_jobs_html"] = render_to_string(
-            "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs)})
+            "launcher/_admin_jobs.html", {"job_rows": admin_job_rows(jobs, user)})
     return JsonResponse(data)
 
 

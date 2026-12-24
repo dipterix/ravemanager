@@ -1,5 +1,6 @@
 {% if job_rows %}
-<table class="table table-sm table-hover align-middle mb-0 launcher-jobs">
+{% if all_inactive %}<p class="text-muted mb-0 launcher-jobs-none-active">No active background jobs.</p>{% endif %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-jobs{% if all_inactive %} launcher-jobs-all-inactive{% endif %}">
   <thead>
     <tr>
       <th>Job ID</th>
@@ -13,7 +14,7 @@
   </thead>
   <tbody>
     {% for row in job_rows %}
-    <tr>
+    <tr{% if not row.active %} class="launcher-job-inactive"{% endif %}>
       <td class="launcher-job-id">{{ row.job }}</td>
       <td class="launcher-job-type">{{ row.type }}</td>
       <td>{{ row.title }}</td>
@@ -23,6 +24,7 @@
       <td class="launcher-fit">
         <div class="launcher-icon-buttons">
           <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-stop" title="Stop" aria-label="Stop" data-launcher-action="stop" data-launcher-job="{{ row.job }}" data-launcher-session=""{% if not row.can_stop %} aria-disabled="true"{% endif %}><i class="fas fa-stop" aria-hidden="true"></i></button>
+          <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-restart" title="{% if row.can_restart %}Restart{% else %}{{ row.restart_reason }}{% endif %}" aria-label="Restart" data-launcher-action="restart-job" data-launcher-job="{{ row.job }}" data-launcher-session=""{% if not row.can_restart %} aria-disabled="true"{% endif %}><i class="fas fa-rotate-right" aria-hidden="true"></i></button>
           <button type="button" class="btn btn-sm launcher-icon-button" title="Show log" aria-label="Show log" data-launcher-action="log" data-launcher-job="{{ row.job }}" data-launcher-session=""><i class="fas fa-file-lines" aria-hidden="true"></i></button>
           <button type="button" class="btn btn-sm launcher-icon-button launcher-icon-delete" title="{% if row.active %}Delete (stop it first){% else %}Delete{% endif %}" aria-label="Delete" data-launcher-action="delete" data-launcher-job="{{ row.job }}" data-launcher-session="" data-launcher-confirm="Delete?"{% if row.active %} aria-disabled="true"{% endif %}><i class="fas fa-trash-can" aria-hidden="true"></i></button>
         </div>

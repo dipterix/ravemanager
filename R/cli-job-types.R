@@ -81,21 +81,22 @@ job_check <- function(type, words, options, ctx) {
 # when its option is given; without them `rave` refuses while RAVE runs.
 # Neither takes a value. --ignore-running is refused on Windows (`os`,
 # .Platform$OS.type): a package that a running RAVE has loaded cannot be
-# replaced there, so the change would fail part way.
-job_running_words <- function(options, os = .Platform$OS.type) {
+# replaced there, so the change would fail part way. `command` names the
+# command in those messages.
+job_running_words <- function(options, os = .Platform$OS.type, command = "job start") {
   words <- character()
   for (name in c("stop-running", "ignore-running")) {
     if (!name %in% names(options)) {
       next
     }
     if (!identical(options[[name]], "true")) {
-      stop(sprintf("rave job start: --%s takes no value.", name), call. = FALSE)
+      stop(sprintf("rave %s: --%s takes no value.", command, name), call. = FALSE)
     }
     words <- c(words, paste0("--", name))
   }
   if ("--ignore-running" %in% words && identical(os, "windows")) {
     stop(paste(
-      "rave job start: --ignore-running is not available on Windows: a package that a running RAVE",
+      sprintf("rave %s: --ignore-running is not available on Windows: a package that a running RAVE", command),
       "has loaded cannot be replaced there. Use --stop-running."
     ), call. = FALSE)
   }

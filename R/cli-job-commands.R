@@ -2,24 +2,30 @@
 # (R/cli-job-runner.R), and its end waited for. Internal; base R (JSON
 # through cli_json()).
 
+# Stops, saying why, when profile `profile` has problems (check_profile()):
+# a job never runs with a profile `rave` would refuse
+job_profile_usable <- function(profile, ctx) {
+  problems <- check_profile(profile, require_library = TRUE)
+  if (length(problems)) {
+    label <- profile_label(profile, list_profiles(personal_dir = ctx$paths$profiles))
+    stop(paste(c(sprintf("%s has problems, so nothing runs with it:", label), problems), collapse = "\n"),
+         call. = FALSE)
+  }
+  invisible(profile)
+}
+
 # Makes a job of `type` from `checked` (job_check()) and spawns its runner;
 # returns the job's id. The profile is checked$profile when the check gave
 # one (the check has looked at it), else cli_profile_path(ctx), which must
-# then have no problems (check_profile()): a job never runs with a profile
-# `rave` would refuse. The record gets Title, Owner (--owner, else the
-# account), Client (--client), Profile (absolute), Command (the `rave` words,
-# unless checked$fields has one), Open (--open: yes or no), checked$fields
-# and StartLog. Then its runner starts (job_start_runner()).
+# then have no problems (job_profile_usable()). The record gets Title, Owner
+# (--owner, else the account), Client (--client), Profile (absolute), Command
+# (the `rave` words, unless checked$fields has one), Open (--open: yes or
+# no), checked$fields and StartLog. Then its runner starts
+# (job_start_runner()).
 job_start <- function(type, checked, options, ctx) {
   profile <- checked$profile
   if (is.null(profile)) {
-    profile <- cli_profile_path(ctx)
-    problems <- check_profile(profile, require_library = TRUE)
-    if (length(problems)) {
-      label <- profile_label(profile, list_profiles(personal_dir = ctx$paths$profiles))
-      stop(paste(c(sprintf("%s has problems, so nothing runs with it:", label), problems), collapse = "\n"),
-           call. = FALSE)
-    }
+    profile <- job_profile_usable(cli_profile_path(ctx), ctx)
   }
   owner <- command_option(options, "owner")
   if (!nzchar(owner)) {
@@ -146,6 +152,82 @@ cli_job_start <- function(words, options, ctx) {
   result <- job_wait(job, paths = ctx$paths)
   cli_out(if (ctx$json) view() else result$line)
   result$status
+}
+
+# The words of a change job that say what to do about a RAVE that runs
+# (job_running_words())
+job_running_flags <- c("--stop-running", "--ignore-running")
+
+# `rave job restart <job> [--owner=<name>] [--client=<address>]
+# [--stop-running] [--ignore-running] [--json]`: runs the work of job `job`,
+# which must have failed, again, as a new job (job_start()) with its type,
+# Title, Profile, Method and words (its `args`, so a word with a space comes
+# back as it was). A new job, not the old one started again: the queue goes
+# by CreatedAt (job_queue_ahead()), so a job started again in its old place
+# would not wait for the change jobs made after it. The old job stays as it
+# is, with its log. What its words said about a RAVE that runs is not kept:
+# an install or update takes --stop-running or --ignore-running again, as
+# `rave job start` does (job_running_words()), and the other types take
+# neither. Owner is --owner, else the account; Client is --client. The
+# profile must have no problems (job_profile_usable()), as for a new job.
+# Prints the new job's id, or with --json its job_view() object. Refused,
+# with exit status 1 and no job made: a word that is not a job id, a job
+# that is not there, a session's job (`rave job start --type=rave_session
+# --session=<id>` starts its session again), a type this ravemanager does
+# not know, a job whose status is not failed (the record is read before the
+# table, as job_status() says), and a job with no words.
+cli_job_restart <- function(words, options, ctx) {
+  cli_allow(options, c("owner", "client", "json", "stop-running", "ignore-running"), "job restart")
+  if (length(words) != 1L) {
+    return(cli_usage(ctx))
+  }
+  job <- words[[1]]
+  refuse <- function(text) {
+    message("rave job restart: ", text)
+    1L
+  }
+  if (!grepl(job_id_pattern, job)) {
+    return(refuse(sprintf("`%s` is not a job id.", job)))
+  }
+  record <- job_read(job, ctx$paths)
+  if (!length(record)) {
+    return(refuse(paste("no job", job)))
+  }
+  type <- state_field(record, "Type")
+  if (identical(type, "rave_session")) {
+    return(refuse(sprintf(
+      "%s is a RAVE session's job: start its session again with rave job start --type=rave_session --session=<id>.",
+      job
+    )))
+  }
+  if (!type %in% names(job_types())) {
+    return(refuse(sprintf("%s is of a type this RAVE does not know: %s.", job, type)))
+  }
+  changes_packages <- type %in% c("install", "update")
+  allowed <- c("owner", "client", "json", if (changes_packages) c("stop-running", "ignore-running"))
+  cli_allow(options, allowed, "job restart")
+  status <- job_status(record, process_command_table(), ctx$paths)
+  if (!is.null(attr(status, "record"))) {
+    record <- attr(status, "record")
+  }
+  if (!identical(as.character(status), "failed")) {
+    return(refuse(sprintf("%s has not failed: it is %s.", job, as.character(status))))
+  }
+  again <- job_words(job, ctx$paths)
+  again <- again[!again %in% job_running_flags]
+  if (!length(again)) {
+    return(refuse(sprintf("%s has no words to run again.", job)))
+  }
+  if (changes_packages) {
+    again <- c(again, job_running_words(options, command = "job restart"))
+  }
+  profile <- job_profile_usable(state_field(record, "Profile"), ctx)
+  method <- state_field(record, "Method")
+  checked <- job_checked(again, state_field(record, "Title"),
+                         if (nzchar(method)) c(Method = method) else character(), profile)
+  new <- job_start(type, checked, options, ctx)
+  cli_out(if (ctx$json) cli_json(job_view(job_read(new, ctx$paths), paths = ctx$paths)) else new)
+  0L
 }
 
 # Whether job `view` (job_view()) has got as far as `rave job wait` waits

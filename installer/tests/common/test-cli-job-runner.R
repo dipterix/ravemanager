@@ -468,6 +468,49 @@ test_that("rave job wait prints the line and ends with its status, and refuses w
   }
 })
 
+test_that("rave job restart refuses what is not a failed job of a type it knows, and makes no job", {
+  base <- cli_test_home()
+  paths <- runner_test_paths(base)
+  testthat::local_mocked_bindings(process_command_table = function() runner_table())
+  failed <- ravemanager:::job_create("add_template", fields = c(Error = "boom"), words = c("template", "add", "N27"),
+                                     paths = paths)
+  done <- ravemanager:::job_create("install", fields = c(Pid = "999999"), words = c("install", "r-foo"), paths = paths)
+  log <- file.path(ravemanager:::job_dir(done, paths), "output.log")
+  writeLines("# finished 2026-12-16T14:30:07-05:00, exit status 0, 2 s", log)
+  ravemanager:::job_update(done, c(Log = log), paths)
+  queued <- ravemanager:::job_create("install", words = c("install", "r-foo"), paths = paths)
+  session <- ravemanager:::job_create("rave_session", fields = c(Error = "boom"), paths = paths)
+  unknown <- ravemanager:::job_create("frobnicate", fields = c(Error = "boom"), words = "frobnicate", paths = paths)
+  empty <- ravemanager:::job_create("update", fields = c(Error = "boom"), paths = paths)
+  jobs <- ravemanager:::job_list_ids(paths)
+  restart <- function(...) job_cli(c("job", "restart", ...), paths)[c("status", "messages")]
+  refused <- function(text) list(status = 1L, messages = paste0("rave job restart: ", text, "\n"))
+
+  expect_identical(restart("../x"), refused("`../x` is not a job id."))
+  expect_identical(restart("job-261216-143005-NONE"), refused("no job job-261216-143005-NONE"))
+  expect_identical(restart(done), refused(paste(done, "has not failed: it is done.")))
+  expect_identical(restart(queued), refused(paste(queued, "has not failed: it is queued.")))
+  expect_identical(restart(session), refused(paste(
+    session, "is a RAVE session's job: start its session again with rave job start --type=rave_session --session=<id>."
+  )))
+  expect_identical(restart(unknown), refused(paste0(unknown, " is of a type this RAVE does not know: frobnicate.")))
+  expect_identical(restart(empty), refused(paste(empty, "has no words to run again.")))
+  # Only an install or update takes the options about a RAVE that runs
+  expect_identical(restart(failed, "--stop-running"),
+                   list(status = 1L, messages = "rave: unknown option --stop-running for job restart.\n"))
+  expect_identical(restart(failed, "--wait"),
+                   list(status = 1L, messages = "rave: unknown option --wait for job restart.\n"))
+  # No job, or two: the usage
+  script <- file.path(base, "usage")
+  writeLines(c("#!/bin/bash", "echo \"Usage: test\""), script)
+  Sys.chmod(script, "755")
+  for (args in list(c("job", "restart"), c("job", "restart", failed, done))) {
+    expect_identical(job_cli(args, paths, script = script)[c("status", "messages")],
+                     list(status = 1L, messages = "Usage: test\n"))
+  }
+  expect_identical(ravemanager:::job_list_ids(paths), jobs)
+})
+
 # ---- Real runners and processes -------------------------------------------
 
 # Kills, with its group, each runner and command of the jobs under `paths`
@@ -673,6 +716,53 @@ test_that("rave job start --json prints the job at once, and with --wait one obj
                    list(type = "update_snippets", status = "failed", exit_status = 3L))
   expect_identical(ravemanager:::job_wait(started$job, paths = fx$paths, poll = 0.2)$line,
                    paste(started$job, "failed: ran snippets use-shared (exit status 3)"))
+})
+
+test_that("rave job restart runs a failed job's words again as a new job, with new running options, owner and client", {
+  fx <- local_job_fixture()
+  skip_if_not_installed("jsonlite")
+  withr <- asNamespace("withr")
+  withr$local_envvar(FAKE_RAVE_TRACE = fx$trace, FAKE_RAVE_STATUS = "1")
+  r <- start_job(fx, "install", "r-foo", options = c("--stop-running", "--wait"))
+  expect_identical(r$status, 1L)
+  old <- r$out[[1]]
+  before <- ravemanager:::job_read(old, fx$paths)
+
+  withr$local_envvar(FAKE_RAVE_STATUS = "0")
+  r <- job_cli(c("job", "restart", old, "--owner=alice", "--client=10.0.0.2", "--ignore-running"), fx$paths,
+               fx$root, fx$script)
+  new <- started_job(r)
+  expect_match(new, ravemanager:::job_id_pattern)
+  expect_false(identical(new, old))
+  expect_identical(ravemanager:::job_wait(new, timeout = 60, paths = fx$paths, poll = 0.2)$line, paste(new, "is done"))
+  record <- ravemanager:::job_read(new, fx$paths)
+  expect_identical(record[c("Type", "Title", "Owner", "Client", "Profile", "Command")], c(
+    Type = "install", Title = "Install r-foo", Owner = "alice", Client = "10.0.0.2",
+    Profile = normalizePath(fx$profile), Command = "rave install r-foo --ignore-running"
+  ))
+  # The old answer about a RAVE that runs is gone, the new one is there
+  expect_identical(ravemanager:::job_words(new, fx$paths), c("install", "r-foo", "--ignore-running"))
+  expect_identical(readLines(fx$trace), c("install r-foo --stop-running", "install r-foo --ignore-running"))
+  # The failed job stays as it was
+  expect_identical(ravemanager:::job_read(old, fx$paths), before)
+  expect_identical(as.character(status_now(old, fx$paths)), "failed")
+
+  # A failed job made by hand: its words come back word for word (a folder
+  # with a space in its name), with its Method; --json prints the new job
+  folder <- file.path(dirname(fx$root), "sub ject")
+  dir.create(folder)
+  hand <- ravemanager:::job_create("add_subject", fields = c(
+    Title = "Add subject sub ject", Method = "native", Profile = fx$profile, Error = "boom"
+  ), words = c("subject", "install", folder), paths = fx$paths)
+  r <- job_cli(c("job", "restart", hand, "--json"), fx$paths, fx$root, fx$script)
+  view <- asNamespace("jsonlite")$fromJSON(started_job(r), simplifyVector = FALSE)
+  expect_identical(view[c("type", "title", "method", "owner")], list(
+    type = "add_subject", title = "Add subject sub ject", method = "native", owner = Sys.info()[["user"]]
+  ))
+  expect_identical(ravemanager:::job_words(view$job, fx$paths), c("subject", "install", folder))
+  expect_identical(ravemanager:::job_wait(view$job, timeout = 60, paths = fx$paths, poll = 0.2)$line,
+                   paste(view$job, "is done"))
+  expect_identical(readLines(fx$trace)[[3]], paste("subject install", folder))
 })
 
 test_that("change jobs run one at a time, oldest first, even when made in the same second", {

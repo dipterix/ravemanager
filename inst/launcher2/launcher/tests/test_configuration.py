@@ -24,11 +24,13 @@ from launcher import poller as poller_module
 from launcher.actions import ActionRunner, action_toast, set_runner
 from launcher.auth import owner_user
 from launcher.config_views import (
-    CONTROL, DASH, NO_NAMES, NO_PROFILE, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED, NOT_SAVED,
-    PROFILE_TEXT, RUNNING_CHOICE, running_choices,
+    CONTROL, DASH, NO_NAMES, NO_PROFILE, NO_RESTART, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED,
+    NOT_FAILED, NOT_SAVED, OTHER_PROFILE, PROFILE_TEXT, RUNNING_CHOICE, SESSION_JOB,
+    running_choices,
 )
 from launcher.models import (
-    Action, Fact, GroupSettings, ItemPermission, Profile, Session, UserPermission, UserSettings,
+    Action, Fact, GroupSettings, ItemPermission, Job, Profile, Session, UserPermission,
+    UserSettings,
 )
 from launcher.poller import set_poller
 from launcher.tests.fakes import canned, make_fake_rave
@@ -82,6 +84,21 @@ class ConfigurationTests(TestCase):
     def html(self, response):
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()["html"]
+
+    def job(self, ident, type="install", status="failed", command="", profile=LAB, user=None):
+        """A Job row as the poller copies it, of `user` (the owner)."""
+        user = user or self.owner
+        return Job.objects.create(job=ident, type=type, status=status, command=command,
+                                  profile=profile, user=user, owner=user.username,
+                                  title=f"{type} {ident}")
+
+    def restart_buttons(self, html):
+        """{job id: whether its Restart is enabled} of a table's HTML."""
+        found = {}
+        for button in re.findall(r'<button[^>]*data-launcher-action="restart-job"[^>]*>', html):
+            ident = re.search(r'data-launcher-job="([^"]*)"', button).group(1)
+            found[ident] = 'aria-disabled="true"' not in button
+        return found
 
     # ---- the page -------------------------------------------------------------------
 
@@ -520,6 +537,135 @@ class ConfigurationTests(TestCase):
         self.assertEqual(action_toast(row), ("danger", "<r-x> is not a package."))
 
     # ---- Make default -------------------------------------------------------------------------
+
+    # ---- Restart (Background Jobs) ----------------------------------------------------------
+
+    def test_restart_of_a_failed_job_runs_rave_job_restart_as_the_person_who_asks(self):
+        tail = [f"--owner={self.owner.username}", "--client=127.0.0.1", "--json"]
+        jobs = [
+            self.job("job-261224-100000-AAAA", command="rave install r-ggplot2 py-nibabel --stop-running"),
+            self.job("job-261224-100000-BBBB", type="add_template", command="rave template add N27"),
+            self.job("job-261224-100000-CCCC", type="add_subject",
+                     command="rave subject install /data/sub 1.zip"),
+            self.job("job-261224-100000-DDDD", type="update", command="rave update"),
+            self.job("job-261224-100000-EEEE", type="update_snippets", profile="",
+                     command="rave snippets update"),
+            # the owner restarts another person's job too: the new job is the owner's
+            self.job("job-261224-100000-FFFF", type="add_template", user=self.alice),
+        ]
+        for job in jobs:
+            with self.subTest(job=job.job):
+                response = self.client.post("/apps/restart-job/", {"job": job.job})
+                self.assertEqual(response.status_code, 202, response.content)
+                self.assertEqual(response.json()["text"], f"Restarting {job.job}...")
+                self.assertEqual(self.words(response), ["job", "restart", job.job, *tail])
+                row = Action.objects.get(pk=response.json()["action"])
+                self.assertEqual((row.kind, row.target, row.user), ("job", job.job, self.owner))
+        self.assertEqual(len(self.executor.calls), len(jobs))
+        self.assertEqual(self.fake.calls(), [])
+
+    def test_restart_refuses_a_job_that_did_not_fail_or_is_not_one_it_can_start(self):
+        cases = [
+            (self.job("job-261224-110000-AAAA", status="done", command="rave install r-x"), 400,
+             NOT_FAILED),
+            (self.job("job-261224-110000-BBBB", status="running", command="rave install r-x"), 400,
+             NOT_FAILED),
+            (self.job("job-261224-110000-CCCC", status="stopped", type="add_template"), 400,
+             NOT_FAILED),
+            (self.job("job-261224-110000-DDDD", type="rave_session"), 400, SESSION_JOB),
+            (self.job("job-261224-110000-EEEE", type="frobnicate"), 400, NO_RESTART),
+            # an install whose names are not known
+            (self.job("job-261224-110000-FFFF", command=""), 400, NO_RESTART),
+        ]
+        for job, status, error in cases:
+            with self.subTest(job=job.job):
+                response = self.client.post("/apps/restart-job/", {"job": job.job})
+                self.assertEqual((response.status_code, response.json()), (status, {"error": error}))
+        # a job the person does not see, or none
+        mine = self.job("job-261224-110000-GGGG", type="add_template")
+        response = self.remote().post("/apps/restart-job/", {"job": mine.job})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.client.post("/apps/restart-job/", {}).status_code, 404)
+        self.assertEqual(self.client.get("/apps/restart-job/").status_code, 405)
+        self.assertEqual(Action.objects.count(), 0)
+
+    def test_alice_restarts_her_own_jobs_she_may_start_on_her_profile_only(self):
+        client = self.remote()
+        ok = self.job("job-261224-120000-AAAA", type="add_template", user=self.alice)
+        response = client.post("/apps/restart-job/", {"job": ok.job})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.words(response), ["job", "restart", ok.job, "--owner=alice",
+                                                f"--client={REMOTE}", "--json"])
+        cases = [
+            (self.job("job-261224-120000-BBBB", type="add_template", profile=MINE, user=self.alice),
+             OTHER_PROFILE),
+            (self.job("job-261224-120000-CCCC", command="rave install r-x", user=self.alice),
+             NOT_ALLOWED),
+            (self.job("job-261224-120000-DDDD", type="update_snippets", profile="",
+                      user=self.alice), NOT_ALLOWED),
+        ]
+        for job, error in cases:
+            with self.subTest(job=job.job):
+                response = client.post("/apps/restart-job/", {"job": job.job})
+                self.assertEqual((response.status_code, response.json()), (403, {"error": error}))
+        # a row of 0777 gives her R packages, not Python's
+        UserPermission.objects.create(user=self.alice, item="config.r_packages", mode=0o777)
+        response = client.post("/apps/restart-job/", {"job": "job-261224-120000-CCCC"})
+        self.assertEqual(response.status_code, 202)
+        mixed = self.job("job-261224-120000-EEEE", command="rave install r-x pip-y", user=self.alice)
+        response = client.post("/apps/restart-job/", {"job": mixed.job})
+        self.assertEqual((response.status_code, response.json()), (403, {"error": NOT_ALLOWED}))
+        # bob, in no group, configures no profile
+        bob = self.job("job-261224-120000-FFFF", type="add_template", user=self.bob)
+        response = self.remote(self.bob).post("/apps/restart-job/", {"job": bob.job})
+        self.assertEqual((response.status_code, response.json()), (403, {"error": NO_PROFILE}))
+        self.assertEqual(Action.objects.count(), 2)
+
+    def test_restart_of_a_job_that_changes_packages_asks_about_the_sessions_that_run(self):
+        Session.objects.create(id="session-261224-130000-UTC-AAAA", status="running")
+        install = self.job("job-261224-130000-AAAA", command="rave install r-x --ignore-running")
+        response = self.client.post("/apps/restart-job/", {"job": install.job})
+        self.assertEqual((response.status_code, response.json()), (409, {
+            "error": "1 RAVE session is running.", "running": 1, "choices": running_choices()}))
+        response = self.client.post("/apps/restart-job/", {"job": install.job, "running": "stop"})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.words(response), [
+            "job", "restart", install.job, f"--owner={self.owner.username}", "--client=127.0.0.1",
+            "--stop-running", "--json"])
+        response = self.client.post("/apps/restart-job/", {"job": install.job, "running": "maybe"})
+        self.assertEqual((response.status_code, response.json()), (400, {"error": RUNNING_CHOICE}))
+        # a job that changes no packages asks nothing
+        template = self.job("job-261224-130000-BBBB", type="add_template")
+        response = self.client.post("/apps/restart-job/", {"job": template.job})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(Action.objects.count(), 2)
+
+    def test_the_tables_enable_restart_on_the_failed_jobs_the_person_may_restart(self):
+        self.job("job-261224-140000-AAAA", type="add_template", user=self.alice)
+        self.job("job-261224-140000-BBBB", type="add_template", user=self.alice, profile=MINE)
+        self.job("job-261224-140000-CCCC", type="add_template", user=self.alice, status="done")
+        self.job("job-261224-140000-DDDD", type="add_template", status="running")
+        expected_owner = {"job-261224-140000-AAAA": True, "job-261224-140000-BBBB": True,
+                          "job-261224-140000-CCCC": False, "job-261224-140000-DDDD": False}
+        html = self.client.get("/state/?tables=1").json()["jobs_html"]
+        self.assertEqual(self.restart_buttons(html), expected_owner)
+        # the rows of jobs that ended are marked inactive; a running one is not
+        inactive = re.findall(r'<tr class="launcher-job-inactive">\s*<td class="launcher-job-id">'
+                              r'([^<]+)</td>', html)
+        self.assertEqual(sorted(inactive), ["job-261224-140000-AAAA", "job-261224-140000-BBBB",
+                                            "job-261224-140000-CCCC"])
+        self.assertNotIn("launcher-jobs-none-active", html)
+        # Admin Tools' card Jobs: the same buttons
+        page = self.client.get("/tools/").content.decode()
+        self.assertEqual(self.restart_buttons(page), expected_owner)
+        # alice sees her own jobs, and may restart the one on her profile
+        html = self.remote().get("/state/?tables=1").json()["jobs_html"]
+        self.assertEqual(self.restart_buttons(html), {"job-261224-140000-AAAA": True,
+                                                      "job-261224-140000-BBBB": False,
+                                                      "job-261224-140000-CCCC": False})
+        # none of hers is active: Hide inactive leaves a line in place of the table
+        self.assertIn("launcher-jobs-none-active", html)
+        self.assertIn("launcher-jobs-all-inactive", html)
 
     def test_make_default_sets_the_profile_s_template_brain(self):
         self.fake.set("profile-set", out=json.dumps({"path": LAB, "saved": True, "problems": []}))

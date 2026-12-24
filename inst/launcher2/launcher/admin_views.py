@@ -176,7 +176,7 @@ def admin_tools_page(request):
         context.update(
             user_rows=user_rows(request),
             group_rows=group_rows(),
-            job_rows=admin_job_rows(list(visible_jobs(request.user))),
+            job_rows=admin_job_rows(list(visible_jobs(request.user)), request.user),
             form=SettingsForm(user=request.user),
             settings_path=LauncherSettings(settings.DATA_DIR).path,
             https=https_status(),

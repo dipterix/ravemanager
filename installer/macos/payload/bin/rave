@@ -71,9 +71,11 @@ Usage:
   rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]
                                 Install a subject from OpenNeuro
   rave configure python         Check RAVE's Python (no internet needed)
-  rave job start|list|show|wait|log|stop|delete|sweep
+  rave job start|list|show|wait|log|stop|restart|delete|sweep
                                 Start, follow and stop work that runs in the
                                 background, such as a RAVE session
+  rave job restart <job>        Run the work of a failed job again, as a new
+                                job
   rave job stop [--force] [--by=<name>] <job>... | --all [--owner=<name>]
                                 Stop jobs, or with --all every job that waits
                                 or runs; a running install or update stops

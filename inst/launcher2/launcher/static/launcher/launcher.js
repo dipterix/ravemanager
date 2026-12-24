@@ -34,6 +34,12 @@
  * - The New job dialog (Apps, Background Jobs): the chosen type shows its
  *   fields (only those are sent) and the profile when the job is about one;
  *   Run POSTs /configuration/run/, as the Configuration page's buttons do.
+ * - Restart of a failed job (a row of Background Jobs, or of Jobs on Admin
+ *   Tools) POSTs /apps/restart-job/; for a job that changes packages while
+ *   RAVE sessions run, the answer asks first, as for New job. Hide inactive
+ *   (Background Jobs) hides the rows of the jobs that have ended, by a class
+ *   of the card, so it holds when the table is drawn again; the choice is
+ *   kept in localStorage, and the button says how many rows it hides.
  * - Switch user (the status bar's first entry): its dialog POSTs a name and
  *   a password to /switch-user/; the page loads again as that person. When
  *   it fails, the person stays who they were, and the dialog says why.
@@ -93,6 +99,7 @@
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
     stopAll: '/apps/stop-all/',
+    restartJob: '/apps/restart-job/',
     restart: '/admin-tools/restart/',
     switchUser: '/switch-user/',
     logs: '/logs/',
@@ -146,7 +153,8 @@
     theme: 'launcher2.theme',
     terminal: 'launcher2.terminal',
     log: 'launcher2.terminal.log',
-    after: 'launcher2.toast_after'
+    after: 'launcher2.toast_after',
+    inactive: 'launcher2.jobs.inactive'
   };
 
   function logError(error) {
@@ -455,6 +463,47 @@
     tablesDrawn[id] = html;
   }
 
+  // ---- Background Jobs: Hide inactive ---------------------------------------------
+
+  // While the card has the class launcher-hide-inactive, the rows of the jobs
+  // that have ended (done, failed or stopped) are hidden (launcher.css)
+  var hideInactive = false;
+
+  function showInactiveSwitch() {
+    var card = document.getElementById('launcher_jobs_card');
+    if (!card) {
+      return;
+    }
+    card.classList.toggle('launcher-hide-inactive', hideInactive);
+    var button = card.querySelector('[data-launcher-action="toggle-inactive"]');
+    if (!button) {
+      return;
+    }
+    var hidden = card.querySelectorAll('#launcher_jobs tr.launcher-job-inactive').length;
+    button.setAttribute('aria-pressed', hideInactive ? 'true' : 'false');
+    button.title = hideInactive ? 'Show the jobs that have ended again'
+      : 'Hide the jobs that have ended: done, failed or stopped';
+    var icon = button.querySelector('i');
+    if (icon) {
+      icon.className = 'fas ' + (hideInactive ? 'fa-eye' : 'fa-eye-slash');
+    }
+    var label = button.querySelector('.launcher-inactive-label');
+    if (label) {
+      label.textContent = hideInactive ? 'Show inactive (' + hidden + ')' : 'Hide inactive';
+    }
+  }
+
+  function toggleInactive() {
+    hideInactive = !hideInactive;
+    save('localStorage', KEYS.inactive, hideInactive ? 'hide' : 'show');
+    showInactiveSwitch();
+  }
+
+  function initInactive() {
+    hideInactive = load('localStorage', KEYS.inactive) === 'hide';
+    showInactiveSwitch();
+  }
+
   // ---- /state/ ----------------------------------------------------------------
 
   var stateTimer = null;
@@ -558,6 +607,7 @@
     }
     showTable('launcher_sessions', data.sessions_html);
     showTable('launcher_jobs', data.jobs_html);
+    showInactiveSwitch();
     showTable('launcher_admin_jobs', data.admin_jobs_html);
     if (Array.isArray(data.remote_servers)) {
       remoteServers = data.remote_servers;
@@ -1531,6 +1581,29 @@
     }).catch(logError);
   }
 
+  // Restart of a failed job: its toast says it is restarting, and the new
+  // job's own toast comes through /state/. A job that changes packages while
+  // RAVE sessions run gets the question first (askRunning()). The button
+  // does nothing more until the answer has come.
+  function restartJob(button, fields) {
+    button.disabled = true;
+    request('POST', URLS.restartJob, fields).then(function (answer) {
+      if (answer.ok) {
+        showToast('info', answer.data.text, actionKey(answer.data));
+        pollSoon();
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        restartJob(button, fields);
+      })) {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      button.disabled = false;
+    });
+  }
+
   // A row's buttons name the session, and its job when it has one; the view
   // stops or deletes a session through its job
   function act(button) {
@@ -1544,6 +1617,10 @@
       openNewJob();
     } else if (action === 'stop-all') {
       send(URLS.stopAll, { what: button.getAttribute('data-launcher-what') || '' });
+    } else if (action === 'toggle-inactive') {
+      toggleInactive();
+    } else if (action === 'restart-job') {
+      restartJob(button, { job: job });
     } else if (action === 'start') {
       openStart(button, session, remote);
     } else if (action === 'browse') {
@@ -3563,6 +3640,7 @@
     initTerminal();
     initDialog();
     initNewJob();
+    initInactive();
     initRunning();
     initSwitch();
     initProfile();

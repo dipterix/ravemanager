@@ -15,12 +15,16 @@ action runner, as Apps starts sessions: `rave --profile=<p> job start
 start` checks the words with the old page's rules and messages, so the
 launcher checks only what makes a word safe to pass. Make default is `rave
 profile set` in the request, as the card RAVE Profile saves. New job (Apps,
-Background Jobs) posts to the same address with one of NEW_JOB_TYPES.
+Background Jobs) posts to the same address with one of NEW_JOB_TYPES. Restart
+(each row of Background Jobs, and of the card Jobs of Admin Tools) runs the
+work of a failed job again through `rave job restart`, for whoever may start
+that kind of job (restart_refusal()).
 
 A job that changes packages (CHANGES_PACKAGES) is refused by `rave` while RAVE
 runs, unless it is told to stop the running RAVEs first or to go on while
-they run. So while sessions run, such a button first gets a question (409),
-and the answer comes back as the field `running`.
+they run. So while sessions run, such a button (and Restart of such a job)
+first gets a question (409), and the answer comes back as the field
+`running`.
 """
 import os
 import re
@@ -31,7 +35,7 @@ from django.template.loader import render_to_string
 from django.views.decorators.http import require_GET, require_POST
 
 from .actions import new_action, get_runner
-from .auth import allowed_profile
+from .auth import allowed_profile, visible_jobs
 from .models import SESSION_BUSY, Profile, Session, UserSettings
 from .net import normal_address
 from .permissions import Rights
@@ -57,6 +61,11 @@ DASH = "{what} cannot start with '-'."
 NO_NAMES = "Type the names of the packages to add."
 NO_TEMPLATE = "Choose a template."
 NOT_SAVED = "Not saved."
+NOT_FAILED = "Only a job that failed can be restarted."
+SESSION_JOB = "A RAVE session's job: RAVE Sessions starts its session again, New session a new one."
+NO_RESTART = "The launcher does not know how to restart this job."
+OTHER_PROFILE = ("This job changed another profile than the one your account configures, so it "
+                 "cannot be restarted from your account.")
 METHODS = ("sample", "archive", "openneuro")
 # The actions whose job changes packages: `rave install` and `rave update`
 # refuse while RAVE runs
@@ -377,6 +386,27 @@ def _reinstall_words(request, rights) -> list[str]:
     return ["--type=install", *names]
 
 
+def _running(request, changes_packages: bool) -> tuple[list[str], JsonResponse | None]:
+    """What a job does about the RAVE sessions that run, as (words, None), or
+    (words, the answer) when the request goes no further. A job that changes
+    packages takes the option of the field `running` (RUNNING_OPTIONS; a
+    value not among running_choices() is refused); without the field, while
+    any session of any person runs or starts, the answer is the 409 that
+    asks. Other jobs take no words."""
+    if not changes_packages:
+        return [], None
+    choice = request.POST.get("running", "")
+    if choice:
+        if choice not in running_choices():
+            return [], _error(RUNNING_CHOICE)
+        return [RUNNING_OPTIONS[choice]], None
+    count = Session.objects.filter(status__in=SESSION_BUSY).count()
+    if count:
+        return [], JsonResponse({"error": sessions_running_text(count), "running": count,
+                                 "choices": running_choices()}, status=409)
+    return [], None
+
+
 @require_POST
 def run(request):
     """A button of a card: the job its `action` names starts, for the profile
@@ -401,17 +431,10 @@ def run(request):
         words = _reinstall_words(request, rights) if words_of is None else words_of(request.POST)
     except Refused as refused:
         return _error(str(refused), refused.status)
-    if action in CHANGES_PACKAGES:
-        choice = request.POST.get("running", "")
-        if choice:
-            if choice not in running_choices():
-                return _error(RUNNING_CHOICE)
-            words = [*words, RUNNING_OPTIONS[choice]]
-        else:
-            count = Session.objects.filter(status__in=SESSION_BUSY).count()
-            if count:
-                return JsonResponse({"error": sessions_running_text(count), "running": count,
-                                     "choices": running_choices()}, status=409)
+    running, answer = _running(request, action in CHANGES_PACKAGES)
+    if answer is not None:
+        return answer
+    words = [*words, *running]
     client = normal_address(request.META.get("REMOTE_ADDR", ""))
     words = [*_profile_words(path), "job", "start", *words, f"--owner={user.username}",
              f"--client={client}", "--json"]
@@ -444,3 +467,111 @@ def make_default(request):
                              "text": f"{name} is the default template brain of {label} now."})
     problems = [str(text) for text in answer.get("problems") or []]
     return JsonResponse({"saved": False, "text": NOT_SAVED, "problems": problems})
+
+
+# ---- Restart ------------------------------------------------------------------------------
+
+# The action of JOBS that starts a job of each `rave` type, to know who may
+# start it again; an install's actions come from its names (_restart_actions())
+RESTART_ACTIONS = {
+    "update": ("update_rave",),
+    "add_template": ("add_template",),
+    "add_subject": ("add_subject",),
+    "update_snippets": ("update_snippets",),
+    "use_shared_snippets": ("use_shared_snippets",),
+}
+
+
+def _restart_actions(job) -> tuple[str, ...]:
+    """The actions of JOBS whose rights restarting `job` (a Job row) needs:
+    for an install, install_r for its r- names and install_python for its
+    py- and pip- names, read from its command (as _reinstall_words() rules);
+    for the other types RESTART_ACTIONS'. () for a type the launcher does not
+    start."""
+    if job.type == "install":
+        names = [word for word in job.command.split() if INSTALL_NAME.fullmatch(word)]
+        actions = []
+        if any(name.startswith("r-") for name in names):
+            actions.append("install_r")
+        if any(not name.startswith("r-") for name in names):
+            actions.append("install_python")
+        return tuple(actions)
+    return RESTART_ACTIONS.get(job.type, ())
+
+
+def _same_path(one: str, other: str) -> bool:
+    return bool(one and other) and os.path.realpath(one) == os.path.realpath(other)
+
+
+def restart_refusal(user, job, rights=None, allowed=None) -> str:
+    """Why `user` may not restart `job`, a Job row they see; "" when they
+    may. It must have failed and not be a session's job; they must have the
+    right to run every action it needs (_restart_actions(); `rights`, their
+    Rights), and unless they are the owner (a superuser), a job that is
+    about a profile must have changed `allowed`, the profile they configure
+    (allowed_profile())."""
+    if job.status != "failed":
+        return NOT_FAILED
+    if job.type == "rave_session":
+        return SESSION_JOB
+    actions = _restart_actions(job)
+    if not actions:
+        return NO_RESTART
+    if rights is None:
+        rights = Rights(user)
+    if not all(rights.run(JOBS[action][0]) for action in actions):
+        return NOT_ALLOWED
+    if user.is_superuser or not any(JOBS[action][1] for action in actions):
+        return ""
+    if allowed is None:
+        allowed = allowed_profile(user) or ""
+    if not allowed:
+        return NO_PROFILE
+    return "" if _same_path(job.profile, allowed) else OTHER_PROFILE
+
+
+def restart_check(user):
+    """restart_refusal() as a function of a Job row, for the rows of one
+    table: `user`'s Rights and allowed profile are read once, at the first
+    row that needs them."""
+    known = {}
+
+    def check(job) -> str:
+        if job.status == "failed" and job.type != "rave_session" and not known:
+            known["rights"] = Rights(user)
+            known["allowed"] = "" if user.is_superuser else (allowed_profile(user) or "")
+        return restart_refusal(user, job, known.get("rights"), known.get("allowed"))
+    return check
+
+
+# what restart_refusal() says about the person, not the job: 403
+REFUSED_PERSON = (NOT_ALLOWED, NO_PROFILE, OTHER_PROFILE)
+
+
+@require_POST
+def restart_job(request):
+    """Restart: the work of the failed job `job` runs again, as a new job of
+    the person who asks, through `rave job restart <job>`. 202 {action, text}
+    once it is handed to the action runner; its toast is New job's. Refused:
+    a job the person does not see (404), and what restart_refusal() says
+    (403 about the person, 400 about the job). A job that changes packages
+    asks about the RAVE sessions that run, as run() does (409; the answer
+    comes back as the field `running`)."""
+    user = request.user
+    ident = request.POST.get("job", "")
+    job = visible_jobs(user).filter(pk=ident).first()
+    if job is None:
+        return _error(f"No job {ident}.", 404)
+    reason = restart_check(user)(job)
+    if reason:
+        return _error(reason, 403 if reason in REFUSED_PERSON else 400)
+    actions = _restart_actions(job)
+    running, answer = _running(request, any(action in CHANGES_PACKAGES for action in actions))
+    if answer is not None:
+        return answer
+    client = normal_address(request.META.get("REMOTE_ADDR", ""))
+    words = ["job", "restart", job.job, f"--owner={user.username}", f"--client={client}",
+             *running, "--json"]
+    row = new_action(user, "job", job.job, words)
+    get_runner().submit(row)
+    return JsonResponse({"action": row.pk, "text": f"Restarting {job.job}..."}, status=202)

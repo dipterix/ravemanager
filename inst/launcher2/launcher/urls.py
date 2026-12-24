@@ -14,6 +14,7 @@ urlpatterns = [
     path("apps/start/", views.start, name="start"),
     path("apps/stop/", views.stop, name="stop"),
     path("apps/stop-all/", views.stop_all, name="stop_all"),
+    path("apps/restart-job/", config_views.restart_job, name="restart_job"),
     path("apps/delete/", views.delete, name="delete"),
     path("apps/reveal/", views.reveal, name="reveal"),
     path("switch-user/", views.switch_user, name="switch_user"),

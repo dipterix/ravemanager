@@ -196,6 +196,22 @@ body.launcher-frame .shidashi-content {
   margin-left: 0.25rem;
 }
 
+/* Background Jobs: Hide inactive hides the rows of the jobs that have ended
+   (the card's class, so it holds when the table is drawn again); with no
+   active row, a line takes the table's place */
+.launcher-jobs-none-active {
+  display: none;
+}
+
+#launcher_jobs_card.launcher-hide-inactive tr.launcher-job-inactive,
+#launcher_jobs_card.launcher-hide-inactive table.launcher-jobs-all-inactive {
+  display: none;
+}
+
+#launcher_jobs_card.launcher-hide-inactive .launcher-jobs-none-active {
+  display: block;
+}
+
 /* New job: the fields of one type, in a fieldset with no frame of its own */
 .launcher-job-fields {
   min-width: 0;
@@ -421,6 +437,11 @@ dialog.launcher-dialog .launcher-dialog-footer {
 
 .btn.launcher-icon-button.launcher-icon-delete {
   --bs-btn-hover-color: var(--bs-danger);
+}
+
+.btn.launcher-icon-button.launcher-icon-restart {
+  --bs-btn-color: var(--bs-success);
+  --bs-btn-hover-color: var(--bs-success);
 }
 
 .btn.launcher-icon-button[aria-disabled="true"],
