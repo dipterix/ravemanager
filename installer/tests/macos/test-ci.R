@@ -1,7 +1,7 @@
 # Tests for the CI of the RAVE installer for macOS: the scripts in
 # installer/macos/ci/, and that git ignores no file CI needs. Run from the
 # repository root:
-# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-ci.R", stop_on_failure = TRUE)'
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/macos/test-ci.R", stop_on_failure = TRUE)'
 #
 # Offline, and no test runs a CI script: those install the pkg, add an
 # account and change the firewall, and run on GitHub's runners only. The tests
@@ -16,9 +16,9 @@ library(testthat)
 
 ci_test_installer <- local({
   here <- tryCatch(testthat::test_path(), error = function(e) ".")
-  candidates <- c(file.path(here, ".."), file.path("installer", "macos"), "..")
+  candidates <- c(file.path(here, "..", "..", "macos"), file.path("installer", "macos"))
   found <- candidates[file.exists(file.path(candidates, "ci", "lib.sh")) &
-                        file.exists(file.path(candidates, "tests", "test-ci.R"))]
+                        file.exists(file.path(candidates, "build.sh"))]
   if (!length(found)) {
     stop("Cannot find installer/macos; run the tests from the repository root")
   }

@@ -1,6 +1,6 @@
 # Tests for the pkg's `rave` command, installer/macos/payload/bin/rave. Run
 # from the repository root:
-# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-rave-script.R", stop_on_failure = TRUE)'
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/macos/test-rave-script.R", stop_on_failure = TRUE)'
 #
 # helper-fake-root.R lays out each fake root and runs the script there with a
 # scratch HOME and a dead proxy. Most tests run CRAN's Rscript; the ones about

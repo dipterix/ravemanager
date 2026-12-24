@@ -2,7 +2,7 @@
 # scripts/build/preinstall and scripts/build/postinstall, the app component's
 # scripts/app/preinstall, payload/uninstall.sh, and the app's helper
 # app/rave-app.sh. Run from the repository root:
-# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-scripts.R", stop_on_failure = TRUE)'
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/macos/test-scripts.R", stop_on_failure = TRUE)'
 #
 # Every test works in a fake root from new_fake_root() (helper-fake-root.R),
 # never as root, so the scripts skip their owner changes and pkgutil. RAVE_ROOT,

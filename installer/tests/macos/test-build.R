@@ -2,7 +2,7 @@
 # the hermetic environment and the R-minor guard), the info stage, and the
 # helpers the steps use (installer/macos/R/helpers.R). Run from the repository
 # root:
-# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-build.R", stop_on_failure = TRUE)'
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/macos/test-build.R", stop_on_failure = TRUE)'
 #
 # Everything here is offline. Every run of build.sh gets a clean environment,
 # the dead proxy http://127.0.0.1:9, a scratch HOME and TMPDIR, and a build
@@ -19,9 +19,9 @@ library(testthat)
 
 build_test_installer <- local({
   here <- tryCatch(testthat::test_path(), error = function(e) ".")
-  candidates <- c(file.path(here, ".."), file.path("installer", "macos"), "..")
+  candidates <- c(file.path(here, "..", "..", "macos"), file.path("installer", "macos"))
   found <- candidates[file.exists(file.path(candidates, "R", "helpers.R")) &
-                        file.exists(file.path(candidates, "tests", "test-build.R"))]
+                        file.exists(file.path(candidates, "build.sh"))]
   if (!length(found)) {
     stop("Cannot find installer/macos; run the tests from the repository root")
   }
@@ -2008,7 +2008,7 @@ build_test_kill_harness <- function(harness) {
   }
 }
 
-# Compiles installer/macos/tests/swift/launcher-driver.swift with RAVE.app's
+# Compiles installer/tests/macos/swift/launcher-driver.swift with RAVE.app's
 # Launcher.swift (stage app's swiftc flags: arm64, macOS 14.0, -O) in `tmp`
 # (a build_test_scratch() folder), sets up its harness there (the stand-in
 # rave as build 2099.01.1's bin/rave, behind a `current` link) and runs it
@@ -2017,7 +2017,7 @@ build_test_kill_harness <- function(harness) {
 # driver starts has the harness folder on its command line: whatever a
 # failed run leaves is killed when the calling test ends.
 build_test_run_launcher_driver <- function(tmp, env = parent.frame()) {
-  swift <- file.path(build_test_installer, "tests", "swift")
+  swift <- file.path(build_test_checkout, "installer", "tests", "macos", "swift")
   harness <- file.path(tmp, "harness")
   build <- file.path(harness, "root", "r9.9")
   dir.create(file.path(build, "bin"), recursive = TRUE)

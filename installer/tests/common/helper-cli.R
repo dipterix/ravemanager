@@ -161,7 +161,7 @@ fake_rave <- function(dir) {
   path <- file.path(dir, "rave")
   writeLines(c(
     "#!/bin/bash",
-    "# A stand-in for bin/rave, written by fake_rave() (tests/testthat/helper-cli.R)",
+    "# A stand-in for bin/rave, written by fake_rave() (installer/tests/common/helper-cli.R)",
     paste0("rscript=", shQuote(file.path(R.home("bin"), "Rscript"))),
     paste0("server=", shQuote(server)),
     "marker='# rave-pkg-start:test'",

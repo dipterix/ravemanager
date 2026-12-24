@@ -783,7 +783,7 @@ test_that("a waiting runner keeps working after its package's lazy-load database
   dir.create(home)
   paths <- ravemanager:::rave_paths(home = home)
   # This checkout, built and then installed into a scratch library, as
-  # installer/macos/tests/helper-fake-root.R does: R CMD build first, so that
+  # installer/tests/macos/helper-fake-root.R does: R CMD build first, so that
   # .Rbuildignore holds (it writes the tarball into its working folder)
   r_command <- file.path(R.home("bin"), "R")
   work <- file.path(base, "build")

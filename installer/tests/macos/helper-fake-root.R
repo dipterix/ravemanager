@@ -16,18 +16,18 @@ fake_root_state <- new.env(parent = emptyenv())
 
 fake_root_dead_proxy <- "http://127.0.0.1:9"
 
-# installer/macos, found from the tests folder (where testthat runs the tests)
-# or from the repository root
+# installer/macos, found from this tests folder (installer/tests/macos, where
+# testthat runs the tests) or from the repository root
 fake_root_installer_dir <- function() {
   here <- tryCatch(testthat::test_path(), error = function(e) ".")
-  candidates <- c(file.path(here, ".."), file.path("installer", "macos"), "..")
+  candidates <- c(file.path(here, "..", "..", "macos"), file.path("installer", "macos"))
   for (candidate in candidates) {
     if (file.exists(file.path(candidate, "R", "helpers.R")) &&
-        file.exists(file.path(candidate, "tests", "helper-fake-root.R"))) {
+        file.exists(file.path(candidate, "build.sh"))) {
       return(normalizePath(candidate))
     }
   }
-  stop("Cannot find installer/macos; run the tests from the repository root or installer/macos/tests")
+  stop("Cannot find installer/macos; run the tests from the repository root or installer/tests/macos")
 }
 
 fake_root_state$installer <- fake_root_installer_dir()

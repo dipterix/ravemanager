@@ -1631,7 +1631,7 @@ For tests, `RAVE_ROOT`, `RAVE_LINK_DIR`, `RAVE_RLIB` and `RAVE_RSCRIPT` override
 `RAVE_VANILLA_SECONDS` the 5 minutes of step 10. Owner
 changes are skipped, no receipt is forgotten, and step 10 runs as the account that runs
 the script, when not run as root.
-`installer/macos/tests/test-scripts.R` runs the five scripts against temporary folders.
+`installer/tests/macos/test-scripts.R` runs the five scripts against temporary folders.
 
 ### RAVE's bin folder
 
@@ -2621,11 +2621,13 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   these workflows, and when started by hand. The installer workflow also calls it (job
   `unit-tests`), because the pkg ships this checkout's ravemanager. It installs testthat,
   withr, httpuv, yaml, docopt and rave first, and fails if one is missing, because the
-  tests would skip without them. Before ravemanager's tests it installs the checkout
-  (`R CMD INSTALL .`), as R CMD check does: some tests start R processes of their own
-  (`test-launcher.R` runs `inst/shell/launcher.R`, which calls
-  `packageVersion("ravemanager")`, and `test-rave-cli.R` skips without it), and those find
-  ravemanager only in a library. Both test steps run offline: the dead proxy is in the
+  tests would skip without them. It runs `installer/tests/starter.R installer` and
+  `launcher` (the runner has no Python with Django, so the launcher target skips launcher
+  2's Django tests), then ravemanager's own tests. The starter installs the checkout into
+  a temporary library: some tests start R processes of their own (`test-launcher.R` runs
+  `inst/shell/launcher.R`, which calls `packageVersion("ravemanager")`, and
+  `test-rave-cli.R` skips without it), and those find ravemanager only in a library. The
+  test step runs offline: the dead proxy is in the
   step's `env:` as `http_proxy`, `https_proxy` and `all_proxy`, and the step exports the
   upper-case names from them. GitHub takes `env:` names case-insensitively, and refuses the
   whole workflow when one block has both `http_proxy` and `HTTP_PROXY` ("'HTTP_PROXY' is
@@ -2891,25 +2893,39 @@ In `installer/macos/`:
 | `app/RAVE.swift`, `app/Launcher.swift`, `app/rave-app.sh` | the app: its window and menus, its launcher logic, and the helper for starting RAVE without the launcher |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
-| `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` |
 | `.gitignore` | ignores `/build/`, the folder `installer/macos/build/` only; a plain `build/` also hid `scripts/build/`, so CI's checkout lacked the build component's scripts |
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
-support), with tests in `tests/testthat/test-profile-dcf.R` and
-`tests/testthat/test-profile-pkg.R`; RAVE's logo, `installer/rave-logo.icns` (the app's
+support), with tests in `installer/tests/common/test-profile-dcf.R` and
+`installer/tests/common/test-profile-pkg.R`; the tests of the installer and the launchers,
+`installer/tests/` (see "Tests"); RAVE's logo, `installer/rave-logo.icns` (the app's
 icon); and the workflows `.github/workflows/macos-installer.yaml` and
 `.github/workflows/macos-installer-tests.yaml` (see "CI").
 
 ### Tests
 
-- ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The tests
-  that start R processes of their own (`test-launcher.R`, `test-rave-cli.R`) use the
-  ravemanager installed in R's library, so install the checkout first (`R CMD INSTALL .`,
-  as CI does) when the installed one may be older.
-- Installer: `env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/<file>", stop_on_failure = TRUE)'`
-  for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` and
-  `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all, and ravemanager's
-  tests, on GitHub, offline (see "CI").
+- The tests of the installer, the `rave` command and the launchers are in
+  `installer/tests/`, which R CMD check never reads (`installer/` is in `.Rbuildignore`):
+  `macos/` holds the tests that run only on macOS (this installer's `test-helpers.R`,
+  `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` and their
+  `helper-fake-root.R` and `swift/`, and `test-rave-cli.R`), `common/` the others (the
+  `rave` command's `test-cli*.R` and `helper-cli.R`, the profiles, `install()` and the
+  launchers). From the repository root:
+  `npm run test:installer` (or `Rscript installer/tests/starter.R installer`) runs
+  `common/` except `test-launcher*.R`, in one R with this checkout loaded, then each file
+  of `macos/` in an R of its own (on macOS only); `npm run test:launcher` (or
+  `Rscript installer/tests/starter.R launcher`) runs `common/test-launcher*.R`, then
+  launcher 2's Django tests (`manage.py test launcher` in `inst/launcher2`, with a scratch
+  `RAVE_LAUNCHER2_HOME` and no other `RAVE_LAUNCHER2_*` variables) with the Python
+  in `RAVE_TEST_PYTHON`, else `/Applications/rave/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python`
+  (skipped when neither exists). The starter runs the R tests offline (dead proxy), with
+  `NOT_CRAN=true` and without `TEST_INSTALLATION`, after installing this checkout into a
+  temporary library that comes first in `R_LIBS`, for the tests that start R processes of
+  their own; R's library is not touched. It names what failed and ends with status 1.
+  One file: `testthat::test_file("installer/tests/macos/<file>")`.
+- ravemanager's own tests (`tests/testthat`, the ones R CMD check runs):
+  `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The workflow
+  `macos-installer-tests.yaml` runs both starters and these, on GitHub, offline (see "CI").
 - Tests use temporary roots, a scratch `HOME` and the dead proxy `http://127.0.0.1:9`.
   They never touch the real `~/rave_data`, `/Applications/rave`, `/usr/local/bin`, R's
   library, or `/tmp/tmp-rave-cache-*`.
@@ -2984,7 +3000,7 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   the components' install scripts, which must stop the stage and name the file, and stage
   `notarize` alone on the records of a build made with `--no-notarize`, as CI's job
   `notarize` does.
-- `test_file()` leaves an empty `installer/macos/tests/_snaps` folder behind; git doesn't
+- `test_file()` leaves an empty `installer/tests/macos/_snaps` folder behind; git doesn't
   track empty folders, so it can be deleted.
 - A real install of a new build is tested on a clean Mac or a macOS VM, because the pkg
   always installs R, replaces ravemanager in R's library, and must never share a Mac with

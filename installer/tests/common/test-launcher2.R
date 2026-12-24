@@ -291,7 +291,7 @@ test_that("start_launcher2() puts the environment back", {
 })
 
 test_that(".Rbuildignore keeps Python caches, databases and the Django tests out of the package", {
-  root <- testthat::test_path("..", "..")
+  root <- testthat::test_path("..", "..", "..")
   path <- file.path(root, ".Rbuildignore")
   skip_if_not(file.exists(path))
   lines <- readLines(path)

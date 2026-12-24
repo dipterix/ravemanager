@@ -31,7 +31,7 @@ fixture_library <- function() {
   for (pkg in c("ravepipeline", "ravecore", "rave", "cli")) {
     skip_if_not_installed(pkg)
   }
-  repo <- normalizePath(test_path("..", ".."), mustWork = FALSE)
+  repo <- normalizePath(test_path("..", "..", ".."), mustWork = FALSE)
   description <- file.path(repo, "DESCRIPTION")
   skip_if_not(
     file.exists(description) &&

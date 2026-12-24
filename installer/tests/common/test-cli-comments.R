@@ -41,9 +41,8 @@ comment_root <- function() {
 
 skip_without_comment_store <- function() {
   skip_if_not_installed("jsonlite")
-  # shidashi's imports may warn while they load; that is not this test's
-  suppressWarnings(requireNamespace("shidashi", quietly = TRUE))
   skip_if_not_installed("shidashi")
+  # shidashi's imports may warn while they load; that is not this test's
   skip_if(is.null(ravemanager:::comment_store_maker()), "this shidashi has no comment_store()")
 }
 
