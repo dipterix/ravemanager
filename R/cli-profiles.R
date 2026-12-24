@@ -152,8 +152,9 @@ installed_template_subjects <- function(profile_path) {
 
 # The problems that would stop a session with this profile, as a character
 # vector (empty when there are none): the profile's own problems, a data, raw,
-# bids or runtime folder that is missing and cannot be made or exists and
-# cannot be written to, and a template subject that is not installed
+# bids, runtime or comments (profile_comment_dir()) folder that is missing
+# and cannot be made or exists and cannot be written to, and a template
+# subject that is not installed
 validate_profile_file <- function(path, user = profile_user()) {
   config <- tryCatch(
     expand_profile_paths(read_profile(path), user = user),
@@ -179,6 +180,19 @@ validate_profile_file <- function(path, user = profile_user()) {
       }
     } else if (!folder_usable(folder)) {
       problems <- c(problems, sprintf("%s %s does not exist and cannot be created", field, folder))
+    }
+  }
+  # The comments folder, when its field has no problem of its own
+  if (!any(grepl("paths[./]comments", problems))) {
+    folder <- profile_comment_dir(config)
+    if (length(folder)) {
+      if (dir.exists(folder)) {
+        if (file.access(folder, 3L) != 0L) {
+          problems <- c(problems, sprintf("paths/comments %s cannot be written to", folder))
+        }
+      } else if (!folder_usable(folder)) {
+        problems <- c(problems, sprintf("paths/comments %s does not exist and cannot be created", folder))
+      }
     }
   }
   subject <- config$threeBrain$template_subject
@@ -216,6 +230,7 @@ profile_field_descriptions <- c(
   "paths/conda_env" = "Path to RAVE's conda environment",
   "paths/conda" = "Path to conda",
   "paths/runtime_root" = "Path to runtime folder (sessions and cache)",
+  "paths/comments" = "Path to comments folder",
   "paths/share_root" = "Path to shared root",
   "paths/bin" = "Path to RAVE's programs",
   "conda/env_prefix" = "Prefix of RAVE's Python environment",
@@ -440,7 +455,8 @@ cli_profile_list <- function(words, options, ctx) {
 # `rave profile show <profile> [--json]`: the label, the path, each field as
 # `<field>: <value>` (an editable one followed by "(can change)" and, on the
 # next line, its description indented by four spaces), then the problems.
-# The JSON also has `templates`, the template brains installed with RAVE
+# An installer's profile without paths/comments shows that field with its
+# default (profile_default_comments). The JSON also has `templates`, the template brains installed with RAVE
 # (what threeBrain/template_subject may name), and `folders`, where a copy of
 # the profile may go (profile_folders())
 cli_profile_show <- function(words, options, ctx) {
@@ -453,6 +469,13 @@ cli_profile_show <- function(words, options, ctx) {
   record[is.na(record)] <- ""
   editable <- profile_editable(entry$kind)
   fields <- c(record, stats::setNames(rep("", length(setdiff(editable, names(record)))), setdiff(editable, names(record))))
+  # A profile made by the RAVE installer before paths/comments was a field
+  # keeps its comments in the default folder (profile_comment_dir()): shown,
+  # never editable
+  if ("build/root" %in% names(record) && nzchar(record[["build/root"]]) &&
+      (!"paths/comments" %in% names(fields) || !nzchar(fields[["paths/comments"]]))) {
+    fields[["paths/comments"]] <- profile_default_comments
+  }
   described <- function(field) {
     if (field %in% names(profile_field_descriptions)) profile_field_descriptions[[field]] else ""
   }

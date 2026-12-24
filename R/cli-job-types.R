@@ -50,7 +50,7 @@ plain_name <- function(x) {
 
 # Checks `rave job start --type=<type> <words>`: the options the type takes
 # (every type: type, owner, client, wait and json; rave_session adds host,
-# port, session and open; add_subject adds method, and with
+# port, session, open and from-comment; add_subject adds method, and with
 # --method=openneuro subjects and tag), then the type's own check. Returns
 # what that check returns (job_checked()).
 job_check <- function(type, words, options, ctx) {
@@ -60,7 +60,7 @@ job_check <- function(type, words, options, ctx) {
   }
   allowed <- c("type", "owner", "client", "wait", "json")
   if (identical(type, "rave_session")) {
-    allowed <- c(allowed, "host", "port", "session", "open")
+    allowed <- c(allowed, "host", "port", "session", "open", "from-comment")
   }
   if (identical(type, "add_subject")) {
     allowed <- c(allowed, "method")

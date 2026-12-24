@@ -445,6 +445,7 @@ paths/data: /Applications/rave/data/data_dir
 paths/raw: /Applications/rave/data/raw_dir
 paths/bids: /Applications/rave/data/bids_dir
 paths/runtime_root: /tmp/tmp-rave-cache-{user_md5}
+paths/comments: ~/Library/Application Support/RAVE/comments
 paths/pandoc: /Applications/rave/ExternBin/pandoc
 paths/conda: /Applications/rave/ExternBin/conda
 paths/bin: /Applications/rave/bin
@@ -461,6 +462,7 @@ build/root: /Applications/rave/current
 | `paths/raw` | RAVE's `raw_data_dir` setting. |
 | `paths/bids` | RAVE's `bids_data_dir` setting, for a pkg profile. (For other profiles `use_profile()` only checks the path, as before.) |
 | `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/cache`) and session folder (`<runtime_root>/sessions`): the folder is one account's own (decision 13b). Profiles without `build/root` keep `<runtime_root>/shared` and `<runtime_root>/sessions/<user>`, because accounts may share their runtime folder (`make_profile()` puts it under `share_root`). |
+| `paths/comments` | Where the comments made in RAVE's modules are saved, each session's in a folder of its own, `<comments>/<session id>/comment-.../` (RAVE's `comment_dir` setting, for this R only). A leading `~` is the account's home folder, so each account has its own folder: `~/Library/Application Support/RAVE/comments` is where launcher 2 looks for the comments of its sessions (its Comments page). A pkg profile without the field (one made before it) uses that folder too; a profile without `build/root` and without the field leaves RAVE's own folder (`~/rave_data/comment_dir`) alone. It must start with `/` or `~/`. No command changes it (`rave profile set` refuses), and launcher 2 shows it read-only. |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
 | `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. Not used when the profile has `paths/conda_env`. |
 | `paths/conda_env` | Not written by the pkg. The folder of a conda environment for RAVE's Python, such as the account's own `~/Library/r-rpymat/miniconda/envs/rpymat-conda-env` (what `rpymat::env_path()` gives without a profile). Any profile may have it, and it wins over `paths/conda` and `conda/env_prefix`. It must be `<conda>/envs/rpymat-conda-env` or `<conda>/envs/<name>-rpymat-conda-env`, the names rpymat uses; the folder may be missing. `R_RPYMAT_CONDA_EXE` is `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there), and `R_RPYMAT_CONDA_PREFIX` is unset for `rpymat-conda-env` and `<conda>/envs/<name>` otherwise, so `rpymat::env_path()` is this folder. The folder itself can't go into `R_RPYMAT_CONDA_PREFIX`: rpymat (0.1.9) reads that variable as `<folder>/<name>` and uses `<folder>/<name>-rpymat-conda-env`. |
@@ -644,6 +646,7 @@ It sets:
 | RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, when the account's own template brain isn't installed (see Fields) |
 | RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/cache`, `<runtime_root>/sessions` |
 | RAVE settings `data_dir`, `raw_data_dir`, `bids_data_dir` | `paths/data`, `paths/raw`, `paths/bids` |
+| RAVE setting `comment_dir`, for this R only | `paths/comments`, made when missing (`profile_comment_dir()`). It is set with `raveio_setopt(.save = FALSE)`, so it is not in the saved settings file: RAVE started without the profile keeps `~/rave_data/comment_dir`. A ravepipeline that has no `comment_dir` setting yet (before 0.2.0.18) is left alone, since there the value would be saved with the next setting. A folder that cannot be made is a warning, and RAVE's own folder stays. |
 | RAVE setting `max_worker` | as before: the number of cores, at most 12 |
 
 RAVE's settings are saved to its settings file (`settings.yaml` in
@@ -823,7 +826,7 @@ Commands:
 
 | Command | What it does |
 | --- | --- |
-| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given (without `--profile`). The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. |
+| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given (without `--profile`). The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. When `RAVE_SESSION_OWNER` is set and not empty (a session job's runner sets it to the job's owner, `--owner`), `launcher.R` makes it the author of the comments made in the session (`shidashi::template_settings$set(username = )`), in place of the account that runs R. |
 | `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
 | `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
@@ -839,7 +842,7 @@ Commands:
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: a session job's runner sets it and reads the id there, since the command's output goes to the job's `start.log`, between the header and the footer of `rave --log` and with R's other output. |
 | `rave session list [--all] [--json]` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_profile_sessions()`). `rave session list --all` lists the sessions of every profile, and `--json` gives an array of objects, one per session, with every column. The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
-| `rave job start --type=<type> [options]` | Makes a job: detached work that goes on after the command returns, with an id such as `job-261215-063751-AB12`. Prints the id (with `--json` the job's record). `--wait` then waits as `rave job wait` does: for `rave_session` until the session answers, for the other types until the job has ended, then prints one line: `<job> runs at <url>` or `<job> is done` (exit status 0), `<job> failed: <why>` or `<job> was stopped` (exit status 1). The types, with the words and options each takes: `rave_session` (a RAVE session; `--port`, `--host`, `--session=<id>`, `--open`); `install` (the names `rave install` takes: `r-<name>`, `py-<name>`, `pip-<name>`); `update` (none); `add_template` (template names, as `rave template add` takes them, each one RAVE offers); `add_subject` with `--method=native` (one sample subject that `rave subject samples` lists, a URL, or the full path of a folder or a `.zip` file) or `--method=openneuro` (one accession number, with `--subjects=a,b` and `--tag=<tag>`); `update_snippets` and `use_shared_snippets` (none). Every type takes `--owner`, `--client`, `--wait` and `--json`. The work is R's (`ravemanager:::cli_job_start()`); see The `rave job` command below. |
+| `rave job start --type=<type> [options]` | Makes a job: detached work that goes on after the command returns, with an id such as `job-261215-063751-AB12`. Prints the id (with `--json` the job's record). `--wait` then waits as `rave job wait` does: for `rave_session` until the session answers, for the other types until the job has ended, then prints one line: `<job> runs at <url>` or `<job> is done` (exit status 0), `<job> failed: <why>` or `<job> was stopped` (exit status 1). The types, with the words and options each takes: `rave_session` (a RAVE session; `--port`, `--host`, `--session=<id>`, `--open`, and `--from-comment=<comment folder>` for a new session that starts with the settings a comment was made with: once the session has its id, the runner runs `rave comment apply` on it, and the address it reports is that module's, `<url>?module=<module>`; when the settings cannot be loaded the job fails and its session is an ordinary one from then on, so a later start of it does not name the module); `install` (the names `rave install` takes: `r-<name>`, `py-<name>`, `pip-<name>`); `update` (none); `add_template` (template names, as `rave template add` takes them, each one RAVE offers); `add_subject` with `--method=native` (one sample subject that `rave subject samples` lists, a URL, or the full path of a folder or a `.zip` file) or `--method=openneuro` (one accession number, with `--subjects=a,b` and `--tag=<tag>`); `update_snippets` and `use_shared_snippets` (none). Every type takes `--owner`, `--client`, `--wait` and `--json`. The work is R's (`ravemanager:::cli_job_start()`); see The `rave job` command below. |
 | `rave job list [--type=<type>] [--owner=<name>] [--status=<status>] [--json]` | One line per job, ended ones too, newest first: the job, type, status, owner, creation time, and a session's id and address or the title. With `--json`, an array of objects with the keys `job`, `type`, `title`, `status`, `owner`, `client`, `created`, `started`, `finished`, `profile`, `command`, `method`, `session_id`, `session_path`, `host`, `port`, `url`, `log`, `start_log`, `pid`, `exit_status`, `error`, `stopped_by`, `message` and `warnings`. |
 | `rave job show <job> [--json]` | The record of one job: its `job.dcf` fields as `Name: value` lines, with `Status:` after `Job` and `Type`, and `Error:` last for a failure the record does not explain; with `--json` the object `rave job list --json` gives for it. |
 | `rave job wait <job> [--timeout=<seconds>]` | Waits until the job has got as far as `rave job start --wait` waits for, and prints the same line. |
@@ -862,6 +865,10 @@ Commands:
 | `rave subject samples` | Lists the sample subjects. |
 | `rave snippets status` | Shows the state of the RAVE snippets (the folder, and whether it links to the shared one). |
 | `rave session delete <id> [--json]` | Deletes one session that neither runs nor starts: its folder in the runtime folder, its `Session-<id>/` log folder and the job that owns it. A session that runs or starts, or whose job is queued, starting, running or stopping, is refused (`<id> is <status>: stop it before you delete it.`), as is an id no session list shows (`rave session delete: no session <id>`): the text on standard error, exit status 1. With `--json` a deleted session prints `{"session": "<id>", "deleted": true}`. |
+| `rave comment edit <comment folder> --input=<json file> [--json]` | Changes the text (`comment`) and the tags (`tags`, an array) of a comment a RAVE module saved; what the input leaves out stays. shidashi's own store writes it (`shidashi::comment_store()`: `meta.json`, `context.md` and the session's `tags.json`), so the build needs shidashi 0.3.1.3 or newer; an older one is told to update RAVE. What a person typed comes in a JSON file, never on the command line. The work is R's (`R/cli-comments.R`); the profile is read, not applied. |
+| `rave comment reply <comment folder> --input=<json file> [--json]` | Adds a reply (`author`, `text`) to a comment, or with `id` changes the text of that reply, which only its author may. The replies are in `replies.json` in the comment's folder: `{"replies": [{id, author, created_at, updated_at, text}]}`, oldest first, written under a lock through a temporary file. |
+| `rave comment apply --session-path=<session folder> <comment folder> [--json]` | Loads the settings the comment was made with (`pipeline-settings.yaml`, else the copy in `meta.json`; values that only point at `$extdata` files are left out) into `<session folder>/modules/<module>` with the pipeline's own `set_settings()`. It refuses when ravepipeline did not open that very folder (it opens the installed pipeline of the same name for a folder that is not a pipeline). A session job with `--from-comment` runs it. |
+| `rave comment report --output=<folder> --input=<json file> [--json]` | One report of several comments (`comments`, an array of comment folders, in order; `title` and `by` are optional): `<folder>/report.md`, the pictures it shows in `<folder>/report_images/`, and `<folder>/report.html`, one file that needs no other (rmarkdown with the profile's pandoc). Every text a person typed is escaped, so none of it is read as Markdown or HTML. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
@@ -1215,6 +1222,59 @@ trusts the forwarded headers only from `127.0.0.1`.
 - The launcher runs the Caddy that `RAVE_LAUNCHER2_CADDY` names, which
   `ravemanager::start_launcher2()` sets to `/Applications/rave/ExternBin/caddy/caddy` when
   it exists, else to the `caddy` on `PATH`.
+
+### Comments in the launcher
+
+The launcher's Comments page lists the comments that RAVE's modules save (shidashi's
+commenting), so they can be read, answered and reused after the session that made them is
+gone.
+
+- Where it looks: `~/Library/Application Support/RAVE/comments`, where a pkg profile's
+  `paths/comments` sends the comments of the launcher's sessions, and
+  `~/rave_data/comment_dir`, where RAVE started outside the launcher saves them. The
+  environment variables `RAVE_LAUNCHER2_COMMENTS` and `RAVE_LAUNCHER2_VANILLA_COMMENTS`
+  name other folders (for tests and checks). A profile whose `paths/comments` was changed
+  by hand saves elsewhere, and those comments are not listed.
+- The index: one row a comment in the launcher's database (`Comment`: which of the two
+  folders, `<session id>/<comment id>` below it, owner, group, author, time, tags, subject,
+  module, the first 300 characters of the text, counts). A worker reads the folders when
+  the launcher starts and every minute, and Update on the page reads them at once; it
+  opens a comment's record only when the record or its replies changed. The table, its
+  filters and "Select all" read the index only; a comment's files are opened for the
+  panel of that one comment. A folder that cannot be listed keeps its rows.
+- Who sees a comment: the owner of the session it was made in and, when the session
+  belongs to a group, the members of that group while it is enabled: the rule of the RAVE
+  Sessions table. The owner and the group are copied from the session the first time the
+  comment is seen, and stay after the session is deleted. Administrators see every comment
+  of the launcher's folder, also those of sessions the launcher never knew; the comments of
+  `~/rave_data/comment_dir` show only to the account that runs the launcher.
+- Author: the launcher gives the name of the person who started the session to RAVE
+  (`RAVE_SESSION_OWNER`), so every comment made in a session carries the starter's name,
+  also one that a group member typed there.
+- Subject: the subject code that RAVE's subject modules give `shidashi::enable_comments()`
+  as the comments' state. Comments of group modules have none.
+- The table: 25 rows a page, newest first; filters by day (from, to), tags (a comment must
+  carry all the ticked ones) and one subject. The open page draws its table again only at
+  Update, a filter or a page change; with no filter set it also does so every minute.
+- Archive hides a comment from one person's table (`CommentArchive`, in the database:
+  nothing changes on disk or for anyone else); "Show archived" shows them again.
+- Edit (the session's owner and the launcher's owner, the account that runs it; no other
+  administrator) and replies (anyone who sees the comment; a reply's writer may change it)
+  go through `rave comment edit` and
+  `rave comment reply`, so shidashi's own code writes the comment's files. A RAVE session
+  that is already open shows an edit after it is reloaded.
+- Export is a zip of the comments' folders as they are, `<session id>/<comment id>/`
+  (those of `~/rave_data/comment_dir` under `vanilla/`). Report runs `rave comment report`
+  in the background, one report at a time on a worker of its own (a long report never
+  holds up starting or stopping a session), and keeps its files for a day in
+  `<launcher home>/comment-reports/<action id>/`; only the person who asked can download
+  them.
+- Reproduce starts a session job with `--from-comment=<comment folder>` for the person who
+  clicked, in the comment's group when they belong to it, else private. The job writes the
+  comment's saved pipeline settings into the new session's copy of the module, and its
+  "runs at" message links to that module. A comment without saved settings cannot be
+  reproduced. When the settings cannot be loaded, the job fails and says why; started
+  again, its session is an ordinary one.
 
 ## Install, replace and uninstall
 

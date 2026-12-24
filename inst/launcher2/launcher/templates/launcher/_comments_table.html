@@ -1,0 +1,47 @@
+{% if rows %}
+<table class="table table-sm table-hover align-middle mb-0 launcher-comments">
+  <thead>
+    <tr>
+      <th class="launcher-fit"><input type="checkbox" class="form-check-input" data-launcher-comments-tick-page title="Tick every comment on this page" aria-label="Tick every comment on this page"></th>
+      <th class="launcher-fit">Author</th>
+      <th class="launcher-fit">Date Time</th>
+      <th class="launcher-comment-tags">Tags</th>
+      <th class="launcher-comment-subject">Subject</th>
+      <th class="launcher-comment-module">Module</th>
+      <th class="launcher-comment-preview">Comment</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr data-launcher-comment="{{ row.pk }}" tabindex="0"{% if row.archived %} class="launcher-comment-archived"{% endif %} title="Session {{ row.session }}{% if row.vanilla %} (RAVE started outside the launcher){% endif %}">
+      <td class="launcher-fit"><input type="checkbox" class="form-check-input" data-launcher-comment-tick value="{{ row.pk }}" aria-label="Tick this comment"></td>
+      <td class="launcher-fit launcher-comment-author">{{ row.author }}</td>
+      <td class="launcher-fit launcher-comment-time">{{ row.created|date:"Y-m-d H:i" }}</td>
+      <td class="launcher-comment-tags">{% for tag in row.tags %}<span class="badge text-bg-secondary">{{ tag }}</span> {% endfor %}</td>
+      <td class="launcher-comment-subject">{{ row.subject }}</td>
+      <td class="launcher-comment-module">{{ row.module }}</td>
+      <td class="launcher-comment-preview">{% if row.archived %}<span class="badge text-bg-warning">archived</span> {% endif %}{% if row.vanilla %}<span class="badge text-bg-info" title="Saved by RAVE started outside the launcher: only you see it">vanilla</span> {% endif %}{% if row.replies %}<span class="badge text-bg-light" title="{{ row.replies }} repl{{ row.replies|pluralize:'y,ies' }}"><i class="fas fa-reply" aria-hidden="true"></i> {{ row.replies }}</span> {% endif %}{{ row.preview }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% elif filtered %}
+<p class="text-muted my-1">No comment matches these filters.</p>
+{% else %}
+<p class="text-muted my-1">No comments yet. A comment saved in a RAVE module shows here after the next update.</p>
+{% endif %}
+<div class="launcher-comments-foot" data-launcher-comments-count="{{ count }}" data-launcher-comments-page="{{ pager.number }}">
+  {% if pager.paginator.num_pages > 1 %}
+  <nav aria-label="Pages of comments">
+    <ul class="pagination pagination-sm mb-0">
+      <li class="page-item{% if not pager.has_previous %} disabled{% endif %}"><button type="button" class="page-link" data-launcher-comments-goto="{% if pager.has_previous %}{{ pager.previous_page_number }}{% endif %}" aria-label="Previous page"{% if not pager.has_previous %} disabled{% endif %}>&lsaquo;</button></li>
+      {% for number in pages %}
+      {% if number == ellipsis %}<li class="page-item disabled"><span class="page-link">...</span></li>
+      {% else %}<li class="page-item{% if number == pager.number %} active{% endif %}"><button type="button" class="page-link" data-launcher-comments-goto="{{ number }}"{% if number == pager.number %} aria-current="page"{% endif %}>{{ number }}</button></li>{% endif %}
+      {% endfor %}
+      <li class="page-item{% if not pager.has_next %} disabled{% endif %}"><button type="button" class="page-link" data-launcher-comments-goto="{% if pager.has_next %}{{ pager.next_page_number }}{% endif %}" aria-label="Next page"{% if not pager.has_next %} disabled{% endif %}>&rsaquo;</button></li>
+    </ul>
+  </nav>
+  {% endif %}
+  <span class="small text-muted launcher-comments-total">{{ count }} comment{{ count|pluralize }}, {{ per_page }} per page</span>
+</div>

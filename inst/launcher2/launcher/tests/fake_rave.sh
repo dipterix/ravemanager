@@ -1,6 +1,8 @@
 #!/bin/bash
 # A stand-in for the pkg's `rave` command (bash 3.2 safe).
 # Writes its arguments to $FAKE_RAVE_TRACE and answers from $FAKE_RAVE_DIR.
+# The file of an --input=<file> (`rave comment edit|reply|report`) is copied
+# to $FAKE_RAVE_DIR/<key>.input, as the caller may delete it afterwards.
 set -u
 
 key=""
@@ -20,7 +22,7 @@ for arg in "$@"; do
   esac
 done
 case "$key" in
-  job|profile|session|package|template|subject|snippets|module)
+  job|profile|session|package|template|subject|snippets|module|comment)
     if [ -n "$second" ]; then
       key="$key-$second"
     fi
@@ -45,6 +47,17 @@ if [ -n "${FAKE_RAVE_TRACE:-}" ]; then
 fi
 
 dir="${FAKE_RAVE_DIR:-}"
+if [ -n "$dir" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --input=*)
+        if [ -f "${arg#--input=}" ]; then
+          cp "${arg#--input=}" "$dir/$key.input"
+        fi
+        ;;
+    esac
+  done
+fi
 if [ -n "$dir" ] && [ -f "$dir/$key.err" ]; then
   cat "$dir/$key.err" >&2
 fi

@@ -131,6 +131,7 @@ design_profile <- function(root, runtime_root = "/tmp/tmp-rave-cache-{user_md5}"
     "paths/raw" = paste0(root, "/data/raw_dir"),
     "paths/bids" = paste0(root, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
+    "paths/comments" = "~/Library/Application Support/RAVE/comments",
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),

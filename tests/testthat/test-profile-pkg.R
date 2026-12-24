@@ -223,6 +223,7 @@ child_script <- c(
   "  applied_env = if (length(expected)) Sys.getenv(names(expected), unset = NA, names = TRUE),",
   "  env_path = if (requireNamespace('rpymat', quietly = TRUE)) asNamespace('rpymat')$env_path(),",
   "  runtime_exists = dir.exists(runtime),",
+  "  comment_dir = asNamespace('ravepipeline')$raveio_getopt('comment_dir', default = NA),",
   "  snippet_dir = file.path(tools::R_user_dir('raveio', 'cache'), 'rave-gists-main')",
   "), result_file)"
 )
@@ -501,6 +502,36 @@ test_that("a pkg profile applies offline and leaves R's config and cache folders
   # The snippets were unpacked into R's default cache in the scratch HOME
   expect_true(startsWith(out$snippet_dir, normalizePath(fx$home)))
   expect_true(file.exists(file.path(out$snippet_dir, "snippet-test.R")))
+
+  # Comments go to the account's RAVE folder, which is made; for this R only:
+  # the saved settings keep ravepipeline's own folder
+  comments <- file.path(fx$home, "Library", "Application Support", "RAVE", "comments")
+  expect_true(dir.exists(comments))
+  skip_if_not(
+    utils::packageVersion("ravepipeline") >= "0.2.0.18",
+    "this ravepipeline has no comment_dir setting"
+  )
+  expect_identical(out$comment_dir, normalizePath(comments))
+  expect_false(identical(out$settings$comment_dir, normalizePath(comments)))
+  expect_false(grepl("comments", paste(out$warnings, collapse = " "), fixed = TRUE))
+})
+
+test_that("a pkg profile's paths/comments names the comments folder, `~` being the account's home", {
+  skip_if_not(
+    utils::packageVersion("ravepipeline") >= "0.2.0.18",
+    "this ravepipeline has no comment_dir setting"
+  )
+  fx <- new_pkg_root()
+  fields <- fx$fields
+  fields[["paths/comments"]] <- "~/my notes/comments"
+  write_pkg_fields(fx$profile, fields)
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
+  expect_nothing_fetched(res)
+  comments <- file.path(fx$home, "my notes", "comments")
+  expect_true(dir.exists(comments))
+  expect_identical(res$result$comment_dir, normalizePath(comments))
+  expect_false(identical(res$result$settings$comment_dir, normalizePath(comments)))
+  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE", "comments")))
 })
 
 test_that("a profile without build/root works as before and leaves RAVE's BIDS folder alone", {
@@ -534,6 +565,9 @@ test_that("a profile without build/root works as before and leaves RAVE's BIDS f
   expect_identical(settings$ravedash_session_root, file.path(runtime, "sessions", user))
   # TAR_ASK is a pkg profile's only, for now
   expect_true(is.na(res$result$env[["TAR_ASK"]]))
+  # Without paths/comments, RAVE's own comments folder stays
+  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE", "comments")))
+  expect_false(grepl("Application Support", as.character(res$result$comment_dir), fixed = TRUE))
 })
 
 test_that("with every argument at its default, a pkg profile installs nothing and keeps R's folders", {
@@ -1011,4 +1045,45 @@ test_that("pkg_install_targets() prints no Python without one, and stops for Pyt
   )
   expect_identical(status, 3L)
   expect_identical(out, character())
+})
+
+test_that("profile_comment_dir() gives the field, the installer's default, or nothing", {
+  home <- "/Users/some one"
+  dir <- function(config) ravemanager:::profile_comment_dir(config, home = home)
+  build <- list(root = "/Applications/rave/current")
+  default <- "/Users/some one/Library/Application Support/RAVE/comments"
+  # the default is `comments` in the account's RAVE folder
+  expect_identical(default, file.path(ravemanager:::rave_paths(home)$support, "comments"))
+  expect_identical(dir(list(paths = list(), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = ""), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = NA_character_), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = "~/c d"), build = build)), "/Users/some one/c d")
+  expect_identical(dir(list(paths = list(comments = "~"), build = build)), "/Users/some one")
+  expect_identical(dir(list(paths = list(comments = "/Volumes/x/comments"))), "/Volumes/x/comments")
+  # a `~` that is not the home folder stays
+  expect_identical(dir(list(paths = list(comments = "/a/~/b"))), "/a/~/b")
+  # another profile without the field keeps RAVE's own folder
+  expect_null(dir(list(paths = list(data = "/d"))))
+  expect_null(dir(list()))
+  expect_null(dir(NULL))
+})
+
+test_that("profile_problems() checks the shape of paths/comments when it is there", {
+  fx_root <- tempfile("rave-comments-")
+  dir.create(fx_root)
+  on.exit(unlink(fx_root, recursive = TRUE), add = TRUE)
+  config <- function(comments) {
+    paths <- list(share_root = fx_root, runtime_root = "/r", data = "/d", raw = "/w", bids = "/b")
+    paths$comments <- comments
+    list(paths = paths)
+  }
+  problems <- function(comments) ravemanager:::profile_problems(config(comments))
+  expect_identical(problems(NULL), character())
+  expect_identical(problems(""), character())
+  expect_identical(problems("~/Library/Application Support/RAVE/comments"), character())
+  expect_identical(problems("/Volumes/x/comments"), character())
+  expect_match(problems("./comments"), "config.paths.comments", fixed = TRUE)
+  expect_identical(problems("comments"), "paths/comments comments must start with / or ~/")
+  expect_identical(problems("~other/comments"), "paths/comments ~other/comments must start with / or ~/")
+  expect_match(problems(TRUE), "config.paths.comments", fixed = TRUE)
 })

@@ -2230,6 +2230,7 @@ test_that("rave --help lists the new commands and the --json line", {
     "rave subject samples",
     "rave snippets status",
     "rave module list|show",
+    "rave comment edit|reply|apply|report",
     "Commands that list or show things take --json, for output that programs read."
   )) {
     expect_true(grepl(entry, res$output, fixed = TRUE), info = entry)

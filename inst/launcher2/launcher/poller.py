@@ -6,7 +6,8 @@ and writes only the rows that changed. A job's new status becomes a toast
 only when two polls in a row agree on it: a poll during a job's handover can
 read a wrong status once. Right after the first poll, and then every EVERY
 seconds, it copies the profiles and `rave info`, runs `rave job sweep`,
-deletes old toasts, and keeps HTTPS going (frontend.upkeep()).
+deletes old toasts and old reports of Comments, and keeps HTTPS going
+(frontend.upkeep()).
 
 One thread runs every poll, so polls never overlap. A `rave` call that hangs
 is never killed: polling pauses until it ends, and state() says since when.
@@ -23,6 +24,7 @@ from django.db import close_old_connections, models, transaction
 from django.utils import timezone
 
 from .auth import owner_user
+from .comments import sweep_reports
 from .dcf import LauncherSettings
 from .models import JOB_ACTIVE, Fact, Job, PendingSessionGroup, Profile, Session, Toast
 from .rave import JOB_KEYS, PROFILE_KEYS, SESSION_KEYS, RaveCommand, RaveError, rave_command
@@ -293,7 +295,8 @@ def sweep(rave: RaveCommand, settings: LauncherSettings) -> list[str]:
     """`rave job sweep` with the settings' day limits: the lines it printed.
 
     No call, and [], when both limits are 0. Then (also when the sweep
-    failed) the toasts older than TOAST_DAYS are deleted.
+    failed) the toasts older than TOAST_DAYS are deleted, and the reports of
+    Comments older than a day (comments.sweep_reports()).
     """
     try:
         if not (settings.session_max_days or settings.log_keep_days):
@@ -302,7 +305,10 @@ def sweep(rave: RaveCommand, settings: LauncherSettings) -> list[str]:
                          f"--keep-days={settings.log_keep_days}"])
         return [line.rstrip() for line in text.splitlines() if line.strip()]
     finally:
-        Toast.objects.filter(created__lt=timezone.now() - timedelta(days=TOAST_DAYS)).delete()
+        try:
+            Toast.objects.filter(created__lt=timezone.now() - timedelta(days=TOAST_DAYS)).delete()
+        finally:
+            sweep_reports()
 
 
 def refresh(rave: RaveCommand) -> None:

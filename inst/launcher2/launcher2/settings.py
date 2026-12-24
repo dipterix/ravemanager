@@ -9,6 +9,7 @@ import os
 import secrets
 import sys
 import zoneinfo
+from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -80,6 +81,30 @@ RAVE_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_RAVE", "")
 CADDY_COMMAND = "" if _under_test else os.environ.get("RAVE_LAUNCHER2_CADDY", "")
 # under test, launcher/tls.py takes only a certificate broker at 127.0.0.1
 TLS_LOCAL_BROKER_ONLY = _under_test
+
+
+def _comment_dirs() -> dict:
+    """Where RAVE saves comments, by source (launcher/comments.py): `launcher`
+    is the folder the installer's profile names (paths/comments), whose
+    sessions the launcher knows; `vanilla` is ravepipeline's own comment_dir,
+    where RAVE started outside the launcher saves. RAVE_LAUNCHER2_COMMENTS
+    and RAVE_LAUNCHER2_VANILLA_COMMENTS replace them. Under test both are
+    folders of the scratch data folder, whatever the environment says: the
+    tests never read the account's comments."""
+    if _under_test:
+        return {"launcher": DATA_DIR / "test-comments" / "launcher",
+                "vanilla": DATA_DIR / "test-comments" / "vanilla"}
+    folders = {
+        "launcher": (os.environ.get("RAVE_LAUNCHER2_COMMENTS", ""),
+                     default_data_dir().parent / "comments"),
+        "vanilla": (os.environ.get("RAVE_LAUNCHER2_VANILLA_COMMENTS", ""),
+                    Path.home() / "rave_data" / "comment_dir"),
+    }
+    return {source: Path(value).expanduser() if value.strip() else default
+            for source, (value, default) in folders.items()}
+
+
+COMMENT_DIRS = _comment_dirs()
 
 INSTALLED_APPS = [
     "django.contrib.admin",

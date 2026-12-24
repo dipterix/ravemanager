@@ -123,9 +123,11 @@ write_lock <- function(path, lock) {
   .write_dcf(as.matrix(lock[, .lock_fields, drop = FALSE]), path)
 }
 
-# Write the pkg's profile template (the twelve fields of the design's
+# Write the pkg's profile template (the thirteen fields of the design's
 # rave.dcf, in order). `{user_md5}` and `{user}` stay literal tokens in the
-# file. paths/conda, paths/bin and conda/env_prefix name the optional Python
+# file, and so does the `~` of paths/comments: each account keeps its
+# comments in a folder of its own, where launcher 2 looks for them
+# (ravemanager's profile_comment_dir() expands it). paths/conda, paths/bin and conda/env_prefix name the optional Python
 # and Node.js items; their folders may be missing. threeBrain/template_subject
 # is the template brain RAVE uses by default, one of pins.dcf's Templates.
 # There is no threeBrain/ensure_templates: templates the build lacks (such as
@@ -140,6 +142,7 @@ write_installer_profile <- function(path, root = "/Applications/rave",
     "paths/raw" = paste0(root, "/data/raw_dir"),
     "paths/bids" = paste0(root, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
+    "paths/comments" = "~/Library/Application Support/RAVE/comments",
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),

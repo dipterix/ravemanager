@@ -354,6 +354,65 @@ test_that("profile show marks the editable fields by kind and lists the problems
   expect_match(json$problems[[1]], "cannot be written to")
 })
 
+test_that("profile show lists the comments folder, which nobody can change", {
+  skip_if_not_installed("jsonlite")
+  world <- profile_world()
+  shown <- function(what) {
+    json <- parse_json(run_profile(world, "show", what, "--json")$out, simplifyVector = FALSE)
+    fields <- json$fields
+    names(fields) <- vapply(fields, function(x) x$field, "")
+    list(field = fields[["paths/comments"]], problems = unlist(json$problems))
+  }
+  # an installer's profile made before the field: its default
+  default <- "~/Library/Application Support/RAVE/comments"
+  expect_identical(
+    shown("lab")$field,
+    list(field = "paths/comments", value = default, description = "Path to comments folder", editable = FALSE)
+  )
+  expect_identical(shown("lab")$problems, NULL)
+  text <- run_profile(world, "show", world$mine)$out
+  expect_true(paste("paths/comments:", default) %in% text)
+  expect_false("    Path to comments folder" %in% text)
+  # the field, as it is written
+  record <- ravemanager:::read_state_dcf(world$lab)
+  record[["paths/comments"]] <- "~/lab comments"
+  ravemanager:::write_state_dcf(world$lab, record)
+  expect_identical(shown("lab")$field$value, "~/lab comments")
+  expect_identical(sum(startsWith(run_profile(world, "show", "lab")$out, "paths/comments:")), 1L)
+  # it cannot be set, in any kind of profile
+  for (what in c("lab", world$mine)) {
+    refused <- run_profile(world, "set", what, "paths/comments=/elsewhere")
+    expect_identical(refused$status, 1L)
+    expect_match(refused$err, "paths/comments cannot be changed in this profile.", fixed = TRUE)
+  }
+  expect_identical(ravemanager:::read_state_dcf(world$lab)[["paths/comments"]], "~/lab comments")
+  # a folder that cannot be made or written to is a problem, named once
+  blocker <- read_only_folder(world)
+  record[["paths/comments"]] <- file.path(blocker, "comments")
+  ravemanager:::write_state_dcf(world$lab, record)
+  # the folder is named with single slashes (R's temporary folder has "//")
+  plain <- gsub("/+", "/", blocker)
+  expect_identical(
+    shown("lab")$problems,
+    sprintf("paths/comments %s does not exist and cannot be created", file.path(plain, "comments"))
+  )
+  record[["paths/comments"]] <- blocker
+  ravemanager:::write_state_dcf(world$lab, record)
+  expect_identical(shown("lab")$problems, sprintf("paths/comments %s cannot be written to", plain))
+  record[["paths/comments"]] <- "comments"
+  ravemanager:::write_state_dcf(world$lab, record)
+  expect_identical(shown("lab")$problems, "paths/comments comments must start with / or ~/")
+})
+
+test_that("a profile without build/root shows no comments folder", {
+  skip_if_not_installed("jsonlite")
+  world <- profile_world()
+  record <- ravemanager:::read_state_dcf(world$mine)
+  ravemanager:::write_state_dcf(world$mine, record[names(record) != "build/root"])
+  json <- parse_json(run_profile(world, "show", world$mine, "--json")$out, simplifyVector = FALSE)
+  expect_false("paths/comments" %in% vapply(json$fields, function(x) x$field, ""))
+})
+
 test_that("profile check reports problems of the changes and saves nothing", {
   skip_if_not_installed("jsonlite")
   world <- profile_world()

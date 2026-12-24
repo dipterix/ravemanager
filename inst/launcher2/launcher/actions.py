@@ -1,6 +1,7 @@
-"""Start, Stop and Delete (Apps) and the jobs of Configuration as Action rows,
-run by worker threads through `rave`; the HTTPS requests of Admin Tools
-(kind "https") through frontend.https_action()."""
+"""Start, Stop and Delete (Apps), the jobs of Configuration and the reports
+of Comments (kind "comment_report") as Action rows, run by worker threads
+through `rave`; the HTTPS requests of Admin Tools (kind "https") through
+frontend.https_action()."""
 import json
 import logging
 import threading
@@ -15,7 +16,10 @@ from .tls import TlsError
 logger = logging.getLogger("launcher")
 
 
-def start_words(*, profile, host, port, session, owner, client, open_browser):
+def start_words(*, profile, host, port, session, owner, client, open_browser, from_comment=""):
+    """The words of `rave job start --type=rave_session`. `from_comment` (a
+    comment's folder, Comments' Reproduce) makes the new session load the
+    pipeline settings that comment was made with."""
     words = [f"--profile={profile}"] if profile else []
     words += ["job", "start", "--type=rave_session", f"--owner={owner}",
               f"--client={client}", f"--host={host}"]
@@ -25,6 +29,8 @@ def start_words(*, profile, host, port, session, owner, client, open_browser):
         words.append(f"--session={session}")
     if open_browser:
         words.append("--open")
+    if from_comment:
+        words.append(f"--from-comment={from_comment}")
     words.append("--json")
     return words
 
@@ -74,6 +80,13 @@ def action_toast(action):
             return "success", "%s runs at %s." % (job.get("session_id"), job.get("url"))
         return "info", "Starting %s (%s)." % (
             job.get("session_id") or "a new RAVE session", job.get("job"))
+    if action.kind == "comment_report":
+        # `rave comment report --json`: {html, markdown, comments}
+        count = _job_of(action).get("comments")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return "success", "The report of %d comment%s is ready." % (
+                count, "" if count == 1 else "s")
+        return "success", "The report is ready."
     lines = [line.strip() for line in action.output.splitlines() if line.strip()]
     # Stop all: a line a job
     return "success", ("\n" if action.target.startswith("all-") else " ").join(lines)
@@ -147,14 +160,26 @@ def _wake_poller(action):
 
 
 class ActionRunner:
-    def __init__(self, executor=None, on_done=None, close_connections=True):
+    """Runs Actions off the request: four workers, and one more for the
+    reports of comments, which run one at a time. A report waits for R,
+    rmarkdown and pandoc over any number of comments, and must never hold
+    the workers that start, stop and delete sessions. A runner given one
+    `executor` only (the tests') keeps everything in it."""
+
+    def __init__(self, executor=None, on_done=None, close_connections=True,
+                 report_executor=None):
+        if report_executor is None:
+            report_executor = executor or ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="launcher-report")
         self.executor = executor or ThreadPoolExecutor(
             max_workers=4, thread_name_prefix="launcher-action")
+        self.report_executor = report_executor
         self.on_done = on_done or _wake_poller
         self.close_connections = close_connections
 
     def submit(self, action):
-        return self.executor.submit(self._work, action.pk)
+        executor = self.report_executor if action.kind == "comment_report" else self.executor
+        return executor.submit(self._work, action.pk)
 
     def _work(self, action_id):
         try:

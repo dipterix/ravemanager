@@ -1,0 +1,121 @@
+<div class="launcher-comment" data-launcher-comment-id="{{ row.pk }}" data-launcher-comment-title="{{ title }}">
+  <div class="launcher-comment-meta">
+    <strong>{{ row.author }}</strong>, {{ row.created_at|date:"Y-m-d H:i" }}{% if edited %} <span class="text-muted">(changed {{ row.updated_at|date:"Y-m-d H:i" }})</span>{% endif %}
+    {% for tag in detail.tags %}<span class="badge text-bg-secondary">{{ tag }}</span> {% endfor %}
+    {% if archived %}<span class="badge text-bg-warning">archived</span>{% endif %}
+  </div>
+  {% if detail.screenshot %}
+  <a class="launcher-comment-screenshot" href="{% url 'launcher:comment_file' row.pk detail.screenshot %}" target="_blank" rel="noopener" title="Open the screenshot in a new tab"><img src="{% url 'launcher:comment_file' row.pk detail.screenshot %}" alt="Screenshot of the commented area"></a>
+  {% endif %}
+
+  <div data-launcher-comment-part="comment">
+    <div class="launcher-comment-text">{{ detail.text }}</div>
+    {% if can_edit %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="edit" title="Change the text and the tags"><i class="fas fa-pen" aria-hidden="true"></i> Edit</button>
+    <form class="launcher-comment-form" data-launcher-comment-form="edit" hidden novalidate>
+      <label class="form-label" for="launcher_comment_text_{{ row.pk }}">Comment</label>
+      <textarea id="launcher_comment_text_{{ row.pk }}" name="comment" class="form-control" rows="4">{{ detail.text }}</textarea>
+      <label class="form-label" for="launcher_comment_tags_{{ row.pk }}">Tags</label>
+      <input id="launcher_comment_tags_{{ row.pk }}" name="tags" type="text" class="form-control" value="{{ tags_text }}" autocomplete="off" spellcheck="false">
+      <p class="small text-muted launcher-field-help">Separated by commas; empty for no tags.</p>
+      <div class="launcher-comment-form-buttons">
+        <button type="submit" class="btn btn-sm btn-primary">Save</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-launcher-comment-do="cancel">Cancel</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+
+  <h6 class="launcher-comment-heading">Replies</h6>
+  {% for reply in detail.replies %}
+  <div class="launcher-comment-reply" data-launcher-comment-part="reply">
+    <div class="launcher-comment-reply-head">
+      <strong>{{ reply.author|default:"unknown" }}</strong>, {% if reply.created %}{{ reply.created|date:"Y-m-d H:i" }}{% else %}{{ reply.created_at }}{% endif %}{% if reply.edited %} <span class="text-muted">(changed)</span>{% endif %}
+      {% if reply.mine %}<button type="button" class="btn btn-sm btn-link" data-launcher-comment-do="edit" title="Change your reply">Edit</button>{% endif %}
+    </div>
+    <div class="launcher-comment-text">{{ reply.text }}</div>
+    {% if reply.mine %}
+    <form class="launcher-comment-form" data-launcher-comment-form="reply" hidden novalidate>
+      <input type="hidden" name="reply" value="{{ reply.id }}">
+      <textarea name="text" class="form-control" rows="3" aria-label="Your reply">{{ reply.text }}</textarea>
+      <div class="launcher-comment-form-buttons">
+        <button type="submit" class="btn btn-sm btn-primary">Save</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-launcher-comment-do="cancel">Cancel</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+  {% empty %}
+  <p class="small text-muted">No replies yet.</p>
+  {% endfor %}
+  <form class="launcher-comment-form" data-launcher-comment-form="reply" novalidate>
+    <textarea name="text" class="form-control" rows="2" placeholder="Write a reply" aria-label="Write a reply"></textarea>
+    <div class="launcher-comment-form-buttons">
+      <button type="submit" class="btn btn-sm btn-primary">Send</button>
+    </div>
+  </form>
+
+  <div class="launcher-comment-buttons">
+    {% if archived %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="unarchive" title="Show this comment in your table again"><i class="fas fa-box-open" aria-hidden="true"></i> Unarchive</button>
+    {% else %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="archive" title="Hide this comment from your table (only yours)"><i class="fas fa-box-archive" aria-hidden="true"></i> Archive</button>
+    {% endif %}
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="export" title="Download this comment's folder as a zip"><i class="fas fa-file-zipper" aria-hidden="true"></i> Export</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="report" title="Make a report of this comment (one HTML file)"><i class="fas fa-file-lines" aria-hidden="true"></i> Report</button>
+    <button type="button" class="btn btn-sm btn-primary" data-launcher-comment-do="reproduce"{% if row.has_settings %} title="Start a new RAVE session of yours with the pipeline settings this comment was made with"{% else %} aria-disabled="true" title="This comment has no saved pipeline settings, so it cannot be reproduced"{% endif %}><i class="fas fa-play" aria-hidden="true"></i> Reproduce in a new session</button>
+  </div>
+
+  <h6 class="launcher-comment-heading">Details</h6>
+  <dl class="launcher-comment-facts">
+    <dt>Module</dt><dd>{{ row.module_label|default:row.module_id|default:"-" }}</dd>
+    {% if detail.project %}<dt>Project</dt><dd>{{ detail.project }}</dd>{% endif %}
+    {% if row.subject %}<dt>Subject</dt><dd>{{ row.subject }}</dd>{% endif %}
+    {% if detail.area %}<dt>Commented area</dt><dd>{{ detail.area }}</dd>{% endif %}
+    {% if detail.selection %}<dt>What it showed</dt><dd>{{ detail.selection }}</dd>{% endif %}
+    <dt>Saved with it</dt><dd>{{ row.figures }} figure{{ row.figures|pluralize }}, {{ row.tables }} table{{ row.tables|pluralize }}</dd>
+    <dt>Session</dt><dd class="launcher-comment-id">{{ row.session_id }}{% if row.source == "vanilla" %} (RAVE started outside the launcher){% endif %}</dd>
+    <dt>Comment</dt><dd class="launcher-comment-id">{{ row.comment_id }}</dd>
+  </dl>
+
+  {% if detail.figures %}
+  <h6 class="launcher-comment-heading">Figures</h6>
+  <div class="launcher-comment-figures">
+    {% for name in detail.figures %}<a href="{% url 'launcher:comment_file' row.pk name %}" target="_blank" rel="noopener" title="Open figure {{ forloop.counter }} in a new tab"><img src="{% url 'launcher:comment_file' row.pk name %}" alt="Figure {{ forloop.counter }}" loading="lazy"></a>{% endfor %}
+  </div>
+  {% endif %}
+
+  {% for table in detail.tables %}
+  <h6 class="launcher-comment-heading">Table {{ forloop.counter }}: {{ table.name }}</h6>
+  <div class="launcher-scroll launcher-scroll-x">
+    <table class="table table-sm launcher-comment-table">
+      <thead><tr>{% for cell in table.header %}<th>{{ cell }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for line in table.rows %}<tr>{% for cell in line %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% if table.more %}<p class="small text-muted">The first {{ table.rows|length }} rows; the export has all of them.</p>{% endif %}
+  {% endfor %}
+
+  {% if detail.inputs %}
+  <h6 class="launcher-comment-heading">Key inputs</h6>
+  <table class="table table-sm launcher-comment-table">
+    <thead><tr><th>Input</th><th>Value</th></tr></thead>
+    <tbody>{% for item in detail.inputs %}<tr><td>{{ item.name }}</td><td>{{ item.value }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+
+  {% if detail.outputs %}
+  <h6 class="launcher-comment-heading">Key outputs</h6>
+  <table class="table table-sm launcher-comment-table">
+    <thead><tr><th>Output</th><th>State</th></tr></thead>
+    <tbody>{% for item in detail.outputs %}<tr><td>{{ item.name }}</td><td>{{ item.state }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+
+  {% if detail.settings %}
+  <details class="launcher-details launcher-comment-settings">
+    <summary>Pipeline settings</summary>
+    <pre class="launcher-command launcher-scroll">{{ detail.settings }}</pre>
+  </details>
+  {% endif %}
+</div>

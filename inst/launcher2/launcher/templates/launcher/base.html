@@ -26,6 +26,9 @@
         <a href="{% url 'launcher:apps' %}" class="nav-link{% if page == 'apps' %} active{% endif %}" title="Apps"{% if page == 'apps' %} aria-current="page"{% endif %}><i class="fas fa-rocket" aria-hidden="true"></i><span class="launcher-nav-label">Apps</span></a>
       </li>
       <li class="nav-item">
+        <a href="{% url 'launcher:comments' %}" class="nav-link{% if page == 'comments' %} active{% endif %}" title="Comments"{% if page == 'comments' %} aria-current="page"{% endif %}><i class="fas fa-comments" aria-hidden="true"></i><span class="launcher-nav-label">Comments</span></a>
+      </li>
+      <li class="nav-item">
         <a href="{% url 'launcher:configuration' %}" class="nav-link{% if page == 'configuration' %} active{% endif %}" title="Configuration"{% if page == 'configuration' %} aria-current="page"{% endif %}><i class="fas fa-gear" aria-hidden="true"></i><span class="launcher-nav-label">Configuration</span></a>
       </li>
       <li class="nav-item">

@@ -515,6 +515,28 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
     )
   }
 
+  # The comments folder (profile_comment_dir()): each session saves its
+  # comments in <folder>/<session id>. Set for this R only, never saved in
+  # the account's settings, so RAVE started without the profile keeps its own
+  # folder. A ravepipeline that does not know the setting yet is left alone:
+  # with no earlier value to put back, raveio_setopt(.save = FALSE) would
+  # leave the folder among the settings that the next save writes
+  comment_dir <- profile_comment_dir(config)
+  if (length(comment_dir)) {
+    known <- ravepipeline$raveio_getopt("comment_dir", default = NA, temp = FALSE)
+    if (length(known) == 1 && !is.na(known)) {
+      dir.create(comment_dir, recursive = TRUE, showWarnings = FALSE)
+      if (dir.exists(comment_dir)) {
+        ravepipeline$raveio_setopt(
+          key = "comment_dir", value = normalizePath(comment_dir, mustWork = FALSE), .save = FALSE
+        )
+      } else {
+        warning("Cannot make the comments folder ", comment_dir,
+                ": comments are saved in RAVE's own folder instead.")
+      }
+    }
+  }
+
   # parallel computing
   max_cores <- min(asNamespace("parallel")$detectCores(), 12)
   ravepipeline$raveio_setopt(key = "max_worker", value = max_cores)

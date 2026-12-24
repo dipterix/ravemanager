@@ -52,6 +52,18 @@ if (isTRUE(opts$start)) {
   if (!is.null(session)) {
     start_args$session <- session
   }
+  # Who started the session (a job of `rave job start` gives its Owner):
+  # the name shidashi gives the comments made in it, in place of the account
+  # that runs R
+  session_owner <- Sys.getenv("RAVE_SESSION_OWNER", unset = "")
+  if (nzchar(session_owner)) {
+    tryCatch(
+      shidashi::template_settings$set(username = session_owner),
+      error = function(e) {
+        warning("Could not set the author of this session's comments: ", conditionMessage(e))
+      }
+    )
+  }
   app <- do.call(rave::start_rave, start_args)
   print(app)
 }

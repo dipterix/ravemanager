@@ -1,7 +1,10 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
-from . import about_views, admin_views, api_views, config_views, profile_views, remote_views, views
+from . import (
+    about_views, admin_views, api_views, comment_views, config_views, profile_views, remote_views,
+    views,
+)
 
 app_name = "launcher"
 
@@ -18,6 +21,18 @@ urlpatterns = [
     path("_session-auth/<str:ident>/", views.session_auth, name="session_auth"),
     path("logs/<str:kind>/<str:ident>/", views.log, name="log"),
     path("logs/remote/<str:remote>/<str:kind>/<str:ident>/", views.remote_log, name="remote_log"),
+    path("comments/", comment_views.comments_page, name="comments"),
+    path("comments/table/", comment_views.table, name="comments_table"),
+    path("comments/update/", comment_views.update, name="comments_update"),
+    path("comments/archive/", comment_views.archive, name="comments_archive"),
+    path("comments/export/", comment_views.export, name="comments_export"),
+    path("comments/report/", comment_views.report, name="comments_report"),
+    path("comments/report/<int:pk>/", comment_views.report_file, name="comments_report_file"),
+    path("comments/<int:pk>/", comment_views.detail, name="comment_detail"),
+    path("comments/<int:pk>/edit/", comment_views.edit, name="comment_edit"),
+    path("comments/<int:pk>/reply/", comment_views.reply, name="comment_reply"),
+    path("comments/<int:pk>/reproduce/", comment_views.reproduce, name="comment_reproduce"),
+    path("comments/<int:pk>/file/<path:name>", comment_views.comment_file, name="comment_file"),
     path("tools/", admin_views.admin_tools_page, name="tools"),
     path("tools/remotes/add/", remote_views.remote_add, name="remote_add"),
     path("tools/remotes/<str:name>/", remote_views.remote_edit, name="remote_edit"),

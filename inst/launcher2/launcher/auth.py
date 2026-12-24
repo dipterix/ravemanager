@@ -13,7 +13,7 @@ from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import Group
 from django.db.models import Q
 
-from .models import GroupSettings, Job, Profile, Session, UserSettings
+from .models import Comment, GroupSettings, Job, Profile, Session, UserSettings
 from .net import local_addresses, normal_address
 
 
@@ -211,7 +211,7 @@ def allowed_profiles(user) -> list[Profile]:
 def public_profiles(user) -> list[dict]:
     """Safe list of profiles available to `user` for remote clients.
 
-    Exposes only `name`, `label`, and `default`—never filesystem paths or
+    Exposes only `name`, `label`, and `default`, never filesystem paths or
     internal profile details.
     """
     rows = allowed_profiles(user)
@@ -316,6 +316,45 @@ def can_manage_session(user, session) -> bool:
     if not getattr(user, "is_authenticated", False) or session is None:
         return False
     return bool(user.is_superuser or session.user_id == user.pk)
+
+
+def _own_or_group(user) -> Q:
+    """Rows of `user`, and rows of an enabled group that `user` belongs to."""
+    group_ids = list(
+        GroupSettings.objects.filter(group__user=user, enabled=True)
+        .values_list("group_id", flat=True)
+    )
+    return Q(user=user) | Q(group_id__in=group_ids) if group_ids else Q(user=user)
+
+
+def visible_comments(user):
+    """The Comment rows `user` may see: the rule of visible_sessions(), by
+    the owner and the group each comment took from its session.
+
+    A superuser: every comment of the launcher's folder, also those of
+    sessions the launcher never knew (they have no owner). Anyone else:
+    those of their own sessions, plus those of sessions of an enabled group
+    they belong to. The comments of vanilla RAVE (source `vanilla`) are the
+    files of the macOS account that runs the launcher: only that account
+    sees them, no other superuser."""
+    rows = Comment.objects.select_related("user", "group")
+    if not user.is_authenticated:
+        return rows.none()
+    if user.is_superuser:
+        return rows if user.get_username() == owner_username() else rows.filter(source="launcher")
+    return rows.filter(source="launcher").filter(_own_or_group(user))
+
+
+def can_edit_comment(user, comment) -> bool:
+    """Whether `user` may change the text and the tags of `comment`: the
+    owner of the session it was made in, or the launcher's owner (the macOS
+    account that runs it). Another superuser sees the comment and may not
+    change it. (Anyone who sees a comment may reply to it.)"""
+    if not getattr(user, "is_authenticated", False) or comment is None:
+        return False
+    if user.is_superuser and user.get_username() == owner_username():
+        return True
+    return comment.user_id is not None and comment.user_id == user.pk
 
 
 def session_owner_label(session) -> str:

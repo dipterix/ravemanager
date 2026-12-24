@@ -231,6 +231,18 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
     }
   }
 
+  # The comments folder, in any profile: only the shape is checked (the
+  # folder is made when a session starts). Empty is the same as no field.
+  comments <- paths$comments
+  if (!is.null(comments) && !identical(comments, "")) {
+    problem <- path_problem(comments, "config.paths.comments")
+    if (!length(problem) && !startsWith(comments, "/") && !identical(comments, "~") &&
+        !startsWith(comments, "~/")) {
+      problem <- sprintf("paths/comments %s must start with / or ~/", comments)
+    }
+    problems <- c(problems, problem)
+  }
+
   build_root <- section("build")$root
   if (!is.null(build_root)) {
     # The installer's optional Python and Node.js: only the shape is checked,
@@ -278,6 +290,34 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
     }
   }
   problems
+}
+
+# What `paths/comments` is in a profile made by the RAVE installer that has
+# no such field: `comments` in the account's RAVE folder (rave_paths()$support),
+# where launcher 2 looks for the comments of its sessions
+profile_default_comments <- "~/Library/Application Support/RAVE/comments"
+
+# The folder a profile keeps comments in, each session's in a folder of its
+# own (<folder>/<session id>, as ravedash makes it): `paths/comments`, a
+# leading `~` being the account's home folder `home`; for a profile made by
+# the RAVE installer (one with `build/root`) without the field,
+# profile_default_comments; NULL for any other profile, which leaves RAVE's
+# own setting (ravepipeline's `comment_dir`) as it is. `config` is the profile
+# as read_profile() gives it, its paths expanded. Nothing is made.
+profile_comment_dir <- function(config, home = Sys.getenv("HOME")) {
+  paths <- if (is.list(config) && is.list(config$paths)) config$paths else list()
+  value <- paths$comments
+  if (!is.character(value) || length(value) != 1 || is.na(value) || !nzchar(value)) {
+    build_root <- if (is.list(config) && is.list(config$build)) config$build$root
+    if (!length(build_root)) {
+      return(NULL)
+    }
+    value <- profile_default_comments
+  }
+  if (identical(value, "~") || startsWith(value, "~/")) {
+    value <- paste0(home, substring(value, 2L))
+  }
+  file_path(value)
 }
 
 # The problems with a profile file, or an empty vector. It never installs

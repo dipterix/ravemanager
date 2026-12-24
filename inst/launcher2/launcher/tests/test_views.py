@@ -253,8 +253,8 @@ class ViewTests(TestCase):
             self.assertContains(response, f'href="{link}"')
         # the nav bar, no sidebar: the banner, Apps, Configuration, Tools, About
         self.assertNotContains(response, "shidashi-sidebar")
-        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
-                                                    "/tools/", "/about/"])
+        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/comments/",
+                                                    "/configuration/", "/tools/", "/about/"])
         for link in ("/settings/", "/profile/", "/launchers/", "/admin/"):
             self.assertNotContains(response, f'href="{link}"')
 
@@ -278,8 +278,8 @@ class ViewTests(TestCase):
         self.assertNotContains(response, 'action="/accounts/logout/"')
         self.assertNotContains(response, "needs no password")
         self.assertContains(response, 'href="/configuration/"')
-        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/configuration/",
-                                                    "/tools/", "/about/"])
+        self.assertEqual(self.nav_links(response), ["/apps/", "/apps/", "/comments/",
+                                                    "/configuration/", "/tools/", "/about/"])
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
