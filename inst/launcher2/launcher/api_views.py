@@ -5,6 +5,7 @@ ONLY `Authorization: Bearer rave_token_...` (never browser cookies and never
 LocalOwnerMiddleware). Each request runs strictly as `token.user`, enforcing
 the same visibility and profile rules as the web UI.
 """
+import ipaddress
 import json
 import re
 import time
@@ -21,16 +22,21 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .actions import delete_words, start_words, stop_words
 from .auth import (
+    can_manage_session,
+    default_group_for,
     default_profile_for,
     public_profiles,
     resolve_allowed_profile,
+    resolve_session_group,
+    session_owner_label,
+    start_groups_for,
     visible_jobs,
     visible_sessions,
 )
 from .dcf import LauncherSettings
 from .logs import tail_log
-from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, ApiToken, Profile
-from .net import normal_address
+from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, ApiToken, Job, PendingSessionGroup, Profile
+from .net import local_addresses, normal_address
 from .poller import get_poller
 from .rave import RaveError, rave_command
 from .tokens import TOKEN_PREFIX, hash_api_token
@@ -38,10 +44,9 @@ from .views import (
     CANNOT_START,
     OWNER_ONLY,
     PORT_TEXT,
+    SESSION_OWNER_ONLY,
     _https_base,
-    open_url,
     profile_cell,
-    remote_host,
     request_host,
     session_https_url,
 )
@@ -164,10 +169,14 @@ def _job_public_url(job_dict: dict, request, https_base: str) -> str:
 def _serialize_session(session, jobs_by_id, profiles_by_path, request, https_base: str) -> dict:
     job = jobs_by_id.get(session.job) if session.job else None
     profile_info = profile_cell(session.profile, profiles_by_path)
+    is_owner = can_manage_session(request.user, session)
+    can_stop = bool(is_owner and (job is not None or request.user.is_superuser))
     return {
         "id": session.id,
         "job": job.job if job is not None else "",
         "job_label": session.job,
+        "owner": session_owner_label(session),
+        "group": session.group.name if session.group_id and session.group else "",
         "status": session.status,
         "running": session.status == "running",
         "starting": session.status == "starting",
@@ -175,7 +184,9 @@ def _serialize_session(session, jobs_by_id, profiles_by_path, request, https_bas
         "profile": profile_info["text"],
         "url": _session_public_url(session, request, https_base),
         "created": session.created,
-        "can_stop": job is not None or request.user.is_superuser,
+        "can_stop": can_stop,
+        "can_delete": can_stop,
+        "stop_reason": "" if can_stop else (OWNER_ONLY if is_owner else SESSION_OWNER_ONLY),
     }
 
 
@@ -230,6 +241,7 @@ def whoami(request):
     user = request.user
     https_base = _https_base()
     profiles = public_profiles(user)
+    def_group = default_group_for(user)
     return JsonResponse({
         "user": user.username,
         "is_superuser": bool(user.is_superuser),
@@ -239,6 +251,8 @@ def whoami(request):
         "https_url": f"{https_base}/" if https_base else "",
         "can_start": bool(default_profile_for(user) is not None),
         "profiles": profiles,
+        "groups": [g.name for g in start_groups_for(user)],
+        "default_group": def_group.name if def_group is not None else "",
     })
 
 
@@ -258,18 +272,55 @@ def status(request):
     jobs_by_id = {job.job: job for job in jobs}
     profiles_by_path = {row.path: row for row in Profile.objects.all()}
     sessions = list(visible_sessions(user))
+    def_group = default_group_for(user)
     return JsonResponse({
         "host_name": LauncherSettings(settings.DATA_DIR).load().name,
         "https_active": bool(https_base),
         "user": user.username,
         "can_start": bool(default_profile_for(user) is not None),
         "profiles": public_profiles(user),
+        "groups": [g.name for g in start_groups_for(user)],
+        "default_group": def_group.name if def_group is not None else "",
         "sessions": [
             _serialize_session(s, jobs_by_id, profiles_by_path, request, https_base)
             for s in sessions
         ],
         "jobs": [_serialize_job(j, request, https_base) for j in jobs],
     })
+
+
+def _non_loopback_local_ip(candidate: str) -> str:
+    """Return normalized IP if `candidate` is a non-loopback address of this
+    Mac, else ""."""
+    host = (candidate or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    address = normal_address(host)
+    if not address or address not in local_addresses():
+        return ""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return ""
+    return "" if (ip.is_loopback or ip.is_unspecified) else address
+
+
+def _api_session_host(request, https_base: str) -> str:
+    """Host address a remotely launched RAVE session listens on.
+
+    When HTTPS (Caddy) is active, keep loopback 127.0.0.1 so Caddy proxies
+    `/s/<id>/` over HTTPS without hitting macOS Local Network Privacy drops.
+    For HTTP-only requests, prefer the non-loopback local IP address Django
+    was accessed at (never pinning a remote launch to 127.0.0.1), falling back
+    to 0.0.0.0 when reached by hostname or loopback.
+    """
+    if https_base:
+        return "127.0.0.1"
+    for candidate in (request_host(request), request.META.get("SERVER_NAME", "")):
+        found = _non_loopback_local_ip(candidate)
+        if found:
+            return found
+    return "0.0.0.0"
 
 
 @require_POST
@@ -293,8 +344,14 @@ def session_start(request):
     if port and (not _PORT.fullmatch(port) or (int(port) != 0 and not 1024 <= int(port) <= 65535)):
         return _error(PORT_TEXT, 400)
 
+    if not user.is_superuser and default_profile_for(user) is None:
+        return _error(CANNOT_START, 403)
+
+    session_obj = None
+    chosen_group = None
     if session_id:
-        if not visible_sessions(user).filter(pk=session_id).exists():
+        session_obj = visible_sessions(user).filter(pk=session_id).first()
+        if session_obj is None:
             return _error(f"No session {session_id}.", 404)
         profile_path = ""
     else:
@@ -305,20 +362,35 @@ def session_start(request):
             if profile_wanted:
                 return _error(f"Profile '{profile_wanted}' is not available for {user.username}.", 403)
             return _error(CANNOT_START, 403)
+        raw_group = data.get("group") if "group" in data else None
+        if raw_group is not None:
+            raw_group = str(raw_group)
+        ok, chosen_group = resolve_session_group(user, raw_group)
+        if not ok:
+            return _error(
+                f"Group '{(raw_group or '').strip()}' is not available for {user.username}.",
+                403,
+            )
 
     https_base = _https_base()
-    host = "127.0.0.1" if https_base else remote_host(request)
+    host = _api_session_host(request, https_base)
     if port:
         port = str(int(port))
     elif session_id:
         port = "0"
 
+    session_owner = (
+        session_obj.user.username
+        if (session_obj is not None and not user.is_superuser
+            and session_obj.user_id and session_obj.user_id != user.pk)
+        else user.username
+    )
     words = start_words(
         profile=profile_path,
         host=host,
         port=port,
         session=session_id,
-        owner=user.username,
+        owner=session_owner,
         client=normal_address(request.META.get("REMOTE_ADDR", "")),
         open_browser=False,
     )
@@ -328,6 +400,13 @@ def session_start(request):
         return _error(error.message, 502)
     if not isinstance(payload, dict) or not payload.get("job"):
         return _error("rave job start did not return a job record.", 502)
+
+    if not session_id and chosen_group is not None:
+        PendingSessionGroup.assign(
+            str(payload.get("job") or ""),
+            chosen_group.pk,
+            str(payload.get("session_id") or ""),
+        )
 
     get_poller().wake()
     result = _serialize_rave_job(payload, request, https_base)
@@ -341,6 +420,8 @@ def session_stop(request, ident):
     session = visible_sessions(user).filter(pk=ident).first()
     if session is None:
         return _error(f"No session {ident}.", 404)
+    if not can_manage_session(user, session):
+        return _error(SESSION_OWNER_ONLY, 403)
     job = visible_jobs(user).filter(pk=session.job).first() if session.job else None
     if job is None and not user.is_superuser:
         return _error(OWNER_ONLY, 403)
@@ -366,6 +447,8 @@ def session_delete(request, ident):
     session = visible_sessions(user).filter(pk=ident).first()
     if session is None:
         return _error(f"No session {ident}.", 404)
+    if not can_manage_session(user, session):
+        return _error(SESSION_OWNER_ONLY, 403)
     if session.status in SESSION_BUSY:
         return _error(f"Session {ident} is still running; stop it first.", 409)
     job = visible_jobs(user).filter(pk=session.job).first() if session.job else None
@@ -393,16 +476,35 @@ def _is_settled_job(job_data: dict) -> bool:
     return False
 
 
+def _is_visible_session_job(user, ident: str, session_id: str = "") -> bool:
+    if session_id and visible_sessions(user).filter(pk=session_id).exists():
+        return True
+    if ident and visible_sessions(user).filter(job=ident).exists():
+        return True
+    return False
+
+
 def _read_job_live(user, ident: str) -> dict | None:
-    """Read a job visible to `user` from SQLite or directly from `rave job show`."""
+    """Read a job visible to `user` from SQLite or directly from `rave job show`.
+
+    Also allows read-only polling of `rave_session` jobs belonging to a group
+    member's visible session (so launching a shared session can wait on its job).
+    """
     row = visible_jobs(user).filter(pk=ident).first()
+    if row is None and getattr(user, "is_authenticated", False) and not user.is_superuser:
+        candidate = Job.objects.filter(pk=ident, type="rave_session").first()
+        if candidate is not None and _is_visible_session_job(user, ident, candidate.session_id):
+            row = candidate
     try:
         live = rave_command().json(["job", "show", ident, "--json"])
     except RaveError:
         live = None
     if isinstance(live, dict) and live.get("job"):
         owner = str(live.get("owner") or "")
-        if user.is_superuser or owner == user.username or row is not None:
+        is_session = str(live.get("type") or "") == "rave_session"
+        live_sid = str(live.get("session_id") or "")
+        if (user.is_superuser or owner == user.username or row is not None
+                or (is_session and _is_visible_session_job(user, ident, live_sid))):
             return live
         return None
     if row is not None:
@@ -520,6 +622,8 @@ def log_tail(request, kind, ident):
         return _error("lines must be a positive integer.", 400)
     max_lines = max(1, min(max_lines, 1000))
     path = getattr(row, name, "") or ""
+    if not path and kind == "session" and getattr(row, "job", ""):
+        path = Job.objects.filter(pk=row.job).values_list("log", flat=True).first() or ""
     if not path:
         return JsonResponse({"text": "", "lines": 0, "truncated": False, "label": f"{ident} ({name})"})
     text, count, truncated = tail_log(path, max_lines=max_lines)

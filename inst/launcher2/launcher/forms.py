@@ -88,8 +88,8 @@ class SettingsForm(forms.Form):
         if user is not None and user.is_superuser:
             self.fields["default_profile"] = forms.ChoiceField(
                 label="Default profile", required=False, choices=profile_choices(default_profile),
-                help_text=("New session, RAVE Profile and Configuration choose this profile "
-                           "first."),
+                help_text=("New session, the card RAVE Profile and the Profile page choose this "
+                           "profile first."),
                 widget=forms.Select(attrs={"class": "form-select"}))
 
     def clean(self):

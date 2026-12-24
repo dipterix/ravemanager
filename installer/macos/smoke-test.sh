@@ -41,13 +41,13 @@ open "$BUILD_DIR/out"
 
 # ---- Test (offline) -------------------------------------------------------
 
-# The installer's tests as CI runs them: TEST_INSTALLATION, CI and
-# GITHUB_ACTIONS unset, and every download sent to a dead proxy
-for file in installer/macos/tests/test-*.R; do
+# The installer's and launchers' tests as CI runs them: TEST_INSTALLATION, CI
+# and GITHUB_ACTIONS unset, and every download sent to a dead proxy
+for target in installer launcher; do
   env -u TEST_INSTALLATION -u CI -u GITHUB_ACTIONS \
     http_proxy="$DEAD" https_proxy="$DEAD" all_proxy="$DEAD" \
     HTTP_PROXY="$DEAD" HTTPS_PROXY="$DEAD" ALL_PROXY="$DEAD" \
-    "$RSCRIPT" -e 'testthat::test_file(commandArgs(TRUE)[[1]], stop_on_failure = TRUE)' "$file"
+    "$RSCRIPT" installer/tests/starter.R "$target"
 done
 
 # ravemanager's own tests (the pkg ships this checkout's ravemanager)

@@ -94,6 +94,32 @@ class SettingsTests(SimpleTestCase):
                     "/Applications/rave/current/bin/rave",
                 )
 
+    def test_the_comment_folders_are_scratch_ones_under_test(self):
+        # whatever the environment says, the tests never read the account's
+        # comments: both folders are in the scratch data folder
+        account = (default_data_dir().parent / "comments", Path.home() / "rave_data" / "comment_dir")
+        self.assertEqual(sorted(settings.COMMENT_DIRS), ["launcher", "vanilla"])
+        for folder in settings.COMMENT_DIRS.values():
+            self.assertTrue(Path(folder).is_relative_to(settings.DATA_DIR))
+            self.assertNotIn(Path(folder), account)
+        with tempfile.TemporaryDirectory() as home:
+            named = {"RAVE_LAUNCHER2_COMMENTS": "/somewhere/comments",
+                     "RAVE_LAUNCHER2_VANILLA_COMMENTS": "~/elsewhere"}
+            self.assertEqual(evaluate_settings(home, **named)["COMMENT_DIRS"], {
+                "launcher": Path(home) / "test-comments" / "launcher",
+                "vanilla": Path(home) / "test-comments" / "vanilla"})
+            # the launcher itself: the folder the installer's profile names
+            # and vanilla RAVE's, wherever its own data folder is; each can
+            # be named
+            with mock.patch.object(sys, "argv", ["manage.py", "runlauncher"]):
+                plain = evaluate_settings(home, RAVE_LAUNCHER2_COMMENTS="",
+                                          RAVE_LAUNCHER2_VANILLA_COMMENTS=" ")
+                self.assertEqual(plain["COMMENT_DIRS"],
+                                 {"launcher": account[0], "vanilla": account[1]})
+                self.assertEqual(evaluate_settings(home, **named)["COMMENT_DIRS"], {
+                    "launcher": Path("/somewhere/comments"),
+                    "vanilla": Path.home() / "elsewhere"})
+
     def test_caddy_and_a_real_broker_are_off_under_test(self):
         self.assertEqual(settings.CADDY_COMMAND, "")
         self.assertIs(settings.TLS_LOCAL_BROKER_ONLY, True)

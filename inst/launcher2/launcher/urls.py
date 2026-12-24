@@ -1,7 +1,10 @@
 from django.urls import path
 from django.views.generic import RedirectView
 
-from . import about_views, admin_views, api_views, config_views, profile_views, remote_views, views
+from . import (
+    about_views, admin_views, api_views, comment_views, config_views, profile_views, remote_views,
+    views,
+)
 
 app_name = "launcher"
 
@@ -11,6 +14,7 @@ urlpatterns = [
     path("apps/start/", views.start, name="start"),
     path("apps/stop/", views.stop, name="stop"),
     path("apps/stop-all/", views.stop_all, name="stop_all"),
+    path("apps/restart-job/", config_views.restart_job, name="restart_job"),
     path("apps/delete/", views.delete, name="delete"),
     path("apps/reveal/", views.reveal, name="reveal"),
     path("switch-user/", views.switch_user, name="switch_user"),
@@ -18,6 +22,18 @@ urlpatterns = [
     path("_session-auth/<str:ident>/", views.session_auth, name="session_auth"),
     path("logs/<str:kind>/<str:ident>/", views.log, name="log"),
     path("logs/remote/<str:remote>/<str:kind>/<str:ident>/", views.remote_log, name="remote_log"),
+    path("comments/", comment_views.comments_page, name="comments"),
+    path("comments/table/", comment_views.table, name="comments_table"),
+    path("comments/update/", comment_views.update, name="comments_update"),
+    path("comments/archive/", comment_views.archive, name="comments_archive"),
+    path("comments/export/", comment_views.export, name="comments_export"),
+    path("comments/report/", comment_views.report, name="comments_report"),
+    path("comments/report/<int:pk>/", comment_views.report_file, name="comments_report_file"),
+    path("comments/<int:pk>/", comment_views.detail, name="comment_detail"),
+    path("comments/<int:pk>/edit/", comment_views.edit, name="comment_edit"),
+    path("comments/<int:pk>/reply/", comment_views.reply, name="comment_reply"),
+    path("comments/<int:pk>/reproduce/", comment_views.reproduce, name="comment_reproduce"),
+    path("comments/<int:pk>/file/<path:name>", comment_views.comment_file, name="comment_file"),
     path("tools/", admin_views.admin_tools_page, name="tools"),
     path("tools/remotes/add/", remote_views.remote_add, name="remote_add"),
     path("tools/remotes/<str:name>/", remote_views.remote_edit, name="remote_edit"),
@@ -36,6 +52,9 @@ urlpatterns = [
          name="admin_group_enabled"),
     path("admin-tools/group/<int:pk>/delete/", admin_views.group_delete,
          name="admin_group_delete"),
+    path("admin-tools/jobs/stop-all/", admin_views.jobs_stop_all, name="admin_jobs_stop_all"),
+    path("admin-tools/jobs/delete-inactive/", admin_views.jobs_delete_inactive,
+         name="admin_jobs_delete_inactive"),
     path("admin-tools/settings/", admin_views.settings_save, name="admin_settings"),
     path("admin-tools/https/", admin_views.https_view, name="admin_https"),
     path("admin-tools/https/request/", admin_views.https_request, name="admin_https_request"),
@@ -46,6 +65,7 @@ urlpatterns = [
     path("profile/check/", profile_views.profile_check, name="profile_check"),
     path("profile/save/", profile_views.profile_save, name="profile_save"),
     path("profile/save-as/", profile_views.profile_save_as, name="profile_save_as"),
+    path("profile/new/", profile_views.profile_new, name="profile_new"),
     path("profile/import/", profile_views.profile_import, name="profile_import"),
     path("configuration/", config_views.configuration_page, name="configuration"),
     path("configuration/section/<str:name>/", config_views.section, name="config_section"),

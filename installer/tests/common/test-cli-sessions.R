@@ -375,6 +375,30 @@ test_that("session_status() keeps a busy session running: its port takes connect
   expect_identical(as.character(ravemanager:::session_status(id, session_path, paths, marker)), "running")
 })
 
+test_that("port_answers() keeps its time limit while a job of the later package waits", {
+  skip_on_cran()
+  skip_if_not_macos()
+  skip_if_not_installed("later")
+  later <- asNamespace("later")
+  port <- free_port()
+  # takes connections and never replies, for 15 s
+  pid <- spawn_marked_r(sprintf("srv <- serverSocket(%d); Sys.sleep(15)", port))
+  on.exit(kill_process_group(pid), add = TRUE)
+  for (i in 1:100) {
+    if (!is.null(ravemanager:::port_owner(port))) break
+    Sys.sleep(0.1)
+  }
+  # As after httpuv's randomPort() (session_random_port()): a job waits in
+  # later's queue, and later runs it only when R is idle. While one waits,
+  # R's own time limit never ends a socket read.
+  later$later(function() NULL, 0)
+  on.exit(later$run_now(), add = TRUE)
+  expect_false(later$loop_empty())
+  started <- Sys.time()
+  expect_false(ravemanager:::port_answers(port, timeout = 1))
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
+})
+
 test_that("port_accepts() is TRUE only while something listens on the port", {
   skip_on_cran()
   skip_if_not_macos()
@@ -1341,4 +1365,92 @@ test_that("a session's start comes from server.dcf, else from its process", {
   expect_lt(abs(as.numeric(difftime(Sys.time(), start, units = "secs"))), 60)
   # Neither
   expect_true(is.na(ravemanager:::session_start_time(other, paths)))
+})
+
+# ---- stop_build_sessions(): `rave update|install --stop-running` ------------
+
+# The processes of `pids` alone, as process_command_table() shows them: with
+# this table, stop_build_sessions() can never reach a real RAVE of this Mac
+only_these <- function(pids) {
+  table <- ravemanager:::process_command_table()
+  table[table$pid %in% pids, , drop = FALSE]
+}
+
+test_that("stop_build_sessions() stops the sessions of its build and no other build's", {
+  skip_on_cran()
+  skip_if_not_macos()
+  build <- paste0("T-sb-", Sys.getpid())
+  other <- paste0("T-sbx-", Sys.getpid())
+  pids <- c(
+    spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build)),
+    spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build))
+  )
+  spare <- spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", other))
+  on.exit(for (pid in c(pids, spare)) kill_process_group(pid), add = TRUE)
+  stop_them <- function(id, ...) {
+    out <- capture.output(
+      status <- ravemanager:::stop_build_sessions(id, ..., table = only_these(c(pids, spare)))
+    )
+    list(status = status, out = out)
+  }
+
+  # Without a build id nothing is a session of it: nothing is stopped
+  for (id in list("", NA_character_, character(), 1L)) {
+    expect_identical(stop_them(id, wait = 1), list(status = 0L, out = character()))
+  }
+  expect_true(all(vapply(c(pids, spare), process_alive, NA)))
+
+  done <- stop_them(build, wait = 5)
+  expect_identical(done$status, 0L)
+  expect_setequal(done$out, sprintf("Stopped RAVE (process %d)", pids))
+  expect_false(any(vapply(pids, process_alive, NA)))
+  expect_true(process_alive(spare))
+  # None is left: nothing to say
+  expect_identical(stop_them(build, wait = 1), list(status = 0L, out = character()))
+})
+
+test_that("stop_build_sessions() leaves another account's session: unseen without `everyone`, reported with it", {
+  skip_on_cran()
+  skip_if_not_macos()
+  build <- paste0("T-sbo-", Sys.getpid())
+  pid <- spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build))
+  on.exit(kill_process_group(pid), add = TRUE)
+  account <- ravemanager:::ps_value(pid, "user")
+  # As an account that is neither the session's nor root
+  stranger <- 999999L
+  stop_as <- function(...) {
+    messages <- character()
+    out <- withCallingHandlers(
+      capture.output(status <- ravemanager:::stop_build_sessions(build, ..., table = only_these(pid))),
+      message = function(m) {
+        messages <<- c(messages, conditionMessage(m))
+        invokeRestart("muffleMessage")
+      }
+    )
+    list(status = status, out = out, messages = messages)
+  }
+
+  expect_identical(
+    stop_as(everyone = FALSE, wait = 1, uid = stranger),
+    list(status = 0L, out = character(), messages = character())
+  )
+  expect_identical(
+    stop_as(everyone = TRUE, wait = 1, uid = stranger),
+    list(status = 1L, out = character(),
+         messages = sprintf("Could not stop RAVE (process %d, account %s)\n", pid, account))
+  )
+  # An account whose user id cannot be read stops nothing
+  expect_identical(
+    stop_as(everyone = TRUE, wait = 1, uid = NA_integer_),
+    list(status = 1L, out = character(),
+         messages = "Could not stop RAVE: this account's user id could not be read.\n")
+  )
+  expect_true(process_alive(pid))
+
+  # The session's own account stops it, with or without `everyone`
+  expect_identical(
+    stop_as(everyone = FALSE, wait = 5),
+    list(status = 0L, out = sprintf("Stopped RAVE (process %d)", pid), messages = character())
+  )
+  expect_false(process_alive(pid))
 })

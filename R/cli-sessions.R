@@ -138,7 +138,12 @@ process_has_marker <- function(pid, marker) {
 }
 
 # TRUE when something on host:port replies to `HEAD / HTTP/1.0` with a line
-# starting `HTTP/`
+# starting `HTTP/` within `timeout` seconds. The reply is read from a socket
+# that does not block, on this function's own clock. R's time limit for a
+# blocking read counts only while nothing else wakes R, and a job that waits
+# in the later package's queue (httpuv's randomPort() leaves one, see
+# session_random_port()) wakes R many times a second: such a read would end
+# only when the other side replies or closes.
 port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   port <- suppressWarnings(as.integer(port))
   if (length(port) != 1 || is.na(port)) {
@@ -146,7 +151,7 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   }
   con <- tryCatch(
     suppressWarnings(socketConnection(
-      host, port, open = "r+", blocking = TRUE, timeout = timeout
+      host, port, open = "r+", blocking = FALSE, timeout = timeout
     )),
     error = function(e) NULL
   )
@@ -157,7 +162,17 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   reply <- tryCatch({
     writeLines(c("HEAD / HTTP/1.0", ""), con, sep = "\r\n")
     flush(con)
-    suppressWarnings(readLines(con, n = 1L, warn = FALSE))
+    deadline <- Sys.time() + timeout
+    repeat {
+      line <- suppressWarnings(readLines(con, n = 1L, warn = FALSE))
+      # Stop at a line, when the other side closed (isIncomplete() is FALSE:
+      # nothing more will come), or when the time is over
+      if (length(line) || !isIncomplete(con) || Sys.time() >= deadline) {
+        break
+      }
+      Sys.sleep(0.02)
+    }
+    line
   }, error = function(e) character())
   length(reply) == 1 && startsWith(reply, "HTTP/")
 }

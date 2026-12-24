@@ -479,12 +479,23 @@ cli_topic_snippets <- function(words, options, ctx) {
   cli_subcommand("cli_snippets_", words, options, ctx)
 }
 
+# The snippet folder of the profile: in the R cache folder the profile has
+# (profile_targets()) when the profile can be read, else this R's own
+cli_snippet_dir <- function(ctx) {
+  cache <- tryCatch(profile_targets(cli_profile_path(ctx))[["cache"]], error = function(e) "")
+  if (length(cache) == 1L && !is.na(cache) && nzchar(cache)) {
+    file.path(cache, "R", "raveio", "rave-gists-main")
+  } else {
+    account_snippet_dir()
+  }
+}
+
 cli_snippets_status <- function(words, options, ctx) {
   cli_allow(options, "json", "snippets status")
   if (length(words)) {
     return(cli_usage(ctx))
   }
-  own <- account_snippet_dir()
+  own <- cli_snippet_dir(ctx)
   shared <- shared_snippet_dir(ctx$build)
   link <- Sys.readlink(own)
   is_link <- !identical(unname(link), "") && !is.na(link)

@@ -1,14 +1,13 @@
 # Tests for installer/macos/R/helpers.R. Run from the repo root:
-# Rscript -e 'testthat::test_file("installer/macos/tests/test-helpers.R", stop_on_failure = TRUE)'
+# Rscript -e 'testthat::test_file("installer/tests/macos/test-helpers.R", stop_on_failure = TRUE)'
 library(testthat)
 
 local({
   # find helpers.R relative to this file (works under test_file and Rscript)
   here <- tryCatch(testthat::test_path(), error = function(e) ".")
   cands <- c(
-    file.path(here, "..", "R", "helpers.R"),
-    file.path("installer", "macos", "R", "helpers.R"),
-    file.path("..", "R", "helpers.R")
+    file.path(here, "..", "..", "macos", "R", "helpers.R"),
+    file.path("installer", "macos", "R", "helpers.R")
   )
   f <- cands[file.exists(cands)][1]
   if (is.na(f)) stop("Cannot find installer/macos/R/helpers.R")
@@ -127,10 +126,14 @@ test_that("write_lock", {
 design_profile <- function(root, runtime_root = "/tmp/tmp-rave-cache-{user_md5}") {
   c("paths/share_root" = root,
     "paths/library" = paste0(root, "/current/library"),
+    "paths/r_user_data" = paste0(root, "/UserPreferences/shared/data"),
+    "paths/r_user_config" = paste0(root, "/UserPreferences/shared/users/{user}/config"),
+    "paths/r_user_cache" = paste0(root, "/UserPreferences/shared/users/{user}/cache"),
     "paths/data" = paste0(root, "/data/data_dir"),
     "paths/raw" = paste0(root, "/data/raw_dir"),
     "paths/bids" = paste0(root, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
+    "paths/comments" = "~/Library/Application Support/RAVE/comments",
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),

@@ -2,7 +2,8 @@
 this account.
 
 In order: take the account's lock, migrate, fail the actions an earlier
-launcher left, start the poller, start Caddy (HTTPS yes; launcher/frontend.py),
+launcher left, start the poller and the indexer of comments
+(launcher/comments.py), start Caddy (HTTPS yes; launcher/frontend.py),
 print the URLs, serve with waitress. With HTTPS auto (a first start) and
 Caddy installed, a thread requests a certificate meanwhile
 (frontend.first_start()); without Caddy, HTTPS stays auto until a start
@@ -34,6 +35,7 @@ from django.db import connections
 from django.utils import timezone
 
 from launcher.auth import owner_user, owner_username
+from launcher.comments import get_indexer
 from launcher.dcf import DcfFile, LauncherSettings, free_port
 from launcher.frontend import first_start, get_frontend
 from launcher.models import Action
@@ -198,6 +200,7 @@ class Command(BaseCommand):
         prev_sigterm = _install_sigterm()
         poller = get_poller()
         poller.start()
+        get_indexer().start()
         frontend = get_frontend()
         try:
             port = config.port if config.port is not None else free_port(config.host)
@@ -252,6 +255,7 @@ class Command(BaseCommand):
             pass
         finally:
             get_poller().stop()
+            get_indexer().stop()
             frontend.stop()
             remove_launcher_record(record_path, owner_pid)
             if prev_sigterm is not None:

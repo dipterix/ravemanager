@@ -29,11 +29,18 @@ kill_process_group <- function(pid) {
   invisible()
 }
 
-# A pkg profile (one with build/root) whose folders all live under `root`
+# A pkg profile (one with build/root) whose folders all live under `root`.
+# Its R data folder, the one every account shares under its share_root, has
+# RAVE's pipelines folder, as after an install: a session can start with it.
+# `pipelines = FALSE` leaves that folder out.
 make_test_profile <- function(root, name = "installer.dcf", extra = list(),
-                                  runtime = file.path(root, "runtime", "{user_md5}")) {
+                                  runtime = file.path(root, "runtime", "{user_md5}"), pipelines = TRUE) {
   share_root <- file.path(root, "share")
   dir.create(share_root, recursive = TRUE, showWarnings = FALSE)
+  if (pipelines) {
+    dir.create(file.path(share_root, "UserPreferences", "shared", "data", "R", "raveio", "rave-pipelines"),
+               recursive = TRUE, showWarnings = FALSE)
+  }
   fields <- c(
     "build/root" = root,
     "paths/share_root" = share_root,
@@ -145,7 +152,8 @@ http_server_code <- function(port) {
 #   the marked R without listening, =nomarker runs the server without the
 #   marker line. First it adds $FAKE_RAVE_WARN, when set, as a line to the
 #   file RAVE_WARNING_FILE names, as bin/rave adds the warnings of `rave
-#   start` there;
+#   start` there, and writes RAVE_SESSION_OWNER, as it got it, to the file
+#   $FAKE_RAVE_ENV_FILE names, when set;
 # - any other words: appends them to $FAKE_RAVE_TRACE when set, prints `ran
 #   <words>`, sleeps ${FAKE_RAVE_SLEEP:-0} s and exits ${FAKE_RAVE_STATUS:-0}.
 fake_rave <- function(dir) {
@@ -153,7 +161,7 @@ fake_rave <- function(dir) {
   path <- file.path(dir, "rave")
   writeLines(c(
     "#!/bin/bash",
-    "# A stand-in for bin/rave, written by fake_rave() (tests/testthat/helper-cli.R)",
+    "# A stand-in for bin/rave, written by fake_rave() (installer/tests/common/helper-cli.R)",
     paste0("rscript=", shQuote(file.path(R.home("bin"), "Rscript"))),
     paste0("server=", shQuote(server)),
     "marker='# rave-pkg-start:test'",
@@ -213,6 +221,7 @@ fake_rave <- function(dir) {
     "  if [ -n \"${FAKE_RAVE_WARN:-}\" ] && [ -n \"${RAVE_WARNING_FILE:-}\" ]; then",
     "    printf '%s\\n' \"$FAKE_RAVE_WARN\" >>\"$RAVE_WARNING_FILE\"",
     "  fi",
+    "  [ -z \"${FAKE_RAVE_ENV_FILE:-}\" ] || printf '%s\\n' \"${RAVE_SESSION_OWNER-<unset>}\" >\"$FAKE_RAVE_ENV_FILE\"",
     "  case \"${FAKE_RAVE_START:-}\" in",
     "    exit) exit 3 ;;",
     "    silent) exec \"$rscript\" --no-init-file -e \"$marker\" -e 'repeat Sys.sleep(1)' --args start --session \"$session\" ;;",
@@ -243,4 +252,77 @@ child_package_code <- function() {
     ))
   }
   sprintf(".libPaths(%s); ns <- asNamespace('ravemanager')", paste(deparse(.libPaths()), collapse = ""))
+}
+
+# A 1 x 1 PNG picture
+tiny_png <- function() {
+  asNamespace("jsonlite")$base64_dec(paste0(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6",
+    "kgAAAABJRU5ErkJggg=="
+  ))
+}
+
+# A comment as shidashi and a RAVE module save it: `<root>/<session>/<id>/`
+# with meta.json, context.md, screenshot.png, one figure, one table of 25
+# rows and pipeline-settings.yaml (`settings`, also in the record; NULL for a
+# comment of a module that saves none). `meta` changes or adds fields of the
+# record. Returns the folder.
+make_test_comment <- function(root, session = "session-261222-103441-EST-S6BX",
+                              id = "comment-261222T113332-bksp", text = "This electrode (ch14) looks hot!",
+                              tags = character(), module = "power_explorer", author = "alice",
+                              settings = list(project_name = "demo", subject_code = "DemoSubject"),
+                              meta = list()) {
+  jsonlite <- asNamespace("jsonlite")
+  folder <- file.path(root, session, id)
+  dir.create(file.path(folder, "figures"), recursive = TRUE)
+  dir.create(file.path(folder, "tables"))
+  writeBin(tiny_png(), file.path(folder, "screenshot.png"))
+  writeBin(tiny_png(), file.path(folder, "figures", "figure-01-power_explorer-brain_viewer.png"))
+  utils::write.csv(
+    data.frame(Electrode = 1:25, Label = paste0("ch|", 1:25), check.names = FALSE),
+    file.path(folder, "tables", "table-01-electrodes.csv"), row.names = FALSE
+  )
+  record <- list(
+    id = id, author = author, created_at = "2026-12-22T11:33:32-05:00", updated_at = "2026-12-22T11:33:32-05:00",
+    module_id = module, session_token = "nd20mumsotzzvwhf", digest = "4272015ad3d2004fb103052eb168fcda",
+    comment = text, tags = as.list(tags), developer_context = "- **Pipeline:** power_explorer",
+    selection_preview = "Brain Viewers Results Viewer",
+    context = list(module_id = module, module_label = "Power Explorer", session_token = "nd20mumsotzzvwhf",
+                   url_search = paste0("?module=", module), theme = "light", card_title = "Brain Viewers"),
+    anchor = list(mode = "element", css_selector = "div[data-title=\"Brain Viewers\"]"),
+    shiny_elements = list(
+      inputs = list(
+        list(dom_id = "power_explorer-brain_viewers", input_id = "brain_viewers", relation = "contains",
+             label = "Active tab of the 'Brain Viewers' card", value = "Results Viewer"),
+        list(dom_id = "power_explorer-electrodes", input_id = "electrode_text", relation = "contains",
+             label = "", value = list("13-16", "24"))
+      ),
+      outputs = list(
+        list(dom_id = "power_explorer-brain_viewer", output_id = "brain_viewer", relation = "contains",
+             label = "threeBrain::renderBrain({ <b>x</b> })", recalculating = FALSE, has_error = FALSE),
+        list(dom_id = "power_explorer-over_time", output_id = "over_time", relation = "intersects",
+             label = "", recalculating = FALSE, has_error = TRUE)
+      )
+    ),
+    inputs = list(electrode_text = "13-16,24"), extra_root_inputs = list(), table_previews = list(),
+    files = list(
+      meta = "meta.json", screenshot = "screenshot.png",
+      figures = list("figures/figure-01-power_explorer-brain_viewer.png"),
+      tables = list("tables/table-01-electrodes.csv")
+    )
+  )
+  if (length(settings)) {
+    writeLines(sprintf("%s: %s", names(settings), vapply(settings, as.character, "")),
+               file.path(folder, "pipeline-settings.yaml"))
+    record$files$pipeline_settings <- "pipeline-settings.yaml"
+    record$pipeline_name <- module
+    record$pipeline_settings <- settings
+  }
+  for (name in names(meta)) {
+    record[[name]] <- meta[[name]]
+  }
+  writeLines(as.character(jsonlite$toJSON(record, auto_unbox = TRUE, null = "null", pretty = TRUE)),
+             file.path(folder, "meta.json"))
+  writeLines(c("---", paste("id:", id), "---", "", "# Comment"), file.path(folder, "context.md"))
+  folder
 }

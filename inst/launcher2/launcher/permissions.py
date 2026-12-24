@@ -19,8 +19,12 @@ can(): superusers may do everything. For anyone else the digit is the
 owner's when the person is the item's owner or has a UserPermission row for
 it, the group's when they are in the item's group, else other's. They have
 that digit of the item's mode AND that digit of their own mode without the
-umasks; what they need must all be in it. Seeing a card needs READ; running
-a normal item's buttons RUN, an admin item's WRITE and RUN.
+umasks; what they need must all be in it. When an admin item has no
+ItemPermission row and any of the person's groups has a GroupPermission row
+for it, the group's digit of their own mode without the umasks applies
+directly (so a group umask such as 0000 or 0002 grants run access, while the
+default 0022 stays read-only). Seeing a card needs READ; running a normal
+item's buttons RUN, an admin item's WRITE and RUN.
 
 So with no rows at all, everyone sees every card and runs the normal items;
 admin items are the superusers' (and of whoever the admin pages give them
@@ -48,14 +52,14 @@ class Item:
 
 
 ITEMS = {
-    "config.subjects": Item("Configuration: Add new subjects", NORMAL),
-    "config.templates": Item("Configuration: Templates (add)", NORMAL),
-    "config.template_default": Item("Configuration: Templates (make a template brain the default)",
+    "config.subjects": Item("Profile: Add new subjects", NORMAL),
+    "config.templates": Item("Profile: Templates (add)", NORMAL),
+    "config.template_default": Item("Profile: Templates (make a template brain the default)",
                                     ADMIN),
-    "config.snippets": Item("Configuration: Code snippets", ADMIN),
-    "config.r_packages": Item("Configuration: R packages (add, reinstall)", ADMIN),
-    "config.python_packages": Item("Configuration: Python packages (add)", ADMIN),
-    "config.update_rave": Item("Configuration: Update RAVE", ADMIN),
+    "config.snippets": Item("Profile: Code snippets", ADMIN),
+    "config.r_packages": Item("Profile: R packages (add, reinstall)", ADMIN),
+    "config.python_packages": Item("Profile: Python packages (add)", ADMIN),
+    "config.update_rave": Item("Profile: Update RAVE", ADMIN),
 }
 
 
@@ -110,13 +114,15 @@ class Rights:
         mode = row.mode if row is not None else ITEMS[item].mode
         owner_id = row.owner_id if row is not None else None
         group_id = row.group_id if row is not None else None
+        own = self.modes.get(item, USER_MODE) & ~self._umask(item)
         if (owner_id is not None and owner_id == self.user.pk) or item in self.modes:
             shift = 6
         elif group_id is not None and group_id in self.group_ids:
             shift = 3
+        elif row is None and item in self.umasks and ITEMS[item].admin:
+            return (own >> 3) & 7
         else:
             shift = 0
-        own = self.modes.get(item, USER_MODE) & ~self._umask(item)
         return (mode >> shift) & (own >> shift) & 7
 
     def can(self, item: str, need: int) -> bool:

@@ -1,4 +1,6 @@
-"""The fake rave for tests (pure Python, no Django), and page_messages()."""
+"""The fake rave for tests (pure Python, no Django), a sample comment
+(make_comment()), and page_messages()."""
+import base64
 import json
 import os
 import re
@@ -70,6 +72,93 @@ def canned(key):
 
 _MESSAGES = re.compile(r'<script id="launcher_messages" type="application/json">(.*?)</script>',
                        re.S)
+
+
+# A 1 x 1 PNG
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJg"
+    "gg==")
+# shidashi's digest of the subject code DemoSubject, as the comments of a
+# subject module carry it
+DEMO_KEY = "4272015ad3d2004fb103052eb168fcda"
+COMMENT_SESSION = "session-261222-103441-EST-S6BX"
+COMMENT_ID = "comment-261222T113332-bksp"
+
+
+def make_comment(root, session=COMMENT_SESSION, ident=COMMENT_ID,
+                 text="This electrode (ch14) looks hot!", tags=(), module="power_explorer",
+                 label="Power Explorer", author="alice", subject="DemoSubject", key=DEMO_KEY,
+                 created="2026-12-22T11:33:32-05:00", settings=True, replies=(), meta=None):
+    """A comment's folder as a RAVE module (shidashi) saves it, in
+    <root>/<session>/<ident>: meta.json, context.md, screenshot.png, a
+    figure, a table of 25 rows and, with `settings`, pipeline-settings.yaml;
+    with `replies` ([{id, author, created_at, updated_at, text}]),
+    replies.json as `rave comment reply` writes it. `meta` replaces keys of
+    the record (None takes a key away). Gives the folder."""
+    folder = os.path.join(str(root), session, ident)
+    os.makedirs(os.path.join(folder, "figures"))
+    os.makedirs(os.path.join(folder, "tables"))
+    for name in ("screenshot.png", "figures/figure-01-power_explorer-brain_viewer.png"):
+        with open(os.path.join(folder, name), "wb") as handle:
+            handle.write(TINY_PNG)
+    with open(os.path.join(folder, "tables", "table-01-electrodes.csv"), "w",
+              encoding="utf-8") as handle:
+        handle.write('"Electrode","Label"\n')
+        for row in range(1, 26):
+            handle.write(f'{row},"ch|{row}"\n')
+    record = {
+        "id": ident, "author": author, "created_at": created, "updated_at": created,
+        "module_id": module, "session_token": "nd20mumsotzzvwhf", "digest": key,
+        "state_content": subject if subject else {},
+        "comment": text, "tags": list(tags),
+        "developer_context": "- **Pipeline:** power_explorer",
+        "selection_preview": "Brain Viewers Results Viewer",
+        "context": {"module_id": module, "module_label": label,
+                    "session_token": "nd20mumsotzzvwhf", "url_search": f"?module={module}",
+                    "theme": "light", "card_title": "Brain Viewers"},
+        "anchor": {"mode": "element", "css_selector": 'div[data-title="Brain Viewers"]'},
+        "shiny_elements": {
+            "inputs": [
+                {"dom_id": "power_explorer-brain_viewers", "input_id": "brain_viewers",
+                 "relation": "contains", "label": "Active tab of the 'Brain Viewers' card",
+                 "value": "Results Viewer"},
+                {"dom_id": "power_explorer-electrodes", "input_id": "electrode_text",
+                 "relation": "contains", "label": "", "value": ["13-16", "24"]},
+            ],
+            "outputs": [
+                {"dom_id": "power_explorer-brain_viewer", "output_id": "brain_viewer",
+                 "relation": "contains", "label": "threeBrain::renderBrain({ <b>x</b> })",
+                 "recalculating": False, "has_error": False},
+                {"dom_id": "power_explorer-over_time", "output_id": "over_time",
+                 "relation": "intersects", "label": "", "recalculating": False,
+                 "has_error": True},
+            ],
+        },
+        "inputs": {"electrode_text": "13-16,24"}, "extra_root_inputs": {}, "table_previews": [],
+        "files": {"meta": "meta.json", "screenshot": "screenshot.png",
+                  "figures": ["figures/figure-01-power_explorer-brain_viewer.png"],
+                  "tables": ["tables/table-01-electrodes.csv"]},
+    }
+    if settings:
+        saved = {"project_name": "demo", "subject_code": subject or "DemoSubject"}
+        with open(os.path.join(folder, "pipeline-settings.yaml"), "w", encoding="utf-8") as handle:
+            handle.write("".join(f"{name}: {value}\n" for name, value in saved.items()))
+        record["files"]["pipeline_settings"] = "pipeline-settings.yaml"
+        record["pipeline_name"] = module
+        record["pipeline_settings"] = saved
+    for name, value in (meta or {}).items():
+        if value is None:
+            record.pop(name, None)
+        else:
+            record[name] = value
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=2)
+    with open(os.path.join(folder, "context.md"), "w", encoding="utf-8") as handle:
+        handle.write(f"---\nid: {ident}\n---\n\n# Comment\n")
+    if replies:
+        with open(os.path.join(folder, "replies.json"), "w", encoding="utf-8") as handle:
+            json.dump({"replies": list(replies)}, handle, indent=2)
+    return folder
 
 
 def page_messages(response) -> list[dict]:

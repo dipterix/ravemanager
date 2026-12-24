@@ -21,7 +21,7 @@ job_types <- function() {
   list(
     rave_session = list(check = session_job_check, queue = FALSE, force = FALSE),
     install = list(check = job_check_install, queue = TRUE, force = TRUE),
-    update = list(check = job_check_no_words("update", "update", "Update RAVE"), queue = TRUE, force = TRUE),
+    update = list(check = job_check_update, queue = TRUE, force = TRUE),
     add_template = list(check = job_check_add_template, queue = TRUE, force = FALSE),
     add_subject = list(check = job_check_add_subject, queue = TRUE, force = FALSE),
     update_snippets = list(
@@ -50,9 +50,10 @@ plain_name <- function(x) {
 
 # Checks `rave job start --type=<type> <words>`: the options the type takes
 # (every type: type, owner, client, wait and json; rave_session adds host,
-# port, session and open; add_subject adds method, and with
-# --method=openneuro subjects and tag), then the type's own check. Returns
-# what that check returns (job_checked()).
+# port, session, open and from-comment; install and update add stop-running
+# and ignore-running; add_subject adds method, and with --method=openneuro
+# subjects and tag), then the type's own check. Returns what that check
+# returns (job_checked()).
 job_check <- function(type, words, options, ctx) {
   types <- job_types()
   if (!is.character(type) || length(type) != 1L || is.na(type) || !type %in% names(types)) {
@@ -60,7 +61,10 @@ job_check <- function(type, words, options, ctx) {
   }
   allowed <- c("type", "owner", "client", "wait", "json")
   if (identical(type, "rave_session")) {
-    allowed <- c(allowed, "host", "port", "session", "open")
+    allowed <- c(allowed, "host", "port", "session", "open", "from-comment")
+  }
+  if (type %in% c("install", "update")) {
+    allowed <- c(allowed, "stop-running", "ignore-running")
   }
   if (identical(type, "add_subject")) {
     allowed <- c(allowed, "method")
@@ -72,8 +76,35 @@ job_check <- function(type, words, options, ctx) {
   types[[type]]$check(as.character(words), options, ctx)
 }
 
+# What install and update do about a RAVE that runs, as words for `rave`
+# (bin/rave's check_running()): "--stop-running" and "--ignore-running", each
+# when its option is given; without them `rave` refuses while RAVE runs.
+# Neither takes a value. --ignore-running is refused on Windows (`os`,
+# .Platform$OS.type): a package that a running RAVE has loaded cannot be
+# replaced there, so the change would fail part way. `command` names the
+# command in those messages.
+job_running_words <- function(options, os = .Platform$OS.type, command = "job start") {
+  words <- character()
+  for (name in c("stop-running", "ignore-running")) {
+    if (!name %in% names(options)) {
+      next
+    }
+    if (!identical(options[[name]], "true")) {
+      stop(sprintf("rave %s: --%s takes no value.", command, name), call. = FALSE)
+    }
+    words <- c(words, paste0("--", name))
+  }
+  if ("--ignore-running" %in% words && identical(os, "windows")) {
+    stop(paste(
+      sprintf("rave %s: --ignore-running is not available on Windows: a package that a running RAVE", command),
+      "has loaded cannot be replaced there. Use --stop-running."
+    ), call. = FALSE)
+  }
+  words
+}
+
 # install: package names as `rave install` takes them, with bin/rave's
-# messages
+# messages, then the options about a RAVE that runs (job_running_words())
 job_check_install <- function(words, options, ctx) {
   if (!length(words)) {
     stop("rave job start --type=install: name the packages, as in r-<name>, py-<name> or pip-<name>.",
@@ -88,7 +119,16 @@ job_check_install <- function(words, options, ctx) {
            call. = FALSE)
     }
   }
-  job_checked(c("install", words), paste(c("Install", words), collapse = " "))
+  job_checked(c("install", words, job_running_words(options)), paste(c("Install", words), collapse = " "))
+}
+
+# update: no words; it runs `rave update`, with the options about a RAVE
+# that runs (job_running_words())
+job_check_update <- function(words, options, ctx) {
+  if (length(words)) {
+    stop("rave job start --type=update takes no arguments.", call. = FALSE)
+  }
+  job_checked(c("update", job_running_words(options)), "Update RAVE")
 }
 
 # The check of a type that takes no words: it runs `rave <words>`

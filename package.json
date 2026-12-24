@@ -1,0 +1,9 @@
+{
+  "name": "ravemanager-dev-tests",
+  "private": true,
+  "description": "Starters for the tests of RAVE's installer and launchers (installer/tests); R CMD check does not run them",
+  "scripts": {
+    "test:installer": "Rscript installer/tests/starter.R installer",
+    "test:launcher": "Rscript installer/tests/starter.R launcher"
+  }
+}

@@ -34,6 +34,17 @@
  * - The New job dialog (Apps, Background Jobs): the chosen type shows its
  *   fields (only those are sent) and the profile when the job is about one;
  *   Run POSTs /configuration/run/, as the Configuration page's buttons do.
+ * - Restart of a failed job (a row of Background Jobs, or of Jobs on Admin
+ *   Tools) POSTs /apps/restart-job/; for a job that changes packages while
+ *   RAVE sessions run, the answer asks first, as for New job.
+ * - Stop all and Delete inactive (the card Jobs of Settings, the owner's)
+ *   POST /admin-tools/jobs/stop-all/ and /admin-tools/jobs/delete-inactive/:
+ *   every person's jobs and sessions that run, or that have ended.
+ * - Hide inactive, one in the header of each card of Apps: RAVE Sessions
+ *   hides the sessions that neither run nor start, Background Jobs the jobs
+ *   that have ended. A class of the card hides them, so it holds when the
+ *   table is drawn again; each card's choice is kept in localStorage, and
+ *   its button says how many rows it hides.
  * - Switch user (the status bar's first entry): its dialog POSTs a name and
  *   a password to /switch-user/; the page loads again as that person. When
  *   it fails, the person stays who they were, and the dialog says why.
@@ -70,6 +81,17 @@
  * - The About page: the module buttons come from /about/modules/; a
  *   button opens the dialog Module Information with /about/module/<id>/.
  *   Open of Logs POSTs /about/open-logs/. What could not be read is a toast.
+ * - The Comments page: the table comes from /comments/table/ (the launcher's
+ *   index, not the comments' files) with the filters and the page; Update
+ *   POSTs /comments/update/, which reads the comment folders first. With no
+ *   filter set and the tab visible, the table is drawn again every minute.
+ *   Ticks are kept by id across pages; "Select all" stands for every comment
+ *   that matches the filters. A row opens the panel on the right with
+ *   /comments/<id>/; its forms POST .../edit/ and .../reply/. Archive POSTs
+ *   /comments/archive/; Export opens /comments/export/ (a zip); Report POSTs
+ *   /comments/report/, and the toast of that action starts the download;
+ *   Reproduce POSTs .../reproduce/, and the address of the new session stays
+ *   on the page as a link once it runs.
  * - A response that is the login page (the sign-in ended) reloads the page.
  */
 (function () {
@@ -82,6 +104,9 @@
     'delete': '/apps/delete/',
     reveal: '/apps/reveal/',
     stopAll: '/apps/stop-all/',
+    adminStopAll: '/admin-tools/jobs/stop-all/',
+    adminDeleteInactive: '/admin-tools/jobs/delete-inactive/',
+    restartJob: '/apps/restart-job/',
     restart: '/admin-tools/restart/',
     switchUser: '/switch-user/',
     logs: '/logs/',
@@ -90,6 +115,7 @@
     profileCheck: '/profile/check/',
     profileSave: '/profile/save/',
     profileSaveAs: '/profile/save-as/',
+    profileNew: '/profile/new/',
     profileImport: '/profile/import/',
     configuration: '/configuration/',
     configSection: '/configuration/section/',
@@ -105,7 +131,13 @@
     toolsToken: '/tools/tokens/',
     aboutModules: '/about/modules/',
     aboutModule: '/about/module/',
-    aboutOpenLogs: '/about/open-logs/'
+    aboutOpenLogs: '/about/open-logs/',
+    comments: '/comments/',
+    commentsTable: '/comments/table/',
+    commentsUpdate: '/comments/update/',
+    commentsArchive: '/comments/archive/',
+    commentsExport: '/comments/export/',
+    commentsReport: '/comments/report/'
   };
   var STATE_MS = 3000;
   var SOON_MS = 1000;
@@ -128,7 +160,9 @@
     theme: 'launcher2.theme',
     terminal: 'launcher2.terminal',
     log: 'launcher2.terminal.log',
-    after: 'launcher2.toast_after'
+    after: 'launcher2.toast_after',
+    sessionsInactive: 'launcher2.sessions.inactive',
+    jobsInactive: 'launcher2.jobs.inactive'
   };
 
   function logError(error) {
@@ -295,7 +329,14 @@
     if (!key) {
       key = 'text-' + level + '-' + hashText(String(text));
     }
-    var ids = [toastId(key)].concat((replaces || []).filter(Boolean).map(toastId));
+    // Each id once: an action's own toast has the action as its key and as
+    // what it replaces, and shownToast() removes every id after the first
+    var ids = [toastId(key)];
+    (replaces || []).filter(Boolean).map(toastId).forEach(function (id) {
+      if (ids.indexOf(id) < 0) {
+        ids.push(id);
+      }
+    });
     var toast = document.createElement('div');
     toast.id = toastId(key);
     toast.className = 'toast show text-bg-' + level;
@@ -430,6 +471,68 @@
     tablesDrawn[id] = html;
   }
 
+  // ---- Apps: Hide inactive -----------------------------------------------------------
+
+  // The cards with a Hide inactive switch, by id: while a card has the class
+  // launcher-hide-inactive, the rows of its table that are not active are
+  // hidden (launcher.css). Each card keeps its own choice.
+  var INACTIVE = {
+    launcher_sessions_card: {
+      key: KEYS.sessionsInactive,
+      hide: 'Hide the RAVE sessions that neither run nor start',
+      show: 'Show the RAVE sessions that neither run nor start again'
+    },
+    launcher_jobs_card: {
+      key: KEYS.jobsInactive,
+      hide: 'Hide the jobs that have ended: done, failed or stopped',
+      show: 'Show the jobs that have ended again'
+    }
+  };
+  var hideInactive = {};
+
+  function showInactiveSwitch() {
+    Object.keys(INACTIVE).forEach(function (id) {
+      var card = document.getElementById(id);
+      if (!card) {
+        return;
+      }
+      var hide = Boolean(hideInactive[id]);
+      card.classList.toggle('launcher-hide-inactive', hide);
+      var button = card.querySelector('[data-launcher-action="toggle-inactive"]');
+      if (!button) {
+        return;
+      }
+      var hidden = card.querySelectorAll('tr.launcher-row-inactive').length;
+      button.setAttribute('aria-pressed', hide ? 'true' : 'false');
+      button.title = hide ? INACTIVE[id].show : INACTIVE[id].hide;
+      var icon = button.querySelector('i');
+      if (icon) {
+        icon.className = 'fas ' + (hide ? 'fa-eye' : 'fa-eye-slash');
+      }
+      var label = button.querySelector('.launcher-inactive-label');
+      if (label) {
+        label.textContent = hide ? 'Show inactive (' + hidden + ')' : 'Hide inactive';
+      }
+    });
+  }
+
+  // The switch of the card `id`
+  function toggleInactive(id) {
+    if (!Object.prototype.hasOwnProperty.call(INACTIVE, id)) {
+      return;
+    }
+    hideInactive[id] = !hideInactive[id];
+    save('localStorage', INACTIVE[id].key, hideInactive[id] ? 'hide' : 'show');
+    showInactiveSwitch();
+  }
+
+  function initInactive() {
+    Object.keys(INACTIVE).forEach(function (id) {
+      hideInactive[id] = load('localStorage', INACTIVE[id].key) === 'hide';
+    });
+    showInactiveSwitch();
+  }
+
   // ---- /state/ ----------------------------------------------------------------
 
   var stateTimer = null;
@@ -437,6 +540,39 @@
   var toastAfter = null;
   // action key -> what to do when the action's toast comes
   var actionDone = {};
+  // recently arrived toasts (bounded), so a callback registered after an
+  // action already finished during a concurrent /state/ poll still fires
+  var RECENT_TOASTS = 20;
+  var recentActionToasts = {};
+  var recentActionOrder = [];
+  var recentJobToasts = {};
+  var recentJobOrder = [];
+
+  function rememberToast(map, order, key, toast) {
+    if (!key) {
+      return;
+    }
+    if (!Object.prototype.hasOwnProperty.call(map, key)) {
+      order.push(key);
+      while (order.length > RECENT_TOASTS) {
+        delete map[order.shift()];
+      }
+    }
+    map[key] = toast;
+  }
+
+  function onActionDone(key, done) {
+    if (!key) {
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(recentActionToasts, key)) {
+      var toast = recentActionToasts[key];
+      delete recentActionToasts[key];
+      done(toast);
+    } else {
+      actionDone[key] = done;
+    }
+  }
 
   // The tab's last toast id, when its last /state/ was less than a minute ago
   function loadAfter() {
@@ -468,11 +604,20 @@
       data.toasts.forEach(function (toast) {
         var action = actionKey(toast);
         showToast(toast.level, toast.text, toast.job || action, [action]);
-        if (action && actionDone[action]) {
-          var done = actionDone[action];
-          delete actionDone[action];
-          done();
+        if (action) {
+          if (actionDone[action]) {
+            var done = actionDone[action];
+            delete actionDone[action];
+            done(toast);
+          } else {
+            rememberToast(recentActionToasts, recentActionOrder, action, toast);
+          }
         }
+        if (toast.job && (toast.level === 'success' || toast.level === 'danger' ||
+            (toast.level === 'info' && /\bwas stopped\b/.test(String(toast.text || ''))))) {
+          rememberToast(recentJobToasts, recentJobOrder, toast.job, toast);
+        }
+        commentsToast(toast);
       });
       // A job that started or ended may change Configuration's lists
       if (data.toasts.length) {
@@ -492,8 +637,31 @@
     showTable('launcher_sessions', data.sessions_html);
     showTable('launcher_jobs', data.jobs_html);
     showTable('launcher_admin_jobs', data.admin_jobs_html);
+    showInactiveSwitch();
     if (Array.isArray(data.remote_servers)) {
       remoteServers = data.remote_servers;
+      var startDlg = document.getElementById('launcher_start');
+      if (startDlg && startDlg.open) {
+        var sForm = startDlg.querySelector('form');
+        var rSel = sForm && sForm.elements.namedItem('remote_profile');
+        var rGroup = sForm && sForm.elements.namedItem('remote_group');
+        var hRem = sForm && sForm.elements.namedItem('remote');
+        var isRestart = sForm && sForm.elements.namedItem('session').value !== '';
+        var srvInfo = hRem && hRem.value ? findRemoteServer(hRem.value) : null;
+        var needProf = rSel && !rSel.value && rSel.options.length <= 1;
+        var needGroup = rGroup && rGroup.disabled && srvInfo && srvInfo.ok && Array.isArray(srvInfo.groups);
+        if (hRem && hRem.value && !isRestart && (needProf || needGroup)) {
+          var prevProf = rSel ? rSel.value : '';
+          var prevGroup = (rGroup && !rGroup.disabled) ? rGroup.value : null;
+          syncStartServer(startDlg, false);
+          if (rSel && prevProf) {
+            selectValue(rSel, prevProf);
+          }
+          if (rGroup && prevGroup !== null && !rGroup.disabled) {
+            selectValue(rGroup, prevGroup);
+          }
+        }
+      }
     }
   }
 
@@ -874,6 +1042,76 @@
     }
   }
 
+  // ---- A package change while RAVE sessions run -----------------------------------
+
+  // A job that changes packages (install, update) is refused while RAVE
+  // runs, unless it is told what to do about it. While sessions run, POST
+  // /configuration/run/ without the field `running` answers 409 {error,
+  // running, choices}: the dialog launcher_running then asks, and its answer
+  // ('stop' or 'ignore', one of `choices`) is posted again as that field.
+  var runningAsked = null;
+
+  // Sets a field of what request() posts: an object, FormData or
+  // URLSearchParams
+  function setField(fields, name, value) {
+    if (fields instanceof FormData || fields instanceof URLSearchParams) {
+      fields.set(name, value);
+    } else {
+      fields[name] = value;
+    }
+  }
+
+  // True when `answer` asks the question: the dialog opens, and
+  // `again(choice)` runs when a choice is made (never after Cancel)
+  function askRunning(answer, again) {
+    var dialog = document.getElementById('launcher_running');
+    var choices = answer.data ? answer.data.choices : null;
+    if (!dialog || answer.status !== 409 || !Array.isArray(choices)) {
+      return false;
+    }
+    dialog.querySelector('.launcher-running-text').textContent = String(answer.data.error || '');
+    var buttons = dialog.querySelectorAll('[data-launcher-running]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].hidden = choices.indexOf(buttons[i].getAttribute('data-launcher-running')) < 0;
+    }
+    runningAsked = again;
+    openDialog(dialog);
+    if (!dialog.hasAttribute('data-launcher-watched')) {
+      // After openDialog()'s own listener, which takes the toasts out of
+      // every dialog: one that is still open under this one gets them back
+      dialog.setAttribute('data-launcher-watched', '');
+      dialog.addEventListener('close', function () {
+        runningAsked = null;
+        var below = document.querySelector('dialog.launcher-dialog[open]');
+        if (below) {
+          placeToasts(below);
+        }
+      });
+    }
+    return true;
+  }
+
+  function initRunning() {
+    var dialog = document.getElementById('launcher_running');
+    if (!dialog) {
+      return;
+    }
+    dialog.addEventListener('click', function (evt) {
+      var target = evt.target;
+      var button = target && typeof target.closest === 'function'
+        ? target.closest('[data-launcher-running]') : null;
+      if (!button) {
+        return;
+      }
+      var again = runningAsked;
+      runningAsked = null;
+      closeDialog(dialog);
+      if (again) {
+        again(button.getAttribute('data-launcher-running'));
+      }
+    });
+  }
+
   // ---- the start dialog -------------------------------------------------------
 
   var remoteServers = [];
@@ -917,8 +1155,15 @@
     var localHost = dialog.querySelector('[data-launcher-local-host]');
     var remoteProfBox = dialog.querySelector('[data-launcher-remote-profile-box]');
     var remoteProfSelect = form.elements.namedItem('remote_profile');
+    var localGroupBox = dialog.querySelector('[data-launcher-local-group-box]');
+    var localGroupSelect = form.elements.namedItem('group');
+    var remoteGroupBox = dialog.querySelector('[data-launcher-remote-group-box]');
+    var remoteGroupSelect = form.elements.namedItem('remote_group');
     if (localFields) {
       localFields.hidden = isRemote && !restart;
+    }
+    if (localGroupBox) {
+      localGroupBox.hidden = isRemote && !restart;
     }
     if (localHost) {
       localHost.hidden = isRemote;
@@ -926,31 +1171,84 @@
     if (remoteProfBox) {
       remoteProfBox.hidden = !(isRemote && !restart);
     }
+    if (remoteGroupBox) {
+      remoteGroupBox.hidden = !(isRemote && !restart);
+    }
     var localProfile = form.elements.namedItem('profile');
     if (localProfile) {
       localProfile.disabled = restart || isRemote;
+    }
+    if (localGroupSelect) {
+      localGroupSelect.disabled = restart || isRemote;
     }
     if (remoteProfSelect) {
       remoteProfSelect.disabled = !(isRemote && !restart);
       if (isRemote && !restart) {
         var srv = findRemoteServer(chosenRemote);
         var list = srv && Array.isArray(srv.profiles) ? srv.profiles : [];
+        var defItem = null;
+        for (var p = 0; p < list.length; p++) {
+          if (list[p] && list[p]['default']) {
+            defItem = list[p];
+            break;
+          }
+        }
+        if (!defItem && list.length === 1) {
+          defItem = list[0];
+        }
         remoteProfSelect.textContent = '';
         var defOpt = document.createElement('option');
         defOpt.value = '';
-        defOpt.textContent = 'Default (server chooses)';
+        if (list.length === 1 && defItem) {
+          defOpt.textContent = (defItem.label || defItem.name) + ' (default)';
+        } else if (defItem) {
+          defOpt.textContent = 'Default \u2014 ' + (defItem.label || defItem.name);
+        } else {
+          defOpt.textContent = 'Default (server chooses)';
+        }
         remoteProfSelect.appendChild(defOpt);
         if (list.length > 1) {
           list.forEach(function (item) {
-            if (!item || !item.name) {
+            if (!item || !item.name || item === defItem || item['default']) {
               return;
             }
             var opt = document.createElement('option');
             opt.value = item.name;
-            opt.textContent = (item.label || item.name) + (item['default'] ? ' (default)' : '');
+            opt.textContent = item.label || item.name;
             remoteProfSelect.appendChild(opt);
           });
         }
+      }
+    }
+    if (remoteGroupSelect) {
+      if (isRemote && !restart) {
+        var rSrv = findRemoteServer(chosenRemote);
+        remoteGroupSelect.textContent = '';
+        if (rSrv && rSrv.ok && Array.isArray(rSrv.groups)) {
+          var noneOpt = document.createElement('option');
+          noneOpt.value = '';
+          noneOpt.textContent = 'None (only me)';
+          remoteGroupSelect.appendChild(noneOpt);
+          rSrv.groups.forEach(function (name) {
+            if (!name) {
+              return;
+            }
+            var gOpt = document.createElement('option');
+            gOpt.value = name;
+            gOpt.textContent = name;
+            remoteGroupSelect.appendChild(gOpt);
+          });
+          selectValue(remoteGroupSelect, rSrv.default_group || '');
+          remoteGroupSelect.disabled = false;
+        } else {
+          var waitOpt = document.createElement('option');
+          waitOpt.value = '';
+          waitOpt.textContent = 'Default (server chooses)';
+          remoteGroupSelect.appendChild(waitOpt);
+          remoteGroupSelect.disabled = true;
+        }
+      } else {
+        remoteGroupSelect.disabled = true;
       }
     }
   }
@@ -991,6 +1289,21 @@
     if (own) {
       own.hidden = !restart;
       own.textContent = restart ? button.getAttribute('data-launcher-profile') || '' : '';
+    }
+    var groupSelect = form.elements.namedItem('group');
+    if (groupSelect && !restart) {
+      selectValue(groupSelect, groupSelect.getAttribute('data-launcher-default') || '');
+    }
+    var restartGroup = dialog.querySelector('[data-launcher-restart-group]');
+    if (restartGroup) {
+      restartGroup.hidden = !restart;
+      restartGroup.textContent = restart ? (button.getAttribute('data-launcher-group') || 'None (only me)') : '';
+    }
+    var groupHelp = dialog.querySelector('[data-launcher-group-help]');
+    if (groupHelp) {
+      groupHelp.textContent = restart
+        ? 'The session keeps this group.'
+        : 'Members of this enabled group can view, open and start this session; only you can stop or delete it.';
     }
     var serverSelect = form.elements.namedItem('server');
     if (serverSelect && !restart) {
@@ -1039,10 +1352,18 @@
         if (rProf && !rProf.disabled && rProf.value) {
           fields.profile = rProf.value;
         }
+        var rGroup = form.elements.namedItem('remote_group');
+        if (rGroup && !rGroup.disabled && !fields.session) {
+          fields.group = rGroup.value;
+        }
       } else {
         var profile = form.elements.namedItem('profile');
         if (profile && !profile.disabled) {
           fields.profile = profile.value;
+        }
+        var group = form.elements.namedItem('group');
+        if (group && !group.disabled && !fields.session) {
+          fields.group = group.value;
         }
         var host = form.elements.namedItem('host');
         if (host) {
@@ -1146,25 +1467,34 @@
       }
       // FormData leaves out the disabled fields: the hidden types' and
       // methods', and the profile of a job that is about none
-      var fields = new FormData(form);
-      submit.disabled = true;
-      request('POST', URLS.configRun, fields).then(function (answer) {
-        if (answer.ok) {
-          closeDialog(dialog);
-          showToast('info', answer.data.text, actionKey(answer.data));
-          var inputs = form.querySelectorAll('fieldset input[type="text"]');
-          for (var i = 0; i < inputs.length; i++) {
-            inputs[i].value = '';
-          }
-          pollSoon();
-        } else {
-          dialogError(answer.data.error || statusText(answer.status));
+      postNewJob(dialog, form, submit, new FormData(form));
+    });
+  }
+
+  // Posts the New job form's `fields`; when RAVE sessions run and the job
+  // changes packages, once more with the choice of the dialog that asks
+  // (askRunning())
+  function postNewJob(dialog, form, submit, fields) {
+    submit.disabled = true;
+    request('POST', URLS.configRun, fields).then(function (answer) {
+      if (answer.ok) {
+        closeDialog(dialog);
+        showToast('info', answer.data.text, actionKey(answer.data));
+        var inputs = form.querySelectorAll('fieldset input[type="text"]');
+        for (var i = 0; i < inputs.length; i++) {
+          inputs[i].value = '';
         }
-      }, function () {
-        dialogError(NO_ANSWER);
-      }).catch(logError).then(function () {
-        submit.disabled = false;
-      });
+        pollSoon();
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        postNewJob(dialog, form, submit, fields);
+      })) {
+        dialogError(answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      dialogError(NO_ANSWER);
+    }).catch(logError).then(function () {
+      submit.disabled = false;
     });
   }
 
@@ -1280,6 +1610,29 @@
     }).catch(logError);
   }
 
+  // Restart of a failed job: its toast says it is restarting, and the new
+  // job's own toast comes through /state/. A job that changes packages while
+  // RAVE sessions run gets the question first (askRunning()). The button
+  // does nothing more until the answer has come.
+  function restartJob(button, fields) {
+    button.disabled = true;
+    request('POST', URLS.restartJob, fields).then(function (answer) {
+      if (answer.ok) {
+        showToast('info', answer.data.text, actionKey(answer.data));
+        pollSoon();
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        restartJob(button, fields);
+      })) {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      showToast('danger', NO_ANSWER);
+    }).catch(logError).then(function () {
+      button.disabled = false;
+    });
+  }
+
   // A row's buttons name the session, and its job when it has one; the view
   // stops or deletes a session through its job
   function act(button) {
@@ -1293,6 +1646,15 @@
       openNewJob();
     } else if (action === 'stop-all') {
       send(URLS.stopAll, { what: button.getAttribute('data-launcher-what') || '' });
+    } else if (action === 'stop-everything') {
+      send(URLS.adminStopAll, {});
+    } else if (action === 'delete-inactive') {
+      send(URLS.adminDeleteInactive, {});
+    } else if (action === 'toggle-inactive') {
+      var card = button.closest('.card');
+      toggleInactive(card ? card.id : '');
+    } else if (action === 'restart-job') {
+      restartJob(button, { job: job });
     } else if (action === 'start') {
       openStart(button, session, remote);
     } else if (action === 'browse') {
@@ -1319,6 +1681,7 @@
 
   var LEAVE_TEXT = 'The changes to this profile are not saved. Leave them?';
   var NO_FILE_TEXT = 'Choose a profile file to import.';
+  var NO_NAME_TEXT = 'Type a name for the profile.';
   var profile = null;
 
   // The name a file's name suggests, as `rave profile import` makes it: the
@@ -1517,28 +1880,52 @@
     sendDialog(dialog, URLS.profileSaveAs, fields);
   }
 
-  // An import opens the new profile: changes on this page are left, after
-  // asking
+  // What the New profile dialog starts from: a profile file (true), or
+  // the default profile, which the page offers first when it is listed
+  function startsFromFile(form) {
+    return checkedValue(form, 'source') !== 'default';
+  }
+
+  // The file box of the New profile dialog shows only for a profile file
+  function showProfileSource(dialog) {
+    var block = dialog.querySelector('[data-launcher-profile-file]');
+    if (block) {
+      block.hidden = !startsFromFile(dialog.querySelector('form'));
+    }
+  }
+
+  // A new profile, a copy of the default profile or of a profile file, opens
+  // once it is made: changes on this page are left, after asking. A copy of
+  // the default profile needs a name; a file's copy takes the file's.
   function submitImport(evt) {
     evt.preventDefault();
     var dialog = profile.importer;
     var form = dialog.querySelector('form');
+    var fromFile = startsFromFile(form);
     var file = form.elements.namedItem('file');
-    if (!file.files || !file.files.length) {
+    var name = form.elements.namedItem('name').value.trim();
+    if (fromFile && (!file.files || !file.files.length)) {
       dialogError(NO_FILE_TEXT);
+      return;
+    }
+    if (!fromFile && !name) {
+      dialogError(NO_NAME_TEXT);
       return;
     }
     if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
       return;
     }
     var fields = new FormData();
-    fields.append('file', file.files[0]);
-    fields.append('name', form.elements.namedItem('name').value.trim());
+    if (fromFile) {
+      fields.append('file', file.files[0]);
+    }
+    fields.append('name', name);
     fields.append('to', checkedValue(form, 'to') || 'user');
-    sendDialog(dialog, URLS.profileImport, fields);
+    sendDialog(dialog, fromFile ? URLS.profileImport : URLS.profileNew, fields);
   }
 
-  // The import dialog's name follows the file's until it is typed over
+  // The New profile dialog: its name follows the file's until it is typed
+  // over, and its file box follows "Start from"
   function initImportDialog() {
     var dialog = profile.importer;
     if (!dialog) {
@@ -1554,18 +1941,36 @@
         name.value = suggested;
       }
     });
+    form.addEventListener('change', function (evt) {
+      if (evt.target && evt.target.name === 'source') {
+        showProfileSource(dialog);
+      }
+    });
     form.addEventListener('submit', submitImport);
   }
 
+  // Opens the New profile dialog on what it needs first: the name for a copy
+  // of the default profile, the file for a profile file
+  function openNewProfile() {
+    var dialog = profile.importer;
+    if (!dialog) {
+      return;
+    }
+    // a browser may bring back an earlier choice of "Start from"
+    showProfileSource(dialog);
+    openProfileDialog(dialog, startsFromFile(dialog.querySelector('form'))
+      ? 'input[name="file"]' : 'input[name="name"]');
+  }
+
   // The menu shows this page's profile until another one opens; [new
-  // profile] opens the import dialog
+  // profile] opens the New profile dialog
   function chooseProfile() {
     var select = profile.select;
     var option = select.options[select.selectedIndex];
     var wanted = select.value;
     if (option && option.hasAttribute('data-launcher-new-profile')) {
       selectValue(select, profile.chosen);
-      openProfileDialog(profile.importer, 'input[name="file"]');
+      openNewProfile();
       return;
     }
     if (hasChanges() && !window.confirm(LEAVE_TEXT)) {
@@ -1622,7 +2027,7 @@
       } else if (what === 'save-as') {
         openProfileDialog(profile.saveAs, 'input[name="name"]');
       } else if (what === 'import') {
-        openProfileDialog(profile.importer, 'input[name="file"]');
+        openNewProfile();
       }
     });
     window.addEventListener('beforeunload', function (evt) {
@@ -1828,7 +2233,10 @@
           done();
         }
         pollSoon();
-      } else {
+      } else if (!askRunning(answer, function (choice) {
+        setField(fields, 'running', choice);
+        startJob(fields, button, done);
+      })) {
         showToast('danger', answer.data.error || statusText(answer.status));
       }
     }, function () {
@@ -2428,6 +2836,744 @@
     }
   }
 
+  // ---- the Comments page ----------------------------------------------------------
+
+  // The table comes from the launcher's index of comments (/comments/table/),
+  // never from the comments' files. It is drawn again when a filter or the
+  // page changes, after Update (which reads the comment folders first) and
+  // after an action that changed it; and by itself every minute, but only
+  // while no filter is set and the tab is visible. Ticked rows are kept by
+  // id across pages and redraws; "Select all N matching" stands for every
+  // comment that matches the filters, on all pages: the launcher applies the
+  // filters again itself. A change of the filters unticks everything, so a
+  // bulk action never takes a row that is no longer shown.
+  var REDRAW_MS = 60000;
+  var commentsUi = null;
+
+  function commentFilters() {
+    var params = new URLSearchParams();
+    var form = commentsUi.form;
+    ['from', 'to', 'subject'].forEach(function (name) {
+      var value = form.elements.namedItem(name).value;
+      if (value) {
+        params.append(name, value);
+      }
+    });
+    var tags = form.querySelectorAll('input[name="tag"]:checked');
+    for (var i = 0; i < tags.length; i++) {
+      params.append('tag', tags[i].value);
+    }
+    if (form.elements.namedItem('archived').checked) {
+      params.append('archived', '1');
+    }
+    return params;
+  }
+
+  // What a bulk action is about: the ticked ids, or the filters with all=1
+  function commentSelection() {
+    var params;
+    if (commentsUi.allMatching) {
+      params = commentFilters();
+      params.append('all', '1');
+    } else {
+      params = new URLSearchParams();
+      params.append('ids', Object.keys(commentsUi.ticked).join(','));
+    }
+    return params;
+  }
+
+  function showTagCount() {
+    var count = commentsUi.form.querySelectorAll('input[name="tag"]:checked').length;
+    commentsUi.tagCount.textContent = count ? '(' + count + ')' : '';
+  }
+
+  function markOpenComment() {
+    var rows = commentsUi.box.querySelectorAll('tr[data-launcher-comment]');
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle('table-active',
+        rows[i].getAttribute('data-launcher-comment') === commentsUi.open);
+    }
+  }
+
+  // The ticks of the rows shown, the count of ticked comments, and whether
+  // the bulk buttons apply
+  function syncComments() {
+    var all = commentsUi.allMatching;
+    var rows = commentsUi.box.querySelectorAll('[data-launcher-comment-tick]');
+    var onPage = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var on = all || !!commentsUi.ticked[rows[i].value];
+      rows[i].checked = on;
+      rows[i].disabled = all;
+      if (on) {
+        onPage++;
+      }
+    }
+    var pageTick = commentsUi.box.querySelector('[data-launcher-comments-tick-page]');
+    if (pageTick) {
+      pageTick.checked = rows.length > 0 && onPage === rows.length;
+      pageTick.disabled = all;
+    }
+    commentsUi.all.checked = all;
+    commentsUi.all.disabled = commentsUi.count === 0;
+    commentsUi.total.textContent = String(commentsUi.count);
+    var number = all ? commentsUi.count : Object.keys(commentsUi.ticked).length;
+    commentsUi.tickedText.textContent = number ? plural(number, 'comment') + ' ticked' : '';
+    var buttons = commentsUi.root.querySelectorAll(
+      '[data-launcher-comments="archive"], [data-launcher-comments="unarchive"], ' +
+      '[data-launcher-comments="export"], [data-launcher-comments="report"]');
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].disabled = number === 0;
+    }
+    var reportMenu = commentsUi.root.querySelector('[data-launcher-comments-report-menu]');
+    if (reportMenu) {
+      reportMenu.classList.toggle('launcher-menu-disabled', number === 0);
+      var summary = reportMenu.querySelector('summary');
+      if (summary) {
+        summary.setAttribute('aria-disabled', number === 0 ? 'true' : 'false');
+        summary.tabIndex = number === 0 ? -1 : 0;
+      }
+      if (number === 0) {
+        reportMenu.removeAttribute('open');
+      }
+    }
+  }
+
+  function showLastReport(url) {
+    var link = commentsUi.lastReport;
+    if (typeof url !== 'string' || !link) {
+      return;
+    }
+    link.hidden = !url;
+    link.setAttribute('href', url);
+  }
+
+  // The tags and subjects the filters offer, when they changed; a ticked
+  // tag or a chosen subject that is no longer offered stays, so that it can
+  // be taken away
+  function showCommentMenus(tags, subjects) {
+    var form = commentsUi.form;
+    if (Array.isArray(tags)) {
+      var ticked = {};
+      var boxes = form.querySelectorAll('input[name="tag"]:checked');
+      for (var i = 0; i < boxes.length; i++) {
+        ticked[boxes[i].value] = true;
+      }
+      var names = tags.filter(function (tag) {
+        return typeof tag === 'string';
+      });
+      Object.keys(ticked).forEach(function (tag) {
+        if (names.indexOf(tag) < 0) {
+          names.push(tag);
+        }
+      });
+      var signature = JSON.stringify(names);
+      if (signature !== commentsUi.tagsDrawn) {
+        commentsUi.tagsDrawn = signature;
+        var list = commentsUi.tagList;
+        list.textContent = '';
+        if (!names.length) {
+          var none = document.createElement('span');
+          none.className = 'small text-muted';
+          none.textContent = 'No comment has a tag yet.';
+          list.appendChild(none);
+        }
+        names.forEach(function (tag) {
+          var label = document.createElement('label');
+          label.className = 'form-check';
+          var box = document.createElement('input');
+          box.type = 'checkbox';
+          box.className = 'form-check-input';
+          box.name = 'tag';
+          box.value = tag;
+          box.checked = !!ticked[tag];
+          var text = document.createElement('span');
+          text.className = 'form-check-label';
+          text.textContent = tag;
+          label.appendChild(box);
+          label.appendChild(text);
+          list.appendChild(label);
+        });
+      }
+    }
+    if (Array.isArray(subjects)) {
+      var select = form.elements.namedItem('subject');
+      var chosen = select.value;
+      var chosenLabel = select.selectedIndex >= 0 ? select.options[select.selectedIndex].text : '';
+      var items = subjects.filter(function (item) {
+        return item && typeof item.key === 'string';
+      });
+      if (chosen && !items.some(function (item) { return item.key === chosen; })) {
+        items.push({ key: chosen, label: chosenLabel });
+      }
+      var drawn = JSON.stringify(items);
+      if (drawn !== commentsUi.subjectsDrawn) {
+        commentsUi.subjectsDrawn = drawn;
+        select.textContent = '';
+        [{ key: '', label: 'All' }].concat(items).forEach(function (item) {
+          var option = document.createElement('option');
+          option.value = item.key;
+          option.textContent = String(item.label || item.key);
+          select.appendChild(option);
+        });
+        select.value = chosen;
+      }
+    }
+    showTagCount();
+  }
+
+  function drawComments(data) {
+    commentsUi.box.innerHTML = data.html;
+    commentsUi.page = typeof data.page === 'number' ? data.page : 1;
+    commentsUi.count = typeof data.count === 'number' ? data.count : 0;
+    commentsUi.drawn = Date.now();
+    if (typeof data.updated === 'string') {
+      commentsUi.updated.textContent = data.updated || 'not yet';
+    }
+    showLastReport(data.last_report);
+    showCommentMenus(data.tags, data.subjects);
+    if (!commentsUi.count) {
+      commentsUi.allMatching = false;
+      commentsUi.ticked = {};
+    } else if (commentsUi.page === 1) {
+      var shown = commentsUi.box.querySelectorAll('[data-launcher-comment-tick]');
+      if (shown.length >= commentsUi.count) {
+        var present = {};
+        for (var i = 0; i < shown.length; i++) {
+          present[shown[i].value] = true;
+        }
+        Object.keys(commentsUi.ticked).forEach(function (id) {
+          if (!present[id]) {
+            delete commentsUi.ticked[id];
+          }
+        });
+      }
+    }
+    markOpenComment();
+    syncComments();
+  }
+
+  // Draws the table again: `page` (else the one shown); `update` reads the
+  // comment folders first (Update); `quiet` says nothing when it fails (the
+  // redraw of every minute, or one that follows an action's own answer)
+  function loadComments(options) {
+    options = options || {};
+    var token = ++commentsUi.token;
+    commentsUi.loading++;
+    var params = commentFilters();
+    params.append('page', String(options.page || commentsUi.page));
+    var asked = options.update
+      ? request('POST', URLS.commentsUpdate, params)
+      : request('GET', URLS.commentsTable + '?' + params.toString());
+    return asked.then(function (answer) {
+      commentsUi.loading--;
+      if (options.update && answer.ok && answer.data.text) {
+        showToast('success', answer.data.text, 'comments-update');
+      }
+      // A newer request counts: the filters changed meanwhile
+      if (token !== commentsUi.token) {
+        // The scan just finished: redraw once so the newer view sees it
+        if (options.update && answer.ok) {
+          loadComments({ quiet: true });
+        }
+        return;
+      }
+      if (answer.ok && typeof answer.data.html === 'string') {
+        drawComments(answer.data);
+      } else if (!options.quiet) {
+        showToast('danger', answer.data.error || statusText(answer.status), 'comments-table');
+      }
+    }, function () {
+      commentsUi.loading--;
+      if (!options.quiet) {
+        showToast('danger', NO_ANSWER, 'comments-table');
+      }
+    }).catch(logError);
+  }
+
+  function scheduleCommentRedraw() {
+    if (commentsUi.timer !== null) {
+      clearTimeout(commentsUi.timer);
+    }
+    commentsUi.timer = setTimeout(redrawComments, REDRAW_MS);
+  }
+
+  // Every minute: only with no filter set, never in a background tab
+  // (commentsVisible() draws it when the tab shows again), and not while
+  // the table is being read (its answer would be dropped for this one)
+  function redrawComments() {
+    commentsUi.timer = null;
+    if (document.visibilityState === 'visible' && commentFilters().toString() === '' &&
+        !commentsUi.loading) {
+      loadComments({ quiet: true });
+    }
+    scheduleCommentRedraw();
+  }
+
+  function commentsVisible() {
+    if (commentsUi && Date.now() - commentsUi.drawn >= REDRAW_MS) {
+      redrawComments();
+    }
+  }
+
+  function filtersChanged() {
+    commentsUi.ticked = {};
+    commentsUi.allMatching = false;
+    showTagCount();
+    loadComments({ page: 1 });
+  }
+
+  // -- the panel of one comment
+
+  function setCommentOpen(open) {
+    document.body.classList.toggle('launcher-comment-open', open);
+    commentsUi.drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (!open) {
+      // a closed panel shows no comment: its buttons and forms do nothing
+      commentsUi.open = null;
+      // the answer of a comment still being read is dropped
+      commentsUi.openToken++;
+      markOpenComment();
+    }
+  }
+
+  // The panel's content. commentsUi.open is the comment the panel shows,
+  // read from the content itself: the one its buttons and forms act on,
+  // never a comment that was asked for and could not be shown.
+  function showComment(data) {
+    commentsUi.body.innerHTML = data.html;
+    var root = commentsUi.body.querySelector('[data-launcher-comment-id]');
+    commentsUi.title.textContent = (root && root.getAttribute('data-launcher-comment-title')) || 'Comment';
+    commentsUi.open = root ? root.getAttribute('data-launcher-comment-id') : null;
+    markOpenComment();
+  }
+
+  // Opens the panel on a comment, or reads it again (`keep`: where the panel
+  // was scrolled to stays). Until the answer is shown, the panel and
+  // commentsUi.open stay on the comment shown before.
+  function openComment(id, keep) {
+    var token = ++commentsUi.openToken;
+    request('GET', URLS.comments + encodeURIComponent(id) + '/').then(function (answer) {
+      if (token !== commentsUi.openToken) {
+        return;
+      }
+      if (answer.ok && typeof answer.data.html === 'string') {
+        var top = commentsUi.body.scrollTop;
+        showComment(answer.data);
+        commentsUi.body.scrollTop = keep ? top : 0;
+        setCommentOpen(true);
+      } else {
+        // gone, or no longer the person's to see: the table says the same
+        showToast('danger', answer.data.error || statusText(answer.status));
+        setCommentOpen(false);
+        loadComments({ quiet: true });
+      }
+    }, function () {
+      // the panel keeps the comment it shows
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  // A POST about comments: `done(data)` when it worked, else a toast
+  function commentPost(url, fields, button, done) {
+    if (button) {
+      button.disabled = true;
+    }
+    var restore = function () {
+      if (button) {
+        button.disabled = false;
+        if (commentsUi && commentsUi.root.contains(button)) {
+          syncComments();
+        }
+      }
+    };
+    request('POST', url, fields).then(function (answer) {
+      restore();
+      if (answer.ok) {
+        done(answer.data);
+      } else {
+        showToast('danger', answer.data.error || statusText(answer.status));
+      }
+    }, function () {
+      restore();
+      showToast('danger', NO_ANSWER);
+    }).catch(logError);
+  }
+
+  // Edit of the comment or of a reply: its form in place of its text
+  function toggleCommentForm(part, editing) {
+    var form = part.querySelector('[data-launcher-comment-form]');
+    if (!form) {
+      return;
+    }
+    var text = part.querySelector('.launcher-comment-text');
+    var button = part.querySelector('[data-launcher-comment-do="edit"]');
+    form.hidden = !editing;
+    if (text) {
+      text.hidden = editing;
+    }
+    if (button) {
+      button.hidden = editing;
+    }
+    if (editing) {
+      var area = form.querySelector('textarea');
+      if (area) {
+        area.focus();
+      }
+    } else {
+      form.reset();
+    }
+  }
+
+  // Save of the comment's form (edit) or of a reply's (reply): the answer
+  // is the panel again
+  function submitComment(form) {
+    var id = commentsUi.open;
+    var kind = form.getAttribute('data-launcher-comment-form');
+    if (!id || (kind !== 'edit' && kind !== 'reply')) {
+      return;
+    }
+    var submit = form.querySelector('[type="submit"]');
+    if (submit && submit.disabled) {
+      return;
+    }
+    var url = URLS.comments + encodeURIComponent(id) + '/' + kind + '/';
+    commentPost(url, new URLSearchParams(new FormData(form)), submit,
+      function (data) {
+        if (commentsUi.open === id && typeof data.html === 'string') {
+          var top = commentsUi.body.scrollTop;
+          showComment(data);
+          commentsUi.body.scrollTop = top;
+        }
+        showToast('success', data.text, 'comment-saved');
+        loadComments({ quiet: true });
+      });
+  }
+
+  function archiveComments(params, archive, button, done) {
+    params.append('archive', archive ? '1' : '0');
+    commentPost(URLS.commentsArchive, params, button, function (data) {
+      showToast('success', data.text, 'comments-archive');
+      done();
+    });
+  }
+
+  // The browser opens the zip's address: the page stays, the download starts
+  function exportComments(params) {
+    window.location.assign(URLS.commentsExport + '?' + params.toString());
+  }
+
+  // A report is made in the background: its toast (of /state/) says when it
+  // is ready, and then its download starts, if this page is still open
+  function reportComments(params, format, button) {
+    params.append('format', format);
+    commentPost(URLS.commentsReport, params, button, function (data) {
+      var key = actionKey(data);
+      showToast('info', data.text, key);
+      if (key && typeof data.url === 'string') {
+        onActionDone(key, function (toast) {
+          if (toast && toast.level === 'success') {
+            showLastReport(data.url);
+            window.location.assign(data.url);
+          }
+        });
+      }
+      pollSoon();
+    });
+  }
+
+  // Reproduce: the launcher starts a session; the toast of that action
+  // names its job, and the job's toast, once the session runs, where
+  // (commentsToast())
+  function reproduceComment(button) {
+    var url = URLS.comments + encodeURIComponent(commentsUi.open) + '/reproduce/';
+    commentPost(url, {}, button, function (data) {
+      var key = actionKey(data);
+      showToast('info', data.text, key);
+      if (key) {
+        onActionDone(key, function (toast) {
+          if (toast && toast.job && toast.level !== 'danger') {
+            commentsUi.jobs[toast.job] = true;
+            if (Object.prototype.hasOwnProperty.call(recentJobToasts, toast.job)) {
+              var finished = recentJobToasts[toast.job];
+              delete recentJobToasts[toast.job];
+              commentsToast(finished);
+            }
+          }
+        });
+      }
+      pollSoon();
+    });
+  }
+
+  // The notice is in the card and in the panel, which covers part of the
+  // card while it is open: both say the same, and close together
+  function showCommentNotice(text, url) {
+    var notices = document.querySelectorAll('[data-launcher-comments-notice]');
+    for (var i = 0; i < notices.length; i++) {
+      var notice = notices[i];
+      if (url) {
+        notice.querySelector('[data-launcher-comments-notice-text]').textContent = text;
+        var link = notice.querySelector('[data-launcher-comments-notice-link]');
+        link.textContent = url;
+        link.setAttribute('href', url);
+      }
+      notice.hidden = !url;
+    }
+  }
+
+  // Every toast of /state/ passes here. The session that Reproduce started
+  // runs: its toast goes after 2 s, so the page keeps the address, as a link,
+  // until it is closed.
+  function commentsToast(toast) {
+    if (!commentsUi || !toast || !toast.job || !commentsUi.jobs[toast.job]) {
+      return;
+    }
+    if (toast.level === 'danger' ||
+        (toast.level === 'info' && /\bwas stopped\b/.test(String(toast.text || '')))) {
+      delete commentsUi.jobs[toast.job];
+      return;
+    }
+    var found = /https?:\/\/[^\s<>"]+/.exec(String(toast.text || ''));
+    if (toast.level !== 'success' || !found) {
+      return;
+    }
+    delete commentsUi.jobs[toast.job];
+    showCommentNotice('The new session runs with the comment\'s settings:',
+      found[0].replace(/[.,;:!?)\]]+$/, ''));
+  }
+
+  // -- clicks and changes
+
+  // The buttons of the card: Update, Clear filters, the bulk actions
+  function commentsButton(button) {
+    var what = button.getAttribute('data-launcher-comments');
+    var afterBulk = function () {
+      commentsUi.ticked = {};
+      commentsUi.allMatching = false;
+      syncComments();
+      loadComments();
+      if (commentsUi.open) {
+        openComment(commentsUi.open, true);
+      }
+    };
+    if (what === 'update') {
+      button.disabled = true;
+      loadComments({ update: true }).then(function () {
+        button.disabled = false;
+      });
+    } else if (what === 'clear') {
+      commentsUi.form.reset();
+      filtersChanged();
+    } else if (what === 'archive' || what === 'unarchive') {
+      archiveComments(commentSelection(), what === 'archive', button, afterBulk);
+    } else if (what === 'export') {
+      exportComments(commentSelection());
+    } else if (what === 'report') {
+      reportComments(commentSelection(), button.getAttribute('data-launcher-format') || 'html', button);
+      var menu = button.closest('details');
+      if (menu) {
+        menu.removeAttribute('open');
+      }
+    } else if (what === 'notice-close') {
+      showCommentNotice('', '');
+    }
+  }
+
+  function clickComments(evt) {
+    var target = evt.target;
+    if (!target || typeof target.closest !== 'function') {
+      return;
+    }
+    var button = target.closest('[data-launcher-comments]');
+    if (button) {
+      evt.preventDefault();
+      if (!button.disabled) {
+        commentsButton(button);
+      }
+      return;
+    }
+    var page = target.closest('[data-launcher-comments-goto]');
+    if (page) {
+      var number = parseInt(page.getAttribute('data-launcher-comments-goto'), 10);
+      if (!isNaN(number)) {
+        loadComments({ page: number });
+      }
+      return;
+    }
+    // A tick, a link, a menu: not a click on the row
+    if (target.closest('input, a, button, label, summary')) {
+      return;
+    }
+    var row = target.closest('tr[data-launcher-comment]');
+    if (row) {
+      openComment(row.getAttribute('data-launcher-comment'));
+    }
+  }
+
+  function changeComments(evt) {
+    var target = evt.target;
+    if (!target || typeof target.matches !== 'function') {
+      return;
+    }
+    if (target.matches('[data-launcher-comment-tick]')) {
+      if (target.checked) {
+        commentsUi.ticked[target.value] = true;
+      } else {
+        delete commentsUi.ticked[target.value];
+      }
+      syncComments();
+    } else if (target.matches('[data-launcher-comments-tick-page]')) {
+      var rows = commentsUi.box.querySelectorAll('[data-launcher-comment-tick]');
+      for (var i = 0; i < rows.length; i++) {
+        if (target.checked) {
+          commentsUi.ticked[rows[i].value] = true;
+        } else {
+          delete commentsUi.ticked[rows[i].value];
+        }
+      }
+      syncComments();
+    } else if (target === commentsUi.all) {
+      commentsUi.allMatching = target.checked;
+      commentsUi.ticked = {};
+      syncComments();
+    } else if (commentsUi.form.contains(target)) {
+      filtersChanged();
+    }
+  }
+
+  // The buttons of the panel
+  function clickComment(evt) {
+    var target = evt.target;
+    if (!target || typeof target.closest !== 'function') {
+      return;
+    }
+    if (target.closest('[data-launcher-comment-close]')) {
+      setCommentOpen(false);
+      return;
+    }
+    if (target.closest('[data-launcher-comments="notice-close"]')) {
+      showCommentNotice('', '');
+      return;
+    }
+    var button = target.closest('[data-launcher-comment-do]');
+    var id = commentsUi.open;
+    if (!button || !id) {
+      return;
+    }
+    evt.preventDefault();
+    if (button.getAttribute('aria-disabled') === 'true') {
+      showToast('info', button.getAttribute('title') || '');
+      return;
+    }
+    var what = button.getAttribute('data-launcher-comment-do');
+    var part = button.closest('[data-launcher-comment-part]');
+    var one = new URLSearchParams();
+    one.append('ids', id);
+    if (what === 'edit' && part) {
+      toggleCommentForm(part, true);
+    } else if (what === 'cancel' && part) {
+      toggleCommentForm(part, false);
+    } else if (what === 'archive' || what === 'unarchive') {
+      archiveComments(one, what === 'archive', button, function () {
+        delete commentsUi.ticked[id];
+        loadComments({ quiet: true });
+        if (commentsUi.open === id) {
+          openComment(id, true);
+        }
+      });
+    } else if (what === 'export') {
+      exportComments(one);
+    } else if (what === 'report') {
+      reportComments(one, 'html', button);
+    } else if (what === 'reproduce') {
+      reproduceComment(button);
+    }
+  }
+
+  // A menu (<details class="launcher-menu">) closes at a click outside it
+  function closeMenus(evt) {
+    var menus = document.querySelectorAll('details.launcher-menu[open]');
+    for (var i = 0; i < menus.length; i++) {
+      if (!menus[i].contains(evt.target)) {
+        menus[i].removeAttribute('open');
+      }
+    }
+  }
+
+  function initComments() {
+    var root = document.getElementById('launcher_comments');
+    var box = document.getElementById('launcher_comments_table');
+    var drawer = document.getElementById('launcher_comment');
+    if (!root || !box || !drawer) {
+      return;
+    }
+    var foot = box.querySelector('[data-launcher-comments-count]');
+    commentsUi = {
+      root: root,
+      box: box,
+      drawer: drawer,
+      form: root.querySelector('[data-launcher-comments-filters]'),
+      all: root.querySelector('[data-launcher-comments-all]'),
+      total: root.querySelector('[data-launcher-comments-total]'),
+      tickedText: root.querySelector('[data-launcher-comments-ticked]'),
+      tagList: root.querySelector('[data-launcher-comments-tag-list]'),
+      tagCount: root.querySelector('[data-launcher-comments-tag-count]'),
+      updated: root.querySelector('[data-launcher-comments-updated]'),
+      lastReport: root.querySelector('[data-launcher-comments-last-report]'),
+      title: drawer.querySelector('[data-launcher-comment-title]'),
+      body: drawer.querySelector('[data-launcher-comment-body]'),
+      // the ids of the ticked comments, on any page
+      ticked: {},
+      allMatching: false,
+      page: foot ? parseInt(foot.getAttribute('data-launcher-comments-page'), 10) || 1 : 1,
+      count: foot ? parseInt(foot.getAttribute('data-launcher-comments-count'), 10) || 0 : 0,
+      drawn: Date.now(),
+      token: 0,
+      // the table requests on their way
+      loading: 0,
+      // the id of the comment in the panel
+      open: null,
+      openToken: 0,
+      timer: null,
+      // the jobs of the sessions Reproduce started, until they run
+      jobs: {},
+      tagsDrawn: '',
+      subjectsDrawn: ''
+    };
+    // A page that the browser brings back (Back) keeps its form's values
+    commentsUi.form.reset();
+    root.addEventListener('click', clickComments);
+    root.addEventListener('change', changeComments);
+    root.addEventListener('keydown', function (evt) {
+      var row = evt.target && evt.target.matches && evt.target.matches('tr[data-launcher-comment]')
+        ? evt.target : null;
+      if (row && evt.key === 'Enter') {
+        openComment(row.getAttribute('data-launcher-comment'));
+      }
+    });
+    commentsUi.form.addEventListener('submit', function (evt) {
+      evt.preventDefault();
+    });
+    drawer.addEventListener('click', clickComment);
+    drawer.addEventListener('submit', function (evt) {
+      evt.preventDefault();
+      submitComment(evt.target);
+    });
+    // Escape closes the panel, but not while typing in one of its forms:
+    // what was typed would be lost
+    document.addEventListener('keydown', function (evt) {
+      var typing = evt.target && evt.target.matches && evt.target.matches('textarea, input, select');
+      if (evt.key === 'Escape' && commentsUi.open && !typing && !document.querySelector('dialog[open]')) {
+        setCommentOpen(false);
+      }
+    });
+    document.addEventListener('click', closeMenus);
+    syncComments();
+    showTagCount();
+    scheduleCommentRedraw();
+  }
+
   // ---- the theme ------------------------------------------------------------------
 
   function applyTheme(dark) {
@@ -2528,17 +3674,21 @@
     initTerminal();
     initDialog();
     initNewJob();
+    initInactive();
+    initRunning();
     initSwitch();
     initProfile();
     initConfiguration();
     initAbout();
     initAdminTools();
     initHttps();
+    initComments();
     toastAfter = loadAfter();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
         scheduleState(0);
         scheduleLog(0);
+        commentsVisible();
       }
     });
     scheduleState(0);

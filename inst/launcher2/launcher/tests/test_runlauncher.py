@@ -1,8 +1,9 @@
 """Tests of `manage.py runlauncher` (launcher/management/commands/runlauncher.py).
 
 DATA_DIR is a scratch folder holding a settings.dcf. `serve`, `open_browser`,
-`start_https` (the first start's certificate request) and the poller are
-replaced by recorders, and the frontend is one whose Caddy is a stand-in
+`start_https` (the first start's certificate request), the poller and the
+indexer of comments are replaced by recorders, and the frontend is one whose
+Caddy is a stand-in
 script (tests/fake_broker.py): no server starts, no browser opens, no port
 is bound, no broker is asked.
 """
@@ -19,6 +20,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from launcher.auth import owner_username
+from launcher.comments import get_indexer, set_indexer
 from launcher.dcf import DcfFile
 from launcher.frontend import NO_CADDY, Frontend, set_frontend
 from launcher.management.commands import runlauncher
@@ -78,6 +80,11 @@ class RunLauncherTests(TestCase):
         self._old_poller = get_poller()
         set_poller(RecordingPoller(self.poller_calls))
         self.addCleanup(set_poller, self._old_poller)
+        # the indexer of comments starts and stops with the poller
+        self.indexer_calls = []
+        self._old_indexer = get_indexer()
+        set_indexer(RecordingPoller(self.indexer_calls))
+        self.addCleanup(set_indexer, self._old_indexer)
         self.caddy = CaddyStandIn(self.folder)
         self.frontend = Frontend(self.folder / "tls", str(self.caddy.path), startup=0.3)
         set_frontend(self.frontend)
@@ -115,6 +122,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(kwargs["threads"], 4)
         self.assertEqual(kwargs["ident"], "RAVE launcher")
         self.assertEqual(self.poller_calls, ["start", "stop"])
+        self.assertEqual(self.indexer_calls, ["start", "stop"])
         self.assertEqual(seen["calls_so_far"], ["start"])
         self.assertTrue(self.owner_exists())
         record = DcfFile(self.folder / "launcher.lock").read()
@@ -287,6 +295,7 @@ class RunLauncherTests(TestCase):
             self.assertIn("19999", lock.read_text())
         self.assertEqual(self.serve_calls, [])
         self.assertEqual(self.poller_calls, [])
+        self.assertEqual(self.indexer_calls, [])
 
     def test_a_port_in_use_exits_1_naming_the_settings_file(self):
         self.serve_effect = OSError(errno.EADDRINUSE, "Address already in use")
@@ -317,6 +326,7 @@ class RunLauncherTests(TestCase):
         self.serve_effect = KeyboardInterrupt()
         self.run_command("--no-browser")
         self.assertEqual(self.poller_calls, ["start", "stop"])
+        self.assertEqual(self.indexer_calls, ["start", "stop"])
 
     def test_launcher_record_written_with_owner_pid_and_not_clobbered_when_locked(self):
         record_path = self.folder / "Launcher" / "launcher.dcf"

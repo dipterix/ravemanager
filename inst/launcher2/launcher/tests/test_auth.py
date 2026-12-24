@@ -20,9 +20,14 @@ from launcher import net
 from launcher.auth import (
     LocalOwnerMiddleware,
     allowed_profile,
+    can_manage_session,
+    default_group_for,
     is_local,
     owner_user,
     owner_username,
+    resolve_session_group,
+    session_owner_label,
+    start_groups_for,
     visible_jobs,
     visible_sessions,
 )
@@ -233,6 +238,57 @@ class SignInTests(TestCase):
                          ["session-a"])
         self.assertEqual(list(visible_jobs(AnonymousUser())), [])
         self.assertEqual(list(visible_sessions(AnonymousUser())), [])
+
+    def test_session_group_visibility_management_and_labels(self):
+        owner = owner_user()
+        alice = User.objects.create_user("alice", password="pw")
+        bob = User.objects.create_user("bob", password="pw")
+        carol = User.objects.create_user("carol", password="pw")
+        alpha = Group.objects.create(name="alpha")
+        beta = Group.objects.create(name="beta")
+        off = Group.objects.create(name="off")
+        bare = Group.objects.create(name="bare")
+        GroupSettings.objects.create(group=alpha, profile="/p/a.dcf", enabled=True)
+        GroupSettings.objects.create(group=beta, profile="/p/b.dcf", enabled=True)
+        GroupSettings.objects.create(group=off, profile="/p/o.dcf", enabled=False)
+        alice.groups.add(alpha, beta, off, bare)
+        bob.groups.add(alpha, off)
+        carol.groups.add(beta)
+
+        self.assertEqual([g.name for g in start_groups_for(alice)], ["alpha", "beta"])
+        self.assertEqual(default_group_for(alice), alpha)
+        self.assertEqual([g.name for g in start_groups_for(owner)], ["alpha", "beta"])
+        self.assertIsNone(default_group_for(owner))
+        self.assertEqual(resolve_session_group(alice, None), (True, alpha))
+        self.assertEqual(resolve_session_group(alice, ""), (True, None))
+        self.assertEqual(resolve_session_group(alice, "beta"), (True, beta))
+        self.assertEqual(resolve_session_group(alice, "off"), (False, None))
+        self.assertEqual(resolve_session_group(alice, "bare"), (False, None))
+        self.assertEqual(resolve_session_group(bob, "beta"), (False, None))
+        self.assertEqual(resolve_session_group(owner, None), (True, None))
+        self.assertEqual(resolve_session_group(owner, "alpha"), (True, alpha))
+
+        s_alpha = Session.objects.create(id="s-alpha", user=alice, group=alpha)
+        s_beta = Session.objects.create(id="s-beta", user=alice, group=beta)
+        s_priv = Session.objects.create(id="s-priv", user=alice, group=None)
+        s_off = Session.objects.create(id="s-off", user=alice, group=off)
+        s_owner = Session.objects.create(id="s-owner", user=owner, group=None)
+
+        self.assertEqual(session_owner_label(s_alpha), "alpha:alice")
+        self.assertEqual(session_owner_label(s_priv), "-:alice")
+        self.assertEqual(session_owner_label(s_owner), f"-:{owner.username}")
+        self.assertEqual(set(visible_sessions(bob).values_list("id", flat=True)), {"s-alpha"})
+        self.assertEqual(set(visible_sessions(carol).values_list("id", flat=True)), {"s-beta"})
+        self.assertEqual(set(visible_sessions(alice).values_list("id", flat=True)),
+                         {"s-alpha", "s-beta", "s-priv", "s-off"})
+        self.assertEqual(set(visible_sessions(owner).values_list("id", flat=True)),
+                         {"s-alpha", "s-beta", "s-priv", "s-off", "s-owner"})
+        self.assertTrue(can_manage_session(alice, s_alpha))
+        self.assertTrue(can_manage_session(owner, s_alpha))
+        self.assertFalse(can_manage_session(bob, s_alpha))
+        # kicking bob out of alpha hides s-alpha immediately
+        bob.groups.remove(alpha)
+        self.assertEqual(list(visible_sessions(bob).values_list("id", flat=True)), [])
 
 
 class AdminTests(TestCase):

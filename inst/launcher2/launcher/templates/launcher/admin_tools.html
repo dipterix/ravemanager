@@ -1,5 +1,5 @@
 {% extends "launcher/base.html" %}
-{% block title %}Tools{% endblock %}
+{% block title %}Settings{% endblock %}
 {% block content %}
 <div id="launcher_admin_tools">
   <div id="launcher_remotes_card" class="card card-single ravedash-input-card" data-title="Remote Server">
@@ -48,7 +48,13 @@
   </div>
 
   <div id="launcher_admin_jobs_card" class="card card-single ravedash-input-card" data-title="Jobs">
-    <div class="card-header"><h5 class="card-title">Jobs</h5></div>
+    <div class="card-header">
+      <h5 class="card-title">Jobs</h5>
+      <div class="card-tools">
+        <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-everything" data-launcher-confirm="Stop all?" title="Stop every job and RAVE session of every person that is queued, starting or running"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="delete-inactive" data-launcher-confirm="Delete inactive?" title="Delete every job and RAVE session of every person that is done, failed or stopped, with its log and folder"><i class="fas fa-trash-can" aria-hidden="true"></i> Delete inactive</button>
+      </div>
+    </div>
     <div class="card-body">
       <div id="launcher_admin_jobs" class="launcher-scroll-x">{% include "launcher/_admin_jobs.html" %}</div>
     </div>

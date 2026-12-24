@@ -158,7 +158,8 @@ class CannedOutputTests(unittest.TestCase):
         self.assertEqual(tuple(shown),
                          PROFILE_KEYS + ("fields", "problems", "templates", "folders"))
         for field in shown["fields"]:
-            self.assertEqual(tuple(field), ("field", "value", "description", "editable"))
+            self.assertEqual(tuple(field),
+                             ("field", "value", "description", "editable", "default"))
         self.assertEqual(tuple(shown["folders"]), ("user", "application"))
         self.assertEqual(
             tuple(shown["folders"]["user"]), ("path", "writable"))

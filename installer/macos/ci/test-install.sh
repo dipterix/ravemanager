@@ -24,15 +24,19 @@
 #      in RAVE's Python: the environment is complete
 #   7. rave start answers, for the administrator, then for the standard
 #      account (offline), whose start changes nothing that only
-#      administrators may change; for each account, a RAVE session as a job
+#      administrators may change (it writes only into data/, the template
+#      folder and the accounts' own folders, UserPreferences/shared/users);
+#      for each account, a RAVE session as a job
 #      (`rave job start --type=rave_session --wait` prints "runs at", `rave
 #      job list --json` has it running, `rave job stop` stops it, `rave job
 #      delete` removes it)
 #   8. the build record and the shared folder: <build>/UPDATED (root:admin,
 #      664, "RAVE installer <BuildId>"); UserPreferences/shared (root:staff,
-#      group writable, the inherited staff entry); files a standard account
-#      adds under it, which the administrator changes and deletes; each
-#      account's snippet folder links to the shared one
+#      group writable, the inherited staff entry), and so its folders data
+#      and users; files a standard account adds under it, which the
+#      administrator changes and deletes; each account's snippet folder, in
+#      its own folder under UserPreferences/shared/users, links to the shared
+#      one, and nothing is linked in the account's own R cache folder
 #   9. as the administrator, with the network: `rave install r-<small>`
 #      changes UPDATED;
 #      `rave install pip-<small>` and `py-<small>` leave numpy and scipy as
@@ -157,14 +161,22 @@ check_staff_folder() {
   /bin/ls -led "$path" | /usr/bin/grep -Eq 'group:staff allow .*file_inherit,directory_inherit'
 }
 
-# check_snippet_link <as_admin or as_standard>: the account's snippet folder
-# is a link to the shared one (made by the account's first start)
+# check_snippet_link <as_admin or as_standard>: with the installer's profile,
+# R's cache folder of an account is its own folder inside the shared one
+# (paths/r_user_cache: UserPreferences/shared/users/<account>/cache). The
+# account's snippet folder there is a link to the shared snippets, made by
+# the account's first start. Nothing is linked in the account's own R cache
+# folder (~/Library/Caches/org.R-project.R), which a RAVE installed without
+# the installer uses.
 check_snippet_link() {
-  local as=$1 link
-  link=$("$as" 'readlink "$HOME/Library/Caches/org.R-project.R/R/raveio/rave-gists-main"') || link=""
-  printf '%s: %s\n' "$as" "$link"
+  local as=$1 account link
+  account=$("$as" '/usr/bin/id -un')
+  link=$("$as" "/usr/bin/readlink '$SHARED/users/$account/cache/R/raveio/rave-gists-main'") || link=""
+  printf '%s (%s): %s\n' "$as" "$account" "$link"
   ci_check "the snippet folder of the account links to the shared one ($as)" \
     test "$link" = "$SHARED/data/R/raveio/rave-gists-main"
+  ci_check "nothing is linked in the R cache folder of the account ($as)" "$as" \
+    'own="$HOME/Library/Caches/org.R-project.R/R/raveio/rave-gists-main"; [ ! -e "$own" ] && [ ! -L "$own" ]'
 }
 
 # check_session_job <as_admin or as_standard>: a RAVE session runs as a job of
@@ -319,6 +331,7 @@ ci_step "After the pkg install: the shared folder and the build record"
 UPDATED="$RAVE_ROOT/r$R_MINOR/UPDATED"
 ci_check "UserPreferences/shared is root:staff, group writable, with the inherited staff entry" check_staff_folder "$SHARED"
 ci_check "a folder inside it is root:staff, group writable, with the inherited staff entry" check_staff_folder "$SHARED/data"
+ci_check "UserPreferences/shared/users is root:staff, group writable, with the inherited staff entry" check_staff_folder "$SHARED/users"
 /bin/cat "$UPDATED"
 ci_check "UPDATED is root:admin with mode 664" test "$(/usr/bin/stat -f '%Su:%Sg %Lp' "$UPDATED")" = "root:admin 664"
 ci_check "UPDATED holds Change: RAVE installer $BUILD_ID" /usr/bin/grep -qx "Change: RAVE installer $BUILD_ID" "$UPDATED"
@@ -362,13 +375,17 @@ log="/tmp/rave-start-$ACCOUNT.log"
 ci_start 8798 "$log" "$ACCOUNT"
 ci_wait_http 8798 180 "$log"
 ci_stop "$ACCOUNT"
+# The start makes the account's settings and cache folders (the installer's
+# profile names them under UserPreferences/shared/users, which every account
+# can write to), so that folder is left out, as data/ and the templates are
 changed=$(sudo /usr/bin/find "$RAVE_ROOT" \( -path "$RAVE_ROOT/data" -o \
-  -path "$RAVE_ROOT/UserPreferences/shared/data/R/threeBrain" \) -prune -o -newer "$stamp" -print)
+  -path "$RAVE_ROOT/UserPreferences/shared/data/R/threeBrain" -o \
+  -path "$RAVE_ROOT/UserPreferences/shared/users" \) -prune -o -newer "$stamp" -print)
 if [ -n "$changed" ]; then
   printf '%s\n' "$changed"
   ci_fail "The standard account's start changed what only administrators may change, under $RAVE_ROOT"
 fi
-printf 'ok: nothing changed outside data/ and R/threeBrain\n'
+printf "ok: nothing changed outside data/, R/threeBrain and the accounts' own folders (UserPreferences/shared/users)\n"
 
 check_session_job as_admin
 check_session_job as_standard

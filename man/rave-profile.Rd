@@ -29,13 +29,16 @@ profile; default is \code{TRUE}}
 \code{R_USER_CONFIG_DIR} to a folder for the current user under the profile's
 \code{share_root}; default is \code{TRUE}. Set it to \code{FALSE} to keep the \code{R}
 configuration folder as it is. A profile made by the \code{RAVE} installer (one
-with a \code{build/root} field) always keeps it as it is}
+with a \code{build/root} field) ignores this argument. A profile that names
+the folder itself (see 'Details') uses that folder, whatever this argument
+is}
 
 \item{set_cache_dir}{whether to set the environment variable
 \code{R_USER_CACHE_DIR} to a folder for the current user under the profile's
 \code{share_root}; default is \code{TRUE}. Set it to \code{FALSE} to keep the \code{R} cache
-folder as it is. A profile made by the \code{RAVE} installer always keeps it as
-it is}
+folder as it is. A profile made by the \code{RAVE} installer ignores this
+argument. A profile that names the folder itself (see 'Details') uses that
+folder, whatever this argument is}
 }
 \value{
 \code{make_profile} returns the path of the profile file. \code{use_profile}
@@ -44,6 +47,20 @@ profile cannot be found or \code{RAVE} is not installed
 }
 \description{
 Make a profile allowing portable \code{RAVE} configurations
+}
+\details{
+A profile may name the folders in which \code{R} keeps the files of its
+packages (see \code{\link[tools:R_user_dir]{tools::R_user_dir()}}), with three fields under \code{paths}:
+\code{r_user_data} (sets \code{R_USER_DATA_DIR}; \code{RAVE} keeps its pipelines and
+modules there), \code{r_user_config} (sets \code{R_USER_CONFIG_DIR}; settings and
+module registries) and \code{r_user_cache} (sets \code{R_USER_CACHE_DIR}; code
+snippets). A value starts with \code{/} or \verb{~/}, and \code{{user}} in it stands for
+the account name. A folder that is missing is made; one that cannot be
+made or written to is not used, with a warning. Without \code{r_user_data},
+the data folder is \code{UserPreferences/shared/data} under the profile's
+\code{share_root}. The template brains of the 3D viewer are always in that
+shared folder, whatever the data folder is, so no profile needs its own
+copy.
 }
 \examples{
 \dontrun{

@@ -2,12 +2,14 @@
 # everything is internal.
 
 # The profile fields a person may change: the data folders and the template
-# brain, and, in the account's own profiles, the library, pandoc and the conda
-# environment of RAVE's Python (the caller decides which a profile shows). The other fields, the runtime folder and
-# conda among them, are shown and not changed.
+# brain, and, in the account's own profiles, the library, pandoc, the conda
+# environment of RAVE's Python and R's own folders (the caller decides which
+# a profile shows; profile_editable()). The other fields, the runtime folder
+# and conda among them, are shown and not changed.
 profile_editable_fields <- c(
   "paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
-  "paths/library", "paths/pandoc", "paths/conda_env"
+  "paths/library", "paths/pandoc", "paths/conda_env",
+  "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache"
 )
 
 # The folder of the application's profiles: the folder of the installer's
@@ -137,23 +139,35 @@ folder_usable <- function(path) {
   file.access(path, 3L) == 0L
 }
 
-# The names of the template brains installed with RAVE: the folders in
-# `<share_root>/UserPreferences/shared/data/R/threeBrain`
+# The names of the template brains in `folder`: its folders that hold `mri`
+# or `surf`, as a brain's folder does. What else is kept there is no brain:
+# the archives, `__MACOSX` (left by unzipping), the MNI template data
+# (`templates`) and the electrode prototypes (`prototypes`).
+template_brain_names <- function(folder) {
+  names <- list.files(folder)
+  is_brain <- dir.exists(file.path(folder, names, "mri")) | dir.exists(file.path(folder, names, "surf"))
+  sort(names[is_brain])
+}
+
+# The names of the template brains installed with RAVE: the brains
+# (template_brain_names()) in
+# `<share_root>/UserPreferences/shared/data/R/threeBrain`, the folder every
+# account and every profile under the root shares
 installed_template_subjects <- function(profile_path) {
   config <- expand_profile_paths(read_profile(profile_path), user = profile_user())
   share_root <- config$paths$share_root
   if (!is.character(share_root) || length(share_root) != 1 || !nzchar(share_root)) {
     return(character())
   }
-  folder <- file.path(share_root, "UserPreferences", "shared", "data", "R", "threeBrain")
-  subjects <- list.files(folder)
-  sort(subjects[dir.exists(file.path(folder, subjects))])
+  template_brain_names(file.path(share_root, "UserPreferences", "shared", "data", "R", "threeBrain"))
 }
 
 # The problems that would stop a session with this profile, as a character
 # vector (empty when there are none): the profile's own problems, a data, raw,
-# bids or runtime folder that is missing and cannot be made or exists and
-# cannot be written to, and a template subject that is not installed
+# bids, runtime or comments (profile_comment_dir()) folder, or a folder for
+# R's own files (profile_r_dirs()), that is missing and cannot be made or
+# exists and cannot be written to, and a template subject that is not
+# installed
 validate_profile_file <- function(path, user = profile_user()) {
   config <- tryCatch(
     expand_profile_paths(read_profile(path), user = user),
@@ -181,22 +195,54 @@ validate_profile_file <- function(path, user = profile_user()) {
       problems <- c(problems, sprintf("%s %s does not exist and cannot be created", field, folder))
     }
   }
+  # The comments folder, when its field has no problem of its own
+  if (!any(grepl("paths[./]comments", problems))) {
+    folder <- profile_comment_dir(config)
+    if (length(folder)) {
+      if (dir.exists(folder)) {
+        if (file.access(folder, 3L) != 0L) {
+          problems <- c(problems, sprintf("paths/comments %s cannot be written to", folder))
+        }
+      } else if (!folder_usable(folder)) {
+        problems <- c(problems, sprintf("paths/comments %s does not exist and cannot be created", folder))
+      }
+    }
+  }
+  # R's own folders, each when its field has no problem of its own
+  r_dirs <- profile_r_dirs(config)
+  for (kind in names(r_dirs)) {
+    folder <- r_dirs[[kind]]
+    field <- r_dir_fields[[kind]]
+    if (!nzchar(folder) || any(grepl(sub("/", "[./]", field, fixed = TRUE), problems))) {
+      next
+    }
+    if (dir.exists(folder)) {
+      if (file.access(folder, 3L) != 0L) {
+        problems <- c(problems, sprintf("%s %s cannot be written to", field, folder))
+      }
+    } else if (!folder_usable(folder)) {
+      problems <- c(problems, sprintf("%s %s does not exist and cannot be created", field, folder))
+    }
+  }
   subject <- config$threeBrain$template_subject
   if (is.character(subject) && length(subject) == 1 && !is.na(subject) && nzchar(subject) &&
       !(subject %in% installed_template_subjects(path))) {
-    problems <- c(problems, sprintf(
-      "threeBrain/template_subject %s is not an installed template brain", subject
-    ))
+    problems <- c(problems, template_subject_problem(subject))
   }
   problems
+}
+
+# The problem of a profile whose template brain `subject` is not installed
+template_subject_problem <- function(subject) {
+  sprintf("threeBrain/template_subject %s is not an installed template brain", subject)
 }
 
 # ---- `rave profile` ----------------------------------------------------------
 
 # The fields a profile of `kind` may change: "application" profiles (an
 # administrator's, kept by hand) the data folders and the template brain; the
-# account's own ("user") and an imported one ("import", or any other kind) all
-# seven of profile_editable_fields
+# account's own ("user") and an imported one ("import", or any other kind)
+# all of profile_editable_fields
 profile_editable <- function(kind) {
   if (identical(kind, "application")) {
     profile_editable_fields[1:4]
@@ -214,14 +260,39 @@ profile_field_descriptions <- c(
   "paths/library" = "Path to R library",
   "paths/pandoc" = "Path to pandoc",
   "paths/conda_env" = "Path to RAVE's conda environment",
+  "paths/r_user_data" = "Path to R's data folder (pipelines and modules)",
+  "paths/r_user_config" = "Path to R's settings folder (RAVE settings and module registries)",
+  "paths/r_user_cache" = "Path to R's cache folder (snippets)",
   "paths/conda" = "Path to conda",
   "paths/runtime_root" = "Path to runtime folder (sessions and cache)",
+  "paths/comments" = "Path to comments folder",
   "paths/share_root" = "Path to shared root",
   "paths/bin" = "Path to RAVE's programs",
   "conda/env_prefix" = "Prefix of RAVE's Python environment",
   "threeBrain/ensure_templates" = "Template brains RAVE expects",
   "build/root" = "Path to RAVE build"
 )
+
+# What an empty field means in the profile at `path`, for the fields that
+# have such a default, as a named character vector: the folders R uses for
+# its own files when the profile names none. The data folder is the one
+# every account shares under the profile's root (shared_data_dir()); the
+# config and cache folders are the account's own (account_r_dir()). A
+# profile that cannot be read has none.
+profile_field_defaults <- function(path) {
+  config <- tryCatch(
+    expand_profile_paths(read_profile(path), user = profile_user()),
+    error = function(e) NULL
+  )
+  defaults <- character()
+  share_root <- if (is.list(config) && is.list(config$paths)) config$paths$share_root
+  if (is.character(share_root) && length(share_root) == 1 && !is.na(share_root) && nzchar(share_root)) {
+    defaults[["paths/r_user_data"]] <- shared_data_dir(share_root)
+  }
+  defaults[["paths/r_user_config"]] <- account_r_dir("config")
+  defaults[["paths/r_user_cache"]] <- account_r_dir("cache")
+  defaults
+}
 
 # One row of `profiles` (list_profiles()) as a list of name, path, kind,
 # writable and label. `what` is a profile's name, or a profile file: a name
@@ -439,10 +510,14 @@ cli_profile_list <- function(words, options, ctx) {
 
 # `rave profile show <profile> [--json]`: the label, the path, each field as
 # `<field>: <value>` (an editable one followed by "(can change)" and, on the
-# next line, its description indented by four spaces), then the problems.
-# The JSON also has `templates`, the template brains installed with RAVE
-# (what threeBrain/template_subject may name), and `folders`, where a copy of
-# the profile may go (profile_folders())
+# next lines, indented by four spaces, its description and, for a field with
+# a default (profile_field_defaults()), "When empty: <what empty means>"),
+# then the problems. An installer's profile without paths/comments shows that
+# field with its default (profile_default_comments). In the JSON each field
+# is {field, value, description, editable, default}, `default` being "" for
+# a field without one; it also has `templates`, the template brains
+# installed with RAVE (what threeBrain/template_subject may name), and
+# `folders`, where a copy of the profile may go (profile_folders())
 cli_profile_show <- function(words, options, ctx) {
   cli_allow(options, "json", "profile show")
   if (length(words) != 1L) {
@@ -453,13 +528,25 @@ cli_profile_show <- function(words, options, ctx) {
   record[is.na(record)] <- ""
   editable <- profile_editable(entry$kind)
   fields <- c(record, stats::setNames(rep("", length(setdiff(editable, names(record)))), setdiff(editable, names(record))))
+  # A profile made by the RAVE installer before paths/comments was a field
+  # keeps its comments in the default folder (profile_comment_dir()): shown,
+  # never editable
+  if ("build/root" %in% names(record) && nzchar(record[["build/root"]]) &&
+      (!"paths/comments" %in% names(fields) || !nzchar(fields[["paths/comments"]]))) {
+    fields[["paths/comments"]] <- profile_default_comments
+  }
   described <- function(field) {
     if (field %in% names(profile_field_descriptions)) profile_field_descriptions[[field]] else ""
+  }
+  defaults <- profile_field_defaults(entry$path)
+  default_of <- function(field) {
+    if (field %in% names(defaults)) defaults[[field]] else ""
   }
   problems <- validate_profile_file(entry$path)
   if (ctx$json) {
     shown <- lapply(names(fields), function(field) {
-      list(field = field, value = fields[[field]], description = described(field), editable = field %in% editable)
+      list(field = field, value = fields[[field]], description = described(field),
+           editable = field %in% editable, default = default_of(field))
     })
     templates <- tryCatch(installed_template_subjects(entry$path), error = function(e) character())
     result <- c(cli_profile_json(entry), list(
@@ -476,6 +563,9 @@ cli_profile_show <- function(words, options, ctx) {
     lines <- c(lines, line)
     if (can) {
       lines <- c(lines, paste0("    ", described(field)))
+      if (nzchar(default_of(field))) {
+        lines <- c(lines, paste0("    When empty: ", default_of(field)))
+      }
     }
   }
   lines <- c(lines, if (length(problems)) c("Problems:", problems) else "No problems.")

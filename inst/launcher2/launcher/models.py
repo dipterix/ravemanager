@@ -10,7 +10,7 @@ import json
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.core.validators import MaxValueValidator
-from django.db import models
+from django.db import models, transaction
 
 # a session that runs or starts is stopped, not started or deleted
 SESSION_BUSY = ("running", "starting")
@@ -82,7 +82,9 @@ class Job(models.Model):
 
 class Session(models.Model):
     """One session of `rave status --json` (its 12 keys), plus
-    `user` (its job's, else the owner), `created_at` and `changed`."""
+    `user` (its job's, else the owner), optional `group` (chosen at launch;
+    None means private to its user and superusers), `created_at` and
+    `changed`."""
 
     id = models.CharField(max_length=64, primary_key=True)
     created = models.TextField(blank=True)
@@ -98,6 +100,9 @@ class Session(models.Model):
     job = models.CharField(max_length=40, blank=True)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
+    )
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     created_at = models.DateTimeField(null=True, blank=True)
     changed = models.DateTimeField(auto_now=True)
@@ -223,6 +228,9 @@ class Action(models.Model):
 
     created = models.DateTimeField(auto_now_add=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     kind = models.CharField(max_length=20)
     target = models.CharField(max_length=64, blank=True)
     words = models.TextField(default="[]")
@@ -234,8 +242,118 @@ class Action(models.Model):
         return f"{self.kind} {self.target}".strip()
 
 
+class PendingSessionGroup(models.Model):
+    """Group chosen when starting a new RAVE session, held by its `job` id
+    until the poller copies the matching Session row and applies it."""
+
+    job = models.CharField(max_length=40, primary_key=True)
+    group = models.ForeignKey(Group, on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    @classmethod
+    def assign(cls, job_id: str, group_id: int | None, session_id: str = "") -> None:
+        """Apply `group_id` to any existing Session matching `session_id` or
+        `job_id`, or store it until the poller creates that Session row."""
+        if not group_id or (not job_id and not session_id):
+            return
+        with transaction.atomic():
+            if job_id:
+                cls.objects.update_or_create(job=job_id, defaults={"group_id": group_id})
+            updated = 0
+            if session_id:
+                updated += Session.objects.filter(pk=session_id).update(group_id=group_id)
+            if job_id:
+                updated += Session.objects.filter(job=job_id).update(group_id=group_id)
+            if updated and job_id:
+                cls.objects.filter(job=job_id).delete()
+
+
+class Comment(models.Model):
+    """One comment a RAVE module saved (shidashi's commenting), as the
+    Comments page lists it: a row of the index launcher/comments.py keeps,
+    so the table needs none of the comment's files.
+
+    `source` says which folder of settings.COMMENT_DIRS it is in (launcher or
+    vanilla), `relpath` its folder below it: <session id>/<comment id>.
+    `user` and `group` are those of its session when the index first found
+    that session among the launcher's, and stay after the session is deleted;
+    a comment whose session the launcher never knew has neither. `tags` is a
+    JSON list; `tags_text` holds the same tags, each between line breaks, so
+    that "has all of these tags" is a question SQLite answers. `subject_key`
+    is the key the module stamped the comment with (shidashi's digest of the
+    subject code), `subject` that code. `meta_stamp` and `replies_stamp` are
+    the modification times (ns) of meta.json and replies.json as last read."""
+
+    source = models.CharField(max_length=10)
+    relpath = models.CharField(max_length=160)
+    session_id = models.CharField(max_length=64)
+    comment_id = models.CharField(max_length=40)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="+")
+    group = models.ForeignKey(
+        Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    author = models.TextField(blank=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+    tags = models.TextField(default="[]")
+    tags_text = models.TextField(blank=True)
+    subject = models.TextField(blank=True)
+    subject_key = models.CharField(max_length=64, blank=True)
+    module_id = models.TextField(blank=True)
+    module_label = models.TextField(blank=True)
+    preview = models.TextField(blank=True)
+    figures = models.IntegerField(default=0)
+    tables = models.IntegerField(default=0)
+    replies = models.IntegerField(default=0)
+    has_settings = models.BooleanField(default=False)
+    meta_stamp = models.BigIntegerField(default=0)
+    replies_stamp = models.BigIntegerField(default=0)
+    indexed = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-comment_id", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["source", "relpath"], name="one_comment_folder"),
+        ]
+        indexes = [
+            models.Index(fields=["created_at"], name="comment_created"),
+            models.Index(fields=["subject_key"], name="comment_subject"),
+        ]
+
+    def __str__(self):
+        return self.relpath
+
+    def tag_list(self) -> list[str]:
+        """The tags, in the order the comment keeps them."""
+        try:
+            tags = json.loads(self.tags)
+        except ValueError:
+            return []
+        return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
+class CommentArchive(models.Model):
+    """A comment a person archived: hidden from that person's table (unless
+    Show archived is ticked), and from nobody else's."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    comment = models.ForeignKey(Comment, on_delete=models.CASCADE, related_name="archives")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "comment"], name="one_archive_mark"),
+        ]
+
+    def __str__(self):
+        return f"{self.user} {self.comment}"
+
+
 class Fact(models.Model):
-    """A JSON object kept by key; `info` holds `rave info --json`."""
+    """A JSON object kept by key; `info` holds `rave info --json`, `comments`
+    when the index of comments was last refreshed."""
 
     key = models.CharField(max_length=40, primary_key=True)
     value = models.TextField(default="{}")

@@ -61,8 +61,10 @@ Other ways to install RAVE on a Mac:
 
 - `ravemanager::install()`, the official, online way. A RAVE installed this way keeps
   working: installing the pkg doesn't touch its user library, `~/rave_data` or its
-  settings. One account shouldn't use both, because both use the same RAVE settings file
-  (decision 13).
+  settings. One account can use both: the pkg's profile keeps RAVE's settings and cache
+  in the account's folder inside `/Applications/rave`, and R's own folders stay that
+  RAVE's (decision 13). The account also gets a profile for it, `local`, so the pkg's
+  `rave` and the launcher can start it (see "A profile for the account's own RAVE").
 - The Homebrew cask `rave-ieeg`. Never install it and the pkg on the same Mac. The two are
   not built to be compatible, and the pkg doesn't check for it (decisions S2 and 1).
 
@@ -75,15 +77,13 @@ Not in this version:
 - Intel Macs; demo data; several builds installed at once.
 - Switching profiles inside one running R session.
 - A sources archive.
-- Keeping RAVE settings separate when one account uses both this RAVE and a
-  `ravemanager::install()` RAVE.
 
 Each of these makes the installer a failure, even if it installs:
 
 - Installing the pkg changes something that a RAVE installed the official way uses: its
-  user library, `~/rave_data`, or its settings. (Starting the pkg's RAVE in an account that
-  also uses one does switch that account's RAVE folders: accepted and documented, decision
-  13.)
+  user library, `~/rave_data`, or its settings. (Starting that RAVE through its profile
+  `local` does save the profile's folders into its settings file, as a start with any
+  profile does: accepted and documented, decision 13.)
 - Changing R beyond what CRAN's own R installer does, other than adding ravemanager to R's
   library.
 - A shipped binary that links Homebrew or other non-system libraries.
@@ -118,11 +118,12 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/r4.6/` | the build for R 4.6.x | admins | build component |
 | `.../r4.6/library/` | the one RAVE library (225 packages in build 2026.12.0, including ravemanager, pak, docopt) | admins | build component |
 | `.../r4.6/bin/rave` | the pkg's `rave` command | admins | build component |
-| `.../r4.6/share/rave-gists.zip` | the snippets again, as an archive; an account's first start unpacks it only when the shared snippet folder is missing | admins | build component |
+| `.../r4.6/share/rave-gists.zip` | the snippets again, as an archive; an account's first start unpacks it when the shared snippet folder is missing, or when the profile's cache folder is R's own, where no link is made | admins | build component |
 | `.../r4.6/UPDATED` | the build's record of who changed it last, when and how (`write_updated_record()`; the postinstall writes `root`, `RAVE installer <BuildId>`; `rave install` and `rave update` rewrite it) | admins | postinstall |
 | `.../r4.6/{BUILD,LOCK,profile.dcf,uninstall.sh}` | build facts, shipped versions, profile template, uninstaller | admins | build component |
 | `/Applications/rave/current` | link to `r4.6` | admins | postinstall |
-| `/Applications/rave/UserPreferences/shared/data/` | `R_USER_DATA_DIR`: pipelines (`R/raveio/...`), templates (`R/threeBrain/<name>`), snippets (`R/raveio/rave-gists-main`), shared by builds | every account (all of `UserPreferences/shared`) | shared-data component; the postinstall sets access |
+| `/Applications/rave/UserPreferences/shared/data/` | the pkg profile's `R_USER_DATA_DIR` (`paths/r_user_data`): pipelines (`R/raveio/...`), snippets (`R/raveio/rave-gists-main`) and YAEL's templates (`R/rpyANTs`), shared by builds; and the template brains (`R/threeBrain/<name>`), which every profile reads from here | every account (all of `UserPreferences/shared`) | shared-data component; the postinstall sets access |
+| `/Applications/rave/UserPreferences/shared/users/<user>/` | one account's `config/` and `cache/`: the pkg profile's `R_USER_CONFIG_DIR` and `R_USER_CACHE_DIR` (`paths/r_user_config`, `paths/r_user_cache`), with RAVE's settings and the account's snippet folder | every account | the postinstall makes `users/`; the account's first start makes its folder |
 | `/Applications/rave/ExternBin/pandoc/` | pandoc | admins | pandoc component |
 | `/Applications/rave/ExternBin/conda/` | Python for RAVE: Miniforge's conda (the base) | admins | python component (optional) |
 | `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
@@ -139,6 +140,7 @@ whichever R 4.6.x build is installed.
 | `/opt/R/arm64`, `/opt/gfortran` | libraries for compiling | - | buildtools component (optional, unticked) |
 | `/tmp/tmp-rave-cache-<user_md5>/` | RAVE's runtime folder: `cache/` (the tensor cache) and `sessions/` (a folder per session); `<user_md5>` is 8 characters | that user (made with mode 0775) | first start |
 | `~/Library/Logs/RAVE/` | RAVE.app's log, the sessions' and the jobs' logs (see Per-user folders) | that user | `rave job` (the jobs and the sessions they start) and RAVE.app |
+| `~/Library/Application Support/RAVE/profiles/local.dcf` | the profile for the account's own RAVE, when it has one (see "A profile for the account's own RAVE") | that user | the postinstall, for the account at the screen, or `rave profile vanilla` |
 
 With placeholders: the build is `/Applications/rave/r<x.y>`, and inside it are the library
 `<build>/library`, the command `<build>/bin/rave`, the snippets
@@ -157,8 +159,9 @@ so none of them change when the build changes.
   that one account makes read-only to the others.
 - Writable by every account: the subject data folders
   (`/Applications/rave/data/{data_dir,raw_dir,bids_dir}`) and all of
-  `/Applications/rave/UserPreferences/shared` (pipelines, shidashi's modules and
-  template, template brains and snippets). Everything else under `/Applications/rave` is
+  `/Applications/rave/UserPreferences/shared` (in `data/`: pipelines, shidashi's modules
+  and template, template brains and snippets; in `users/<user>/`: each account's RAVE
+  settings and cache). Everything else under `/Applications/rave` is
   admin-controlled, including the build and its library, the rest of `UserPreferences`,
   `ExternBin` and `profiles/` (decisions 14 and 17).
 - The reason for the shared folder: RAVE's pipeline, module and template updates, and
@@ -166,6 +169,15 @@ so none of them change when the build changes.
   shared one), write into it when a standard account runs them (the launcher
   offers them to every account). What one account writes there stays changeable by the
   others because of the inherited `staff` entry.
+- The accounts' own folders, `UserPreferences/shared/users/<user>/`, are inside the shared
+  folder because it is the one part of `/Applications/rave` in which a standard account
+  can make a folder, and because each install hands the rest of `UserPreferences` back to
+  the administrators. So they have the shared folder's access: every account can read
+  and change another account's RAVE settings and cache there, and each install sets
+  `root:staff` and group write on them again. Access between the accounts of one Mac is
+  out of scope (decision 13b). An administrator who wants them apart points
+  `paths/r_user_config` and `paths/r_user_cache` at a folder in the home folder
+  (`~/...`).
 - A pkg install treats the shared folder like this: the shared-data component, which has no
   install scripts, writes every file its payload holds over the file already in
   `UserPreferences/shared/data` (the pipelines, the shipped templates and the unpacked
@@ -192,17 +204,34 @@ so none of them change when the build changes.
 
 ### Per-user folders
 
-- Each account's R settings and caches stay in R's default folders,
-  `~/Library/Preferences/org.R-project.R` and `~/Library/Caches/org.R-project.R`. The pkg
-  never redirects them (decision 13). RAVE's settings file (`settings.yaml` in
-  `tools::R_user_dir("raveio", "config")`) and the account's snippet folder
-  (`rave-gists-main`, in R's default cache folder) are there. That folder is a symbolic link
+- With the pkg's profile, each account's RAVE settings and cache are in a folder of its
+  own inside the shared one: `/Applications/rave/UserPreferences/shared/users/<user>/config`
+  (`R_USER_CONFIG_DIR`) and `.../users/<user>/cache` (`R_USER_CACHE_DIR`). The profile
+  names them (`paths/r_user_config`, `paths/r_user_cache`; decision 13), and the account's
+  first start makes them. RAVE's settings file (`settings.yaml` in
+  `tools::R_user_dir("raveio", "config")`), its saved preferences and its module
+  registries are in the first; the account's snippet folder (`R/raveio/rave-gists-main`)
+  is in the second. That folder is a symbolic link
   to the shared one, `/Applications/rave/UserPreferences/shared/data/R/raveio/rave-gists-main`,
   made at the account's first start (`seed_build_profile()`); a folder or link the account
-  already has is kept. An account with a snippet folder of its own (from an earlier RAVE,
-  or unpacked from the zip while the shared folder was missing) switches to the shared one
+  already has is kept. An account with a snippet folder of its own (unpacked from the zip
+  while the shared folder was missing, or in a profile with another cache folder)
+  switches to the shared one
   with `rave snippets use-shared`: its own folder is kept as
   `rave-gists-main.own-<YYYYMMDD-HHMMSS>` next to the link, never deleted.
+- R's own folders in the home folder (`~/Library/Application Support/org.R-project.R`,
+  `~/Library/Preferences/org.R-project.R` and `~/Library/Caches/org.R-project.R`) are left
+  to a RAVE installed without the pkg: the pkg's profile reads and writes nothing in
+  them, and no link is ever made there. A profile uses one of them only when a line of
+  its own names it, as the account's `local.dcf` does (see "A profile for the account's
+  own RAVE"), or when it leaves `paths/r_user_config` or `paths/r_user_cache` empty.
+- An account that used a build made before this (2026-12-23) has its RAVE settings in
+  `~/Library/Preferences/org.R-project.R` and, in `~/Library/Caches/org.R-project.R`, a
+  snippet folder that links to the shared one. Nothing moves or deletes them. With the
+  pkg's profile the account starts from new, empty RAVE settings in its folder inside
+  `/Applications/rave` (the subject and runtime folders come from the profile at every
+  start, as always); a RAVE installed without the pkg goes on using the old ones, the
+  link included (Uninstall says how to remove that link).
 - The account's own profiles are in `~/Library/Application Support/RAVE/profiles/`.
 - The runtime folder `/tmp/tmp-rave-cache-<user_md5>/` is made by its account's first
   start, with mode 0775 (decision 13b).
@@ -431,8 +460,8 @@ RStudio, Positron) can apply it too:
 ravemanager::use_profile("/Applications/rave/profiles/rave.dcf")
 ```
 
-A pkg profile never installs anything and never moves R's config and cache folders, so no
-other arguments are needed.
+A pkg profile never installs anything, and R's folders are the ones its own lines name,
+so no other arguments are needed.
 
 ### Fields
 
@@ -441,10 +470,14 @@ The file a first install makes:
 ```
 paths/share_root: /Applications/rave
 paths/library: /Applications/rave/current/library
+paths/r_user_data: /Applications/rave/UserPreferences/shared/data
+paths/r_user_config: /Applications/rave/UserPreferences/shared/users/{user}/config
+paths/r_user_cache: /Applications/rave/UserPreferences/shared/users/{user}/cache
 paths/data: /Applications/rave/data/data_dir
 paths/raw: /Applications/rave/data/raw_dir
 paths/bids: /Applications/rave/data/bids_dir
 paths/runtime_root: /tmp/tmp-rave-cache-{user_md5}
+paths/comments: ~/Library/Application Support/RAVE/comments
 paths/pandoc: /Applications/rave/ExternBin/pandoc
 paths/conda: /Applications/rave/ExternBin/conda
 paths/bin: /Applications/rave/bin
@@ -455,20 +488,52 @@ build/root: /Applications/rave/current
 
 | Field | Effect |
 | --- | --- |
-| `paths/share_root` | `R_USER_DATA_DIR` becomes `<share_root>/UserPreferences/shared/data`, here `/Applications/rave/UserPreferences/shared/data`. Must exist. |
+| `paths/share_root` | The root that every profile under it shares. The template brains are always in `<share_root>/UserPreferences/shared/data/R/threeBrain`, here `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, whatever R's data folder is; and `R_USER_DATA_DIR` is `<share_root>/UserPreferences/shared/data` when `paths/r_user_data` is empty or missing. Must exist. |
 | `paths/library` | The only RAVE library (decision 6b). Must exist and hold `ravemanager` and `rave`. |
+| `paths/r_user_data` | `R_USER_DATA_DIR`, the folder R keeps its packages' data in (`tools::R_user_dir(<package>, "data")` is `<folder>/R/<package>`): RAVE's pipelines and modules (`R/raveio`), shidashi's template and YAEL's templates (`R/rpyANTs`). The pkg writes the shared folder, which is also what an empty or missing line means: `<share_root>/UserPreferences/shared/data`. |
+| `paths/r_user_config` | `R_USER_CONFIG_DIR`: RAVE's settings file (`R/raveio/settings.yaml`), its saved preferences and its module registries. The pkg writes a folder per account, `<share_root>/UserPreferences/shared/users/{user}/config`. Empty or missing: R's own folder, `~/Library/Preferences/org.R-project.R` unless the account set the variable itself. |
+| `paths/r_user_cache` | `R_USER_CACHE_DIR`: the snippets (`R/raveio/rave-gists-main`). The pkg writes a folder per account, `<share_root>/UserPreferences/shared/users/{user}/cache`. Empty or missing: R's own folder, `~/Library/Caches/org.R-project.R` unless the account set the variable itself. |
 | `paths/data` | RAVE's `data_dir` setting. |
 | `paths/raw` | RAVE's `raw_data_dir` setting. |
 | `paths/bids` | RAVE's `bids_data_dir` setting, for a pkg profile. (For other profiles `use_profile()` only checks the path, as before.) |
 | `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/cache`) and session folder (`<runtime_root>/sessions`): the folder is one account's own (decision 13b). Profiles without `build/root` keep `<runtime_root>/shared` and `<runtime_root>/sessions/<user>`, because accounts may share their runtime folder (`make_profile()` puts it under `share_root`). |
+| `paths/comments` | Where the comments made in RAVE's modules are saved, each session's in a folder of its own, `<comments>/<session id>/comment-.../` (RAVE's `comment_dir` setting, for this R only). A leading `~` is the account's home folder, so each account has its own folder: `~/Library/Application Support/RAVE/comments` is where launcher 2 looks for the comments of its sessions (its Comments page). A pkg profile without the field (one made before it) uses that folder too; a profile without `build/root` and without the field leaves RAVE's own folder (`~/rave_data/comment_dir`) alone. It must start with `/` or `~/`. No command changes it (`rave profile set` refuses), and launcher 2 shows it read-only. |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
 | `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. Not used when the profile has `paths/conda_env`. |
 | `paths/conda_env` | Not written by the pkg. The folder of a conda environment for RAVE's Python, such as the account's own `~/Library/r-rpymat/miniconda/envs/rpymat-conda-env` (what `rpymat::env_path()` gives without a profile). Any profile may have it, and it wins over `paths/conda` and `conda/env_prefix`. It must be `<conda>/envs/rpymat-conda-env` or `<conda>/envs/<name>-rpymat-conda-env`, the names rpymat uses; the folder may be missing. `R_RPYMAT_CONDA_EXE` is `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there), and `R_RPYMAT_CONDA_PREFIX` is unset for `rpymat-conda-env` and `<conda>/envs/<name>` otherwise, so `rpymat::env_path()` is this folder. The folder itself can't go into `R_RPYMAT_CONDA_PREFIX`: rpymat (0.1.9) reads that variable as `<folder>/<name>` and uses `<folder>/<name>-rpymat-conda-env`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
 | `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
 | `threeBrain/ensure_templates` | Not written by the pkg: templates the build lacks (such as `fsaverage` and `N27`) are not looked for, since getting them needs the internet. A `rave.dcf` from an earlier install may still list them, since the merge adds fields but never changes or removes one; for a pkg profile the field changes nothing, because `use_profile()` never downloads for a pkg profile. |
-| `threeBrain/template_subject` | The template brain RAVE uses by default, one the pkg ships. `use_profile()` makes it the account's (RAVE's setting `threeBrain_template_subject`) when the account's own isn't installed in the template folder, `<share_root>/UserPreferences/shared/data/R/threeBrain`; an account that chose another installed template keeps it. RAVE's own fallback is `N27`, which the pkg doesn't ship. Any profile may have this field. |
+| `threeBrain/template_subject` | The template brain RAVE uses by default, one the pkg ships. `use_profile()` makes it the account's (RAVE's setting `threeBrain_template_subject`) at the first start with a new settings folder (one without `settings.yaml`: new settings say `N27`, which nobody chose), and whenever the account's own isn't installed in the template folder, `<share_root>/UserPreferences/shared/data/R/threeBrain`; an account that chose another installed template keeps it. RAVE's own fallback is `N27`, which the pkg doesn't ship. Any profile may have this field. |
 | `build/root` | Marks a pkg profile (see below). Points at the build through `current`. |
+
+R's three folders (`paths/r_user_data`, `paths/r_user_config` and `paths/r_user_cache`; the
+maintainer's request, 2026-12-23). Any profile may have them:
+
+- A value starts with `/` or `~/`. A leading `~` is the account's home folder and `{user}`
+  the account name (see Tokens), so one file gives each account a folder of its own.
+- `use_profile()` makes a named folder when it is missing (`ensure_profile_r_dirs()`). One
+  that can't be made or written to is not used: RAVE warns, and goes on as it does for an
+  empty line (`written to` in place of `created` for a folder that is there):
+
+  ```
+  paths/r_user_config names <folder> for R's config files, which cannot be created. RAVE goes on as if the line were empty.
+  ```
+
+- What changes with RAVE belongs to the profile: its R packages (`paths/library`), its
+  pipelines and modules (`paths/r_user_data`), its settings and module registries
+  (`paths/r_user_config`) and its snippets (`paths/r_user_cache`). `rave update` with the
+  profile brings its packages, its pipelines and its snippets up to date together, in
+  those folders. What hardly ever changes is the pkg's, for every profile: the template
+  brains, always the ones under `share_root`, and the programs (`paths/pandoc`,
+  `paths/conda`, `paths/bin`).
+- Nothing checks that a library and its folders belong together. Ideally a profile's
+  library and its three folders are a set of their own, so that updating one profile
+  can't break another; when profiles share a folder and an update breaks one of them,
+  the administrator sorts it out (the maintainer's rule, 2026-12-23).
+- The account's own profiles may change them (`rave profile set`, and the Profile card
+  of the launcher's Admin Tools, where an empty box shows in grey what empty means). In
+  an application profile they are shown and not changed.
 
 ### DCF rules
 
@@ -533,11 +598,26 @@ same folder, unless the second can't write to it and so falls back to a folder o
   The library must exist and hold `ravemanager` and `rave`; without `paths/library` the
   copy is refused (see below). RAVE started with the copy loads its packages from that
   library, and `rave install` and `rave update` with the copy change that library and that
-  Python environment, without an administrator (see "The `rave` command"). Keep the other
-  fields as shipped:
-  - `paths/share_root`: the pipelines and templates live in
-    `<share_root>/UserPreferences/shared/data`. Another `share_root` has none, and a pkg
-    profile never downloads them, so RAVE would start without its modules and templates.
+  Python environment, without an administrator (see "The `rave` command").
+- For pipelines, settings and snippets of its own, a copy names its own folders in
+  `paths/r_user_data`, `paths/r_user_config` and `paths/r_user_cache`; with a library of
+  its own they make a set that no other profile's update touches. A data folder that is
+  new has no pipelines yet, and a session job is refused until it has:
+
+  ```
+  <profile> has no RAVE pipelines in its R data folder, <folder>, so RAVE cannot start with it.
+  Choose it on the Profile page and run Update RAVE, which installs them.
+  ```
+
+  `rave update --profile <copy>`, or Update RAVE in the launcher with the profile chosen,
+  installs them there, along with the profile's packages and snippets. Until a line is
+  changed, the copy uses the pkg's folders, so an update through the copy also changes
+  the pipelines of every profile that uses the shared data folder.
+- Keep the other fields as shipped:
+  - `paths/share_root`: the template brains are in
+    `<share_root>/UserPreferences/shared/data/R/threeBrain` for every profile, and a pkg
+    profile never downloads them. With another `share_root` RAVE would start without its
+    template brains (and, while `paths/r_user_data` is empty, without its modules).
   - `build/root`: it ties the profile to the build. Without it the copy is no longer a pkg
     profile, so the R-minor check, the runtime-folder check, `bids_data_dir` and the
     snippets are skipped.
@@ -611,6 +691,9 @@ Problems that `check_profile()` and `profile_problems()` report:
   `paths/conda_env <p> is not an environment rpymat can use: it must be <conda>/envs/rpymat-conda-env or <conda>/envs/<name>-rpymat-conda-env`
   for any other folder name, or a folder that isn't in an `envs` folder. The folder may
   be missing;
+- in any profile, `paths/r_user_data`, `paths/r_user_config` and `paths/r_user_cache`, when
+  not empty: the path checks, then `paths/r_user_data <p> must start with / or ~/`. The
+  folders may be missing, since a start makes them;
 - from `pkg_profile_path()` only (both for `RAVE_PROFILE_PATH` and the pkg's profile):
   `paths/library is missing; a profile for the RAVE installer must name its library`.
   Without `paths/library`, `use_profile()` would switch to `<share_root>/Library/...` and
@@ -624,8 +707,9 @@ exist or can be written (decision 16).
 The `rave` command calls
 `use_profile(p, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE)`.
 A profile with `build/root` is a pkg profile: it never installs or downloads anything,
-whatever `auto_install` says, and never moves R's config and cache folders, whatever
-`set_config_dir` and `set_cache_dir` say. It reads `<build/root>/BUILD` and checks that the
+whatever `auto_install` says, and R's config and cache folders are the ones its own lines
+name (`paths/r_user_config`, `paths/r_user_cache`), whatever `set_config_dir` and
+`set_cache_dir` say. It reads `<build/root>/BUILD` and checks that the
 running R minor equals `RMinor` there.
 
 It sets:
@@ -634,16 +718,19 @@ It sets:
 | --- | --- |
 | `.libPaths()` | `paths/library`, then R's own library |
 | `RAVE_LIB_PATH`, `R_LIBS`, `R_LIBS_USER` | `paths/library`, so child R processes and `rave install` use the same single library |
-| `R_USER_DATA_DIR` | `<share_root>/UserPreferences/shared/data` |
+| `R_USER_DATA_DIR` | `paths/r_user_data`; `<share_root>/UserPreferences/shared/data` when that line is empty or missing |
+| `R_USER_CONFIG_DIR`, `R_USER_CACHE_DIR` | `paths/r_user_config` and `paths/r_user_cache` (in the pkg's profile, `<share_root>/UserPreferences/shared/users/<user>/config` and `.../cache`), each made when missing. For an empty or missing line the variable is left as the account has it, and one that another applied profile set (in this R, or in the shell of `rave run`) is unset, so R's own folder is back |
+| `RAVE_PROFILE_R_USER_DATA_DIR`, `RAVE_PROFILE_R_USER_CONFIG_DIR`, `RAVE_PROFILE_R_USER_CACHE_DIR` | the folder the profile gave R for each of the three, unset when the account has that folder anyway. With them, R's own folders of the account can still be told once a profile is applied (`account_r_dir()`): no link is put there, and `rave profile vanilla` finds them |
 | `RSTUDIO_PANDOC` | `paths/pandoc` |
 | `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda_env` when the profile has it, otherwise from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
 | `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
 | `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
 | `TAR_ASK` | `false`, for now. targets 1.12.1 reads no target saved with `tar_format()` (RAVE saves most of its targets so) in a non-interactive R, such as RAVE.app's sessions, unless `TAR_ASK` is `false`; `ravepipeline::pipeline_read()` turns that error into "not found", so modules never see the data they loaded. To be removed once ravepipeline sets it while reading its own stores. Profiles without `build/root` leave it alone: `use_profile()` may run from a person's `.Rprofile`, where it would reach every targets project. |
-| option `threeBrain.template_dir` | `tools::R_user_dir("threeBrain", "data")`, which is `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, set before any RAVE setting is saved: saving one checks the account's template brain in that folder, and resets it to `N27` when it isn't there |
-| RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, when the account's own template brain isn't installed (see Fields) |
+| option `threeBrain.template_dir` | `<share_root>/UserPreferences/shared/data/R/threeBrain`, here `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, whatever R's data folder is: the template brains hardly ever change, so no profile keeps or downloads its own. It is set before any RAVE setting is saved: saving one checks the account's template brain in that folder, and resets it to `N27` when it isn't there |
+| RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, at the first start with a new settings folder, and when the account's own template brain isn't installed (see Fields) |
 | RAVE settings `tensor_temp_path`, `ravedash_session_root` | `<runtime_root>/cache`, `<runtime_root>/sessions` |
 | RAVE settings `data_dir`, `raw_data_dir`, `bids_data_dir` | `paths/data`, `paths/raw`, `paths/bids` |
+| RAVE setting `comment_dir`, for this R only | `paths/comments`, made when missing (`profile_comment_dir()`). It is set with `raveio_setopt(.save = FALSE)`, so it is not in the saved settings file: RAVE started without the profile keeps `~/rave_data/comment_dir`. A ravepipeline that has no `comment_dir` setting yet (before 0.2.0.18) is left alone, since there the value would be saved with the next setting. A folder that cannot be made is a warning, and RAVE's own folder stays. |
 | RAVE setting `max_worker` | as before: the number of cores, at most 12 |
 
 RAVE's settings are saved to its settings file (`settings.yaml` in
@@ -659,12 +746,13 @@ can't drift apart. Profiles without `build/root` keep their earlier values: cond
 `PATH` unchanged. A profile with `paths/conda_env`, of either kind, gets rpymat's
 variables from that field (see Fields).
 
-It leaves `R_USER_CONFIG_DIR` and `R_USER_CACHE_DIR` alone, so R's config and cache folders
-stay at R's defaults (decision 13), even when `set_config_dir` or `set_cache_dir` is `TRUE`
-(the default): a standard account can't create folders under the admin-controlled
-`/Applications/rave`. For other profiles, the defaults set them under
-`<share_root>/UserPreferences/<user>/` as before. The `rave` command passes `FALSE` anyway,
-for a profile from `RAVE_PROFILE_PATH` that has no `build/root`.
+For a pkg profile, `set_config_dir` and `set_cache_dir` never move R's config and cache
+folders, even when they are `TRUE` (the default): only the profile's own lines do (decision
+13), and where a line is empty or missing, that folder stays R's own. A named folder that
+can't be made or written to is left out with a warning, and RAVE goes on as for an empty
+line (see Fields). For other profiles a line wins too, and without one the defaults set
+the folders under `<share_root>/UserPreferences/<user>/` as before. The `rave` command
+passes `FALSE` anyway, for a profile from `RAVE_PROFILE_PATH` that has no `build/root`.
 
 At every start, for a pkg profile:
 
@@ -679,14 +767,24 @@ At every start, for a pkg profile:
   RAVE's runtime folder <path> cannot be written to; using <fallback> instead.
   ```
 
-- Snippets (`seed_build_profile()`): when the user's `rave-gists-main` folder is missing
-  from R's default cache folder, it becomes a link to the shared folder
+- Snippets (`seed_build_profile()`): when the account's `rave-gists-main` folder is missing
+  from the profile's R cache folder, it becomes a link to the shared folder
   (`UserPreferences/shared/data/R/raveio/rave-gists-main`, next to the build); the zip is
   the fallback: when the shared folder is missing, `ravepipeline::install_snippet()`
   unpacks `<build/root>/share/rave-gists.zip` there. A folder or link already there is
   kept, a link to a folder that is gone included. The link is made under a temporary name
   and renamed into place (`link_shared_dir()`), so two first starts at once leave one
-  link, and never a link inside the shared folder.
+  link, and never a link inside the shared folder. No link is made when the profile's
+  cache folder is R's own for the account (`~/Library/Caches/org.R-project.R`: a profile
+  that names it, or leaves the line empty). Plain R uses that folder too, so the zip is
+  unpacked there instead, and those snippets are that profile's to update.
+- YAEL's templates (`link_shared_ants()`): rpyANTs keeps them in `R/rpyANTs` of R's data
+  folder and has no setting for another folder. So when the profile's data folder is
+  neither the shared one nor R's own for the account, and has no `R/rpyANTs` yet, that
+  becomes a link to the shared `UserPreferences/shared/data/R/rpyANTs`, when there is one.
+  A folder, file or link already there is kept, and a link that can't be made is a
+  warning. A RAVE installed without the pkg keeps the templates it has in R's own data
+  folder: nothing is linked there.
 
 Nothing else is written outside the user's own folders and RAVE's settings.
 `use_profile()` returns the applied profile's path invisibly, or `NULL` with the warning
@@ -699,16 +797,89 @@ Nothing else is written outside the user's own folders and RAVE's settings.
 2. The script puts `<build>/library` first in `.libPaths()` and sets `RAVE_PKG_PROFILE`.
 3. `pkg_profile_path()` picks the profile, and `use_profile()` applies it.
 4. Packages load from `paths/library`. Pipelines are found under `R_USER_DATA_DIR`
-   (`R/raveio/...`), templates through `threeBrain.template_dir` (`R/threeBrain/<name>`),
+   (`R/raveio/...`), RAVE's settings under `R_USER_CONFIG_DIR`, the snippets under
+   `R_USER_CACHE_DIR`, the template brains through `threeBrain.template_dir`
+   (`R/threeBrain/<name>` in the shared folder),
    pandoc through `RSTUDIO_PANDOC`, Python through rpymat's `R_RPYMAT_CONDA_EXE` and
    `R_RPYMAT_CONDA_PREFIX`, programs such as `node` through `paths/bin` on `PATH`, and the
    subject and runtime folders through RAVE's saved settings.
 5. Child R processes inherit the environment variables and read the saved settings.
 
+### A profile for the account's own RAVE
+
+An account may have a RAVE of its own, installed with `ravemanager::install()`: R packages
+in its own R library, with pipelines, settings and snippets in R's own folders. Such an
+account gets the profile `local`, the file
+`~/Library/Application Support/RAVE/profiles/local.dcf` among its own profiles, so that
+the pkg's `rave` and the launcher can start that RAVE with the pkg's programs and template
+brains (the maintainer's request, 2026-12-23). The build's postinstall makes it for the
+account at the screen (step 10), and any account makes it with `rave profile vanilla`.
+Both call `vanilla_setup()`.
+
+- Finding that RAVE: CRAN's R is asked for its library paths and R's three folders, in a
+  process of its own without `~/.Rprofile` and without what `rave` or an applied profile
+  set (`plain_r_facts()`); `~/.Renviron` counts. The library is the first of those paths,
+  the build's left out, that holds the `rave` package (`vanilla_library()`): the
+  account's own library, then any other, then R's own. It must hold `ravemanager` too, as
+  every profile's library must: when it doesn't, no file is written, and the answer says
+  to install ravemanager into it.
+- The file is the pkg's profile as it is written (its `{user}` tokens stay) with seven
+  lines changed (`make_vanilla_profile()`), for example:
+
+  ```
+  paths/library: /Users/<user>/Library/R/arm64/<x.y>/library
+  paths/r_user_data: /Users/<user>/Library/Application Support/org.R-project.R
+  paths/r_user_config: /Users/<user>/Library/Preferences/org.R-project.R
+  paths/r_user_cache: /Users/<user>/Library/Caches/org.R-project.R
+  paths/data: /Users/<user>/rave_data/data_dir
+  paths/raw: /Users/<user>/rave_data/raw_dir
+  paths/bids: /Users/<user>/rave_data/bids_dir
+  ```
+
+  The three subject folders are the ones that RAVE's settings file
+  (`R/raveio/settings.yaml` in that config folder) names. `~/rave_data/...` stands in for
+  one the file doesn't name, and for one that is the pkg profile's own folder: RAVE saves
+  the folders of the profile it starts with, so that value came from a start with the
+  pkg's profile. pandoc, conda and its environment, `paths/bin`, the runtime folder, the
+  template brain and `build/root` stay the pkg's.
+- A `local.dcf` that is there is kept, since it may have been edited;
+  `rave profile vanilla --overwrite` writes it anew.
+- The file is written even when it has other problems (a subject folder on a disk that
+  isn't connected, say): the answer lists them, and the profile shows them until they
+  are fixed.
+- Template models: every profile reads the template brains from the shared folder (see
+  Fields), so what the account has and the shared folder lacks is copied there
+  (`copy_vanilla_templates()`), whether the file was written or kept:
+
+  | From the account | To `UserPreferences/shared/data` |
+  | --- | --- |
+  | template brains: the folders with `mri` or `surf` in its brain folder | `R/threeBrain/<name>` |
+  | MNI template data: the folders in `templates/` of its brain folder | `R/threeBrain/templates/<name>` |
+  | electrode prototypes: the `.json` files in `prototypes/` of its brain folder | `R/threeBrain/prototypes/<file>` |
+  | YAEL templates that RAVE offers by name: `R/rpyANTs/templates/<name>` in R's own data folder | `R/rpyANTs/templates/<name>` |
+
+  The brain folder is `~/rave_data/others/three_brain` when that older folder is there,
+  else `R/threeBrain/templates` in R's own data folder, as threeBrain picks it. Nothing is
+  replaced, and nothing is removed from the account's folders. Hidden entries, `__MACOSX`,
+  `<name>_src` folders and archives are left out. Each item is copied under a temporary
+  name (`.<name>.copy-<pid>`) and renamed when it is complete, with `cp -c` (on one disk
+  an APFS clone, which takes no space) and a plain copy when that fails; what a stopped
+  copy left is removed by a later run, once it is an hour old.
+- `rave profile vanilla --dry-run` only says what it would write and copy. The exit
+  status is 0 when the account has its profile (written or kept), and 1 when no RAVE of
+  its own was found or its library can't be a profile's.
+- The postinstall covers one account, the one at the screen. Any other account runs
+  `rave profile vanilla` once.
+- What starting RAVE with `local` means: the pkg's `rave` runs that library's packages
+  with that RAVE's own pipelines, settings and snippets, and saves the profile's folders
+  into its settings file at every start, the runtime folder
+  (`/tmp/tmp-rave-cache-<user_md5>`) included, as a start with any profile does.
+  `rave update` with it updates that library, those pipelines and those snippets.
+
 ### ravemanager functions involved
 
-In `R/profiles.R` and `R/profile-pkg.R`. The `rave` command and the postinstall call some
-of them by name, so renaming one means changing those scripts too.
+In `R/profiles.R`, `R/profile-pkg.R` and `R/profile-vanilla.R`. The `rave` command and the
+postinstall call some of them by name, so renaming one means changing those scripts too.
 
 | Function | Role |
 | --- | --- |
@@ -720,12 +891,16 @@ of them by name, so renaming one means changing those scripts too.
 | `validate_profile()` | Stops with the problems, one per line. |
 | `pkg_profile_path()` | Picks the profile for the `rave` command. |
 | `profile_env()`, `apply_env()` | The environment variables a profile sets, and setting them (`NA` unsets). |
+| `profile_r_dirs()`, `ensure_profile_r_dirs()` | The folders a profile names for R's own files, and making them (one that can't be used is left out, with a warning). |
+| `current_r_dir()`, `account_r_dir()` | R's folder of one kind as it is now, and as the account has it without a profile. |
 | `pkg_profile_env()` | The variables the `rave` command gets from a profile; `rave run` sets them. |
 | `write_env_records()` | Writes those variables for `rave run`, as NUL-terminated records. |
 | `check_pkg_python()` | The check behind `rave configure python`. |
 | `merge_profile_fields()` | Adds missing fields at install time. |
 | `ensure_runtime_dir()` | Makes the runtime folder, or picks the fallback. |
-| `seed_build_profile()` | Links the account's snippet folder to the shared one; the zip is the fallback. |
+| `seed_build_profile()` | Links the account's snippet folder to the shared one; the zip is the fallback, and the only way for a snippet folder in R's own cache folder. |
+| `link_shared_ants()` | Links `R/rpyANTs` of a profile's own data folder to the shared YAEL templates. |
+| `vanilla_setup()`, `vanilla_report()` | Write the account's `local.dcf` and copy its template models into the shared folder (`make_vanilla_profile()`, `copy_vanilla_templates()`), and the lines that say what was done. The postinstall calls both by name. |
 | `shared_snippet_dir()`, `link_shared_dir()` | The shared snippet folder of a build, and the link to it, made under a temporary name and renamed into place. |
 | `use_shared_snippets()` | The step behind `rave snippets use-shared`: keeps the account's own snippet folder as `rave-gists-main.own-<YYYYMMDD-HHMMSS>`, then links. |
 | `foreign_namespaces()`, `warn_foreign_namespaces()` | The warning about packages loaded before the profile. |
@@ -823,45 +998,51 @@ Commands:
 
 | Command | What it does |
 | --- | --- |
-| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given (without `--profile`). The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. |
+| `rave start [launcher options]` | Applies the profile, then sources `<build>/library/ravemanager/shell/launcher.R` (the options are those of `inst/shell/launcher.R`, such as `--port` and `--no-browser`). It `exec`s Rscript, so the process id stays the same (the app keeps it). The options reach R as trailing arguments, exactly as given (without `--profile`). The R code has the comment line `# rave-pkg-start:<BuildId>`, so `pgrep -f` finds running RAVEs. `rave start --help` applies the profile, then the launcher prints its usage. When `RAVE_SESSION_OWNER` is set and not empty (a session job's runner sets it to the job's owner, `--owner`), `launcher.R` makes it the author of the comments made in the session (`shidashi::template_settings$set(username = )`), in place of the account that runs R. |
 | `rave run <program> [args...]` | Any account; writes nothing. Gets the variables the profile sets (`pkg_profile_env()`, from one `Rscript --vanilla` call, as NUL-terminated records: `NAME=value` sets, a bare `NAME` unsets, and a last `RAVE_RUN_END` record shows the list is complete), sets them (`PATH` with `paths/bin` first, once), then `exec`s the program. So `rave run node`, `python`, `jupyter`, `pandoc` or `Rscript` use RAVE's copies when they are installed, and the Mac's own otherwise. Standard input, output and error go straight to the program, and its exit status is the command's; `rave run` itself never writes to standard output, so an MCP server can run under it. `rave run -h` prints the usage. |
 | `rave --version` | Prints `RAVE installer build <BuildId> (R <RVersion>)`, then `Python <x.y.z> (RAVE's environment)` and `Node.js <version>` when those items are installed (from `ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` and `ExternBin/nodejs/bin/node`), then the launcher's version line. Doesn't apply the profile. |
 | `rave --help`, `rave -h`, `rave` | Prints the pkg's usage; exit status 0; no checks. |
-| `rave install r-<name> ...` | Admins only for what every account shares; any account for a profile's own library or Python environment that it can write to (see "Shared and own targets" below). Applies the profile, then runs `ravemanager::add_r_package()` into the profile's library (`paths/library`; the installer's profile names `<build>/library`) for each name, in place (decision 6b). `py-<name>` (conda) and `pip-<name>` (pip) add Python packages to the profile's Python environment (the installer's is `<root>/ExternBin/conda/envs/rave-rpymat-conda-env`) through `ravemanager:::install_py_packages()`, in the same R process, after the R packages; without that environment the command exits 1 with the `configure python` message and installs nothing. numpy and scipy never change: conda gets `numpy=<v>` and `scipy=<v>` from the file names in the environment's `conda-meta`, pip a constraints file (`-c`) from `python -m pip list --format=freeze`, so a package that needs other versions fails to install (revised in phase 3). Other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the library, so it can replace packages a running RAVE has loaded. |
-| `rave update` | Needs the network; admins only for `<build>/library`, any account for a profile's own library that it can write to (see "Shared and own targets" below). First, in an R process of its own, installs a newer ravemanager from r-universe into the profile's library when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<the profile's library>", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines (decision 6c). Then, for `<build>/library` only, refreshes the ravemanager in R's library if that copy still has its marker. For a profile's own library the build's ravemanager runs the update, since R loads it first; the first step keeps that library's own copy current. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. |
+| `rave install r-<name> ...` | Admins only for what every account shares; any account for a profile's own library or Python environment that it can write to (see "Shared and own targets" below). Applies the profile, then runs `ravemanager::add_r_package()` into the profile's library (`paths/library`; the installer's profile names `<build>/library`) for each name, in place (decision 6b). `py-<name>` (conda) and `pip-<name>` (pip) add Python packages to the profile's Python environment (the installer's is `<root>/ExternBin/conda/envs/rave-rpymat-conda-env`) through `ravemanager:::install_py_packages()`, in the same R process, after the R packages; without that environment the command exits 1 with the `configure python` message and installs nothing. numpy and scipy never change: conda gets `numpy=<v>` and `scipy=<v>` from the file names in the environment's `conda-meta`, pip a constraints file (`-c`) from `python -m pip list --format=freeze`, so a package that needs other versions fails to install (revised in phase 3). Other names are refused. Refuses while a RAVE of this build runs, like `update`: `add_r_package()` runs `pak::pkg_install(upgrade = TRUE)`, which also upgrades the package's dependencies in the library, so it can replace packages a running RAVE has loaded. `--stop-running` and `--ignore-running`, anywhere among the names, say what to do about a RAVE that runs (see "While RAVE runs" below); they are not recorded. |
+| `rave update` | Needs the network; admins only for `<build>/library`, any account for a profile's own library that it can write to (see "Shared and own targets" below). First, in an R process of its own, installs a newer ravemanager from r-universe into the profile's library when there is one; it stops when r-universe can't be reached (offline, `install()` would only warn, and the update would report success without changing anything). Then applies the profile and runs `ravemanager::update_rave(lib_path = "<the profile's library>", python = FALSE)`, which upgrades RAVE's packages and, through `finalize_installation()`, its pipelines, in the profile's R data folder (decision 6c). Then, for `<build>/library` only, refreshes the ravemanager in R's library if that copy still has its marker. For a profile's own library the build's ravemanager runs the update, since R loads it first; the first step keeps that library's own copy current. The ravemanager step is an implementation choice: `update_rave()` never changes ravemanager, and `upgrade_manager = TRUE` would remove ravemanager from every library, R's own included. Last, in an R process of its own with the profile applied, it refreshes the profile's snippets as `rave snippets update` does (`ravepipeline::update_local_snippet(force = TRUE)`): `update_rave()` downloads them into the folder of its own downloads, which it clears when it ends, so they never reach the folder RAVE reads. So an update brings the whole profile up to date: its R packages (`paths/library`), its pipelines (in `paths/r_user_data`) and its snippets (in `paths/r_user_cache`), for every profile that uses those folders. When the snippet step fails the update still counts, with the warning `RAVE is updated, but its snippets could not be refreshed. Run rave snippets update to try again.` Refuses while a RAVE of this build runs, unless `--stop-running` or `--ignore-running` is given (see "While RAVE runs" below); any other argument gets the usage. |
 | `rave configure python` | Any account. Applies the profile, then checks the installer's Python offline (`check_pkg_python()`): without it, says so and exits 1, never calling `validate_python()`, which would try to make an environment online; with it, runs `validate_python()`. A package missing other than `nipy` and `antspynet` (which `validate_python()` checks but `configure_python()` never installs) makes it exit 1; otherwise it ends with `Python for RAVE works: Python <x.y.z> in <environment folder>` on standard output and exits 0. |
-| `rave template add <name>...` | Any account; refuses `sudo`; needs the internet. Applies the profile, then downloads each brain template into the shared folder: `threeBrain::download_template_subject(<name>)` for a threeBrain template such as `N27`, and `rpyANTs::ensure_template(<name>)` for `ants-<name>`. A failure gives `rave template add <names> failed. Check the names and your internet connection.` and exit status 1. |
-| `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the account's snippet folder, normally a link to the shared one (so the update reaches every account whose folder links there). |
-| `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the account's snippet folder becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` A job runs it: `rave job start --type=use_shared_snippets`, titled "Use the shared snippets". |
+| `rave template add <name>...` | Any account; refuses `sudo`; needs the internet. Applies the profile, then downloads each template: `threeBrain::download_template_subject(<name>)` for a threeBrain template such as `N27`, into the shared template folder whatever the profile's folders are, and `rpyANTs::ensure_template(<name>)` for `ants-<name>`, into `R/rpyANTs` of the profile's R data folder (the shared one with the pkg's profile, or through the link `link_shared_ants()` makes). A failure gives `rave template add <names> failed. Check the names and your internet connection.` and exit status 1. |
+| `rave snippets update` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravepipeline::update_local_snippet(force = TRUE)`, which writes into the profile's snippet folder (`R/raveio/rave-gists-main` in its R cache folder): with the pkg's profile the account's, normally a link to the shared one (so the update reaches every account whose folder links there); with a profile that names another cache folder, the snippets of that folder alone. `rave update` ends with the same step. |
+| `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the profile's snippet folder (with the pkg's profile, the one in the account's folder inside the shared one) becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` A job runs it: `rave job start --type=use_shared_snippets`, titled "Use the shared snippets". |
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
 | `rave launcher [--no-browser]` | Any account; refuses `sudo` and `--profile`. Runs launcher 2 (`ravemanager:::pkg_start_launcher()`, via `Rscript --vanilla`) strictly from this installation's bundle: `.libPaths(<build>/library, include.site = FALSE)`, `<root>/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` (failing with the `configure python` message when missing), `<root>/ExternBin/caddy/caddy` when installed (else none, never `PATH`), and this build's `rave`, clearing shell variables (`R_LIBS_USER`, `R_LIBS_SITE`, `RAVE_CLI`, `RAVE_PROFILE_PATH`, `RAVE_PROFILE_STRICT`, `DJANGO_SETTINGS_MODULE`, `R_RPYMAT_*`, `RETICULATE_*`) and pinning `RAVE_PKG_PROFILE` to `<root>/profiles/rave.dcf`. Writes `# rave-pkg-launcher:<BuildId>` on R's command line and `~/Library/Logs/RAVE/Launcher/launcher.dcf` with R's pid while running. `--exit-on-restart` (used by `RAVE.app`) exits with status 75 on Restart instead of looping inside R. |
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: a session job's runner sets it and reads the id there, since the command's output goes to the job's `start.log`, between the header and the footer of `rave --log` and with R's other output. |
 | `rave session list [--all] [--json]` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_profile_sessions()`). `rave session list --all` lists the sessions of every profile, and `--json` gives an array of objects, one per session, with every column. The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
-| `rave job start --type=<type> [options]` | Makes a job: detached work that goes on after the command returns, with an id such as `job-261215-063751-AB12`. Prints the id (with `--json` the job's record). `--wait` then waits as `rave job wait` does: for `rave_session` until the session answers, for the other types until the job has ended, then prints one line: `<job> runs at <url>` or `<job> is done` (exit status 0), `<job> failed: <why>` or `<job> was stopped` (exit status 1). The types, with the words and options each takes: `rave_session` (a RAVE session; `--port`, `--host`, `--session=<id>`, `--open`); `install` (the names `rave install` takes: `r-<name>`, `py-<name>`, `pip-<name>`); `update` (none); `add_template` (template names, as `rave template add` takes them, each one RAVE offers); `add_subject` with `--method=native` (one sample subject that `rave subject samples` lists, a URL, or the full path of a folder or a `.zip` file) or `--method=openneuro` (one accession number, with `--subjects=a,b` and `--tag=<tag>`); `update_snippets` and `use_shared_snippets` (none). Every type takes `--owner`, `--client`, `--wait` and `--json`. The work is R's (`ravemanager:::cli_job_start()`); see The `rave job` command below. |
+| `rave job start --type=<type> [options]` | Makes a job: detached work that goes on after the command returns, with an id such as `job-261215-063751-AB12`. Prints the id (with `--json` the job's record). `--wait` then waits as `rave job wait` does: for `rave_session` until the session answers, for the other types until the job has ended, then prints one line: `<job> runs at <url>` or `<job> is done` (exit status 0), `<job> failed: <why>` or `<job> was stopped` (exit status 1). The types, with the words and options each takes: `rave_session` (a RAVE session; `--port`, `--host`, `--session=<id>`, `--open`, and `--from-comment=<comment folder>` for a new session that starts with the settings a comment was made with: once the session has its id, the runner runs `rave comment apply` on it, and the address it reports is that module's, `<url>?module=<module>`; when the settings cannot be loaded the job fails and its session is an ordinary one from then on, so a later start of it does not name the module); `install` (the names `rave install` takes: `r-<name>`, `py-<name>`, `pip-<name>`); `update` (none); both take `--stop-running` and `--ignore-running`, which the job's `rave install` or `rave update` gets (`--ignore-running` is refused on Windows); `add_template` (template names, as `rave template add` takes them, each one RAVE offers); `add_subject` with `--method=native` (one sample subject that `rave subject samples` lists, a URL, or the full path of a folder or a `.zip` file) or `--method=openneuro` (one accession number, with `--subjects=a,b` and `--tag=<tag>`); `update_snippets` and `use_shared_snippets` (none). Every type takes `--owner`, `--client`, `--wait` and `--json`. The work is R's (`ravemanager:::cli_job_start()`); see The `rave job` command below. |
 | `rave job list [--type=<type>] [--owner=<name>] [--status=<status>] [--json]` | One line per job, ended ones too, newest first: the job, type, status, owner, creation time, and a session's id and address or the title. With `--json`, an array of objects with the keys `job`, `type`, `title`, `status`, `owner`, `client`, `created`, `started`, `finished`, `profile`, `command`, `method`, `session_id`, `session_path`, `host`, `port`, `url`, `log`, `start_log`, `pid`, `exit_status`, `error`, `stopped_by`, `message` and `warnings`. |
 | `rave job show <job> [--json]` | The record of one job: its `job.dcf` fields as `Name: value` lines, with `Status:` after `Job` and `Type`, and `Error:` last for a failure the record does not explain; with `--json` the object `rave job list --json` gives for it. |
 | `rave job wait <job> [--timeout=<seconds>]` | Waits until the job has got as far as `rave job start --wait` waits for, and prints the same line. |
 | `rave job log <job> [--follow]` | Prints the runner's output (`runner.log`, when it is not empty), the job's `start.log` and its log; with `--follow` it goes on printing the log. Plain bash, with no R. |
 | `rave job stop [--force] [--by=<name>] <job>...` or `--all [--owner=<name>]` | Stops the jobs (`--all`: every job that waits or runs, of `--owner` when given) and prints `Stopped <job>`. A running install or update stops only with `--force`, since stopping it halfway can leave a library broken. `--by=<name>` is recorded as who stopped it (`stopped_by`). |
+| `rave job restart <job> [--owner=<name>] [--client=<address>] [--stop-running] [--ignore-running] [--json]` | Runs the work of a job that failed again, as a new job with the failed job's type, title, profile and words (its `args`), and prints the new id (with `--json` its record). The failed job stays, with its log. An install or update takes `--stop-running` or `--ignore-running` anew, as `rave job start` does; the failed job's own choice is not kept. A session's job is refused (`rave job start --type=rave_session --session=<id>` starts its session again), and so is a job that has not failed. |
 | `rave job delete <job>...` | Deletes the job's folder and, for a session job, the session's folder and its `Session-<id>/` log folder. A job that is queued, starting, running or stopping is refused: stop it first. |
 | `rave job sweep [--max-days=<n>] [--keep-days=<n>]` | Stops sessions that ran more than `--max-days` days (2 by default) and deletes the folders of ended jobs, and the old `Session-*` log folders no job owns, whose newest change is more than `--keep-days` days old (30 by default). 0 means never. |
 | `rave status [--json]` | The RAVE sessions and the jobs in one call: two lines (`Sessions:` and `Jobs:`, each with its counts), or with `--json` an object with `sessions` and `jobs`, all of them. The Django launcher (launcher 2: `inst/launcher2/` of ravemanager, started by `ravemanager::start_launcher2()`) polls it. |
 | `rave profile list [--json]` | Lists the application's profiles and the account's own: name, kind, whether the account can write it, and its path. |
-| `rave profile show <profile> [--json]` | Prints the profile's label, its path and each field; an editable field is marked, with its description. With `--json`, also `templates` (the template brains installed with RAVE, which `threeBrain/template_subject` may name) and `folders` (`user` and `application`: where a copy may go, each with `path` and `writable`). |
+| `rave profile show <profile> [--json]` | Prints the profile's label, its path and each field; an editable field is marked, with its description and, for R's three folders, what an empty line means (`When empty: <folder>`; in JSON each field has `default`, `""` for a field without one). With `--json`, also `templates` (the template brains installed with RAVE, which `threeBrain/template_subject` may name) and `folders` (`user` and `application`: where a copy may go, each with `path` and `writable`). |
 | `rave profile check <profile> [<field>=<value>...] [--json]` | Says what problems the profile has with those changes applied, saving nothing; exit status 1 when there are any. |
-| `rave profile set <profile> <field>=<value>... [--as=<name> [--to=user\|application] [--overwrite]] [--json]` | Saves the changes in the profile's own file, an application profile's in `/Applications/rave/profiles` too, when the account can write it (else it says to save a copy). With `--as=<name>` (Save As) it saves a copy with the changes instead, even with none: a new profile among the account's own, or with `--to=application` among the application's (written with mode 0664, as the installer's, so the administrators can change it). A name taken in that folder (case ignored; the installer's is `default`) is refused unless `--overwrite` is given, and a file there that is not a profile (`additions.dcf`) is never replaced. Writes nothing when problems remain; a replaced file keeps its mode. |
+| `rave profile set <profile> <field>=<value>... [--as=<name> [--to=user\|application] [--overwrite]] [--json]` | Saves the changes in the profile's own file, an application profile's in `/Applications/rave/profiles` too, when the account can write it (else it says to save a copy). With `--as=<name>` (Save As) it saves a copy with the changes instead, even with none: a new profile among the account's own, or with `--to=application` among the application's (written with mode 0664, as the installer's, so the administrators can change it). A name taken in that folder (case ignored; the installer's is `default`) is refused unless `--overwrite` is given, and a file there that is not a profile (`additions.dcf`) is never replaced. Writes nothing when problems remain; a replaced file keeps its mode. The fields that can change: `paths/data`, `paths/raw`, `paths/bids` and `threeBrain/template_subject` in every profile, and in the account's own also `paths/library`, `paths/pandoc`, `paths/conda_env`, `paths/r_user_data`, `paths/r_user_config` and `paths/r_user_cache`; a field that is emptied stays in the file as an empty line. The launcher's "New profile" saves a copy of the pkg's profile this way (`rave profile set <the pkg's profile> --as=<name>`), so a new profile starts as the administrator's version, or imports a profile file (below). |
 | `rave profile import <file> [--name=<name>] [--to=user\|application] [<field>=<value>...] [--json]` | Saves a profile file, with the changes, as a new profile among the account's own, or with `--to=application` among the application's; the name is the file's (letters, digits, `.`, `_` and `-`) unless `--name` gives one. Writes nothing when the name is taken in that folder or problems remain. |
+| `rave profile vanilla [--overwrite] [--dry-run] [--json]` | Any account; refuses `sudo`. For an account that has a RAVE installed without the pkg: writes the profile `local.dcf` among the account's own (a file that is there is kept, unless `--overwrite`) and copies the template models that the account has and the shared folder lacks into `UserPreferences/shared/data` (see "A profile for the account's own RAVE"). `--dry-run` only says what it would write and copy. With `--json`: `found`, `library`, `searched`, `path`, `saved`, `kept`, `dry_run`, `problems`, `fields` (the profile's record), `shared_data`, `copies` (an array of `kind`, `name`, `from`, `to` and `state`) and `notes`. Exit status 0 when the account has its profile (written or kept, or a dry run would write it), 1 when no such RAVE was found or its library can't be a profile's. The pkg's profile is read, not applied. |
 | `rave info [--json]` | Shows this installation: the account, the build (`BUILD`: its id, R version and date, and the versions of Python, Node.js, pandoc and Miniforge in it; `UPDATED`: when, by whom and how it last changed), its age, the Python of the profile in use, the folders with the profile in use and the installer's, this Mac's addresses and the build's sessions in every account. A value that is not known is empty (`""` in JSON). |
 | `rave package list [--python]` | Lists the R packages installed in the profile's library, or with `--python` the Python packages of its Python environment, with the installer of each (conda, pip). |
 | `rave package missing` | Lists the R packages that are missing, so they can be installed again after a change. |
 | `rave module list` | Lists the RAVE modules. |
 | `rave module show <module>` | Shows one module. |
-| `rave template list` | Lists the brain templates RAVE offers and the installed ones: threeBrain's template brains (and the profile's default) and the ANTs templates (`ants-<name>`). |
+| `rave template list` | Lists the brain templates RAVE offers and the installed ones: threeBrain's template brains in the shared template folder (its folders that hold `mri` or `surf`, so not `__MACOSX`, `templates` or `prototypes`), with the profile's default, and the ANTs templates (`ants-<name>`) in `R/rpyANTs/templates` of the profile's R data folder. |
 | `rave subject samples` | Lists the sample subjects. |
-| `rave snippets status` | Shows the state of the RAVE snippets (the folder, and whether it links to the shared one). |
+| `rave snippets status` | Shows the state of the RAVE snippets: the profile's snippet folder (in the R cache folder the profile has, `profile_targets()`), and whether it links to the shared one. |
 | `rave session delete <id> [--json]` | Deletes one session that neither runs nor starts: its folder in the runtime folder, its `Session-<id>/` log folder and the job that owns it. A session that runs or starts, or whose job is queued, starting, running or stopping, is refused (`<id> is <status>: stop it before you delete it.`), as is an id no session list shows (`rave session delete: no session <id>`): the text on standard error, exit status 1. With `--json` a deleted session prints `{"session": "<id>", "deleted": true}`. |
+| `rave comment edit <comment folder> --input=<json file> [--json]` | Changes the text (`comment`) and the tags (`tags`, an array) of a comment a RAVE module saved; what the input leaves out stays. shidashi's own store writes it (`shidashi::comment_store()`: `meta.json`, `context.md` and the session's `tags.json`), so the build needs shidashi 0.3.1.3 or newer; an older one is told to update RAVE. What a person typed comes in a JSON file, never on the command line. The work is R's (`R/cli-comments.R`); the profile is read, not applied. |
+| `rave comment reply <comment folder> --input=<json file> [--json]` | Adds a reply (`author`, `text`) to a comment, or with `id` changes the text of that reply, which only its author may. The replies are in `replies.json` in the comment's folder: `{"replies": [{id, author, created_at, updated_at, text}]}`, oldest first, written under a lock through a temporary file. |
+| `rave comment apply --session-path=<session folder> <comment folder> [--json]` | Loads the settings the comment was made with (`pipeline-settings.yaml`, else the copy in `meta.json`; values that only point at `$extdata` files are left out) into `<session folder>/modules/<module>` with the pipeline's own `set_settings()`. It refuses when ravepipeline did not open that very folder (it opens the installed pipeline of the same name for a folder that is not a pipeline). A session job with `--from-comment` runs it. |
+| `rave comment report --output=<folder> --input=<json file> [--json]` | One report of several comments (`comments`, an array of comment folders, in order; `title` and `by` are optional): `<folder>/report.md`, the pictures it shows in `<folder>/report_images/`, and `<folder>/report.html`, one file that needs no other (rmarkdown with the profile's pandoc). Every text a person typed is escaped, so none of it is read as Markdown or HTML. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
 
@@ -927,6 +1108,39 @@ ravemanager is not refreshed. `install` with names for both kinds gets the check
 Installing into the profile's own targets is the maintainer's decision; the checks for
 them are implementation choices (open to change).
 
+While RAVE runs: the check for a running RAVE comes last, after the administrator and
+write checks, so nothing is stopped for a command that is refused anyway
+(`check_running()`). Two options of `install` and `update` change what it does (the
+maintainer's decision, 2026-12-23):
+
+- `--stop-running` stops the RAVEs the check found, each with the processes it started,
+  then goes on. The work is `ravemanager:::stop_build_sessions(<BuildId>, everyone = )`
+  in an R process of its own (`--no-init-file`): it finds the processes with
+  `rave-pkg-start:<BuildId>` (every account's for a shared target, this account's for a
+  profile's own), leaves out the workers a session forked (they go with their session),
+  and stops them as `rave session stop` does (`stop_session_processes()`: TERM to the
+  session's processes and the groups they lead, one wait of up to 10 s, then KILL). It
+  prints `Stopped RAVE (process <pid>)` for each. A session job stopped this way reads
+  `stopped`. A RAVE in another account is not signalled unless the command runs as root
+  (no one else can); R says `Could not stop RAVE (process <pid>, account <user>)`, and
+  the command then fails, since the check still finds it.
+- `--ignore-running` goes on while RAVE runs. On macOS and Linux a library file can be
+  replaced while a process has it loaded, so the running RAVE keeps what it has loaded;
+  the done message says that open sessions keep the old packages until restarted. On
+  Windows the file is locked and the change would fail part way, so the option is
+  refused there: by the script when `uname -s` starts with `MINGW`, `MSYS`, `CYGWIN` or
+  `Windows`, and by `rave job start` when R's `.Platform$OS.type` is `windows`.
+- With both, the RAVEs that can be stopped are stopped, and what still runs is ignored.
+
+The launcher asks the same question: a job that changes packages (Update RAVE, the two
+install forms and Reinstall of Configuration, and those types of New job) posts to
+`/configuration/run/`; while any session of any person is running or starting, the
+answer without the field `running` is 409 `{error, running, choices}` and nothing
+starts. The page then shows the dialog "RAVE is running" (Stop them and go on, Go on
+without stopping, Cancel) and posts again with `running=stop` or `running=ignore`,
+which become `--stop-running` or `--ignore-running` of `rave job start`. On Windows the
+choices leave out `ignore`.
+
 `install` and `update` also carry `# rave-pkg-change:<BuildId>` in their R code. After a
 success, a separate R call writes `<build>/UPDATED` (`write_updated_record()`, change
 `rave install r-foo ...` with the names that went to shared targets, or `rave update`) and,
@@ -958,17 +1172,22 @@ Messages:
   `rave start --no-browser`).
 - `install` or `update` of a shared target when `<build>/library` isn't writable:
   `Changing RAVE's packages changes RAVE for every account on this Mac, so it needs an administrator. Ask an administrator to run: rave <command>`
-- `install` or `update` of a shared target while a RAVE of this build runs (a process with
-  `rave-pkg-start:<BuildId>` among its arguments):
-  `RAVE is running (process <pids>). Quit RAVE in every account, then run rave <command> again.`
-  `<command>` is `update`, or `install` followed by the names as given, joined by single
-  spaces (for example `rave install r-praise r-foo`), as in the administrator message.
+  `<command>` is `update`, or `install` followed by its arguments as given, joined by
+  single spaces (for example `rave install r-praise r-foo`), here and in the messages
+  below.
+- `install` or `update` while a RAVE of this build runs (a process with
+  `rave-pkg-start:<BuildId>` among its arguments: in any account for a shared target, in
+  this account for a profile's own library or Python environment), without
+  `--stop-running` or `--ignore-running`:
+  `RAVE is running (process <pids>). Add --stop-running to stop it first, or --ignore-running to go on while it runs (open sessions keep the old packages until restarted): rave <command> --stop-running`
+- `install` or `update` with `--stop-running` (and no `--ignore-running`) when a RAVE
+  still runs after the stop:
+  `Could not stop RAVE (process <pids>): it may run in another account. Quit RAVE there, or add --ignore-running: rave <command> --ignore-running`
+- `install` or `update` with `--ignore-running` on Windows:
+  `--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be replaced there. Use --stop-running.`
 - `install` or `update` of a profile's own library or Python environment that the account
   can't write to (`Python environment` in place of `R library` for the environment):
   `This account cannot write to the profile's R library, <path>. Use a profile whose R library is your own, or ask whoever owns it to run: rave <command>`
-- `install` or `update` of a profile's own library or Python environment while a RAVE of
-  this build runs in this account:
-  `RAVE is running (process <pids>). Quit RAVE, then run rave <command> again.`
 - `install` or `update` when the profile can't be used (after R's error):
   `rave install: RAVE's profile could not be read.` (`rave update:` for update)
 - `install py-<name>` or `pip-<name>` when the profile has no Python environment: the
@@ -1064,7 +1283,22 @@ Known limits:
   `ravemanager::use_profile(...)`, then `rave::start_rave()` or any script that loads
   RAVE's packages) carries no marker, so `rave install` and `rave update` go ahead while it
   runs and can replace packages it has loaded; it may then fail or crash until restarted.
-  Quit such sessions before installing or updating.
+  Quit such sessions before installing or updating. `--stop-running` does not stop them
+  either.
+- A RAVE that keeps running through an install or update (`--ignore-running`, or one
+  without the marker) keeps the compiled code and the R objects it has loaded. What it
+  has not loaded yet comes from the changed library: a package it attaches later, or a
+  function of a loaded package that R reads from the package's lazy-load file at first
+  use. Such a call can fail (for example "lazy-load database is corrupt") until the
+  session is restarted. This was not reproduced with a live session.
+- The launcher asks about running sessions from its own table (the sessions of `rave
+  status`), not from the processes: a RAVE it does not list (for example one in another
+  account) is found only by the job's own `rave install` or `rave update`, and the job
+  then fails with the refusal above.
+- `--stop-running` stops the RAVEs that run when the check looks. A session that is
+  still starting then (its job's runner has not spawned `rave start` yet), or one started
+  while the packages change, is not stopped: nothing keeps RAVE from starting during an
+  install or update, except RAVE.app's own wait for `rave-pkg-change:<BuildId>`.
 - The `sudo` check looks only at `SUDO_USER`. A script that runs `rave` through
   `sudo -u <user>` (a common way for MDM scripts to act as the logged-in user) is refused
   too; such a script can use `su -l <user> -c '...'`, whose login environment has no
@@ -1216,6 +1450,59 @@ trusts the forwarded headers only from `127.0.0.1`.
   `ravemanager::start_launcher2()` sets to `/Applications/rave/ExternBin/caddy/caddy` when
   it exists, else to the `caddy` on `PATH`.
 
+### Comments in the launcher
+
+The launcher's Comments page lists the comments that RAVE's modules save (shidashi's
+commenting), so they can be read, answered and reused after the session that made them is
+gone.
+
+- Where it looks: `~/Library/Application Support/RAVE/comments`, where a pkg profile's
+  `paths/comments` sends the comments of the launcher's sessions, and
+  `~/rave_data/comment_dir`, where RAVE started outside the launcher saves them. The
+  environment variables `RAVE_LAUNCHER2_COMMENTS` and `RAVE_LAUNCHER2_VANILLA_COMMENTS`
+  name other folders (for tests and checks). A profile whose `paths/comments` was changed
+  by hand saves elsewhere, and those comments are not listed.
+- The index: one row a comment in the launcher's database (`Comment`: which of the two
+  folders, `<session id>/<comment id>` below it, owner, group, author, time, tags, subject,
+  module, the first 300 characters of the text, counts). A worker reads the folders when
+  the launcher starts and every minute, and Update on the page reads them at once; it
+  opens a comment's record only when the record or its replies changed. The table, its
+  filters and "Select all" read the index only; a comment's files are opened for the
+  panel of that one comment. A folder that cannot be listed keeps its rows.
+- Who sees a comment: the owner of the session it was made in and, when the session
+  belongs to a group, the members of that group while it is enabled: the rule of the RAVE
+  Sessions table. The owner and the group are copied from the session the first time the
+  comment is seen, and stay after the session is deleted. Administrators see every comment
+  of the launcher's folder, also those of sessions the launcher never knew; the comments of
+  `~/rave_data/comment_dir` show only to the account that runs the launcher.
+- Author: the launcher gives the name of the person who started the session to RAVE
+  (`RAVE_SESSION_OWNER`), so every comment made in a session carries the starter's name,
+  also one that a group member typed there.
+- Subject: the subject code that RAVE's subject modules give `shidashi::enable_comments()`
+  as the comments' state. Comments of group modules have none.
+- The table: 25 rows a page, newest first; filters by day (from, to), tags (a comment must
+  carry all the ticked ones) and one subject. The open page draws its table again only at
+  Update, a filter or a page change; with no filter set it also does so every minute.
+- Archive hides a comment from one person's table (`CommentArchive`, in the database:
+  nothing changes on disk or for anyone else); "Show archived" shows them again.
+- Edit (the session's owner and the launcher's owner, the account that runs it; no other
+  administrator) and replies (anyone who sees the comment; a reply's writer may change it)
+  go through `rave comment edit` and
+  `rave comment reply`, so shidashi's own code writes the comment's files. A RAVE session
+  that is already open shows an edit after it is reloaded.
+- Export is a zip of the comments' folders as they are, `<session id>/<comment id>/`
+  (those of `~/rave_data/comment_dir` under `vanilla/`). Report runs `rave comment report`
+  in the background, one report at a time on a worker of its own (a long report never
+  holds up starting or stopping a session), and keeps its files for a day in
+  `<launcher home>/comment-reports/<action id>/`; only the person who asked can download
+  them.
+- Reproduce starts a session job with `--from-comment=<comment folder>` for the person who
+  clicked, in the comment's group when they belong to it, else private. The job writes the
+  comment's saved pipeline settings into the new session's copy of the module, and its
+  "runs at" message links to that module. A comment without saved settings cannot be
+  reproduced. When the settings cannot be loaded, the job fails and says why; started
+  again, its session is an ordinary one.
+
 ## Install, replace and uninstall
 
 ### Preinstall and postinstall
@@ -1241,7 +1528,9 @@ preinstall: took 0 s`, and so on), from an `EXIT` trap, so the line is there how
 script ends. The reason is Installer's time limit: since macOS 15, Installer kills a
 package script that runs longer than its limit (`SIGKILL`; pkgbuild(1),
 `BundleInstallScriptTimeout`), 10 minutes unless the package sets another, and the whole
-install then fails. RAVE's scripts only move, link and delete files, and set access. The
+install then fails. RAVE's scripts only move, link and delete files, and set access,
+except the last step of the build's postinstall, which may copy an account's template
+models and has a time budget of its own (step 10). The
 longest is the build's postinstall, whose access step now also walks `ExternBin/conda`
 (1.3 GiB in 56,389 files, measured at STOP H). test-install fails when any of the nine
 took 5 minutes or more, and so does test-replace for a newer build installed over an older
@@ -1284,7 +1573,10 @@ logged, and the install goes on.
    Existing folders keep their owner, mode and contents.
 2. Sets access, recursively, links not followed: `r<x.y>`, `UserPreferences` and
    `ExternBin` are admin-controlled (`chown -R root:admin`, `chmod -R g+w`, the `admin`
-   entry on every folder). Then all of `UserPreferences/shared` is writable by every
+   entry on every folder). Then `UserPreferences/shared/users`, where each account's
+   own RAVE settings and cache folders go (the profile's `paths/r_user_config` and
+   `paths/r_user_cache`), is made when missing, and all of `UserPreferences/shared` is
+   writable by every
    account (`root:staff`, `chmod -R g+w`, the `staff` entry on every folder; decision 17),
    so the rest of `UserPreferences` stays admin-controlled. `profiles/` is not walked, so
    `profiles/additions.dcf` stays as it is.
@@ -1319,11 +1611,28 @@ logged, and the install goes on.
 9. Removes `.replaced-r<x.y>` (and any other `.replaced-r*`), and every other
    `/Applications/rave/r<a.b>` that is a folder holding a `BUILD` file, forgetting that
    build's receipt (`pkgutil --forget org.rave-ieeg.rave.r<a.b>`).
+10. The account's own RAVE: for the account at the screen (the owner of `/dev/console`;
+    under MDM, over ssh or at the login window there is none, and the step is skipped),
+    CRAN R's `Rscript --no-init-file` runs as that account (`sudo -u <account> -H`), never
+    as root, from `/`, with the build's library first, and calls ravemanager's
+    `vanilla_setup()` and `vanilla_report()`. An account that has a RAVE installed
+    without the pkg gets `local.dcf` among its own profiles, and its template models are
+    copied into `UserPreferences/shared` (see "A profile for the account's own RAVE"); a
+    `local.dcf` that is there is kept. The log gets what was found and done, line by
+    line; for an account without such a RAVE, that none was found and nothing was
+    written. The step has 5 minutes, or what is left of 9 when the earlier steps took
+    long, and is skipped with less than 1 minute left: no new copy starts after four
+    fifths of that time, a copy that still runs is stopped 10 s before its end, and R is
+    stopped at its end. Nothing in this step fails the install: what goes wrong is
+    logged, with `<account> can run: rave profile vanilla`.
 
 For tests, `RAVE_ROOT`, `RAVE_LINK_DIR`, `RAVE_RLIB` and `RAVE_RSCRIPT` override the paths
-(`/Applications/rave`, `/usr/local/bin`, R's library and CRAN R's `Rscript`). Owner
-changes are skipped, and no receipt is forgotten, when not run as root.
-`installer/macos/tests/test-scripts.R` runs the five scripts against temporary folders.
+(`/Applications/rave`, `/usr/local/bin`, R's library and CRAN R's `Rscript`);
+`RAVE_CONSOLE_USER` replaces the account at the screen (empty: none), and
+`RAVE_VANILLA_SECONDS` the 5 minutes of step 10. Owner
+changes are skipped, no receipt is forgotten, and step 10 runs as the account that runs
+the script, when not run as root.
+`installer/tests/macos/test-scripts.R` runs the five scripts against temporary folders.
 
 ### RAVE's bin folder
 
@@ -1389,7 +1698,10 @@ It removes:
 
 - everything in `/Applications/rave` except `data/` and `profiles/`, hidden entries
   included: the build folders, `current`, `bin`, `UserPreferences` and `ExternBin` (pandoc,
-  and Python for RAVE, Node.js and Caddy when installed);
+  and Python for RAVE, Node.js and Caddy when installed). `UserPreferences` holds the
+  pipelines and templates and, in `shared/users`, each account's RAVE settings and cache for the pkg's
+  profile: when an account has any, the script says so before it asks (`It removes each
+  account's RAVE settings and cache for the installer's profile too: they are in <path>.`);
 - `/Applications/RAVE.app`, if its bundle id is `org.rave-ieeg.RAVE`;
 - `/usr/local/bin/rave`, if it links into `/Applications/rave/`;
 - ravemanager in the library of every installed R
@@ -1400,8 +1712,9 @@ It removes:
   includes the receipt of the libraries for compiling, although their files stay.
   (`RAVE_PKGUTIL` replaces `pkgutil` in tests.)
 
-It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and each
-account's R settings, caches and logs. What it keeps is an implementation choice (open to
+It keeps R, `data/`, `profiles/`, the libraries for compiling and GNU Fortran, and what
+each account has in its home folder: R's own settings and caches, its profiles and its
+logs. What it keeps is an implementation choice (open to
 change). To remove those too:
 
 - The subject data and the profile: `sudo rm -rf /Applications/rave` (after
@@ -1416,13 +1729,17 @@ change). To remove those too:
   needs it: `sudo rm -rf /opt/R/arm64`. GNU Fortran: `sudo rm -rf /opt/gfortran`, then
   `sudo pkgutil --forget org.r-project.universal.gfortran`.
 - Each account's files: `~/Library/Logs/RAVE`; `~/Library/Application Support/RAVE` (the
-  launcher's copy and settings, and the account's own profiles); the runtime folder
-  `/tmp/tmp-rave-cache-<user_md5>` (`md5 -q -s "$USER" | cut -c1-8` gives `<user_md5>`);
-  RAVE's settings and snippets, under `~/Library/Preferences/org.R-project.R/R` and
-  `~/Library/Caches/org.R-project.R/R`, which a `ravemanager::install()` RAVE in the same
-  account uses too.
-- The account's snippet folder, `~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`,
-  is normally a link into `UserPreferences`, which `uninstall.sh` removes, so it then points
+  launcher's copy and settings, and the account's own profiles, `local.dcf` among them,
+  which is of no use without the pkg); the runtime folder
+  `/tmp/tmp-rave-cache-<user_md5>` (`md5 -q -s "$USER" | cut -c1-8` gives `<user_md5>`).
+  R's own folders, `~/Library/Preferences/org.R-project.R/R` and
+  `~/Library/Caches/org.R-project.R/R`, hold RAVE's settings and snippets only for a
+  `ravemanager::install()` RAVE in the account, and for an account that used a build
+  made before the pkg's profile named its own folders (2026-12-23).
+- In an account that used such a build, or that ran `rave snippets use-shared` with a
+  profile whose cache folder is R's own, the snippet folder
+  `~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`
+  is a link into `UserPreferences`, which `uninstall.sh` removes, so it then points
   at nothing. Delete that link (`rm` on the link; a `rave-gists-main.own-<time>` folder next
   to it is the account's own) before RAVE is used again from a `ravemanager::install()`:
   ravepipeline cannot write its snippets through a link to a folder that is gone. (After
@@ -1842,7 +2159,8 @@ already there is used again. The log has every downloaded file's SHA-256.
    - (e) the smoke start answers, run only when (a) to (d) pass ((f) to (h) don't decide
      it: the smoke root has no Python or Node.js). `$BUILD/smoke/rave` is
      laid out like `/Applications/rave` from clones (`cp -c`) of the roots: `r<x.y>` (a
-     real folder), `current` linking to it, `UserPreferences/shared/data`,
+     real folder), `current` linking to it, `UserPreferences/shared/data`, an empty
+     `UserPreferences/shared/users` (the folder postinstall step 2 makes),
      `ExternBin/pandoc`, `data/{data_dir,raw_dir,bids_dir}`, and `profiles/rave.dcf` from
      `write_installer_profile()` with the smoke root and a runtime folder in
      `$BUILD/smoke/runtime`. `<smoke root>/r<x.y>/bin/rave start --no-browser --port 8799`
@@ -1857,8 +2175,10 @@ already there is used again. The log has every downloaded file's SHA-256.
      The start must also change nothing that a standard account could not change in a
      real install. `smoke_snapshot()` records the smoke root before the start and again
      after its processes are stopped: every path, links not followed, except the inside
-     of the subject data folders and of `UserPreferences/shared/data/R/threeBrain`, and
-     except `.DS_Store` files. A folder is compared by its mode and link target, a file
+     of the subject data folders, of `UserPreferences/shared/data/R/threeBrain` and of
+     `UserPreferences/shared/users` (the profile keeps each account's settings and cache
+     there, so a start writes there, as any account may in a real install), and except
+     `.DS_Store` files. A folder is compared by its mode and link target, a file
      also by its size and modification time. Any path added, changed or removed fails the
      check; the check log lists up to 40 of them. The smoke root is not made read-only
      instead: RAVE copies files out of the shared data with `file.copy()`, which keeps
@@ -2302,11 +2622,13 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   these workflows, and when started by hand. The installer workflow also calls it (job
   `unit-tests`), because the pkg ships this checkout's ravemanager. It installs testthat,
   withr, httpuv, yaml, docopt and rave first, and fails if one is missing, because the
-  tests would skip without them. Before ravemanager's tests it installs the checkout
-  (`R CMD INSTALL .`), as R CMD check does: some tests start R processes of their own
-  (`test-launcher.R` runs `inst/shell/launcher.R`, which calls
-  `packageVersion("ravemanager")`, and `test-rave-cli.R` skips without it), and those find
-  ravemanager only in a library. Both test steps run offline: the dead proxy is in the
+  tests would skip without them. It runs `installer/tests/starter.R installer` and
+  `launcher` (the runner has no Python with Django, so the launcher target skips launcher
+  2's Django tests), then ravemanager's own tests. The starter installs the checkout into
+  a temporary library: some tests start R processes of their own (`test-launcher.R` runs
+  `inst/shell/launcher.R`, which calls `packageVersion("ravemanager")`, and
+  `test-rave-cli.R` skips without it), and those find ravemanager only in a library. The
+  test step runs offline: the dead proxy is in the
   step's `env:` as `http_proxy`, `https_proxy` and `all_proxy`, and the step exports the
   upper-case names from them. GitHub takes `env:` names case-insensitively, and refuses the
   whole workflow when one block has both `http_proxy` and `HTTP_PROXY` ("'HTTP_PROXY' is
@@ -2399,14 +2721,19 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
 
        `rave start` must answer HTTP 200 for the runner's account (port 8799), and then,
        offline, for `ravetest` (port 8798); `ravetest`'s start must change nothing under
-       `/Applications/rave` outside `data/` and `R/threeBrain`.
+       `/Applications/rave` outside `data/`, `R/threeBrain` and the accounts' own folders
+       (`UserPreferences/shared/users`).
 
-       Right after the install, `UserPreferences/shared` and
-       `UserPreferences/shared/data` must be owned by `root:staff`, group writable, with the
+       Right after the install, `UserPreferences/shared`,
+       `UserPreferences/shared/data` and `UserPreferences/shared/users` must be owned by
+       `root:staff`, group writable, with the
        inherited `staff` entry (`ls -led`); `<build>/UPDATED` must be `root:admin`, mode
        664, with `Change: RAVE installer <BuildId>`. Each
-       account's snippet folder (`~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`)
-       must link to `UserPreferences/shared/data/R/raveio/rave-gists-main`. `ravetest` adds
+       account's snippet folder
+       (`UserPreferences/shared/users/<account>/cache/R/raveio/rave-gists-main`)
+       must link to `UserPreferences/shared/data/R/raveio/rave-gists-main`, and nothing may
+       be at `~/Library/Caches/org.R-project.R/R/raveio/rave-gists-main`, which belongs to
+       a RAVE installed without the pkg. `ravetest` adds
        files under `shared/data/R/rpyANTs` and `R/raveio`, and the runner's account must be
        able to change and delete them (the inherited `staff` entry).
 
@@ -2567,25 +2894,39 @@ In `installer/macos/`:
 | `app/RAVE.swift`, `app/Launcher.swift`, `app/rave-app.sh` | the app: its window and menus, its launcher logic, and the helper for starting RAVE without the launcher |
 | `Distribution.xml.in` | the product definition |
 | `resources/{welcome,readme,license,conclusion}.html` | Installer screens |
-| `tests/` | `test-helpers.R`, `helper-fake-root.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` |
 | `.gitignore` | ignores `/build/`, the folder `installer/macos/build/` only; a plain `build/` also hid `scripts/build/`, so CI's checkout lacked the build component's scripts |
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
-support), with tests in `tests/testthat/test-profile-dcf.R` and
-`tests/testthat/test-profile-pkg.R`; RAVE's logo, `installer/rave-logo.icns` (the app's
+support), with tests in `installer/tests/common/test-profile-dcf.R` and
+`installer/tests/common/test-profile-pkg.R`; the tests of the installer and the launchers,
+`installer/tests/` (see "Tests"); RAVE's logo, `installer/rave-logo.icns` (the app's
 icon); and the workflows `.github/workflows/macos-installer.yaml` and
 `.github/workflows/macos-installer-tests.yaml` (see "CI").
 
 ### Tests
 
-- ravemanager: `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The tests
-  that start R processes of their own (`test-launcher.R`, `test-rave-cli.R`) use the
-  ravemanager installed in R's library, so install the checkout first (`R CMD INSTALL .`,
-  as CI does) when the installed one may be older.
-- Installer: `env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/<file>", stop_on_failure = TRUE)'`
-  for each of `test-helpers.R`, `test-rave-script.R`, `test-build.R`, `test-scripts.R` and
-  `test-ci.R`. The workflow `macos-installer-tests.yaml` runs them all, and ravemanager's
-  tests, on GitHub, offline (see "CI").
+- The tests of the installer, the `rave` command and the launchers are in
+  `installer/tests/`, which R CMD check never reads (`installer/` is in `.Rbuildignore`):
+  `macos/` holds the tests that run only on macOS (this installer's `test-helpers.R`,
+  `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` and their
+  `helper-fake-root.R` and `swift/`, and `test-rave-cli.R`), `common/` the others (the
+  `rave` command's `test-cli*.R` and `helper-cli.R`, the profiles, `install()` and the
+  launchers). From the repository root:
+  `npm run test:installer` (or `Rscript installer/tests/starter.R installer`) runs
+  `common/` except `test-launcher*.R`, in one R with this checkout loaded, then each file
+  of `macos/` in an R of its own (on macOS only); `npm run test:launcher` (or
+  `Rscript installer/tests/starter.R launcher`) runs `common/test-launcher*.R`, then
+  launcher 2's Django tests (`manage.py test launcher` in `inst/launcher2`, with a scratch
+  `RAVE_LAUNCHER2_HOME` and no other `RAVE_LAUNCHER2_*` variables) with the Python
+  in `RAVE_TEST_PYTHON`, else `/Applications/rave/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python`
+  (skipped when neither exists). The starter runs the R tests offline (dead proxy), with
+  `NOT_CRAN=true` and without `TEST_INSTALLATION`, after installing this checkout into a
+  temporary library that comes first in `R_LIBS`, for the tests that start R processes of
+  their own; R's library is not touched. It names what failed and ends with status 1.
+  One file: `testthat::test_file("installer/tests/macos/<file>")`.
+- ravemanager's own tests (`tests/testthat`, the ones R CMD check runs):
+  `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The workflow
+  `macos-installer-tests.yaml` runs both starters and these, on GitHub, offline (see "CI").
 - Tests use temporary roots, a scratch `HOME` and the dead proxy `http://127.0.0.1:9`.
   They never touch the real `~/rave_data`, `/Applications/rave`, `/usr/local/bin`, R's
   library, or `/tmp/tmp-rave-cache-*`.
@@ -2638,33 +2979,29 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   postinstall makes `bin/` with links only to what is installed, relative inside the
   root, and removes anything else, the same on a second run; that only the `rave` link
   goes into `/usr/local/bin`; and that the uninstaller forgets Python's and Node.js's
-  receipts (with a stand-in `pkgutil`, `RAVE_PKGUTIL`).
-- `test-ci.R` checks the CI files without running them (they change the Mac): every
+  receipts (with a stand-in `pkgutil`, `RAVE_PKGUTIL`). For the postinstall's last step
+  it stands in for the account at the screen (`RAVE_CONSOLE_USER`), with a scratch home
+  and a made-up R library that holds `rave`: the step must write `local.dcf` and copy
+  the template models; be skipped without an account; and, when R fails or runs past
+  its time (`RAVE_VANILLA_SECONDS`), log it and let the install go on. The uninstaller
+  must say when it removes accounts' RAVE settings with `UserPreferences`.
+- `test-ci.R` checks the CI scripts without running them (they change the Mac): every
   script in `ci/` passes `bash -n` and calls `ci_require_runner` before anything else;
   the functions of `ci/lib.sh` that only read text (`ci_require_runner`,
   `ci_identity_name`, `ci_expect_refusal`, `ci_build_fact`), in an environment with only
-  `PATH` and `HOME`; and both workflows, read with the yaml package: inputs, jobs and
-  their order (notarize only after `build`, `unit-tests` and the four test jobs; the build
-  always with `--no-notarize`; release with the notarized pkg), outputs, each job's
-  secrets, triggers, paths and the tests workflow's concurrency group, every run block
-  under `bash -n`, every file and stage a run block names, that `build.sh` passes on the
-  variables `setup-signing.sh` hands over, that the build job uploads the build's logs
-  before build B+1 writes over some of them, and that both test steps run offline with the
-  lower-case proxy names and export the upper-case ones. In every workflow of
-  `.github/workflows`, no `env:` block may have a name twice when case is ignored, and
-  checkout, upload-artifact, download-artifact and cache must be their newest majors. In
-  a git checkout, git must ignore nothing under `installer/` but `installer/macos/build/`.
-  For phase 2 it runs the functions of `ci/lib.sh` that need no `sudo` (`ci_untick`,
+  `PATH` and `HOME`; the functions of `ci/lib.sh` that need no `sudo` (`ci_untick`,
   whose file must pass `plutil -lint`; `ci_list`; `ci_bin_links`; `ci_only_added`;
-  `ci_tree_snapshot`; `ci_check_durations`) on temporary folders; checks that the install
-  test scripts contain the checks "CI" lists (their text, without comments); and checks
-  the build cache's steps: restore after the Inputs step and before the build, unless
-  `rebuild`; save after the build; the same key and paths in both.
+  `ci_tree_snapshot`; `ci_check_durations`) on temporary folders; and that the job and
+  session id patterns in `ci/test-install.sh` and `bin/rave` are ravemanager's. In a git
+  checkout, git must ignore nothing under `installer/` but `installer/macos/build/` and
+  what is in `installer/cert-broker/` (its private files, such as `allowed_ips.txt`, stay
+  out of git, and the pkg build reads nothing there). No test checks what the workflows,
+  the install test scripts or this README say.
 - `test-build.R` also runs stage `pkg` from a copy of `installer/macos` that lacks one of
   the components' install scripts, which must stop the stage and name the file, and stage
   `notarize` alone on the records of a build made with `--no-notarize`, as CI's job
   `notarize` does.
-- `test_file()` leaves an empty `installer/macos/tests/_snaps` folder behind; git doesn't
+- `test_file()` leaves an empty `installer/tests/macos/_snaps` folder behind; git doesn't
   track empty folders, so it can be deleted.
 - A real install of a new build is tested on a clean Mac or a macOS VM, because the pkg
   always installs R, replaces ravemanager in R's library, and must never share a Mac with
@@ -2712,10 +3049,15 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   pkg; `rave install r-<name>` adds a package to RAVE's library. Both change RAVE for
   every account, so standard accounts are refused. With a personal profile that names a
   library of the account's own, `rave update --profile <file>` and `rave install
-  --profile <file> ...` change only that library, from any account.
-- Don't use this RAVE and a RAVE installed with `ravemanager::install()` in the same
-  account: they share RAVE's settings file, so starting one switches the other's folders
-  (decision 13). Don't install the pkg on a Mac that has the Homebrew RAVE (`rave-ieeg`).
+  --profile <file> ...` change only that library, from any account; `rave update` also
+  updates the pipelines and the snippets in the folders the profile names, which are the
+  shared ones until the profile names its own (see "The profile").
+- A RAVE installed with `ravemanager::install()` in the same account keeps working, and
+  the two don't share RAVE's settings file: this RAVE keeps its settings in the account's
+  folder inside `/Applications/rave` (decision 13). The installer gives the account at
+  the screen a profile for that RAVE, `local`, which the launcher lists; any other
+  account runs `rave profile vanilla` once (see "A profile for the account's own RAVE").
+  Don't install the pkg on a Mac that has the Homebrew RAVE (`rave-ieeg`).
 
 ## For IT
 
@@ -2736,8 +3078,13 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   the launcher").
 - Uninstall: `sudo /Applications/rave/r<x.y>/uninstall.sh --yes` (`--dry-run` lists what
   it would remove). It keeps R, `/Applications/rave/data`, `/Applications/rave/profiles`,
-  the libraries for compiling, and each account's R settings, caches and logs; Uninstall
-  says how to remove each.
+  the libraries for compiling, and what each account has in its home folder (R's own
+  settings and caches, its profiles and its logs); Uninstall says how to remove each. It
+  removes `/Applications/rave/UserPreferences`, and with it each account's RAVE settings
+  and cache for the pkg's profile.
+- An install with no one at the screen (MDM, ssh) makes no `local.dcf`: an account that
+  has a RAVE of its own, installed with `ravemanager::install()`, runs
+  `rave profile vanilla` once to get a profile for it.
 - One pkg per R minor, for Apple silicon only. Every account on the Mac uses the same
   RAVE, and only administrators can change its packages (a personal profile may name a
   library of its own; see "The profile").
@@ -2842,9 +3189,12 @@ Decisions:
     installer's Python, offline (the phase 2 plan's picks P10 (a) and P11 (a), left as
     proposed). Revised in phase 3: `rave install py-<name>` and `pip-<name>` now add
     Python packages, and never change the numpy and scipy already in the environment.
-  - Implementation choice (open to change): `rave update` and `rave install` refuse while
-    any RAVE of the build is running, because replacing packages under a running RAVE can
-    crash it (`install` upgrades the dependencies of what it installs).
+  - `rave update` and `rave install` refuse while any RAVE of the build is running,
+    because replacing packages under a running RAVE can make it fail (`install` upgrades
+    the dependencies of what it installs). The maintainer's decision (2026-12-23): the
+    refusal stays the default, `--stop-running` stops the running RAVEs first, and
+    `--ignore-running` goes on while they run, on macOS and Linux only (Windows locks a
+    loaded library); the launcher asks which it is to be.
   - The maintainer's decision (2026-12-12, answer M5): `start`, `install` and `update`
     refuse under `sudo` (when `SUDO_USER` is set), so that no files owned by another
     account end up in the caller's home folder. Root without `sudo` (MDM) still works.
@@ -2898,16 +3248,40 @@ Decisions:
     `/Applications/rave`. Why: its files don't depend on the build, so `UserPreferences`
     carries no version.
   - External programs other than R go under `/Applications/rave/ExternBin/<name>`.
-  - R's user config and cache folders stay at R's defaults. `use_profile()` gains
-    `set_config_dir = TRUE` and `set_cache_dir = TRUE`, and the pkg passes `FALSE` for
-    both. Why: there is no reason to redirect them now. This may change later. The
-    maintainer's decision (2026-12-12): a pkg profile always keeps them, whatever the two
-    arguments say, so plain R needs no extra arguments, and a standard account never tries
-    to create folders under `/Applications/rave`.
-  - Accepted, and documented here: an account that also uses a `ravemanager::install()`
-    RAVE shares RAVE's settings file with it, so starting the pkg's RAVE switches that
-    account's RAVE folders. Saving the settings for the session only is no way around it:
-    RAVE's pipelines run in separate R processes, which read the saved file.
+  - R's user config and cache folders are the profile's to name (`paths/r_user_config`,
+    `paths/r_user_cache`), as R's data folder is (`paths/r_user_data`), and the pkg's
+    profile names a folder per account inside `/Applications/rave`:
+    `UserPreferences/shared/users/<user>/config` and `.../cache`.
+    The maintainer's decision (2026-12-23): the app's default locations are inside
+    `/Applications/rave`. What changes with RAVE (pipelines, snippets, settings and module
+    registries) belongs to the profile and is updated with its R packages. What hardly
+    ever changes (the programs and the template brains) is the pkg's and shared by every
+    profile, so no profile downloads the template brains again. Nothing enforces that a
+    library and its folders go together: ideally they are a set, and profiles that share
+    a folder are the administrator's to keep working. This replaces the decision of
+    2026-12-12, which kept both folders at R's defaults (there was no reason to redirect
+    them then, and it said this might change later). What stays of it: `use_profile()`
+    has `set_config_dir = TRUE` and `set_cache_dir = TRUE`, the pkg passes `FALSE` for
+    both, and a pkg profile ignores them, so plain R needs no extra arguments.
+    - Implementation choice (open to change): the two folders are inside
+      `UserPreferences/shared`, the one part of `/Applications/rave` in which a standard
+      account can make a folder; each install hands the rest of `UserPreferences` back to
+      the administrators. So accounts can read and change each other's RAVE settings
+      there, which decision 13b leaves out of scope.
+    - Implementation choice (open to change): an empty or missing line means R's own
+      folder for config and cache, so a profile from before these fields behaves as it
+      did.
+    - Implementation choice (open to change): a session job is refused for a profile
+      whose R data folder has no pipelines yet, since RAVE would start without a module;
+      `rave update` with the profile installs them.
+  - An account that also uses a `ravemanager::install()` RAVE no longer shares RAVE's
+    settings file with the pkg's profile, so one account can use both, and the pkg gives
+    it the profile `local` for that RAVE (see "A profile for the account's own RAVE").
+    Accepted, and documented here: starting RAVE with `local` saves the profile's
+    folders into that RAVE's settings file, the runtime folder included. That is what
+    running it with a profile means, and saving the settings for the session only is no
+    way around it: RAVE's pipelines run in separate R processes, which read the saved
+    file.
 - **13b. RAVE's runtime folder** (`tensor_temp_path` and sessions, through the profile's
   `paths/runtime_root`) is `/tmp/tmp-rave-cache-<user_md5>/`, one per account, where
   `<user_md5>` is the first 8 characters of the MD5 of the user name. The maintainer set
@@ -2932,7 +3306,8 @@ Decisions:
   `ExternBin`, the profiles folder and the rest of `UserPreferences` are admin-controlled.
   Why: the libraries are admin-controlled, so no standard account can change RAVE's
   packages or profile for everyone. (The shared folder, with the pipelines, the module
-  templates, the template brains and the snippets, is the exception; see decision 17.)
+  templates, the template brains, the snippets and each account's own settings and cache
+  folders, is the exception; see decisions 13 and 17.)
   What follows from it:
   - the runtime folder is per account, as decision 13b sets out;
   - implementation choice (open to change): standard accounts that want other folders use
@@ -2957,13 +3332,15 @@ Decisions:
   exist.
   Why: the maintainer chose to check fields only.
 - **17. Pipelines, the template brain and the snippets come ready in the pkg, in a shared
-  folder every account can write in.** All of `UserPreferences/shared` (`R_USER_DATA_DIR`) is
+  folder every account can write in.** All of `UserPreferences/shared` (the pkg profile's
+  `R_USER_DATA_DIR` in `data/`, and the accounts' own folders in `users/`) is
   writable by every account: owner `root:staff`, group-writable, with the inherited
   `staff` entry. Phase 1 made only the template folders writable. Phase 1 shipped three
   templates; since 2026-12-14 the pkg ships `cvs_avg35_inMNI152` only, as RAVE's default
   template brain, and leaves out `fsaverage` and `N27` to save space (the maintainer's
   call). The snippets are unpacked in the pkg, at `R/raveio/rave-gists-main`, and each
-  account's own snippet folder is a link to it, made at the account's first start.
+  account's snippet folder for the pkg's profile (in its cache folder inside
+  `UserPreferences/shared/users`) is a link to it, made at the account's first start.
   Why: the first start must work offline, so pipelines, templates and snippets ship ready.
   The folder is writable because threeBrain writes cache files inside a template's own
   folder (`RAVE/*.json`, `*.digest`) when they are missing or out of date, and creates

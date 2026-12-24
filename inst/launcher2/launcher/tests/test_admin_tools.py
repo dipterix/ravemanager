@@ -139,11 +139,11 @@ class AdminToolsTests(TestCase):
         self.assertIn('data-launcher-admin="group-add"', groups)
         self.assertIn('href="/admin/auth/group/"', groups)
         self.assertIn('<dialog id="launcher_admin_dialog"', text)
-        # the nav: Tools is this page; no Other launchers, no Admin
+        # the nav: Settings is this page; no Other launchers, no Admin
         self.assertInHTML('<a href="/tools/" class="nav-link active"'
-                          ' title="Tools" aria-current="page"><i class="fas'
+                          ' title="Settings" aria-current="page"><i class="fas'
                           ' fa-screwdriver-wrench" aria-hidden="true"></i><span'
-                          ' class="launcher-nav-label">Tools</span></a>', text)
+                          ' class="launcher-nav-label">Settings</span></a>', text)
         self.assertNotIn('href="/launchers/"', text)
         self.assertNotIn('href="/admin/"', text)
 
@@ -489,6 +489,19 @@ class AdminToolsTests(TestCase):
         self.assertEqual((response.status_code, response.json()),
                          (404, {"error": NO_GROUP.format(pk=9999)}))
 
+    def test_group_umask_0000_saves_and_grants_admin_item_to_member(self):
+        response = self.client.post(f"/admin-tools/group/{self.lab.pk}/", {
+            "name": "lab", "profile": LAB, "enabled": "on", "members": [self.alice.pk],
+            "umask_config_update_rave": "0000"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(GroupPermission.objects.get(group=self.lab, item="config.update_rave").umask, 0)
+        group_html = self.client.get(f"/admin-tools/group/{self.lab.pk}/").json()["html"]
+        group_values = {row[0]: value_of(row[2]) for row in re.findall(MODE_ROW, group_html)}
+        self.assertEqual(group_values["umask_config_update_rave"], "0000")
+        user_html = self.client.get(f"/admin-tools/user/{self.alice.pk}/").json()["html"]
+        now = {row[0]: row[3] for row in re.findall(MODE_ROW, user_html)}
+        self.assertEqual(now["mode_config_update_rave"], "sees, runs")
+
     def test_disable_and_enable_a_group(self):
         url = f"/admin-tools/group/{self.lab.pk}/enabled/"
         response = self.client.post(url, {"value": "0"})
@@ -562,6 +575,14 @@ class AdminToolsTests(TestCase):
         response = self.client.post("/apps/delete/", {"job": J4, "session": ""})
         self.assertEqual(response.status_code, 202, response.content)
 
+    def test_the_jobs_card_has_stop_all_and_delete_inactive_that_ask_first(self):
+        # in its header; their requests: test_views.py
+        header = re.search(r'<div class="card-header">.*?<div class="card-body">',
+                           card(self.page(), "launcher_admin_jobs_card"), re.S).group(0)
+        self.assertEqual(re.findall(r'<button[^>]*data-launcher-action="([a-z-]+)" '
+                                    r'data-launcher-confirm="[^"]+"', header),
+                         ["stop-everything", "delete-inactive"])
+
     # ---- Launcher settings --------------------------------------------------------------
 
     def settings_values(self, **changes):
@@ -586,8 +607,8 @@ class AdminToolsTests(TestCase):
                                     r'launcher-field-help mb-0">[^<]+</p>\s*</div>$')
         self.assertIn('<p class="small text-muted launcher-field-help mb-0">Empty: a free port,'
                       ' picked at the next start and kept here.</p>', text)
-        self.assertIn("New session, RAVE Profile and Configuration choose this profile first.",
-                      text)
+        self.assertIn("New session, the card RAVE Profile and the Profile page choose this "
+                      "profile first.", text)
         self.assertNotIn("launcher-help-icon", text)
         self.assertNotIn('title="Empty: a free port', text)
         buttons = re.search(r'<div class="launcher-settings-buttons">.*?</div>', text, re.S).group(0)

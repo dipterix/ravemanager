@@ -17,7 +17,8 @@
 #               on http://127.0.0.1:8799/ within 180 s of `rave start`, and
 #               the start changed nothing in the root that a standard account
 #               could not change in a real install (smoke_snapshot(): all but
-#               the inside of the subject data folders and of R/threeBrain)
+#               the inside of the subject data folders, of R/threeBrain and
+#               of UserPreferences/shared/users)
 #               (skipped when (a) to (d) did not pass; the smoke root has
 #               no Python or Node.js, so (f) to (h) do not decide it)
 #   (f) python: roots/conda's environment, run isolated (python -I) and

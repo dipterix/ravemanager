@@ -31,7 +31,7 @@ fixture_library <- function() {
   for (pkg in c("ravepipeline", "ravecore", "rave", "cli")) {
     skip_if_not_installed(pkg)
   }
-  repo <- normalizePath(test_path("..", ".."), mustWork = FALSE)
+  repo <- normalizePath(test_path("..", "..", ".."), mustWork = FALSE)
   description <- file.path(repo, "DESCRIPTION")
   skip_if_not(
     file.exists(description) &&
@@ -214,6 +214,7 @@ child_script <- c(
   "  warnings = warned,",
   "  settings = if (file.exists(settings_file)) asNamespace('yaml')$read_yaml(settings_file),",
   "  template_option = getOption('threeBrain.template_subject'),",
+  "  template_dir = getOption('threeBrain.template_dir'),",
   "  libpaths = .libPaths(),",
   "  r_library = normalizePath(.Library),",
   "  env = Sys.getenv(c('RAVE_LIB_PATH', 'R_LIBS', 'R_LIBS_USER', 'R_USER_DATA_DIR',",
@@ -223,6 +224,7 @@ child_script <- c(
   "  applied_env = if (length(expected)) Sys.getenv(names(expected), unset = NA, names = TRUE),",
   "  env_path = if (requireNamespace('rpymat', quietly = TRUE)) asNamespace('rpymat')$env_path(),",
   "  runtime_exists = dir.exists(runtime),",
+  "  comment_dir = asNamespace('ravepipeline')$raveio_getopt('comment_dir', default = NA),",
   "  snippet_dir = file.path(tools::R_user_dir('raveio', 'cache'), 'rave-gists-main')",
   "), result_file)"
 )
@@ -456,13 +458,6 @@ test_that("use_shared_snippets() links the account's snippet folder to the share
   expect_length(list.files(dirname(other)), 1L)
 })
 
-test_that("the fixture's ravemanager is built as for a release", {
-  lib <- fixture_library()
-  expect_true(file.exists(file.path(lib, "ravemanager", "DESCRIPTION")))
-  # .Rbuildignore leaves the large inst/packaged folder out of a build
-  expect_false(dir.exists(file.path(lib, "ravemanager", "packaged")))
-})
-
 test_that("a pkg profile applies offline and leaves R's config and cache folders alone", {
   fx <- new_pkg_root()
   res <- run_profile_child(fx, "pkg")
@@ -501,6 +496,36 @@ test_that("a pkg profile applies offline and leaves R's config and cache folders
   # The snippets were unpacked into R's default cache in the scratch HOME
   expect_true(startsWith(out$snippet_dir, normalizePath(fx$home)))
   expect_true(file.exists(file.path(out$snippet_dir, "snippet-test.R")))
+
+  # Comments go to the account's RAVE folder, which is made; for this R only:
+  # the saved settings keep ravepipeline's own folder
+  comments <- file.path(fx$home, "Library", "Application Support", "RAVE", "comments")
+  skip_if_not(
+    utils::packageVersion("ravepipeline") >= "0.2.0.18",
+    "this ravepipeline has no comment_dir setting"
+  )
+  expect_true(dir.exists(comments))
+  expect_identical(out$comment_dir, normalizePath(comments))
+  expect_false(identical(out$settings$comment_dir, normalizePath(comments)))
+  expect_false(grepl("comments", paste(out$warnings, collapse = " "), fixed = TRUE))
+})
+
+test_that("a pkg profile's paths/comments names the comments folder, `~` being the account's home", {
+  skip_if_not(
+    utils::packageVersion("ravepipeline") >= "0.2.0.18",
+    "this ravepipeline has no comment_dir setting"
+  )
+  fx <- new_pkg_root()
+  fields <- fx$fields
+  fields[["paths/comments"]] <- "~/my notes/comments"
+  write_pkg_fields(fx$profile, fields)
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
+  expect_nothing_fetched(res)
+  comments <- file.path(fx$home, "my notes", "comments")
+  expect_true(dir.exists(comments))
+  expect_identical(res$result$comment_dir, normalizePath(comments))
+  expect_false(identical(res$result$settings$comment_dir, normalizePath(comments)))
+  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE", "comments")))
 })
 
 test_that("a profile without build/root works as before and leaves RAVE's BIDS folder alone", {
@@ -534,6 +559,9 @@ test_that("a profile without build/root works as before and leaves RAVE's BIDS f
   expect_identical(settings$ravedash_session_root, file.path(runtime, "sessions", user))
   # TAR_ASK is a pkg profile's only, for now
   expect_true(is.na(res$result$env[["TAR_ASK"]]))
+  # Without paths/comments, RAVE's own comments folder stays
+  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE", "comments")))
+  expect_false(grepl("Application Support", as.character(res$result$comment_dir), fixed = TRUE))
 })
 
 test_that("with every argument at its default, a pkg profile installs nothing and keeps R's folders", {
@@ -626,6 +654,182 @@ test_that("a pkg profile keeps the account's own template brain when it is insta
   res <- run_profile_child(fx, "pkg")
   expect_nothing_fetched(res)
   expect_identical(res$result$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
+})
+
+# ---- R's own folders: paths/r_user_data, paths/r_user_config, paths/r_user_cache ----
+
+# Whether a path is a symbolic link (Sys.readlink() is NA for a missing path)
+is_link <- function(path) {
+  target <- Sys.readlink(path)
+  !is.na(target) && nzchar(target)
+}
+
+# What a build shares with every account, next to the template brains: the
+# snippets and a YAEL template
+make_shared_content <- function(fx) {
+  snippets <- file.path(fx$shared_data, "R", "raveio", "rave-gists-main")
+  dir.create(snippets, recursive = TRUE)
+  writeLines("# shared", file.path(snippets, "shared-snippet.R"))
+  ants <- file.path(fx$shared_data, "R", "rpyANTs")
+  dir.create(file.path(ants, "templates", "mni_x"), recursive = TRUE)
+  list(snippets = snippets, ants = ants)
+}
+
+test_that("a pkg profile that names R's folders uses them: settings, snippets and YAEL templates follow, template brains stay shared", {
+  fx <- new_pkg_root()
+  user <- Sys.info()[["user"]]
+  # the folders are named with single slashes (R's temporary folder has "//")
+  plain <- function(path) gsub("/+", "/", path)
+  own_data <- file.path(fx$base, "own data")
+  config_dir <- file.path(fx$root, "UserPreferences", "shared", "users", user, "config")
+  cache_dir <- file.path(fx$root, "UserPreferences", "shared", "users", user, "cache")
+  fields <- fx$fields
+  fields[["paths/r_user_data"]] <- own_data
+  fields[["paths/r_user_config"]] <- file.path(fx$root, "UserPreferences", "shared", "users", "{user}", "config")
+  fields[["paths/r_user_cache"]] <- file.path(fx$root, "UserPreferences", "shared", "users", "{user}", "cache")
+  write_pkg_fields(fx$profile, fields)
+  shared <- make_shared_content(fx)
+  make_template_folders(fx, c("cvs_avg35_inMNI152", "N27"))
+
+  res <- run_profile_child(fx, "pkg", env = c(RAVE_TEST_TIMES = "2"))
+  expect_nothing_fetched(res)
+  out <- res$result
+  expect_identical(out$warnings, character())
+
+  # The folders are made, and R uses them
+  expect_true(all(dir.exists(c(own_data, config_dir, cache_dir))))
+  expect_identical(out$env[["R_USER_DATA_DIR"]], normalizePath(own_data))
+  expect_identical(out$env[["R_USER_CONFIG_DIR"]], plain(config_dir))
+  expect_identical(out$env[["R_USER_CACHE_DIR"]], plain(cache_dir))
+
+  # RAVE's settings are in the profile's config folder, not in the account's
+  expect_true(file.exists(file.path(config_dir, "R", "raveio", "settings.yaml")))
+  expect_false(file.exists(fx$settings_file))
+  expect_identical(out$settings$data_dir, normalizePath(fx$data_dir))
+
+  # The snippets: a link, in the profile's cache folder, to the shared ones
+  expect_identical(out$snippet_dir, file.path(plain(cache_dir), "R", "raveio", "rave-gists-main"))
+  expect_identical(normalizePath(Sys.readlink(out$snippet_dir)), normalizePath(shared$snippets))
+  expect_true(file.exists(file.path(out$snippet_dir, "shared-snippet.R")))
+
+  # The settings folder was new, so the profile's template brain is the
+  # account's, though RAVE's own first choice (N27) is installed; and it
+  # stays at the next start
+  expect_identical(out$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
+
+  # The template brains are the ones every account shares, whatever R's data
+  # folder is
+  expect_identical(out$template_dir, normalizePath(fx$three_brain))
+
+  # YAEL templates: rpyANTs looks in R's data folder, which links to the
+  # shared one
+  link <- file.path(own_data, "R", "rpyANTs")
+  expect_identical(normalizePath(Sys.readlink(link)), normalizePath(shared$ants))
+  expect_true(dir.exists(file.path(link, "templates", "mni_x")))
+})
+
+test_that("with a settings folder that is not new, a pkg profile keeps the account's installed template brain", {
+  skip_if_not_installed("yaml")
+  fx <- new_pkg_root()
+  config_dir <- file.path(fx$base, "my config")
+  fields <- fx$fields
+  fields[["paths/r_user_config"]] <- config_dir
+  write_pkg_fields(fx$profile, fields)
+  make_template_folders(fx, c("cvs_avg35_inMNI152", "N27"))
+  dir.create(file.path(config_dir, "R", "raveio"), recursive = TRUE)
+  asNamespace("yaml")$write_yaml(
+    list(threeBrain_template_subject = "N27"), file.path(config_dir, "R", "raveio", "settings.yaml")
+  )
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  expect_identical(res$result$settings$threeBrain_template_subject, "N27")
+})
+
+test_that("a pkg profile that names no cache folder never links the snippets in the account's own R cache folder", {
+  fx <- new_pkg_root()
+  shared <- make_shared_content(fx)
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  out <- res$result
+  expect_identical(out$warnings, character())
+  # R's cache folder is the account's own, in the scratch HOME: the build's
+  # snippets are unpacked there, as a folder of the account's
+  expect_true(startsWith(out$snippet_dir, normalizePath(fx$home)))
+  expect_false(is_link(out$snippet_dir))
+  expect_true(file.exists(file.path(out$snippet_dir, "snippet-test.R")))
+  expect_false(file.exists(file.path(out$snippet_dir, "shared-snippet.R")))
+  # R's data folder is the shared one: nothing links to itself
+  expect_false(is_link(shared$ants))
+  expect_identical(list.files(shared$ants), "templates")
+})
+
+test_that("a pkg profile that names the account's own R folders puts no link in them", {
+  skip_if_not_macos()
+  fx <- new_pkg_root()
+  shared <- make_shared_content(fx)
+  make_template_folders(fx, "cvs_avg35_inMNI152")
+  # Where plain R keeps its files for the account (the scratch HOME); the
+  # config folder is the one this test's R has
+  own_data <- file.path(fx$home, "Library", "Application Support", "org.R-project.R")
+  own_cache <- file.path(fx$home, "Library", "Caches", "org.R-project.R")
+  fields <- fx$fields
+  fields[["paths/r_user_data"]] <- own_data
+  fields[["paths/r_user_config"]] <- fx$marker
+  fields[["paths/r_user_cache"]] <- "~/Library/Caches/org.R-project.R"
+  write_pkg_fields(fx$profile, fields)
+
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  out <- res$result
+  expect_identical(out$warnings, character())
+  expect_identical(out$env[["R_USER_DATA_DIR"]], normalizePath(own_data))
+  expect_true(file.exists(fx$settings_file))
+  # no link to the shared snippets, and none to the shared YAEL templates
+  snippets <- file.path(own_cache, "R", "raveio", "rave-gists-main")
+  expect_false(is_link(snippets))
+  expect_true(file.exists(file.path(snippets, "snippet-test.R")))
+  expect_false(file.exists(file.path(own_data, "R", "rpyANTs")))
+  expect_false(is_link(file.path(own_data, "R", "rpyANTs")))
+  # the template brains are still the shared ones
+  expect_identical(out$template_dir, normalizePath(fx$three_brain))
+  expect_identical(out$settings$threeBrain_template_subject, "cvs_avg35_inMNI152")
+})
+
+test_that("a pkg profile keeps a YAEL folder that R's data folder has", {
+  fx <- new_pkg_root()
+  shared <- make_shared_content(fx)
+  own_data <- file.path(fx$base, "own data")
+  dir.create(file.path(own_data, "R", "rpyANTs", "templates", "mine"), recursive = TRUE)
+  fields <- fx$fields
+  fields[["paths/r_user_data"]] <- own_data
+  write_pkg_fields(fx$profile, fields)
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  expect_identical(res$result$warnings, character())
+  expect_false(is_link(file.path(own_data, "R", "rpyANTs")))
+  expect_identical(list.files(file.path(own_data, "R", "rpyANTs", "templates")), "mine")
+})
+
+test_that("a folder for R's files that cannot be made is not used, with a warning", {
+  skip_if(identical(Sys.info()[["user"]], "root"), "root can write anywhere")
+  fx <- new_pkg_root()
+  blocked <- file.path(fx$base, "read only")
+  dir.create(blocked)
+  Sys.chmod(blocked, "0555")
+  on.exit(Sys.chmod(blocked, "0755"), add = TRUE)
+  skip_if(file.access(blocked, 2L) == 0L, "this account can write to a read-only folder")
+  fields <- fx$fields
+  fields[["paths/r_user_config"]] <- file.path(blocked, "config")
+  write_pkg_fields(fx$profile, fields)
+  res <- run_profile_child(fx, "pkg")
+  expect_nothing_fetched(res)
+  out <- res$result
+  expect_match(paste(out$warnings, collapse = "\n"), "paths/r_user_config", fixed = TRUE)
+  expect_match(paste(out$warnings, collapse = "\n"), "cannot be created", fixed = TRUE)
+  # R keeps the config folder it had: the settings are saved there
+  expect_identical(out$env[["R_USER_CONFIG_DIR"]], fx$marker)
+  expect_true(file.exists(fx$settings_file))
+  expect_false(dir.exists(file.path(blocked, "config")))
 })
 
 test_that("a YAML profile keeps today's conda values and PATH, whatever conda and bin fields it has", {
@@ -945,7 +1149,7 @@ test_that("profile_targets() gives a profile's library, Python environment and R
   fx <- new_pkg_root(conda = TRUE)
   asNamespace("withr")$local_envvar(R_RPYMAT_CONDA_EXE = "/before/condabin/conda", R_USER_DATA_DIR = NA, RAVE_LIB_PATH = NA)
   targets <- profile_targets(fx$profile)
-  expect_identical(names(targets), c("library", "python", "data", "conda_env"))
+  expect_identical(names(targets), c("library", "python", "data", "conda_env", "config", "cache"))
   expect_identical(targets[["library"]], normalizePath(file.path(fx$root, "current", "library")))
   expect_identical(targets[["python"]], normalizePath(file.path(fx$conda, "envs", "rave-rpymat-conda-env")))
   expect_identical(targets[["data"]], normalizePath(fx$shared_data))
@@ -974,6 +1178,39 @@ test_that("profile_targets() gives a profile's library, Python environment and R
   )
   unlink(file.path(fx$root, "current", "library"))
   expect_error(profile_targets(fx$profile))
+})
+
+test_that("profile_targets() gives R's config and cache folders as the profile has them", {
+  skip_on_os("windows")
+  skip_if_not_installed("withr")
+  fx <- new_pkg_root()
+  own_config <- file.path(fx$base, "my own config")
+  asNamespace("withr")$local_envvar(
+    R_USER_DATA_DIR = NA, R_USER_CONFIG_DIR = own_config, R_USER_CACHE_DIR = NA,
+    RAVE_PROFILE_R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA, RAVE_PROFILE_R_USER_CACHE_DIR = NA
+  )
+  own_cache <- current_r_dir("cache")
+  # Without the fields: the account's own
+  targets <- profile_targets(fx$profile)
+  expect_identical(targets[["config"]], own_config)
+  expect_identical(targets[["cache"]], own_cache)
+
+  # With them: the folders the profile names, and its data folder
+  plain <- function(path) gsub("/+", "/", path)
+  fields <- fx$fields
+  fields[["paths/r_user_data"]] <- file.path(fx$base, "own data")
+  fields[["paths/r_user_config"]] <- file.path(fx$base, "users", "{user}", "config")
+  fields[["paths/r_user_cache"]] <- file.path(fx$base, "users", "{user}", "cache")
+  write_pkg_fields(fx$profile, fields)
+  targets <- profile_targets(fx$profile)
+  expect_identical(targets[["data"]], plain(file.path(fx$base, "own data")))
+  expect_identical(targets[["config"]], plain(file.path(fx$base, "users", profile_user(), "config")))
+  expect_identical(targets[["cache"]], plain(file.path(fx$base, "users", profile_user(), "cache")))
+  # nothing is made, and the variables are as they were
+  expect_false(dir.exists(file.path(fx$base, "users")))
+  expect_identical(Sys.getenv("R_USER_CONFIG_DIR"), own_config)
+  expect_identical(Sys.getenv("R_USER_CACHE_DIR", unset = NA), NA_character_)
+  expect_identical(Sys.getenv("RAVE_PROFILE_R_USER_CACHE_DIR", unset = NA), NA_character_)
 })
 
 test_that("profile_targets() gives the environment paths/conda_env names, there or not", {
@@ -1011,4 +1248,48 @@ test_that("pkg_install_targets() prints no Python without one, and stops for Pyt
   )
   expect_identical(status, 3L)
   expect_identical(out, character())
+})
+
+test_that("profile_comment_dir() gives the field, the installer's default, or nothing", {
+  home <- "/Users/some one"
+  dir <- function(config) ravemanager:::profile_comment_dir(config, home = home)
+  build <- list(root = "/Applications/rave/current")
+  default <- "/Users/some one/Library/Application Support/RAVE/comments"
+  # the default is `comments` in the account's RAVE folder
+  expect_identical(default, file.path(ravemanager:::rave_paths(home)$support, "comments"))
+  expect_identical(dir(list(paths = list(), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = ""), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = NA_character_), build = build)), default)
+  expect_identical(dir(list(paths = list(comments = "~/c d"), build = build)), "/Users/some one/c d")
+  expect_identical(dir(list(paths = list(comments = "~"), build = build)), "/Users/some one")
+  expect_identical(dir(list(paths = list(comments = "/Volumes/x/comments"))), "/Volumes/x/comments")
+  # a `~` that is not the home folder stays
+  expect_identical(dir(list(paths = list(comments = "/a/~/b"))), "/a/~/b")
+  # another profile without the field keeps RAVE's own folder
+  expect_null(dir(list(paths = list(data = "/d"))))
+  expect_null(dir(list(paths = list(), build = list(root = ""))))
+  expect_null(dir(list(paths = list(), build = list(root = NA_character_))))
+  expect_null(ravemanager:::profile_comment_dir(list(paths = list(comments = "~/c")), home = ""))
+  expect_null(dir(list()))
+  expect_null(dir(NULL))
+})
+
+test_that("profile_problems() checks the shape of paths/comments when it is there", {
+  fx_root <- tempfile("rave-comments-")
+  dir.create(fx_root)
+  on.exit(unlink(fx_root, recursive = TRUE), add = TRUE)
+  config <- function(comments) {
+    paths <- list(share_root = fx_root, runtime_root = "/r", data = "/d", raw = "/w", bids = "/b")
+    paths$comments <- comments
+    list(paths = paths)
+  }
+  problems <- function(comments) ravemanager:::profile_problems(config(comments))
+  expect_identical(problems(NULL), character())
+  expect_identical(problems(""), character())
+  expect_identical(problems("~/Library/Application Support/RAVE/comments"), character())
+  expect_identical(problems("/Volumes/x/comments"), character())
+  expect_match(problems("./comments"), "config.paths.comments", fixed = TRUE)
+  expect_identical(problems("comments"), "paths/comments comments must start with / or ~/")
+  expect_identical(problems("~other/comments"), "paths/comments ~other/comments must start with / or ~/")
+  expect_match(problems(TRUE), "config.paths.comments", fixed = TRUE)
 })

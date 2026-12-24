@@ -166,7 +166,8 @@ class RemoteClient:
     def status(self) -> dict:
         return self._request("GET", "/api/v1/status/")
 
-    def start_session(self, *, profile: str = "", session: str = "", port: str = "") -> dict:
+    def start_session(self, *, profile: str = "", session: str = "", port: str = "",
+                      group: str | None = None) -> dict:
         payload = {}
         if profile:
             payload["profile"] = profile
@@ -174,6 +175,8 @@ class RemoteClient:
             payload["session"] = session
         if port:
             payload["port"] = port
+        if group is not None:
+            payload["group"] = group
         return self._request("POST", "/api/v1/sessions/start/", payload)
 
     def stop_session(self, session_id: str) -> dict:
@@ -295,6 +298,8 @@ class RemoteCache:
                     "error": "",
                     "sessions": [],
                     "profiles": [],
+                    "groups": None,
+                    "default_group": "",
                     "can_start": True,
                     "https_active": entry["url"].startswith("https://"),
                 })
@@ -319,6 +324,8 @@ class RemoteCache:
                 "error": "",
                 "sessions": data.get("sessions") if isinstance(data.get("sessions"), list) else [],
                 "profiles": data.get("profiles") if isinstance(data.get("profiles"), list) else [],
+                "groups": [str(g) for g in data["groups"]] if isinstance(data.get("groups"), list) else None,
+                "default_group": str(data.get("default_group") or ""),
                 "can_start": bool(data.get("can_start", True)),
                 "https_active": bool(data.get("https_active", False)),
                 "updated": time.monotonic(),
@@ -335,6 +342,8 @@ class RemoteCache:
                 "error": error.message,
                 "sessions": prev["sessions"] if prev and prev.get("sessions") else [],
                 "profiles": prev["profiles"] if prev and prev.get("profiles") else [],
+                "groups": prev.get("groups") if prev else None,
+                "default_group": prev.get("default_group", "") if prev else "",
                 "can_start": prev["can_start"] if prev else False,
                 "https_active": prev["https_active"] if prev else entry["url"].startswith("https://"),
                 "updated": time.monotonic(),
@@ -350,6 +359,8 @@ class RemoteCache:
                 "error": "Could not reach remote server.",
                 "sessions": [],
                 "profiles": [],
+                "groups": None,
+                "default_group": "",
                 "can_start": False,
                 "https_active": entry["url"].startswith("https://"),
                 "updated": time.monotonic(),

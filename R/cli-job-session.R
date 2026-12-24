@@ -10,11 +10,12 @@
 
 # A random free port at `host`, as an integer: httpuv's randomPort(). It
 # tries a port by starting an httpuv server there and stopping it, which
-# leaves the event loop of the later package (an input handler) in this R.
-# From then on, a socket read in this R that gets no data waits past its
-# timeout (port_answers() on a port that takes connections and never
-# replies: about 28 s instead of 1 s, measured), so tests call it only in a
-# child R.
+# leaves a job in the queue of the later package in this R; later runs it
+# only when R is idle. While a job waits there, R's own time limit never
+# ends a blocking socket read that gets no data (measured: 120 s on a port
+# that takes connections and never replies, with a limit of 1 s), so
+# port_answers() keeps its own clock. Tests call this function only in a
+# child R, so that no other read in the R that runs them loses its limit.
 session_random_port <- function(host = "127.0.0.1") {
   as.integer(asNamespace("httpuv")$randomPort(host = host))
 }
@@ -69,10 +70,12 @@ session_start_lock <- function(id, paths = rave_paths()) {
 }
 
 # rave_session's check (job_types()), for `rave job start --type=rave_session
-# [--host=<h>] [--port=<n>] [--session=<id>] [--open]`; job_check() has
-# checked the options. Returns job_checked() of no words, the title "RAVE
-# session", the fields Host, Port and Command (with --session also SessionId
-# and SessionPath) and the profile, plus:
+# [--host=<h>] [--port=<n>] [--session=<id>] [--open] [--from-comment=<comment
+# folder>]`; job_check() has checked the options. Returns job_checked() of no
+# words, the title "RAVE session", the fields Host, Port and Command (with
+# --session also SessionId and SessionPath; with --from-comment also
+# FromComment, the comment's folder, and CommentModule, the module it was
+# made in) and the profile, plus:
 # - `job`: the job that owns the session --session names, which starts it
 #   again (job_restart()); "" for none, and then a new job is made;
 # - `running`: NULL; for a session that runs already, the view (job_view())
@@ -82,6 +85,10 @@ session_start_lock <- function(id, paths = rave_paths()) {
 #   fields are empty.
 # The rules, each with its text:
 # - no words;
+# - --from-comment: a new session that starts with the settings a comment
+#   was made with (R/cli-comments.R), so never with --session; the folder
+#   must be a comment's that names its module and has saved settings
+#   (comment_reproduce_check());
 # - --session: the id of a session that session_list_all() lists, else "rave
 #   job start: no session <id>". One that is starting (its row, or its
 #   job), or whose job is stopping, is refused. Its job is the job its row
@@ -91,8 +98,10 @@ session_start_lock <- function(id, paths = rave_paths()) {
 #   is listed (list_profiles()) and keeps its sessions in the session's
 #   folder (profile_session_folder()); otherwise the one `rave` uses
 #   (pkg_profile_path()). It must have no problems (check_profile() with
-#   require_library), and for --session it must keep its sessions in the
-#   session's folder: the texts then name the listed profiles that do.
+#   require_library), its R data folder must hold RAVE's pipelines
+#   (R/raveio/rave-pipelines, which Update RAVE installs), and for --session
+#   it must keep its sessions in the session's folder: the texts then name
+#   the listed profiles that do.
 # - the host: --host, else for --session the host of its last start (its
 #   row, else its job's), else 127.0.0.1. The port: --port (empty or 0 is a
 #   random one), else for --session the port of its last start when it is
@@ -108,6 +117,13 @@ session_job_check <- function(words, options, ctx) {
   profiles <- list_profiles(personal_dir = paths$profiles)
   restart <- "session" %in% names(options)
   id <- command_option(options, "session")
+  comment <- NULL
+  if ("from-comment" %in% names(options)) {
+    if (restart) {
+      stop("rave job start: --from-comment starts a new session, so it cannot go with --session.", call. = FALSE)
+    }
+    comment <- comment_reproduce_check(command_option(options, "from-comment"))
+  }
   row <- NULL
   owner <- ""
   owner_record <- character()
@@ -172,6 +188,17 @@ session_job_check <- function(words, options, ctx) {
     stop(paste(c(sprintf("%s has problems, so RAVE cannot start with it:", label), problems), collapse = "\n"),
          call. = FALSE)
   }
+  # RAVE's pipelines are in R's data folder, and a profile may name its own
+  # (paths/r_user_data), which Update RAVE fills: without them RAVE would
+  # start with no module
+  r_data <- tryCatch(unname(pkg_profile_env(profile)[["R_USER_DATA_DIR"]]), error = function(e) "")
+  if (length(r_data) == 1L && !is.na(r_data) && nzchar(r_data) &&
+      !dir.exists(file.path(r_data, "R", "raveio", "rave-pipelines"))) {
+    stop(paste(
+      sprintf("%s has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.", label, r_data),
+      "Choose it on the Profile page and run Update RAVE, which installs them."
+    ), call. = FALSE)
+  }
   if (restart && !identical(folder(profile), row$root)) {
     here <- profiles$label[vapply(profiles$path, function(path) identical(folder(path), row$root), NA)]
     if (length(here)) {
@@ -213,6 +240,9 @@ session_job_check <- function(words, options, ctx) {
   if (restart) {
     fields <- c(fields, SessionId = id, SessionPath = row$path)
   }
+  if (!is.null(comment)) {
+    fields <- c(fields, FromComment = comment$folder, CommentModule = comment$module)
+  }
   c(job_checked(character(), "RAVE session", fields, profile), list(job = owner, running = NULL))
 }
 
@@ -244,6 +274,26 @@ session_running_view <- function(row, owner, paths) {
     view$url <- url
   }
   view
+}
+
+# The last line a `rave --log <log>` command printed: the last line of `log`
+# after its last "# command:" line that is not empty and not one of --log's
+# own (bin/rave's run_logged(): "# command:", "# profile:", "# account:", "#
+# build:", "# pid:", "# started:" and "# finished ..."); "" when there is
+# none or the log cannot be read
+log_last_output <- function(log) {
+  lines <- if (file.exists(log)) {
+    tryCatch(suppressWarnings(readLines(log, warn = FALSE)), error = function(e) character())
+  } else {
+    character()
+  }
+  started <- which(startsWith(lines, "# command: "))
+  if (length(started)) {
+    lines <- lines[-seq_len(max(started))]
+  }
+  lines <- trimws(lines[!grepl("^# ((profile|account|build|pid|started): |finished )", lines)])
+  lines <- lines[nzchar(lines)]
+  if (length(lines)) lines[[length(lines)]] else ""
 }
 
 # The fields of a session's record, server.dcf, in their order: the old
@@ -281,11 +331,21 @@ write_session_record <- function(paths, id, fields) {
 #    other than 0, or no id, fails the job: "rave session new ended with exit
 #    status <n> and no session id". Else the job gets SessionId, SessionPath
 #    (<session_root_for_profile(p)>/<id>) and Command (with --session <id>).
+#    With FromComment (a session made from a comment), `rave --log
+#    <job>/start.log --profile=<p> comment apply --session-path=<SessionPath>
+#    <FromComment>` then loads the comment's settings into the new session's
+#    module, waited for; an exit status other than 0 fails the job: "the
+#    settings of <comment id> could not be loaded into the new session: <the
+#    last line it printed>" (log_last_output()), and takes FromComment and
+#    CommentModule off the job: its session is an ordinary one from then on.
+#    A restart of the job has its SessionId, so the settings are loaded once.
 # 2. Session-<id>/ is made and its warnings.txt emptied; a server.dcf there
 #    (a restart) gets this job as its Job at once, so that the session lists
 #    with this job while it starts.
 # 3. `rave --log Session-<id>/console.log --profile=<p> start --session <id>
 #    --host <h> --port <n> --no-browser` is spawned with RAVE_WARNING_FILE
+#    and RAVE_SESSION_OWNER, the job's Owner: who started the session, the
+#    name RAVE gives the comments made in it (inst/shell/launcher.R)
 #    (job_spawn_rave()); the job gets SessionId, SessionPath, Host, Port, Pid,
 #    Started and Log in one write.
 # 4. Within `marker_wait` s the session marker must be on the command line of
@@ -296,7 +356,9 @@ write_session_record <- function(paths, id, fields) {
 #    ("<id> runs at <url>.", plus " Other computers on the network can open
 #    it on port <n> of this Mac." for 0.0.0.0) and Warnings
 #    (session_warning_text()), and with Open yes the session opens in this
-#    Mac's browser (utils::browseURL()).
+#    Mac's browser (utils::browseURL()). With CommentModule (a session made
+#    from a comment), the address the Message names and the browser opens is
+#    that module's: <url>?module=<CommentModule>.
 # Every `poll` s while it waits, the record is read first (a stop that was
 # asked, StopRequested), then the process. A process that ends ("its process
 # ended (exit status <n>)", that status also server.dcf's ExitStatus) or a
@@ -358,6 +420,30 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
     session_path <- file.path(as.character(session_root_for_profile(profile)), id)
     command <- paste("rave start --session", id, "--host", host, "--port", port, "--no-browser")
     job_update(job, c(SessionId = id, SessionPath = session_path, Command = command), paths)
+
+    # A session made from a comment: the comment's settings, before RAVE starts
+    from_comment <- field("FromComment")
+    if (nzchar(from_comment)) {
+      loaded <- job_spawn_rave(
+        script, c("comment", "apply", paste0("--session-path=", session_path), from_comment), start_log, profile
+      )
+      loaded$wait()
+      status <- exit_text(loaded$get_exit_status())
+      if (!identical(status, "0")) {
+        why <- log_last_output(start_log)
+        if (!nzchar(why)) {
+          why <- sprintf("rave comment apply ended with exit status %s", if (nzchar(status)) status else "NA")
+        }
+        # The job keeps its session, and a later start of it (job_restart())
+        # skips this step: without the two fields that start is an ordinary
+        # session's, and never names the comment's module as if the settings
+        # had been loaded.
+        job_update(job, c(Error = sprintf(
+          "the settings of %s could not be loaded into the new session: %s", basename(from_comment), why
+        ), FromComment = "", CommentModule = ""), paths)
+        return(invisible(FALSE))
+      }
+    }
   }
   if (!nzchar(session_path)) {
     session_path <- file.path(as.character(session_root_for_profile(profile)), id)
@@ -381,7 +467,8 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
   # 3. `rave start`
   log <- file.path(log_dir, "console.log")
   words <- c("start", "--session", id, "--host", host, "--port", port, "--no-browser")
-  process <- job_spawn_rave(script, words, log, profile, env = c(RAVE_WARNING_FILE = warnings))
+  process <- job_spawn_rave(script, words, log, profile,
+                            env = c(RAVE_WARNING_FILE = warnings, RAVE_SESSION_OWNER = field("Owner")))
   pid <- process$get_pid()
   started <- iso_time()
   build_record <- read_build_record(build)
@@ -464,13 +551,19 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
   url <- session_url_for(host, port)
   server("running", URL = url)
   settled <- TRUE
-  where <- sprintf("%s runs at %s.", id, url)
+  # A session made from a comment opens at the comment's module
+  shown <- url
+  module <- field("CommentModule")
+  if (nzchar(module)) {
+    shown <- paste0(url, "?module=", utils::URLencode(module, reserved = TRUE))
+  }
+  where <- sprintf("%s runs at %s.", id, shown)
   if (identical(host, "0.0.0.0")) {
     where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", port))
   }
   job_update(job, c(URL = url, Message = where, Warnings = session_warning_text(warnings)), paths)
   if (identical(field("Open"), "yes")) {
-    utils::browseURL(url)
+    utils::browseURL(shown)
   }
   invisible(TRUE)
 }

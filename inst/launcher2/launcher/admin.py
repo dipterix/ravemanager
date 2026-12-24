@@ -11,6 +11,8 @@ from django.contrib.auth.models import Group
 
 from .models import (
     Action,
+    Comment,
+    CommentArchive,
     GroupPermission,
     GroupSettings,
     ItemPermission,
@@ -211,7 +213,7 @@ class JobAdmin(ReadOnlyAdmin):
 
 @admin.register(Session)
 class SessionAdmin(ReadOnlyAdmin):
-    list_display = ["id", "status", "host", "port", "job", "user", "created"]
+    list_display = ["id", "status", "host", "port", "job", "user", "group", "created"]
     list_filter = ["status"]
 
 
@@ -223,3 +225,15 @@ class ToastAdmin(ReadOnlyAdmin):
 @admin.register(Action)
 class ActionAdmin(ReadOnlyAdmin):
     list_display = ["created", "user", "kind", "target", "status", "finished"]
+
+
+@admin.register(Comment)
+class CommentAdmin(ReadOnlyAdmin):
+    list_display = ["created_at", "source", "session_id", "comment_id", "author", "user", "group",
+                    "subject", "module_id"]
+    list_filter = ["source"]
+
+
+@admin.register(CommentArchive)
+class CommentArchiveAdmin(ReadOnlyAdmin):
+    list_display = ["created", "user", "comment"]

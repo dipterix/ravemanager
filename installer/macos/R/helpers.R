@@ -123,9 +123,18 @@ write_lock <- function(path, lock) {
   .write_dcf(as.matrix(lock[, .lock_fields, drop = FALSE]), path)
 }
 
-# Write the pkg's profile template (the twelve fields of the design's
+# Write the pkg's profile template (the sixteen fields of the design's
 # rave.dcf, in order). `{user_md5}` and `{user}` stay literal tokens in the
-# file. paths/conda, paths/bin and conda/env_prefix name the optional Python
+# file, and so does the `~` of paths/comments: each account keeps its
+# comments in a folder of its own, where launcher 2 looks for them
+# (ravemanager's profile_comment_dir() expands it). paths/r_user_data,
+# paths/r_user_config and paths/r_user_cache name the folders R keeps its
+# packages' files in (R_USER_DATA_DIR, R_USER_CONFIG_DIR and
+# R_USER_CACHE_DIR): the pipelines and modules in the folder every account
+# shares, and each account's settings and snippets in a folder of its own,
+# all under UserPreferences/shared, the part of the root every account can
+# write to (use_profile() makes an account's folders at its first start).
+# paths/conda, paths/bin and conda/env_prefix name the optional Python
 # and Node.js items; their folders may be missing. threeBrain/template_subject
 # is the template brain RAVE uses by default, one of pins.dcf's Templates.
 # There is no threeBrain/ensure_templates: templates the build lacks (such as
@@ -136,10 +145,14 @@ write_installer_profile <- function(path, root = "/Applications/rave",
   vals <- c(
     "paths/share_root" = root,
     "paths/library" = paste0(root, "/current/library"),
+    "paths/r_user_data" = paste0(root, "/UserPreferences/shared/data"),
+    "paths/r_user_config" = paste0(root, "/UserPreferences/shared/users/{user}/config"),
+    "paths/r_user_cache" = paste0(root, "/UserPreferences/shared/users/{user}/cache"),
     "paths/data" = paste0(root, "/data/data_dir"),
     "paths/raw" = paste0(root, "/data/raw_dir"),
     "paths/bids" = paste0(root, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
+    "paths/comments" = "~/Library/Application Support/RAVE/comments",
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/bin" = paste0(root, "/bin"),
@@ -1015,7 +1028,8 @@ clone_tree <- function(from, to) {
 
 # The smoke root, $BUILD/smoke/rave, laid out like /Applications/rave:
 # r<x.y> (a real folder: the rave command takes its root from its real path),
-# current -> r<x.y>, UserPreferences/shared/data, ExternBin/pandoc,
+# current -> r<x.y>, UserPreferences/shared/data, UserPreferences/shared/users
+# (empty, as the postinstall makes it), ExternBin/pandoc,
 # data/{data_dir,raw_dir,bids_dir} and profiles/rave.dcf (the runtime folder
 # in $BUILD/smoke/runtime). Nothing in it is made read-only: RAVE copies
 # files out of the shared data with file.copy(), which keeps permission bits,
@@ -1046,6 +1060,10 @@ smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_mino
   }
   three_brain <- file.path(shared, "R", "threeBrain")
   dir.create(three_brain, recursive = TRUE, showWarnings = FALSE)
+  # Where each account's own settings and cache folders go (the profile's
+  # paths/r_user_config and paths/r_user_cache): the postinstall makes it
+  users <- file.path(root, "UserPreferences", "shared", "users")
+  dir.create(users)
   runtime <- file.path(smoke_dir, "runtime")
   home <- file.path(smoke_dir, "home dir")
   # R's own temporary folder has no space or tab: this R started
@@ -1057,17 +1075,20 @@ smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_mino
   write_installer_profile(profile, root = root,
                           runtime_root = file.path(runtime, "tmp-rave-cache-{user_md5}"))
   list(root = root, build = build, script = file.path(build, "bin", "rave"), profile = profile,
-       shared = shared, three_brain = three_brain, data = data_dirs, runtime = runtime,
-       home = home, tmp = tmp)
+       shared = shared, three_brain = three_brain, users = users, data = data_dirs,
+       runtime = runtime, home = home, tmp = tmp)
 }
 
 # The admin-controlled part of a smoke root (smoke_layout()), to compare
 # before and after the smoke start: every path under the root, links not
 # followed, except what every account may write in a real install (the inside
-# of the subject data folders and of UserPreferences/shared/data/R/threeBrain)
-# and Finder's .DS_Store files. See tree_snapshot().
+# of the subject data folders, of UserPreferences/shared/data/R/threeBrain,
+# and of UserPreferences/shared/users, where the installer's profile keeps
+# each account's own RAVE settings and cache: a start writes its settings
+# file and its snippet link there) and Finder's .DS_Store files. See
+# tree_snapshot().
 smoke_snapshot <- function(layout) {
-  tree_snapshot(layout$root, skip = c(layout$data, layout$three_brain))
+  tree_snapshot(layout$root, skip = c(layout$data, layout$three_brain, layout$users))
 }
 
 # Every path under `root`, links not followed, except the inside of the

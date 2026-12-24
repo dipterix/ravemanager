@@ -132,6 +132,25 @@ class ActionsTests(TestCase):
         self.assertEqual((toast.level, toast.text),
                          ("success", "Deleted session-261216-130000-EST-CCCC."))
 
+    def test_delete_inactive_says_how_many_jobs_went_or_what_was_refused(self):
+        # Delete inactive (Settings, the card Jobs): a count, not a line a job
+        words = ["job", "delete", "job-261216-140000-BBBB", "job-261216-120000-EEEE"]
+        self.fake.set("job-delete", out="Deleted job-261216-140000-BBBB\n"
+                                        "Deleted job-261216-120000-EEEE\n")
+        _, toast = self.run_new("delete", "all-inactive", words)
+        self.assertEqual((toast.level, toast.text), ("success", "Deleted 2 jobs."))
+        self.assertEqual(self.fake.calls()[0], words)
+        Toast.objects.all().delete()
+        self.fake.set("job-delete", out="Deleted job-261216-140000-BBBB\n")
+        _, toast = self.run_new("delete", "all-inactive", words[:3])
+        self.assertEqual((toast.level, toast.text), ("success", "Deleted 1 job."))
+        # one that became active is refused: the toast says which, and why
+        Toast.objects.all().delete()
+        refused = "job-261216-120000-EEEE is running: stop it before you delete it."
+        self.fake.set("job-delete", err=refused, status=1)
+        _, toast = self.run_new("delete", "all-inactive", words)
+        self.assertEqual((toast.level, toast.text), ("danger", refused))
+
     def assert_failed(self, action_id, text=None):
         action = Action.objects.get(pk=action_id)
         self.assertEqual(action.status, "failed")

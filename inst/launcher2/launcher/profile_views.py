@@ -1,7 +1,8 @@
 """The card RAVE Profile of Admin Tools: one profile's fields, checked and
-saved through `rave profile`, a copy of it (Save As), and an imported
-profile file. Admin Tools (admin_views.py) draws it with profile_context();
-the card posts to /profile/check/, save/, save-as/ and import/.
+saved through `rave profile`, a copy of it (Save As), and a new profile: a
+copy of the default profile, or an imported profile file. Admin Tools
+(admin_views.py) draws it with profile_context(); the card posts to
+/profile/check/, save/, save-as/, new/ and import/.
 
 Only the owner (a superuser) uses it: the profiles are this Mac account's
 files, in /Applications/rave/profiles (Application) and in
@@ -31,7 +32,8 @@ from .rave import RaveError, rave_command
 EDITABLE = {
     "application": ("paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject"),
     "user": ("paths/data", "paths/raw", "paths/bids", "threeBrain/template_subject",
-             "paths/library", "paths/pandoc", "paths/conda_env"),
+             "paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache",
+             "paths/pandoc", "paths/conda_env"),
 }
 TEMPLATE_FIELD = "threeBrain/template_subject"
 KIND_LABELS = {"application": "Application", "user": "User"}
@@ -47,6 +49,11 @@ FOLDER_TEXT = "Choose where to save it: user or application."
 NOT_EDITABLE = "{field} cannot be changed in this profile."
 CONTROL = "{what} cannot hold a line break or another control character."
 NO_FILE = "Choose a profile file to import."
+NO_NAME = "Type a name for the profile."
+NO_DEFAULT = ("The default profile is not listed, so there is nothing to copy: start from a"
+              " profile file.")
+# what an empty box means, for a field `rave profile show` gives a default
+EMPTY = "When empty: {default}"
 TOO_BIG = "That file is too big for a RAVE profile."
 NOT_LISTED = "No listed profile is at {path}, so this page shows {label}."
 NOTHING = "Nothing changed, so nothing was saved."
@@ -141,6 +148,17 @@ def _refresh_quietly(request) -> None:
         messages.warning(request, f"rave profile list failed: {error}")
 
 
+def default_profile(profiles=None) -> Profile | None:
+    """The default profile, the administrator's: the RAVE installer's
+    profile, which `rave profile list` names "default" and lists first among
+    the application's (an account's own profile may have that name too, and
+    is not it). None when it is not listed. `profiles`: the rows in the
+    list's order, the Profile table's when not given."""
+    rows = Profile.objects.all() if profiles is None else profiles
+    return next((row for row in rows if row.kind == "application" and row.name == "default"),
+                None)
+
+
 def _saved(request, answer: dict) -> JsonResponse:
     """The answer to a save, a copy or an import, from `rave`'s {path,
     saved, problems}. Saved: the profiles are listed again, the next page
@@ -169,7 +187,9 @@ def _choices(value: str, templates: list) -> list[tuple[str, str]]:
 def _fields(shown: dict) -> tuple[list[dict], list[dict]]:
     """(editable, read only) fields of `rave profile show --json`: the
     editable ones in the page's order (EDITABLE), the others as rave lists
-    them."""
+    them. `empty` of an editable field is the line its box shows in grey
+    while it is empty: what empty means, for a field with a `default` (R's
+    own folders), else ""."""
     items = [item for item in shown.get("fields") or [] if isinstance(item, dict)]
     by_name = {str(item.get("field", "")): item for item in items}
     order = EDITABLE["user"]
@@ -181,9 +201,11 @@ def _fields(shown: dict) -> tuple[list[dict], list[dict]]:
     for name in editable_names:
         item = by_name[name]
         value = str(item.get("value") or "")
+        default = str(item.get("default") or "")
         editable.append({
             "field": name, "value": value, "description": str(item.get("description") or ""),
             "choices": _choices(value, templates) if name == TEMPLATE_FIELD else None,
+            "empty": EMPTY.format(default=default) if default else "",
         })
     readonly = [{"field": str(item.get("field", "")), "value": str(item.get("value") or ""),
                  "description": str(item.get("description") or "")}
@@ -212,12 +234,14 @@ def _default_row(request, profiles: list) -> Profile:
 def profile_context(request) -> dict:
     """What the card RAVE Profile shows: the profile `path` of the request,
     else the owner's default profile, else the first; its problems, and
-    what `rave` could not do, are the page's messages. For the owner only:
-    the caller checks."""
+    what `rave` could not do, are the page's messages. `default_profile` is
+    what [new profile] copies (default_profile()). For the owner only: the
+    caller checks."""
     rave = rave_command()
     _refresh_quietly(request)
     profiles = list(Profile.objects.all())
-    context = {"profiles": profiles, "profile": None}
+    context = {"profiles": profiles, "profile": None,
+               "default_profile": default_profile(profiles)}
     if not profiles:
         messages.info(request, NO_PROFILES)
         return context
@@ -311,11 +335,30 @@ def profile_save_as(request):
 
 
 @require_POST
+def profile_new(request):
+    """[new profile] from the default profile: a copy of the default profile
+    (default_profile()) named `name` in the folder `to`, made with the
+    command Save As uses. The profile the page shows, and what is typed on
+    it, is not part of it."""
+    def work():
+        name = _text_option(request, "name", "The name")
+        if not name:
+            raise Refused(NO_NAME)
+        folder = _folder(request)
+        row = default_profile()
+        if row is None:
+            raise Refused(NO_DEFAULT)
+        return _saved(request, rave_command().json_result(
+            ["profile", "set", row.path, f"--as={name}", f"--to={folder}", "--json"]))
+    return _answer(request, work)
+
+
+@require_POST
 def profile_import(request):
-    """[new profile]: the uploaded profile file `file`, as a new profile
-    `name` (the file's name when empty) in the folder `to`. The upload is
-    written to a temporary file for `rave` and deleted afterwards; `rave`'s
-    messages name the upload, not that file."""
+    """[new profile] from a profile file: the uploaded file `file`, as a new
+    profile `name` (the file's name when empty) in the folder `to`. The
+    upload is written to a temporary file for `rave` and deleted afterwards;
+    `rave`'s messages name the upload, not that file."""
     def work():
         upload = request.FILES.get("file")
         if upload is None:

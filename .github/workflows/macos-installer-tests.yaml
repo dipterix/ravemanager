@@ -1,5 +1,5 @@
-# Runs the offline tests of the RAVE installer for macOS
-# (installer/macos/tests/test-*.R) and ravemanager's own tests on a macOS
+# Runs the offline tests of the RAVE installer and launchers
+# (installer/tests, through installer/tests/starter.R) and ravemanager's own tests on a macOS
 # runner: when the installer, the ravemanager code it ships, or its workflows
 # change, and as job unit-tests of macos-installer.yaml, which notarizes a pkg
 # only after these pass. The installer's tests run the build script and its
@@ -74,8 +74,14 @@ jobs:
       # names, and the step exports the upper-case ones. TEST_INSTALLATION
       # stays unset, as in the tests' own commands: R-CMD-check.yaml sets it,
       # and with it ravemanager's installs stop at the first error and delete
-      # pak's cache (R/install.R).
-      - name: The installer's tests, offline
+      # pak's cache (R/install.R). installer/tests/starter.R also sets the
+      # dead proxy and unsets TEST_INSTALLATION for its tests, and installs
+      # this checkout into a temporary library first, for the tests that start
+      # R processes of their own (test-launcher.R runs inst/shell/launcher.R,
+      # which calls packageVersion("ravemanager")). The launcher target finds
+      # no Python with Django on the runner, so it skips launcher 2's Django
+      # tests and runs the launchers' R tests.
+      - name: The installer's and launchers' tests, offline
         env:
           http_proxy: http://127.0.0.1:9
           https_proxy: http://127.0.0.1:9
@@ -86,33 +92,19 @@ jobs:
           export HTTPS_PROXY="$https_proxy"
           export ALL_PROXY="$all_proxy"
           failed=""
-          for file in installer/macos/tests/test-*.R; do
-            echo "::group::$file"
-            if ! Rscript -e 'testthat::test_file(commandArgs(TRUE)[[1]], stop_on_failure = TRUE)' "$file"; then
-              failed="$failed $file"
+          for target in installer launcher; do
+            echo "::group::starter.R $target"
+            if ! Rscript installer/tests/starter.R "$target"; then
+              failed="$failed $target"
             fi
             echo "::endgroup::"
           done
+          echo "::group::ravemanager's own tests (tests/testthat)"
+          if ! Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'; then
+            failed="$failed tests/testthat"
+          fi
+          echo "::endgroup::"
           if [ -n "$failed" ]; then
             echo "::error::Failed:$failed"
             exit 1
           fi
-
-      # ravemanager's own tests, offline in the same way: the pkg ships this
-      # checkout's ravemanager. As in R CMD check, the checkout is installed
-      # first (into the runner's library; it imports only base packages):
-      # some tests start R processes of their own (test-launcher.R runs
-      # inst/shell/launcher.R, which calls packageVersion("ravemanager")),
-      # and those find ravemanager only in a library.
-      - name: ravemanager's tests, offline
-        env:
-          http_proxy: http://127.0.0.1:9
-          https_proxy: http://127.0.0.1:9
-          all_proxy: http://127.0.0.1:9
-        run: |
-          set -euo pipefail
-          export HTTP_PROXY="$http_proxy"
-          export HTTPS_PROXY="$https_proxy"
-          export ALL_PROXY="$all_proxy"
-          R CMD INSTALL .
-          Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'

@@ -195,7 +195,7 @@ js_fixture <- function(env = parent.frame()) {
     HOME = home, R_LIBS = paste(.libPaths(), collapse = ":"), R_BROWSER = stub$path, RAVE_PKG_PROFILE = profile,
     RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA, RAVE_BUILD_DIR = NA, FAKE_RAVE_SESSION_ROOT = sessions,
     FAKE_RAVE_START = NA, FAKE_RAVE_NEW_STATUS = NA, FAKE_RAVE_WARN = NA, FAKE_RAVE_TRACE = NA,
-    FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA
+    FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA, FAKE_RAVE_ENV_FILE = NA
   ), .local_envir = env)
   opened <- new.env(parent = emptyenv())
   opened$urls <- character()
@@ -472,6 +472,57 @@ test_that("the check of a new session: no words, the address, the command it run
   expect_error(check(port = "80"), "Port refused.", fixed = TRUE)
 })
 
+test_that("--from-comment takes a comment that has settings, records it and its module, and never goes with --session", {
+  skip_if_not_installed("jsonlite")
+  base <- cli_test_home()
+  paths <- js_paths(base)
+  profile <- js_profile(file.path(base, "apps rave"))
+  testthat::local_mocked_bindings(choose_session_port = function(port, host = "127.0.0.1") 8123L)
+  check <- function(..., type = "rave_session") {
+    ravemanager:::job_check(type, character(), c(type = type, ...), js_ctx(paths, profile))
+  }
+  comments <- file.path(base, "comments folder")
+  folder <- make_test_comment(comments)
+  expect_identical(check("from-comment" = folder)$fields, c(
+    Host = "127.0.0.1", Port = "8123", Command = "rave start --host 127.0.0.1 --port 8123 --no-browser",
+    FromComment = normalizePath(folder), CommentModule = "power_explorer"
+  ))
+  expect_error(
+    check("from-comment" = folder, session = "session-261222-103441-EST-S6BX"),
+    "rave job start: --from-comment starts a new session, so it cannot go with --session.", fixed = TRUE
+  )
+  expect_error(check("from-comment" = dirname(folder)), "is not a comment's folder.", fixed = TRUE)
+  expect_error(check("from-comment" = ""), "is not a comment's folder.", fixed = TRUE)
+  bare <- make_test_comment(comments, id = "comment-261222T103500-7qju", settings = NULL)
+  expect_error(check("from-comment" = bare),
+               "comment-261222T103500-7qju has no saved pipeline settings, so it cannot be reproduced.", fixed = TRUE)
+  odd <- make_test_comment(comments, id = "comment-261222T103500-odd1", module = "../x")
+  expect_error(check("from-comment" = odd),
+               "comment-261222T103500-odd1 does not say which module it was made in, so it cannot be reproduced.",
+               fixed = TRUE)
+  # only a session job takes it
+  expect_error(check("from-comment" = folder, type = "update"),
+               "rave: unknown option --from-comment for job start.", fixed = TRUE)
+})
+
+test_that("log_last_output() gives the last line a logged command printed", {
+  log <- tempfile("start-", fileext = ".log")
+  on.exit(unlink(log), add = TRUE)
+  expect_identical(ravemanager:::log_last_output(log), "")
+  writeLines(c(
+    "# command: rave session new", "# pid: 1", "session-261222-103441-EST-S6BX",
+    "# finished 2026-12-23T10:00:00-05:00, exit status 0, 1 s",
+    "# command: rave comment apply x", "# profile: installer", "# account: alice", "# build: 2026.12.1",
+    "# pid: 2", "# started: 2026-12-23T10:00:01-05:00", "Loading", "  comment-1 has no saved pipeline settings.  ",
+    "", "# finished 2026-12-23T10:00:02-05:00, exit status 1, 1 s"
+  ), log)
+  expect_identical(ravemanager:::log_last_output(log), "comment-1 has no saved pipeline settings.")
+  # a command that printed nothing
+  writeLines(c("# command: rave comment apply x", "# started: now",
+               "# finished 2026-12-23T10:00:02-05:00, exit status 1, 1 s"), log)
+  expect_identical(ravemanager:::log_last_output(log), "")
+})
+
 test_that("a profile with problems is refused with them, and no job is made", {
   base <- cli_test_home()
   paths <- js_paths(base)
@@ -499,6 +550,44 @@ test_that("a profile with problems is refused with them, and no job is made", {
   r <- js_cli(c("job", "start", "--type=rave_session", "now", paste0("--profile=", broken)), paths)
   expect_identical(r$messages, "rave job start: --type=rave_session takes no arguments.")
   expect_identical(ravemanager:::job_list_ids(paths), character())
+})
+
+test_that("a profile whose R data folder has no pipelines is refused, with how to get them, and no job is made", {
+  base <- cli_test_home()
+  paths <- js_paths(base)
+  root <- file.path(base, "apps rave")
+  fields <- ravemanager:::read_dcf_record(js_profile(root))
+  # a data folder of its own that Update RAVE has not filled yet
+  own_data <- file.path(base, "own data")
+  fields[["paths/r_user_data"]] <- own_data
+  dir.create(paths$profiles, recursive = TRUE)
+  fresh <- file.path(paths$profiles, "fresh.dcf")
+  ravemanager:::write_state_dcf(fresh, fields)
+  asNamespace("withr")$local_envvar(
+    RAVE_PKG_PROFILE = NA, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA,
+    R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_DATA_DIR = NA
+  )
+  expect_identical(ravemanager:::validate_profile_file(fresh), character())
+  r <- js_cli(c("job", "start", "--type=rave_session", "--wait", paste0("--profile=", fresh)), paths)
+  expect_identical(r$status, 1L)
+  expect_identical(r$out, character())
+  expect_identical(r$messages, paste(
+    sprintf("fresh (User) has no RAVE pipelines in its R data folder, %s, so RAVE cannot start with it.",
+            gsub("/+", "/", own_data)),
+    "Choose it on the Profile page and run Update RAVE, which installs them."
+  ))
+  expect_identical(ravemanager:::job_list_ids(paths), character())
+  # nothing was made by checking
+  expect_false(dir.exists(own_data))
+
+  # With the pipelines there, the check passes. The port is given by a
+  # stand-in: httpuv's randomPort() is never called in this R
+  # (session_random_port() says why)
+  dir.create(file.path(own_data, "R", "raveio", "rave-pipelines"), recursive = TRUE)
+  ctx <- js_ctx(paths, fresh)
+  testthat::local_mocked_bindings(choose_session_port = function(port, host = "127.0.0.1") 8123L)
+  checked <- ravemanager:::session_job_check(character(), c(port = "0"), ctx)
+  expect_null(checked$running)
 })
 
 test_that("--session uses the profile the session was started with when it is listed and keeps its sessions there, and its last address", {
@@ -1069,6 +1158,82 @@ test_that("a session job runs session new, then start, and ends running with ser
   row <- listed[listed$id == id, , drop = FALSE]
   expect_identical(as.list(row[c("status", "port", "url", "job")]),
                    list(status = "running", port = as.integer(port), url = url, job = job))
+})
+
+test_that("a session made from a comment loads its settings once, before RAVE starts, opens at its module, and RAVE gets the job's owner", {
+  skip_if_not_installed("jsonlite")
+  fx <- js_fixture()
+  js_check_browser_stubs(fx)
+  folder <- normalizePath(make_test_comment(file.path(fx$base, "comments folder")))
+  trace <- file.path(fx$base, "trace.txt")
+  env_file <- file.path(fx$base, "env.txt")
+  asNamespace("withr")$local_envvar(FAKE_RAVE_TRACE = trace, FAKE_RAVE_ENV_FILE = env_file)
+  port <- free_port()
+  url <- sprintf("http://127.0.0.1:%d/", port)
+  job <- js_make_job(fx, c(port = as.character(port), "from-comment" = folder))
+  ravemanager:::job_update(job, c(Open = "yes"), fx$paths)
+  expect_true(js_run(fx, job))
+  record <- ravemanager:::job_read(job, fx$paths)
+  id <- record[["SessionId"]]
+  applied <- sprintf("comment apply --session-path=%s %s", record[["SessionPath"]], folder)
+  expect_identical(readLines(trace), applied)
+  expect_identical(record[c("URL", "Message", "FromComment", "CommentModule")], c(
+    URL = url, Message = sprintf("%s runs at %s?module=power_explorer.", id, url), FromComment = folder,
+    CommentModule = "power_explorer"
+  ))
+  expect_false("Error" %in% names(record))
+  # the session's own record keeps the plain address, and the browser got the module's
+  expect_identical(js_server(fx$paths, id)[["URL"]], url)
+  expect_identical(fx$opened$urls, paste0(url, "?module=power_explorer"))
+  # RAVE was told who started the session: the job's Owner
+  expect_identical(readLines(env_file), "alice")
+  # start.log: `session new`, then `comment apply`, each with its footer
+  profile <- normalizePath(fx$profile)
+  start_log <- readLines(record[["StartLog"]])
+  expect_identical(grep("^# command: ", start_log, value = TRUE), paste0(
+    "# command: rave --profile=", profile, " ", c("session new", applied)
+  ))
+  expect_identical(sum(grepl("^# finished \\S+, exit status 0, [0-9]+ s$", start_log)), 2L)
+
+  # started again, the job has its session: the settings are not loaded twice
+  ravemanager:::stop_session_processes(as.integer(record[["Pid"]]), marker = id)
+  expect_true(js_wait_for(function() !js_session_lives(id), 10))
+  expect_true(js_run(fx, job))
+  expect_identical(readLines(trace), applied)
+  expect_identical(ravemanager:::job_read(job, fx$paths)[["SessionId"]], id)
+})
+
+test_that("a comment whose settings cannot be loaded fails the job with what the command said, and nothing starts", {
+  skip_if_not_installed("jsonlite")
+  fx <- js_fixture()
+  folder <- normalizePath(make_test_comment(file.path(fx$base, "comments folder")))
+  env_file <- file.path(fx$base, "env.txt")
+  asNamespace("withr")$local_envvar(FAKE_RAVE_STATUS = "5", FAKE_RAVE_ENV_FILE = env_file)
+  job <- js_make_job(fx, c(port = as.character(free_port()), "from-comment" = folder))
+  expect_false(js_run(fx, job))
+  record <- ravemanager:::job_read(job, fx$paths)
+  # the stand-in `rave` prints "ran <words>" and exits with FAKE_RAVE_STATUS
+  expect_identical(record[["Error"]], sprintf(
+    "the settings of %s could not be loaded into the new session: ran comment apply --session-path=%s %s",
+    basename(folder), record[["SessionPath"]], folder
+  ))
+  expect_false("Pid" %in% names(record))
+  expect_false(file.exists(env_file))
+  expect_false(js_session_lives(record[["SessionId"]]))
+  expect_identical(as.character(ravemanager:::job_status(record, paths = fx$paths)), "failed")
+
+  # From here on the session is an ordinary one. The job keeps its session,
+  # so a later start does not load the settings: it must not say that the
+  # session runs at the comment's module, as if it had the comment's settings.
+  expect_false(any(c("FromComment", "CommentModule") %in% names(record)))
+  asNamespace("withr")$local_envvar(FAKE_RAVE_STATUS = NA)
+  cleared <- ravemanager:::job_restart_cleared
+  expect_true(all(c("FromComment", "CommentModule") %in% cleared))
+  ravemanager:::job_update(job, stats::setNames(rep("", length(cleared)), cleared), fx$paths)
+  expect_true(js_run(fx, job))
+  again <- ravemanager:::job_read(job, fx$paths)
+  expect_identical(again[["SessionId"]], record[["SessionId"]])
+  expect_identical(again[["Message"]], sprintf("%s runs at %s.", again[["SessionId"]], again[["URL"]]))
 })
 
 test_that("0.0.0.0 adds the sentence for other computers", {

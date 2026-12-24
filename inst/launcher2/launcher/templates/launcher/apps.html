@@ -1,12 +1,13 @@
 {% extends "launcher/base.html" %}
 {% block title %}Apps{% endblock %}
 {% block content %}
-<div class="card card-single ravedash-input-card" data-title="RAVE Sessions">
+<div id="launcher_sessions_card" class="card card-single ravedash-input-card" data-title="RAVE Sessions">
   <div class="card-header">
     <h5 class="card-title">RAVE Sessions</h5>
     <div class="card-tools">
       <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new" data-launcher-job="" data-launcher-session=""{% if not can_start_any %} aria-disabled="true" title="{{ cannot_start }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New session</button>
       <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-all" data-launcher-what="sessions" data-launcher-confirm="Stop all?" title="Stop every RAVE session in this table that runs or starts"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-action="toggle-inactive" aria-pressed="false" title="Hide the RAVE sessions that neither run nor start"><i class="fas fa-eye-slash" aria-hidden="true"></i> <span class="launcher-inactive-label">Hide inactive</span></button>
     </div>
   </div>
   <div class="card-body">
@@ -20,6 +21,7 @@
     <div class="card-tools">
       <button type="button" class="btn btn-sm btn-primary" data-launcher-action="new-job"{% if not job_types %} aria-disabled="true" title="{{ no_job_types }}"{% endif %}><i class="fas fa-plus" aria-hidden="true"></i> New job</button>
       <button type="button" class="btn btn-sm btn-outline-danger" data-launcher-action="stop-all" data-launcher-what="jobs" data-launcher-confirm="Stop all?" title="Stop every job in this table that is queued, starting or running"><i class="fas fa-stop" aria-hidden="true"></i> Stop all</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-action="toggle-inactive" aria-pressed="false" title="Hide the jobs that have ended: done, failed or stopped"><i class="fas fa-eye-slash" aria-hidden="true"></i> <span class="launcher-inactive-label">Hide inactive</span></button>
     </div>
   </div>
   <div class="card-body">
@@ -65,6 +67,22 @@
           <option value="">Default (server chooses)</option>
         </select>
         <p class="small text-muted launcher-field-help mb-0">By default, the remote server chooses your default profile.</p>
+      </div>
+      <div class="mb-3" data-launcher-local-group-box>
+        <label class="form-label" for="launcher_start_group">Group</label>
+        <select id="launcher_start_group" name="group" class="form-select" data-launcher-new data-launcher-default="{{ default_group }}">
+          <option value=""{% if not default_group %} selected{% endif %}>None (only me)</option>
+          {% for name in start_groups %}<option value="{{ name }}"{% if name == default_group %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+        <div class="launcher-start-group" data-launcher-restart-group hidden></div>
+        <p class="small text-muted launcher-field-help mb-0" data-launcher-group-help>Members of this enabled group can view, open and start this session; only you can stop or delete it.</p>
+      </div>
+      <div class="mb-3" data-launcher-remote-group-box hidden>
+        <label class="form-label" for="launcher_start_remote_group">Group</label>
+        <select id="launcher_start_remote_group" name="remote_group" class="form-select" disabled>
+          <option value="">Default (server chooses)</option>
+        </select>
+        <p class="small text-muted launcher-field-help mb-0">Members of this enabled group on the remote server can view, open and start this session.</p>
       </div>
       <div class="mb-3" data-launcher-local-host>
         {% if https_active %}
@@ -156,7 +174,7 @@
         </div>
         <label class="form-label" for="launcher_job_template_name">Template</label>
         <input id="launcher_job_template_name" name="name" type="text" class="form-control" placeholder="N27" autocomplete="off" spellcheck="false">
-        <p class="small text-muted launcher-field-help mb-0">The name of a template RAVE offers; Configuration lists them.</p>
+        <p class="small text-muted launcher-field-help mb-0">The name of a template RAVE offers; the Profile page lists them.</p>
       </fieldset>
       <fieldset class="launcher-job-fields" data-launcher-job-fields="add_subject" hidden disabled>
         <div class="mb-3">
@@ -170,7 +188,7 @@
         <div data-launcher-job-method-fields="sample">
           <label class="form-label" for="launcher_job_subject_what">Sample subject or URL</label>
           <input id="launcher_job_subject_what" name="what" type="text" class="form-control" placeholder="demo, or https://..." autocomplete="off" spellcheck="false">
-          <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (Configuration lists them), or a URL that starts with http:// or https://.</p>
+          <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (the Profile page lists them), or a URL that starts with http:// or https://.</p>
         </div>
         <div data-launcher-job-method-fields="archive" hidden>
           <label class="form-label" for="launcher_job_subject_archive">Archive on this Mac</label>
@@ -199,7 +217,7 @@
         <p class="small text-muted mb-0">Links your snippet folder to the shared one that every account uses; your own folder is kept under another name. No fields to fill in.</p>
       </fieldset>
       <fieldset class="launcher-job-fields" data-launcher-job-fields="update_rave" hidden disabled>
-        <p class="small text-muted mb-0">Updates RAVE's packages in the profile's library. It fails while RAVE sessions of this build run. No fields to fill in.</p>
+        <p class="small text-muted mb-0">Updates RAVE's packages in the profile's library. When RAVE sessions run, it asks whether to stop them first. No fields to fill in.</p>
       </fieldset>
     </div>
     <div class="launcher-dialog-footer">

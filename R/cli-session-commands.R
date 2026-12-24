@@ -158,6 +158,61 @@ session_stop_command <- function(target, root, paths = rave_paths(),
   if (failed > 0L) 1L else 0L
 }
 
+# `rave update --stop-running` and `rave install ... --stop-running`
+# (bin/rave's check_running()): stops the RAVE sessions of build `build_id`,
+# the processes whose command line holds "rave-pkg-start:<build_id>"
+# (build_sessions_everywhere()): with `everyone` those of every account,
+# otherwise this account's (`uid`) only. A worker that a session forked keeps
+# the session's command line; it goes with its session
+# (unrecorded_session_pids()). The sessions are stopped through one
+# stop_session_processes() call, each with the processes it started. A
+# session of another account is not tried unless this account is root: no
+# one else can signal it, and the stop would only wait for it.
+#
+# Prints "Stopped RAVE (process <pid>)" for each session that ended, and
+# "Could not stop RAVE (process <pid>, account <user>)" on standard error for
+# one that still runs; nothing when none runs. Returns the exit status: 1
+# when a session still runs. No server.dcf is written: session_status() and
+# job_status() read a session whose process is gone as stopped.
+#
+# Keep the name and the first two arguments stable: bin/rave calls
+# ravemanager:::stop_build_sessions(<build id>, everyone = ) by name (see
+# cli_command()).
+stop_build_sessions <- function(build_id, everyone = TRUE, wait = 10,
+                                table = process_command_table(),
+                                uid = suppressWarnings(as.integer(ps_value(Sys.getpid(), "uid")))) {
+  if (length(uid) != 1L || is.na(uid)) {
+    message("Could not stop RAVE: this account's user id could not be read.")
+    return(1L)
+  }
+  if (!isTRUE(everyone)) {
+    table <- table[!is.na(table$uid) & table$uid == uid, , drop = FALSE]
+  }
+  found <- build_sessions_everywhere(build_id, table)
+  sessions <- unrecorded_session_pids(found$pid)
+  if (!length(sessions)) {
+    return(0L)
+  }
+  marker <- paste0(session_marker_prefix, build_id)
+  owner <- table$uid[match(sessions, table$pid)]
+  reachable <- uid == 0L | (!is.na(owner) & owner == uid)
+  ended <- rep(FALSE, length(sessions))
+  if (any(reachable)) {
+    ended[reachable] <- stop_session_processes(sessions[reachable], marker, wait)
+  }
+  # A session that has ended by itself in the meantime is not a failure
+  ended <- ended | !vapply(sessions, process_has_marker, NA, marker = marker)
+  for (i in seq_along(sessions)) {
+    pid <- sessions[[i]]
+    if (ended[[i]]) {
+      cat("Stopped RAVE (process ", pid, ")\n", sep = "")
+    } else {
+      message("Could not stop RAVE (process ", pid, ", account ", found$user[[match(pid, found$pid)]], ")")
+    }
+  }
+  if (all(ended)) 0L else 1L
+}
+
 # ---- `rave session list --all --json` and `rave session delete` -------------
 
 # The server.dcf records of the logs folder (session_record_ids()), as a list

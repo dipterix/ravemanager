@@ -1,0 +1,68 @@
+{% extends "launcher/base.html" %}
+{% block title %}Comments{% endblock %}
+{% block content %}
+<div id="launcher_comments" class="card card-single ravedash-input-card" data-title="Comments">
+  <div class="card-header">
+    <h5 class="card-title">Comments</h5>
+    <div class="card-tools">
+      <span class="small text-muted launcher-comments-updated" title="When the launcher last looked for new and changed comments. It looks every minute; Update looks now.">Last updated <span data-launcher-comments-updated>{{ updated|default:"not yet" }}</span></span>
+      <button type="button" class="btn btn-sm btn-primary" data-launcher-comments="update" title="Look for new and changed comments now, then draw the table again"><i class="fas fa-rotate" aria-hidden="true"></i> Update</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div id="launcher_comments_notice" class="alert alert-success launcher-comments-notice" role="status" data-launcher-comments-notice hidden>
+      <span data-launcher-comments-notice-text></span>
+      <a href="#" target="_blank" rel="noopener" data-launcher-comments-notice-link></a>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-comments="notice-close"></button>
+    </div>
+    <form class="launcher-comments-filters" data-launcher-comments-filters novalidate>
+      <label class="launcher-comments-filter">From <input type="date" name="from" class="form-control form-control-sm" title="Comments made on this day or later"></label>
+      <label class="launcher-comments-filter">To <input type="date" name="to" class="form-control form-control-sm" title="Comments made on this day or earlier"></label>
+      <details class="launcher-menu" data-launcher-comments-tags>
+        <summary class="btn btn-sm btn-outline-secondary" title="Show only comments that carry all of the ticked tags">Tags <span data-launcher-comments-tag-count></span></summary>
+        <div class="launcher-menu-list" data-launcher-comments-tag-list>
+          {% for tag in tags %}<label class="form-check"><input type="checkbox" class="form-check-input" name="tag" value="{{ tag }}"><span class="form-check-label">{{ tag }}</span></label>{% empty %}<span class="small text-muted">No comment has a tag yet.</span>{% endfor %}
+        </div>
+      </details>
+      <label class="launcher-comments-filter">Subject
+        <select name="subject" class="form-select form-select-sm">
+          <option value="">All</option>
+          {% for subject in subjects %}<option value="{{ subject.key }}">{{ subject.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="form-check launcher-comments-filter" title="Also show the comments you archived"><input type="checkbox" class="form-check-input" name="archived" value="1"><span class="form-check-label">Show archived</span></label>
+      <button type="button" class="btn btn-sm btn-link" data-launcher-comments="clear">Clear filters</button>
+    </form>
+    <div class="launcher-comments-bulk">
+      <label class="form-check" title="Tick every comment that matches the filters, on all pages"><input type="checkbox" class="form-check-input" data-launcher-comments-all><span class="form-check-label">Select all <span data-launcher-comments-total>{{ count }}</span> matching</span></label>
+      <span class="small text-muted" data-launcher-comments-ticked></span>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="archive" title="Hide the ticked comments from your table (only yours)" disabled><i class="fas fa-box-archive" aria-hidden="true"></i> Archive</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="unarchive" title="Show the ticked comments in your table again" disabled><i class="fas fa-box-open" aria-hidden="true"></i> Unarchive</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comments="export" title="Download the ticked comments' folders as a zip" disabled><i class="fas fa-file-zipper" aria-hidden="true"></i> Export</button>
+      <details class="launcher-menu launcher-menu-disabled" data-launcher-comments-report-menu>
+        <summary class="btn btn-sm btn-outline-secondary" title="Make one report of the ticked comments" aria-disabled="true" tabindex="-1"><i class="fas fa-file-lines" aria-hidden="true"></i> Report</summary>
+        <div class="launcher-menu-list">
+          <button type="button" class="btn btn-sm btn-link" data-launcher-comments="report" data-launcher-format="html" disabled>One HTML file</button>
+          <button type="button" class="btn btn-sm btn-link" data-launcher-comments="report" data-launcher-format="zip" disabled>Zip: the HTML and its Markdown</button>
+        </div>
+      </details>
+      <a class="small launcher-comments-last-report" href="{{ last_report }}" data-launcher-comments-last-report title="The last report you made; it is kept for a day"{% if not last_report %} hidden{% endif %}>Download last report</a>
+    </div>
+    <div id="launcher_comments_table">{% include "launcher/_comments_table.html" %}</div>
+  </div>
+</div>
+
+<aside id="launcher_comment" class="launcher-drawer" aria-label="Comment" aria-hidden="true">
+  <div class="launcher-drawer-head">
+    <strong class="launcher-drawer-title" data-launcher-comment-title>Comment</strong>
+    <button type="button" class="btn-close" aria-label="Close" data-launcher-comment-close></button>
+  </div>
+  {# the same notice as the card's: the panel covers part of the card #}
+  <div class="alert alert-success launcher-comments-notice" role="status" data-launcher-comments-notice hidden>
+    <span data-launcher-comments-notice-text></span>
+    <a href="#" target="_blank" rel="noopener" data-launcher-comments-notice-link></a>
+    <button type="button" class="btn-close" aria-label="Close" data-launcher-comments="notice-close"></button>
+  </div>
+  <div class="launcher-drawer-body" data-launcher-comment-body></div>
+</aside>
+{% endblock %}

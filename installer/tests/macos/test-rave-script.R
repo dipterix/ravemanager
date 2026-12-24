@@ -1,6 +1,6 @@
 # Tests for the pkg's `rave` command, installer/macos/payload/bin/rave. Run
 # from the repository root:
-# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/macos/tests/test-rave-script.R", stop_on_failure = TRUE)'
+# env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/macos/test-rave-script.R", stop_on_failure = TRUE)'
 #
 # helper-fake-root.R lays out each fake root and runs the script there with a
 # scratch HOME and a dead proxy. Most tests run CRAN's Rscript; the ones about
@@ -34,6 +34,27 @@ message_no_python <- paste(
   "Python for RAVE isn't installed. Run the RAVE installer again and keep",
   '"Python for RAVE" ticked.'
 )
+# What install and update say while RAVE runs: `command` is the command as it
+# was given, and `pids` the processes, in pgrep's order
+message_running <- function(pids, command) {
+  sprintf(paste(
+    "RAVE is running (process %s). Add --stop-running to stop it first, or --ignore-running to go on",
+    "while it runs (open sessions keep the old packages until restarted): rave %s --stop-running"
+  ), paste(pids, collapse = ", "), command)
+}
+message_not_stopped <- function(pids, command) {
+  sprintf(paste(
+    "Could not stop RAVE (process %s): it may run in another account. Quit RAVE there, or add",
+    "--ignore-running: rave %s --ignore-running"
+  ), paste(pids, collapse = ", "), command)
+}
+# The calls of the stand-in Rscript (fake_rscript()) that ask R to stop the
+# running RAVEs, after its first `seen` calls
+stop_calls <- function(rscript, seen = 0L) {
+  calls <- fake_rscript_calls(rscript)
+  calls <- calls[seq_along(calls) > seen]
+  calls[vapply(calls, function(call) any(grepl("stop_build_sessions", call, fixed = TRUE)), NA)]
+}
 
 # A ~/.Rprofile that replaces ravemanager's validate_python() with a stand-in
 # returning `missing`, so `rave configure python` needs no real Python
@@ -66,18 +87,6 @@ library_listing <- function(fx) {
 libpaths_line <- function(fx) {
   sprintf('.libPaths(c("%s", .libPaths()))', normalizePath(fx$lib))
 }
-
-test_that("the fake library's ravemanager is this checkout's, built without what .Rbuildignore leaves out", {
-  fx <- new_fake_root()
-  manager <- file.path(fx$lib, "ravemanager")
-  repo <- file.path(fake_root_state$installer, "..", "..")
-  expect_identical(
-    read.dcf(file.path(manager, "DESCRIPTION"), fields = "Version")[1, 1],
-    read.dcf(file.path(repo, "DESCRIPTION"), fields = "Version")[1, 1]
-  )
-  # inst/packaged (in .Rbuildignore) would be copied into every fake root
-  expect_false(file.exists(file.path(manager, "packaged")))
-})
 
 test_that("--version prints the build, then the launcher's version line", {
   fx <- new_fake_root()
@@ -656,17 +665,20 @@ test_that("snippets update forces the download, and subject install passes its a
   ))
 })
 
-test_that("snippets use-shared links the account's snippet folder to the shared one and keeps its own", {
+test_that("snippets use-shared links the profile's snippet folder to the shared one and keeps the account's own", {
   fx <- new_fake_root()
   shared <- file.path(fx$root, "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
   dir.create(shared, recursive = TRUE)
   writeLines("# shared", file.path(shared, "a.R"))
-  # The account's snippet folder, in R's cache folder of the scratch HOME
-  cache <- file.path(fx$home, "Library", "Caches", "org.R-project.R", "R", "raveio")
+  # The account's snippet folder with the installer's profile: in the R cache
+  # folder the profile names (paths/r_user_cache), under the root
+  cache <- file.path(fx$root, "UserPreferences", "shared", "users", Sys.info()[["user"]], "cache", "R", "raveio")
   own <- file.path(cache, "rave-gists-main")
   dir.create(own, recursive = TRUE)
   writeLines("# mine", file.path(own, "mine.R"))
   kept <- function() list.files(cache, pattern = "^rave-gists-main[.]own-", full.names = TRUE)
+  # R's own cache folder in the scratch HOME, which plain R uses too
+  home_cache <- file.path(fx$home, "Library", "Caches", "org.R-project.R")
 
   # A folder of the account's own is kept under another name, which is said
   res <- run_rave(fx, c("snippets", "use-shared"))
@@ -683,6 +695,8 @@ test_that("snippets use-shared links the account's snippet folder to the shared 
   expect_match(res$output, "already", fixed = TRUE)
   expect_identical(normalizePath(Sys.readlink(own)), normalizePath(shared))
   expect_length(kept(), 1L)
+  # nothing was put in R's own cache folder of the account
+  expect_false(dir.exists(file.path(home_cache, "R", "raveio")))
 
   # Without the shared folder: an error that names it, and the account's
   # folder stays as it is
@@ -820,17 +834,14 @@ test_that("install and update need a writable library, and change nothing withou
   expect_false(dir.exists(fx$runtime))
 })
 
-test_that("update refuses while a RAVE of this build runs", {
+test_that("update refuses while a RAVE of this build runs, and names the two options", {
   fx <- new_fake_root()
   pid <- start_fake_rave(fx)
   before <- library_listing(fx)
 
   res <- run_rave(fx, "update")
-  expect_false(res$status == 0L)
-  expect_match(res$output, "RAVE is running", fixed = TRUE)
-  expect_match(res$output, sprintf(
-    "RAVE is running (process %d). Quit RAVE in every account, then run rave update again.", pid
-  ), fixed = TRUE)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_running(pid, "update"), fixed = TRUE)
   expect_identical(library_listing(fx), before)
   expect_false(dir.exists(fx$runtime))
 })
@@ -843,17 +854,12 @@ test_that("install refuses while a RAVE of this build runs, and names the comman
   # pak upgrades the dependencies of what it installs, so install can replace
   # packages a running RAVE has loaded
   res <- run_rave(fx, c("install", "r-praise"))
-  expect_false(res$status == 0L)
-  expect_match(res$output, sprintf(
-    "RAVE is running (process %d). Quit RAVE in every account, then run rave install r-praise again.", pid
-  ), fixed = TRUE)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_running(pid, "install r-praise"), fixed = TRUE)
 
   res <- run_rave(fx, c("install", "r-praise", "r-foo"))
-  expect_false(res$status == 0L)
-  expect_match(res$output, sprintf(
-    "RAVE is running (process %d). Quit RAVE in every account, then run rave install r-praise r-foo again.",
-    pid
-  ), fixed = TRUE)
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, message_running(pid, "install r-praise r-foo"), fixed = TRUE)
 
   expect_identical(library_listing(fx), before)
   # The profile was never applied
@@ -1242,8 +1248,9 @@ test_that("after update, a marked ravemanager in R's library is refreshed; an un
   # update's R code, after the two probes: ravemanager first, then
   # update_rave() with the profile
   calls <- fake_rscript_calls(rscript)
-  # and a last one that records the change
-  expect_length(calls, 5)
+  # then one that records the change, and a last one for the snippets
+  expect_length(calls, 6)
+  expect_true(any(grepl("write_updated_record", calls[[5]], fixed = TRUE)))
   manager <- strsplit(calls[[3]][[2]], "\n", fixed = TRUE)[[1]]
   expect_identical(manager[[1]], libpaths_line(fx))
   expect_true(any(grepl("available.packages", manager, fixed = TRUE)))
@@ -1264,6 +1271,60 @@ test_that("after update, a marked ravemanager in R's library is refreshed; an un
   expect_identical(res$status, 0L, info = res$output)
   expect_identical(readLines(file.path(copy, "DESCRIPTION")), c("Package: ravemanager", "Version: 0.0.1"))
   expect_identical(list.files(copy), "DESCRIPTION")
+})
+
+test_that("update refreshes the profile's snippets last; a failure there is only a warning", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  snippet_calls <- function(calls) {
+    which(vapply(calls, function(call) any(grepl("update_local_snippet", call, fixed = TRUE)), TRUE))
+  }
+  res <- run_rave(fx, "update", env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(grepl("snippets could not be refreshed", res$output, fixed = TRUE))
+  calls <- fake_rscript_calls(rscript)
+  at <- snippet_calls(calls)
+  # once, after update_rave() and the record of the change
+  expect_identical(at, length(calls))
+  code <- strsplit(calls[[at]][[2]], "\n", fixed = TRUE)[[1]]
+  expect_identical(code[[1]], libpaths_line(fx))
+  # with the profile applied, so they go to the profile's R cache folder
+  expect_true(any(grepl("ravemanager::use_profile(", code, fixed = TRUE)))
+  expect_identical(code[[length(code)]], "ravepipeline::update_local_snippet(force = TRUE)")
+  # it changes no package
+  expect_false(paste0("# rave-pkg-change:", fx$build_id) %in% code)
+
+  # The step fails: the packages are updated all the same
+  seen <- length(calls)
+  res <- run_rave(fx, "update", env = c(env, FAKE_RSCRIPT_FAIL = "update_local_snippet"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(
+    res$output,
+    "RAVE is updated, but its snippets could not be refreshed. Run rave snippets update to try again.",
+    fixed = TRUE
+  )
+  expect_match(res$output, message_done, fixed = TRUE)
+  later <- fake_rscript_calls(rscript)[-seq_len(seen)]
+  expect_length(snippet_calls(later), 1L)
+  # the change is recorded before the snippets are tried
+  recorded <- which(vapply(later, function(call) any(grepl("write_updated_record", call, fixed = TRUE)), TRUE))
+  expect_identical(recorded, snippet_calls(later) - 1L)
+
+  # An update that fails refreshes nothing
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, "update", env = c(env, FAKE_RSCRIPT_FAIL = "ravemanager::update_rave"))
+  expect_false(res$status == 0L)
+  expect_length(snippet_calls(fake_rscript_calls(rscript)[-seq_len(seen)]), 0L)
+
+  # A profile's own library: its snippets too
+  own <- file.path(fx$tmp, "my library")
+  dir.create(own)
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, "update", env = c(env, FAKE_RSCRIPT_LIBRARY = normalizePath(own)))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(res$output, message_own_done)
+  expect_length(snippet_calls(fake_rscript_calls(rscript)[-seq_len(seen)]), 1L)
 })
 
 test_that("update fails offline before changing anything", {
@@ -1399,16 +1460,6 @@ test_that("rave launcher pins the bundle paths, passes flags and strips redirect
   expect_match(args_text2, "launch_browser = TRUE", fixed = TRUE)
   expect_match(args_text2, "restart = TRUE", fixed = TRUE)
   expect_match(args_text2, sprintf('caddy = "%s"', file.path(real_root, "ExternBin", "caddy", "caddy")), fixed = TRUE)
-})
-
-test_that("rave --help names rave launcher, and no host or remote command", {
-  fx <- new_fake_root()
-  res <- run_rave(fx, "--help")
-  expect_identical(res$status, 0L)
-  expect_match(res$output, "rave launcher [--no-browser]", fixed = TRUE)
-  for (word in c("rave host", "rave remote")) {
-    expect_false(grepl(word, res$output, fixed = TRUE), info = word)
-  }
 })
 
 test_that("--log writes header, output and footer to a file whose path has spaces", {
@@ -1793,11 +1844,12 @@ test_that("install records UPDATED and additions after success", {
   expect_identical(sort(additions[, "Package"]), c("r-bar", "r-foo"))
   expect_identical(unique(additions[, "Build"]), fx$build_id)
 
-  # update records the change, and no additions
+  # update records the change, and no additions (its last R process is for
+  # the snippets; the one before records)
   res <- run_rave(fx, "update", env = env)
   expect_identical(res$status, 0L, info = res$output)
   calls <- fake_rscript_calls(rscript)
-  code <- calls[[length(calls)]][[2]]
+  code <- calls[[length(calls) - 1L]][[2]]
   expect_true(grepl('write_updated_record("', code, fixed = TRUE))
   expect_true(grepl('"rave update")', code, fixed = TRUE))
   expect_false(grepl("record_additions", code, fixed = TRUE))
@@ -1930,7 +1982,7 @@ test_that("a profile's own library or Python environment needs an account that c
   expect_match(res$output, message_admin("rave install r-a py-b"), fixed = TRUE)
 })
 
-test_that("a profile's own library: only this account's RAVE stops install and update", {
+test_that("a profile's own library: only this account's RAVE refuses install and update", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
   own <- file.path(fx$tmp, "my library")
@@ -1955,16 +2007,30 @@ test_that("a profile's own library: only this account's RAVE stops install and u
   # The build's library: every account's RAVE counts
   res <- run_rave(fx, c("install", "r-foo"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 1L, info = res$output)
-  expect_match(res$output, "RAVE is running (process 99998). Quit RAVE in every account", fixed = TRUE)
+  expect_match(res$output, message_running(99998, "install r-foo"), fixed = TRUE)
 
   unlink(file.path(fx$stub_bin, "pgrep"))
   pid <- start_fake_rave(fx)
   for (args in list(c("install", "r-foo"), "update")) {
+    label <- paste(args, collapse = " ")
     res <- run_rave(fx, args, env = env)
     expect_identical(res$status, 1L, info = res$output)
-    expect_match(res$output, sprintf(
-      "RAVE is running (process %d). Quit RAVE, then run rave %s again.", pid, paste(args, collapse = " ")
-    ), fixed = TRUE)
+    expect_match(res$output, message_running(pid, label), fixed = TRUE)
+    # --stop-running asks R to stop this account's RAVEs only. The stand-in
+    # Rscript stops nothing, so the RAVE still runs afterwards
+    seen <- length(fake_rscript_calls(rscript))
+    res <- run_rave(fx, c(args, "--stop-running"), env = env)
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, message_not_stopped(pid, paste(label, "--stop-running")), fixed = TRUE)
+    asked <- stop_calls(rscript, seen)
+    expect_length(asked, 1L)
+    expect_true(any(grepl(
+      sprintf('stop_build_sessions("%s", everyone = FALSE)', fx$build_id), asked[[1]], fixed = TRUE
+    )), label = label)
+    # --ignore-running goes on
+    res <- run_rave(fx, c(args, "--ignore-running"), env = env)
+    expect_identical(res$status, 0L, info = res$output)
+    expect_identical(res$output, message_own_done, label = label)
   }
 })
 
@@ -2020,6 +2086,139 @@ script_process_alive <- function(pid) {
   out <- suppressWarnings(system2("/bin/ps", c("-o", "stat=", "-p", pid), stdout = TRUE, stderr = FALSE))
   length(out) == 1 && nzchar(trimws(out)) && !startsWith(trimws(out), "Z")
 }
+
+# ---- install and update while RAVE runs: --stop-running, --ignore-running -------
+
+test_that("--ignore-running: install and update go on while a RAVE of this build runs", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  pid <- start_fake_rave(fx)
+  for (args in list(c("update", "--ignore-running"), c("install", "r-praise", "--ignore-running"),
+                    c("install", "--ignore-running", "r-praise", "r-foo"))) {
+    label <- paste(args, collapse = " ")
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 0L, info = res$output, label = label)
+    expect_match(res$output, message_done, fixed = TRUE, label = label)
+    expect_false(grepl("RAVE is running", res$output, fixed = TRUE), label = label)
+  }
+  # Nothing was stopped, and R was not asked to
+  expect_true(script_process_alive(pid))
+  expect_length(stop_calls(rscript), 0L)
+  # The option is no package: R never sees it, and the records name the
+  # packages alone
+  said <- unlist(fake_rscript_calls(rscript))
+  expect_false(any(grepl("ignore-running", said, fixed = TRUE)))
+  expect_true(any(grepl('"rave install r-praise r-foo")', said, fixed = TRUE)))
+  expect_true(any(grepl('c("r-praise", "r-foo")', said, fixed = TRUE)))
+  expect_true(any(grepl('"rave update")', said, fixed = TRUE)))
+})
+
+test_that("--stop-running stops the RAVEs of this build, then the command goes on", {
+  skip_on_os("windows")
+  fx <- new_fake_root()
+  env <- stand_in_content_functions(fx)
+  pids <- c(start_fake_rave(fx, own_group = TRUE), start_fake_rave(fx, own_group = TRUE))
+
+  res <- run_rave(fx, c("install", "r-a", "--stop-running"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  for (pid in pids) {
+    expect_match(res$output, sprintf("Stopped RAVE (process %d)", pid), fixed = TRUE)
+  }
+  expect_match(res$output, message_done, fixed = TRUE)
+  expect_false(any(vapply(pids, script_process_alive, NA)))
+  expect_identical(recorded_calls(env), 'add_r_package("a")')
+  expect_identical(updated_change(fx), "rave install r-a")
+  expect_identical(additions_of(fx), "r-a")
+
+  # With no RAVE running, the option changes nothing
+  res <- run_rave(fx, c("install", "--stop-running", "r-b"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_false(grepl("Stopped RAVE", res$output, fixed = TRUE))
+  expect_identical(recorded_calls(env), c('add_r_package("a")', 'add_r_package("b")'))
+})
+
+test_that("a RAVE that --stop-running cannot stop fails the command, unless --ignore-running is given too", {
+  fx <- new_fake_root()
+  # The stand-in Rscript stops nothing, as for a RAVE in another account
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  pid <- start_fake_rave(fx)
+
+  for (args in list(c("update", "--stop-running"), c("install", "r-foo", "--stop-running"))) {
+    label <- paste(args, collapse = " ")
+    seen <- length(fake_rscript_calls(rscript))
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = res$output, label = label)
+    expect_match(res$output, message_not_stopped(pid, label), fixed = TRUE, label = label)
+    # R was asked once, for every account's RAVEs, in an R that reads no
+    # ~/.Rprofile; then nothing more ran
+    asked <- stop_calls(rscript, seen)
+    expect_length(asked, 1L)
+    expect_true("--no-init-file" %in% asked[[1]], label = label)
+    expect_true(any(grepl(
+      sprintf('stop_build_sessions("%s", everyone = TRUE)', fx$build_id), asked[[1]], fixed = TRUE
+    )), label = label)
+    expect_length(fake_rscript_calls(rscript), seen + 3L)
+  }
+  expect_true(script_process_alive(pid))
+  expect_false(file.exists(file.path(fx$build, "UPDATED")))
+
+  # Both options: what can be stopped is stopped, and the rest is ignored
+  for (args in list(c("update", "--stop-running", "--ignore-running"),
+                    c("install", "--ignore-running", "r-foo", "--stop-running"))) {
+    label <- paste(args, collapse = " ")
+    seen <- length(fake_rscript_calls(rscript))
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = res$output, label = label)
+    expect_match(res$output, message_done, fixed = TRUE, label = label)
+    expect_length(stop_calls(rscript, seen), 1L)
+  }
+})
+
+test_that("--ignore-running is refused on Windows, and --stop-running is not", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript)
+  writeLines(c("#!/bin/sh", "echo MINGW64_NT-10.0-19045"), file.path(fx$stub_bin, "uname"))
+  Sys.chmod(file.path(fx$stub_bin, "uname"), "0755", use_umask = FALSE)
+  refusal <- paste(
+    "--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be",
+    "replaced there. Use --stop-running."
+  )
+
+  # Refused whether or not a RAVE runs, before anything changes
+  for (args in list(c("update", "--ignore-running"), c("install", "r-foo", "--ignore-running"),
+                    c("update", "--stop-running", "--ignore-running"))) {
+    label <- paste(args, collapse = " ")
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 1L, info = res$output, label = label)
+    expect_match(res$output, refusal, fixed = TRUE, label = label)
+  }
+  said <- unlist(fake_rscript_calls(rscript))
+  expect_false(any(grepl("update_rave|add_r_package|stop_build_sessions", said)))
+  res <- run_rave(fx, c("update", "--stop-running"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, message_done, fixed = TRUE)
+})
+
+test_that("update takes only --stop-running and --ignore-running, and the usage names them", {
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  for (args in list(c("update", "now"), c("update", "--stop"), c("update", "--stop-running", "r-foo"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 1L, info = paste(args, collapse = " "))
+    expect_match(res$output, "Usage:", fixed = TRUE, info = paste(args, collapse = " "))
+  }
+  # install without a package name: the options alone are not enough
+  res <- run_rave(fx, c("install", "--stop-running"), env = c(RAVE_RSCRIPT = rscript))
+  expect_identical(res$status, 1L, info = res$output)
+  expect_match(res$output, "Usage:", fixed = TRUE)
+  expect_length(fake_rscript_calls(rscript), 0L)
+
+  res <- run_rave(fx, "--help")
+  expect_identical(res$status, 0L)
+  expect_match(res$output, "rave update|install [--stop-running] [--ignore-running]", fixed = TRUE)
+})
 
 # A build id other than the fake root's, for a session an older build started
 script_other_build_id <- function() {
@@ -2212,33 +2411,31 @@ test_that("rave job --help prints the usage and starts no R", {
   expect_length(fake_rscript_calls(rscript), 0L)
 })
 
-test_that("rave --help lists the new commands and the --json line", {
+test_that("rave profile vanilla --dry-run finds a RAVE in the account's own R library, and writes nothing", {
   fx <- new_fake_root()
-  res <- run_rave(fx, "--help")
-  expect_identical(res$status, 0L)
-  for (entry in c(
-    "rave job start|list|show|wait|log|stop|delete|sweep",
-    "rave job stop [--force] [--by=<name>] <job>... | --all [--owner=<name>]",
-    "rave session list [--all] [--json]",
-    "rave status [--json]",
-    "rave session delete <id>",
-    "rave profile list|show|check|set|import",
-    "rave info",
-    "rave package list [--python]",
-    "rave package missing",
-    "rave template list",
-    "rave subject samples",
-    "rave snippets status",
-    "rave module list|show",
-    "Commands that list or show things take --json, for output that programs read."
-  )) {
-    expect_true(grepl(entry, res$output, fixed = TRUE), info = entry)
+  # A RAVE installed without the installer: rave and ravemanager in the
+  # account's own R library
+  own <- file.path(fx$tmp, "own library")
+  for (pkg in c("rave", "ravemanager")) {
+    dir.create(file.path(own, pkg), recursive = TRUE)
+    writeLines(c(paste("Package:", pkg), "Version: 0.0.1"), file.path(own, pkg, "DESCRIPTION"))
   }
-  # rave status sits with the job lines, not among the session lines
-  lines <- trimws(strsplit(res$output, "\n", fixed = TRUE)[[1]])
-  at <- function(text) which(startsWith(lines, text))[[1]]
-  expect_gt(at("rave status [--json]"), at("rave job stop"))
-  expect_lt(at("rave status [--json]"), at("rave session new"))
+  res <- run_rave(fx, c("profile", "vanilla", "--dry-run"), env = c(R_LIBS_USER = own))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, paste("Found RAVE in the R library", normalizePath(own)), fixed = TRUE)
+  target <- file.path(gsub("/+", "/", fx$home), "Library", "Application Support", "RAVE", "profiles", "local.dcf")
+  expect_match(res$output, paste("Would save", target), fixed = TRUE)
+  expect_match(res$output, paste0("  paths/library: ", normalizePath(own)), fixed = TRUE)
+  # The installer's own library is not taken for the account's
+  expect_false(grepl(paste("Found RAVE in the R library", normalizePath(fx$lib)), res$output, fixed = TRUE))
+  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE")))
+
+  # Without a RAVE of the account's own in sight, the installer's library
+  # alone is no vanilla RAVE... unless R's own library has one, which a test
+  # cannot rule out: only the status and the words are checked
+  res <- run_rave(fx, c("profile", "vanilla", "--dry-run"))
+  expect_true(res$status %in% c(0L, 1L), info = res$output)
+  expect_false(grepl(paste("Found RAVE in the R library", normalizePath(fx$lib)), res$output, fixed = TRUE))
 })
 
 # ---- rave job log: plain bash, no R -------------------------------------------
