@@ -4,11 +4,27 @@ Comments page lists, and what the page reads of one comment.
 A comment is a folder <root>/<session id>/comment-<yymmddTHHMMSS>-<4
 characters> with meta.json (its record), screenshot.png, figures/, tables/
 and, from a RAVE module, pipeline-settings.yaml; replies.json beside them is
-`rave comment reply`'s. There are two roots (settings.COMMENT_DIRS): the
-folder the installer's profile gives the launcher's sessions (source
-`launcher`), and vanilla RAVE's own (source `vanilla`).
+`rave comment reply`'s, pipeline-settings.rds `rave comment settings`'s.
+There are two roots (settings.COMMENT_DIRS): the folder the installer's
+profile gives the launcher's sessions (source `launcher`), and vanilla
+RAVE's own (source `vanilla`).
 
-scan() walks both and keeps one Comment row per comment: it lists folders and
+A RAVE session that was given no comment folder saves its comments in its
+own folder, <session folder>/comments/<comment id> (shidashi's default),
+which may be a temporary folder that a restart clears. Each scan first copies
+those of the launcher's sessions into the `launcher` root
+(copy_from_sessions()): a comment without a copy is copied whole, and one
+whose record changed in the session since its last copy is copied over its
+copy. The copy is the comment from then on: the table lists it, and
+replies and edits go to it. Copies are never deleted.
+
+After indexing, a scan saves the pipeline settings of each new `launcher`
+comment whose session's folder is there (rds_settings(), `rave comment
+settings`): when the module has a pipeline, what the pipeline gives
+(pipeline-settings.rds, which Reproduce restores from), and the row keeps
+the pipeline's name and version.
+
+scan() walks both roots and keeps one Comment row per comment: it lists folders and
 compares the modification times of meta.json and replies.json with the ones
 the row holds, and opens only what is new or changed. A comment whose folder
 is gone loses its row; when a whole root (or a session's folder) cannot be
@@ -20,10 +36,12 @@ scans when the launcher starts and then every EVERY seconds; the page's
 Update scans at once.
 
 The table is drawn from the rows alone. detail() opens a comment's files, for
-the panel of one comment. The launcher never writes into a comment's folder:
-`rave comment edit|reply` does (launcher/comment_views.py).
+the panel of one comment. Besides the copies, the launcher never writes into
+a comment's folder: `rave comment edit|reply|settings` does
+(launcher/comment_views.py).
 """
 import csv
+import hashlib
 import json
 import logging
 import os
@@ -39,9 +57,12 @@ from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from .auth import owner_user
-from .models import Comment, Fact, Session
+from .models import Comment, CommentCopy, Fact, Session
+from .rave import RaveError, rave_command
 
 EVERY = 60.0
+# how long one `rave comment settings` (a session's new comments) may take
+SETTINGS_TIMEOUT = 300
 PREVIEW_CHARS = 300
 REPORT_DAYS = 1
 # what the panel shows of a table, an input's value and the saved settings
@@ -220,12 +241,15 @@ def module_of(meta: dict) -> str:
 
 def can_reproduce(folder, meta: dict) -> bool:
     """Whether `rave job start --from-comment` takes the comment: its record
-    names a module, and its pipeline settings were saved."""
+    names a module, and its pipeline settings were saved (by `rave comment
+    settings` or by the module)."""
     module = module_of(meta)
     if not module or not MODULE_ID.fullmatch(module):
         return False
-    return (Path(folder) / "pipeline-settings.yaml").is_file() or bool(
-        _dict(meta.get("pipeline_settings")))
+    folder = Path(folder)
+    return ((folder / "pipeline-settings.rds").is_file()
+            or (folder / "pipeline-settings.yaml").is_file()
+            or bool(_dict(meta.get("pipeline_settings"))))
 
 
 def row_values(folder, meta: dict, replies: list) -> dict:
@@ -378,15 +402,279 @@ def _scan_source(source: str, root: Path, summary: dict) -> None:
     summary["removed"] += len(gone)
 
 
-def scan() -> dict:
-    """Bring the Comment rows up to date with both roots: {"added",
+# ---- copies of the comments saved in the sessions' folders ----------------------
+
+def session_folder(ident, path):
+    """The folder of one of the launcher's sessions (a Session's id and
+    path) as a Path: `path`, when `ident` is a session's name, `path` ends in
+    it (`rave` keeps a session in <session root>/<id>) and it is a folder;
+    None otherwise."""
+    if not path or not SESSION_NAME.fullmatch(ident or ""):
+        return None
+    folder = Path(path)
+    try:
+        if folder.name != ident or not folder.is_dir():
+            return None
+    except OSError:
+        return None
+    return folder
+
+
+def _listed_sessions(session_ids=None) -> dict:
+    """{session id: folder} of the launcher's sessions whose folder is there
+    (session_folder()); `session_ids` limits them to those."""
+    rows = Session.objects.exclude(path="")
+    if session_ids is not None:
+        rows = rows.filter(id__in=list(session_ids))
+    folders = {}
+    for ident, path in rows.values_list("id", "path"):
+        folder = session_folder(ident, path)
+        if folder is not None:
+            folders[ident] = folder
+    return folders
+
+
+def _session_comments(folder) -> dict:
+    """{comment id: folder} of the comments shidashi saved in a session's
+    folder, <session folder>/comments/<comment id>, each with its meta.json;
+    {} when there are none. Symlinks are never followed."""
+    found = {}
+    try:
+        with os.scandir(Path(folder) / "comments") as it:
+            entries = list(it)
+    except OSError:
+        return found
+    for entry in entries:
+        if not COMMENT_ID.fullmatch(entry.name):
+            continue
+        try:
+            if (entry.is_dir(follow_symlinks=False)
+                    and os.path.isfile(os.path.join(entry.path, "meta.json"))):
+                found[entry.name] = Path(entry.path)
+        except OSError:
+            continue
+    return found
+
+
+def _digest(path) -> str:
+    """The sha256 of a file's bytes; "" when it cannot be read."""
+    sha = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                sha.update(block)
+    except OSError:
+        return ""
+    return sha.hexdigest()
+
+
+def _no_links(folder, names) -> list:
+    """shutil.copytree()'s ignore: the symlinks among `names`."""
+    return [name for name in names if os.path.islink(os.path.join(folder, name))]
+
+
+def _copy_new(source: Path, target: Path) -> None:
+    """Copy a comment's folder whole to `target` (which is not there): into
+    the hidden folder .tmp-<comment id> beside it first, renamed when
+    complete, so that the index never lists half a copy."""
+    temp = target.parent / (".tmp-" + target.name)
+    if os.path.lexists(temp):
+        # what a copy cut short left
+        shutil.rmtree(temp)
+    try:
+        shutil.copytree(source, temp, ignore=_no_links)
+        os.rename(temp, target)
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+
+
+def _replace_file(source: Path, target: Path) -> None:
+    """Put a copy of the file `source` in the place of `target`, whole:
+    written beside it first, then renamed over it."""
+    temp = target.parent / (".tmp-" + target.name)
+    try:
+        shutil.copy2(source, temp)
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _copy_over(source: Path, target: Path) -> None:
+    """Copy every file of a comment's folder in a session over its copy
+    `target`, meta.json last; the files only the copy has (replies.json,
+    pipeline-settings.rds, a file the session no longer has) stay."""
+    record = None
+    for top, _dirs, files in os.walk(source):
+        here = Path(top)
+        there = target / here.relative_to(source)
+        there.mkdir(exist_ok=True)
+        for name in files:
+            path = here / name
+            if path.is_symlink():
+                continue
+            if here == source and name == "meta.json":
+                record = path
+                continue
+            _replace_file(path, there / name)
+    if record is not None:
+        _replace_file(record, target / "meta.json")
+
+
+def copy_from_sessions(session_ids=None) -> dict:
+    """Copy the comments RAVE saved in the folders of the launcher's
+    sessions (every Session whose folder is there; `session_ids` limits
+    them) into the `launcher` root, at <root>/<session id>/<comment id>. A
+    comment without a copy is copied whole. One whose record (meta.json)
+    changed in the session since its last copy is copied over its copy:
+    the sha256 of the record at the last copy is kept (CommentCopy), and
+    compared with the record in the session, not with the copy, which an
+    edit on the Comments page changes; when both changed, the session's
+    wins. A copy is never deleted, not when its comment or its session goes
+    either. Gives {"copied", "updated"}: numbers of comments."""
+    summary = {"copied": 0, "updated": 0}
+    root = comment_dirs().get("launcher")
+    if root is None:
+        return summary
+    found = {}
+    for ident, folder in _listed_sessions(session_ids).items():
+        for comment_id, source in _session_comments(folder).items():
+            found[f"{ident}/{comment_id}"] = source
+    if not found:
+        return summary
+    try:
+        # only the last folder: never a drive's mount point
+        root.mkdir(exist_ok=True)
+    except OSError as error:
+        logger.warning("The comment folder %s cannot be made: %s", root, error)
+        return summary
+    records = dict(CommentCopy.objects.values_list("relpath", "digest"))
+    for relpath, source in found.items():
+        target = root / relpath
+        # the record's digest before its files are copied: a record that
+        # changes while it is copied is copied again at the next scan
+        digest = _digest(source / "meta.json")
+        if not digest:
+            continue
+        try:
+            if not os.path.lexists(target):
+                target.parent.mkdir(exist_ok=True)
+                _copy_new(source, target)
+                summary["copied"] += 1
+            else:
+                last = records.get(relpath)
+                if last is None:
+                    # no digest kept (a database made anew): the copy's own
+                    last = _digest(target / "meta.json")
+                if last == digest:
+                    if relpath not in records:
+                        CommentCopy.objects.create(relpath=relpath, digest=digest)
+                    continue
+                if target.is_symlink() or not target.is_dir():
+                    continue
+                _copy_over(source, target)
+                summary["updated"] += 1
+            CommentCopy.objects.update_or_create(relpath=relpath, defaults={"digest": digest})
+        except OSError:
+            logger.warning("The comment %s cannot be copied from %s.", relpath, source,
+                           exc_info=True)
+    return summary
+
+
+# ---- the pipeline settings of a comment, saved beside it ------------------------
+
+# the rows whose settings `rave comment settings` could not save since the
+# launcher started: tried again only by a scan with retry
+_settings_failed = set()
+
+
+def rds_settings(session_ids=None, retry=False, rave=None) -> dict:
+    """Save the pipeline settings of the `launcher` comments beside each
+    (`rave comment settings`, pipeline-settings.rds), once: for the rows not
+    checked yet whose session's folder is there (`session_ids` limits the
+    sessions), one `rave` a session. A row keeps the pipeline's name and
+    version (None when its module has no pipeline) and when it was checked.
+    A row whose settings could not be saved is tried again only with
+    `retry` (Update, stopping or deleting a session) or after the launcher
+    restarts. Gives {"checked", "failed"}: numbers of comments."""
+    summary = {"checked": 0, "failed": 0}
+    folders = _listed_sessions(session_ids)
+    if not folders:
+        return summary
+    groups = {}
+    rows = (Comment.objects.filter(source="launcher", pipeline_checked__isnull=True,
+                                   session_id__in=list(folders))
+            .exclude(module_id="").order_by("pk"))
+    for row in rows:
+        if row.pk in _settings_failed and not retry:
+            continue
+        folder = folder_of(row)
+        if folder is None or not folder.is_dir():
+            continue
+        groups.setdefault(row.session_id, []).append((row, folder))
+    for ident, items in groups.items():
+        words = ["comment", "settings", f"--session-path={folders[ident]}",
+                 *[str(folder) for _, folder in items], "--json"]
+        try:
+            rave = rave or rave_command()
+            answer = rave.json_result(words, timeout=SETTINGS_TIMEOUT)
+        except RaveError as error:
+            logger.warning("The pipeline settings of the comments of %s cannot be saved: %s",
+                           ident, error)
+            answer = {}
+        results = {}
+        listed = answer.get("comments")
+        for item in listed if isinstance(listed, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("folder"), str):
+                results[item["folder"]] = item
+        now = timezone.now()
+        for row, folder in items:
+            item = results.get(str(folder))
+            if item is None or item.get("error"):
+                if item is not None:
+                    logger.warning("The pipeline settings of %s cannot be saved: %s",
+                                   row.relpath, item.get("error"))
+                _settings_failed.add(row.pk)
+                summary["failed"] += 1
+                continue
+            _settings_failed.discard(row.pk)
+            values = {"pipeline_name": _string(item.get("pipeline"))[:160] or None,
+                      "pipeline_version": _string(item.get("version"))[:40] or None,
+                      "pipeline_checked": now}
+            meta = read_meta(folder)
+            if meta is not None:
+                # the settings saved beside it may make it reproducible
+                values["has_settings"] = can_reproduce(folder, meta)
+            Comment.objects.filter(pk=row.pk).update(**values)
+            summary["checked"] += 1
+    return summary
+
+
+def scan(retry=False, rave=None) -> dict:
+    """Copy the comments in the sessions' folders (copy_from_sessions()),
+    bring the Comment rows up to date with both roots, and save the
+    pipeline settings of the new ones (rds_settings(); `retry` tries again
+    those that failed, `rave` is the RaveCommand to run). Gives {"added",
     "changed", "removed": numbers of rows, "skipped": [the sources whose
     root could not be listed]}. One scan at a time. The time it ended is
     kept (last_scan())."""
     with _scan_lock:
+        try:
+            copy_from_sessions()
+        except Exception:
+            # the index of what is there goes on
+            logger.exception("The comments in the sessions' folders cannot be copied.")
         summary = {"added": 0, "changed": 0, "removed": 0, "skipped": []}
         for source, root in comment_dirs().items():
             _scan_source(source, root, summary)
+        try:
+            rds_settings(retry=retry, rave=rave)
+        except Exception:
+            logger.exception("The pipeline settings of the comments cannot be saved.")
         Fact.write("comments", {"scanned": timezone.now().isoformat(),
                                 "skipped": summary["skipped"]})
         return summary

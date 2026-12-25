@@ -10,6 +10,7 @@ client's own requests come from 127.0.0.1: the owner. `rave` is the stand-in
 (fake_rave.sh), the action runner keeps what it is given, and no thread
 starts.
 """
+import hashlib
 import io
 import json
 import os
@@ -29,11 +30,12 @@ from django.utils import timezone
 
 from launcher import actions, comments
 from launcher import poller as poller_module
-from launcher.actions import ActionRunner, action_toast, run_action, set_runner
+from launcher.actions import ActionRunner, action_toast, new_action, run_action, set_runner
 from launcher.auth import can_edit_comment, owner_user, owner_username, visible_comments
 from launcher.dcf import LauncherSettings
 from launcher.models import (
-    Action, Comment, CommentArchive, Fact, GroupSettings, Profile, Session, Toast,
+    Action, Comment, CommentArchive, CommentCopy, Fact, GroupSettings, Profile, Session,
+    Toast,
 )
 from launcher.poller import set_poller, sweep
 from launcher.rave import RaveCommand
@@ -101,6 +103,10 @@ class CommentCase(TestCase):
         self.alice.groups.add(self.lab)
         self.carol.groups.add(self.lab)
         Session.objects.create(id=S_ALICE, user=self.alice, group=self.lab)
+        # the rows whose settings could not be saved are the process's: none
+        # from another test
+        comments._settings_failed.clear()
+        self.addCleanup(comments._settings_failed.clear)
 
     def row(self, ident=C1, source="launcher"):
         return Comment.objects.get(source=source, comment_id=ident)
@@ -1292,6 +1298,331 @@ class ReproduceTests(PageCase):
             words = json.loads(Action.objects.get(pk=response.json()["action"]).words)
             self.assertIn("--host=127.0.0.1", words)
             self.assertNotIn("--open", words)
+
+
+# ---- comments saved in a session's folder, and their pipeline settings ----------
+
+def sha256_of(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def settings_answer(*items):
+    """What `rave comment settings --json` prints: an entry a comment, from
+    (folder, pipeline, version, error)."""
+    return json.dumps({"comments": [
+        {"folder": str(folder), "id": os.path.basename(str(folder)), "module": "power_explorer",
+         "pipeline": pipeline, "version": version, "error": error}
+        for folder, pipeline, version, error in items]})
+
+
+class SavingRave:
+    """A stand-in RaveCommand for `rave comment settings`: it saves
+    pipeline-settings.rds in each comment folder it is given, as R does for a
+    module with a pipeline, and answers as R does."""
+
+    def __init__(self):
+        self.calls = []
+
+    def json_result(self, words, timeout=None):
+        self.calls.append((list(words), timeout))
+        folders = words[3:-1]
+        for folder in folders:
+            Path(folder, "pipeline-settings.rds").write_bytes(b"RDS")
+        return json.loads(settings_answer(
+            *[(folder, "power_explorer", "0.0.7", None) for folder in folders]))
+
+
+class SessionCommentCase(CommentCase):
+    """alice's session has its folder, <home>/sessions/<id>, where RAVE saves
+    its comments (comments/<comment id>) when it was given no comment folder.
+    `rave` is the stand-in: `rave comment settings` answers with no comment
+    unless a test says otherwise."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = make_fake_rave(str(self.home))
+        self.enterContext(mock.patch.dict(os.environ, self.fake.env))
+        self.enterContext(override_settings(RAVE_COMMAND=self.fake.path))
+        self.sessions = self.home / "sessions"
+        self.session_dir = self.sessions / S_ALICE
+        self.session_dir.mkdir(parents=True)
+        Session.objects.filter(pk=S_ALICE).update(path=str(self.session_dir))
+        self.fake.set("comment-settings", out='{"comments": []}')
+
+    def in_session(self, ident=C1, session_dir=None, **options):
+        """A comment RAVE saved in a session's folder; gives its folder."""
+        return Path(make_comment(session_dir or self.session_dir, session="comments",
+                                 ident=ident, **options))
+
+    def copy_of(self, ident=C1, session=S_ALICE):
+        return self.launcher / session / ident
+
+
+class CopyTests(SessionCommentCase):
+    def test_a_comment_in_a_sessions_folder_is_copied_whole_and_listed_once(self):
+        source = self.in_session(tags=["hot"])
+        found = comments.scan()
+        self.assertEqual((found["added"], found["changed"], found["removed"]), (1, 0, 0))
+        copy = self.copy_of()
+        names = sorted(str(path.relative_to(source)) for path in source.rglob("*"))
+        self.assertEqual(sorted(str(path.relative_to(copy)) for path in copy.rglob("*")), names)
+        for name in names:
+            if (source / name).is_file():
+                self.assertEqual((copy / name).read_bytes(), (source / name).read_bytes())
+        # one row, of the copy, alice's as her session's
+        row = Comment.objects.get(comment_id=C1)
+        self.assertEqual((row.source, row.relpath), ("launcher", f"{S_ALICE}/{C1}"))
+        self.assertEqual((row.user, row.group), (self.alice, self.lab))
+        self.assertEqual(row.tag_list(), ["hot"])
+        self.assertEqual(comments.folder_of(row), copy)
+        self.assertEqual(CommentCopy.objects.get(relpath=row.relpath).digest,
+                         sha256_of(source / "meta.json"))
+        # nothing half made beside it
+        self.assertEqual(os.listdir(self.launcher / S_ALICE), [C1])
+        # the next scans find it copied
+        self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 0})
+        found = comments.scan()
+        self.assertEqual((found["added"], found["changed"], found["removed"]), (0, 0, 0))
+        self.assertEqual(Comment.objects.count(), 1)
+
+    def test_a_record_changed_in_the_session_is_copied_over_and_the_copys_own_files_stay(self):
+        source = self.in_session()
+        comments.scan()
+        copy = self.copy_of()
+        # a reply and the settings saved beside the copy; a file the session
+        # no longer has
+        (copy / "replies.json").write_text(json.dumps({"replies": [
+            {"id": "reply-261222T140200-abcd", "author": "bob",
+             "created_at": "2026-12-22T14:02:00-05:00",
+             "updated_at": "2026-12-22T14:02:00-05:00", "text": "agreed"}]}), encoding="utf-8")
+        (copy / "pipeline-settings.rds").write_bytes(b"RDS")
+        (source / "context.md").unlink()
+        # RAVE edits the comment, and a figure is added
+        rewrite_meta(source, comment="Edited in RAVE", tags=["new"])
+        (source / "figures" / "figure-02-power_explorer-over_time.png").write_bytes(b"PNG2")
+        self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 1})
+        self.assertEqual((copy / "meta.json").read_bytes(), (source / "meta.json").read_bytes())
+        self.assertEqual(
+            (copy / "figures" / "figure-02-power_explorer-over_time.png").read_bytes(), b"PNG2")
+        self.assertEqual((copy / "pipeline-settings.rds").read_bytes(), b"RDS")
+        self.assertTrue((copy / "replies.json").is_file())
+        self.assertTrue((copy / "context.md").is_file())
+        self.assertEqual([name for name in os.listdir(copy) if name.startswith(".tmp-")], [])
+        self.assertEqual(CommentCopy.objects.get().digest, sha256_of(source / "meta.json"))
+        comments.scan()
+        row = self.row()
+        self.assertEqual((row.preview, row.tag_list(), row.replies),
+                         ("Edited in RAVE", ["new"], 1))
+
+    def test_an_edit_of_the_copy_stays_until_the_record_changes_in_the_session(self):
+        source = self.in_session()
+        comments.scan()
+        copy = self.copy_of()
+        # Edit on the Comments page: `rave comment edit` rewrites the copy's record
+        rewrite_meta(copy, comment="Edited on the page")
+        self.assertEqual(comments.scan()["changed"], 1)
+        self.assertEqual(comments.read_meta(copy)["comment"], "Edited on the page")
+        self.assertEqual(self.row().preview, "Edited on the page")
+        # then in RAVE as well: RAVE's edit wins
+        rewrite_meta(source, comment="Edited in RAVE")
+        comments.scan()
+        self.assertEqual(comments.read_meta(copy)["comment"], "Edited in RAVE")
+        self.assertEqual(self.row().preview, "Edited in RAVE")
+
+    def test_a_comment_deleted_in_the_session_or_with_its_session_keeps_its_copy(self):
+        source = self.in_session()
+        self.in_session(ident=C2)
+        comments.scan()
+        shutil.rmtree(source)
+        self.assertEqual(comments.scan()["removed"], 0)
+        self.assertTrue((self.copy_of() / "meta.json").is_file())
+        # the session's folder goes, and the session
+        shutil.rmtree(self.session_dir)
+        Session.objects.filter(pk=S_ALICE).delete()
+        self.assertEqual(comments.scan()["removed"], 0)
+        self.assertEqual(set(Comment.objects.values_list("comment_id", flat=True)), {C1, C2})
+        self.assertTrue((self.copy_of(C2) / "meta.json").is_file())
+
+    def test_only_the_comment_folders_of_the_launchers_sessions_are_copied(self):
+        # a session the launcher does not list; one listed without a folder;
+        # one whose folder is not named after it
+        make_comment(self.sessions / S_UNKNOWN, session="comments")
+        Session.objects.create(id=S_OWNER, user=self.owner)
+        make_comment(self.sessions / "elsewhere", session="comments", ident=C4)
+        Session.objects.create(id=S_BOB, user=self.bob, path=str(self.sessions / "elsewhere"))
+        # in alice's: a folder that is not a comment's, one without a record,
+        # a symlink to a comment elsewhere
+        (self.session_dir / "comments" / "notes").mkdir(parents=True)
+        (self.session_dir / "comments" / C2).mkdir()
+        (self.session_dir / "comments" / C2 / "screenshot.png").write_bytes(b"x")
+        outside = make_comment(self.home / "outside", session="x", ident=C3)
+        os.symlink(outside, self.session_dir / "comments" / C3)
+        self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 0})
+        self.assertEqual(os.listdir(self.launcher), [])
+        self.assertEqual(os.listdir(self.vanilla), [])
+
+    def test_without_a_kept_digest_the_copys_record_decides(self):
+        # the database was made anew
+        source = self.in_session()
+        comments.scan()
+        copy = self.copy_of()
+        CommentCopy.objects.all().delete()
+        # the same record: the copy stays, its digest is kept again
+        self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 0})
+        self.assertEqual(CommentCopy.objects.get().digest, sha256_of(source / "meta.json"))
+        # another record: the session's wins
+        CommentCopy.objects.all().delete()
+        rewrite_meta(copy, comment="Edited on the page")
+        self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 1})
+        self.assertEqual(comments.read_meta(copy)["comment"], "This electrode (ch14) looks hot!")
+
+    def test_a_copy_cut_short_leaves_nothing_and_is_made_whole_at_the_next_scan(self):
+        self.in_session()
+
+        def cut_short(source, target, **options):
+            os.makedirs(os.path.join(target, "figures"))
+            raise OSError("No space left on device")
+
+        with mock.patch.object(comments.shutil, "copytree", cut_short), \
+                self.assertLogs("launcher.comments", "WARNING"):
+            self.assertEqual(comments.scan()["added"], 0)
+        self.assertEqual(os.listdir(self.launcher / S_ALICE), [])
+        self.assertFalse(CommentCopy.objects.exists())
+        # what a launcher stopped in the middle of a copy left goes too
+        temp = self.launcher / S_ALICE / (".tmp-" + C1)
+        temp.mkdir()
+        (temp / "meta.json").write_text("{", encoding="utf-8")
+        self.assertEqual(comments.scan()["added"], 1)
+        self.assertEqual(os.listdir(self.launcher / S_ALICE), [C1])
+
+
+class SettingsTests(SessionCommentCase):
+    def test_the_settings_are_saved_once_with_one_rave_a_session(self):
+        self.in_session(ident=C1)
+        self.in_session(ident=C2, module="epoch_generator", label="Epoch Generator")
+        # a comment RAVE saved straight into the comment folder: its session
+        # has a folder too
+        owner_dir = self.sessions / S_OWNER
+        owner_dir.mkdir()
+        Session.objects.create(id=S_OWNER, user=self.owner, path=str(owner_dir))
+        make_comment(self.launcher, session=S_OWNER, ident=C3)
+        copy1, copy2 = self.copy_of(C1), self.copy_of(C2)
+        copy3 = self.copy_of(C3, session=S_OWNER)
+        self.fake.set("comment-settings", out=settings_answer(
+            (copy1, "power_explorer", "0.0.7", None), (copy2, None, None, None),
+            (copy3, "power_explorer", "0.0.6", None)))
+        comments.scan()
+        calls = {call[2]: call for call in self.fake.calls()}
+        self.assertEqual(len(self.fake.calls()), 2)
+        for session_dir, folders in ((self.session_dir, [copy1, copy2]), (owner_dir, [copy3])):
+            words = calls[f"--session-path={session_dir}"]
+            self.assertEqual((words[:2], words[-1]), (["comment", "settings"], "--json"))
+            self.assertEqual(sorted(words[3:-1]), sorted(str(folder) for folder in folders))
+        row1, row2, row3 = self.row(C1), self.row(C2), self.row(C3)
+        self.assertEqual((row1.pipeline_name, row1.pipeline_version), ("power_explorer", "0.0.7"))
+        self.assertEqual((row3.pipeline_name, row3.pipeline_version), ("power_explorer", "0.0.6"))
+        # epoch_generator has no pipeline: nothing to keep, but it was looked at
+        self.assertEqual((row2.pipeline_name, row2.pipeline_version), (None, None))
+        for row in (row1, row2, row3):
+            self.assertIsNotNone(row.pipeline_checked)
+        # once: the next scans run no rave
+        comments.scan()
+        comments.scan(retry=True)
+        self.assertEqual(len(self.fake.calls()), 2)
+
+    def test_no_rave_for_a_comment_of_a_session_without_folder_of_vanilla_or_of_no_module(self):
+        Session.objects.create(id=S_BOB, user=self.bob)
+        make_comment(self.launcher, session=S_BOB, ident=C4)
+        make_comment(self.vanilla, session=S_ALICE, ident=V1)
+        make_comment(self.launcher, session=S_ALICE, ident=C1, module="")
+        comments.scan()
+        self.assertEqual(self.fake.calls(), [])
+        for ident, source in ((C4, "launcher"), (V1, "vanilla"), (C1, "launcher")):
+            row = self.row(ident, source)
+            self.assertEqual((row.pipeline_name, row.pipeline_checked), (None, None))
+
+    def test_a_failed_save_is_tried_again_at_update_or_after_a_restart(self):
+        self.in_session()
+        copy = self.copy_of()
+        self.fake.set("comment-settings", status=1, out=settings_answer(
+            (copy, None, None, "The session at x has no module power_explorer.")))
+        with self.assertLogs("launcher.comments", "WARNING"):
+            comments.scan()
+        self.assertIsNone(self.row().pipeline_checked)
+        self.assertEqual(len(self.fake.calls()), 1)
+        # not again at every scan of the indexer
+        comments.scan()
+        self.assertEqual(len(self.fake.calls()), 1)
+        # R itself failed: no answer at all
+        self.fake.set("comment-settings", out="", err="Error in loadNamespace(x)", status=1)
+        with self.assertLogs("launcher.comments", "WARNING"):
+            comments.scan(retry=True)
+        self.assertEqual(len(self.fake.calls()), 2)
+        self.assertIsNone(self.row().pipeline_checked)
+        # a restart forgets what failed: the first scan tries again
+        comments._settings_failed.clear()
+        with self.assertLogs("launcher.comments", "WARNING"):
+            comments.scan()
+        self.assertEqual(len(self.fake.calls()), 3)
+        # Update tries again
+        self.fake.set("comment-settings", status=0, err="", out=settings_answer(
+            (copy, "power_explorer", "0.0.7", None)))
+        response = self.client.post("/comments/update/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.fake.calls()), 4)
+        self.assertEqual(self.row().pipeline_version, "0.0.7")
+
+    def test_settings_saved_beside_a_comment_make_it_reproducible(self):
+        self.in_session(settings=False)
+        comments.scan(rave=mock.Mock(json_result=mock.Mock(return_value={"comments": []})))
+        self.assertFalse(self.row().has_settings)
+        rave = SavingRave()
+        comments.scan(retry=True, rave=rave)
+        self.assertTrue((self.copy_of() / "pipeline-settings.rds").is_file())
+        self.assertTrue(self.row().has_settings)
+        self.assertEqual([timeout for _, timeout in rave.calls], [comments.SETTINGS_TIMEOUT])
+
+
+class KeepTests(SessionCommentCase):
+    """Stop and Delete of a session keep its comments."""
+
+    def run_new(self, kind, words):
+        action = new_action(self.owner, kind, S_ALICE, words)
+        run_action(action.pk, RaveCommand(self.fake.path))
+        action.refresh_from_db()
+        return action
+
+    def test_stop_copies_the_comments_after_the_session_stopped(self):
+        self.in_session()
+        copy = self.copy_of()
+        self.fake.set("comment-settings", out=settings_answer(
+            (copy, "power_explorer", "0.0.7", None)))
+        action = self.run_new("stop", ["session", "stop", S_ALICE])
+        self.assertEqual(action.status, "done")
+        self.assertTrue((copy / "meta.json").is_file())
+        self.assertEqual([call[:2] for call in self.fake.calls()],
+                         [["session", "stop"], ["comment", "settings"]])
+        self.assertEqual(self.row().pipeline_version, "0.0.7")
+
+    def test_delete_copies_the_comments_before_the_session_goes_even_when_it_fails(self):
+        self.in_session()
+        copy = self.copy_of()
+        self.fake.set("comment-settings", out=settings_answer(
+            (copy, "power_explorer", "0.0.7", None)))
+        self.fake.set("session-delete", err="rave session delete: it runs", status=1)
+        action = self.run_new("delete", ["session", "delete", S_ALICE])
+        self.assertEqual(action.status, "failed")
+        self.assertTrue((copy / "meta.json").is_file())
+        self.assertEqual([call[:2] for call in self.fake.calls()],
+                         [["comment", "settings"], ["session", "delete"]])
+
+    def test_a_failing_copy_never_fails_the_stop_or_the_delete(self):
+        with mock.patch.object(comments, "scan", side_effect=RuntimeError("disk")), \
+                self.assertLogs("launcher", "ERROR"):
+            stopped = self.run_new("stop", ["session", "stop", S_ALICE])
+            deleted = self.run_new("delete", ["session", "delete", S_ALICE])
+        self.assertEqual((stopped.status, deleted.status), ("done", "done"))
 
 
 class IndexerTests(TestCase):

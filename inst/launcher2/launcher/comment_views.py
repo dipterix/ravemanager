@@ -334,7 +334,7 @@ def update(request):
         filters, number = Filters(request.POST), _page_number(request.POST)
     except Refused as refused:
         return _error(refused.text, 400)
-    found = comments.scan()
+    found = comments.scan(retry=True)
     changes = [f"{found[key]} {word}" for key, word in (
         ("added", "new"), ("changed", "changed"), ("removed", "removed")) if found[key]]
     text = ("Comments: " + ", ".join(changes) + "." if changes

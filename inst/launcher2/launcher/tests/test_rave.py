@@ -73,6 +73,16 @@ class RaveCommandTests(unittest.TestCase):
         self.assertEqual(self.rave.json_result(["profile", "check", "/p.dcf", "--json"]),
                          {"path": "/p.dcf", "problems": []})
 
+    def test_a_rave_that_runs_past_its_time_is_stopped(self):
+        slow = os.path.join(self.tmp, "slow rave")
+        with open(slow, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/bash\n# as bin/rave hands over to R\nexec sleep 30\n")
+        os.chmod(slow, 0o755)
+        with self.assertRaises(RaveError) as caught:
+            RaveCommand(slow).json_result(["comment", "settings", "--json"], timeout=0.5)
+        self.assertEqual(str(caught.exception),
+                         "rave comment settings --json did not end within 0.5 seconds.")
+
     def test_json_result_without_an_object_is_rave_s_message_or_says_so(self):
         # an R error: nothing on standard output, the message on standard error
         self.fake.set("profile-set", out="", err="rave profile: no profile named x\n", status=1)

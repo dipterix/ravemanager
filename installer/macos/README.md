@@ -1041,7 +1041,8 @@ Commands:
 | `rave session delete <id> [--json]` | Deletes one session that neither runs nor starts: its folder in the runtime folder, its `Session-<id>/` log folder and the job that owns it. A session that runs or starts, or whose job is queued, starting, running or stopping, is refused (`<id> is <status>: stop it before you delete it.`), as is an id no session list shows (`rave session delete: no session <id>`): the text on standard error, exit status 1. With `--json` a deleted session prints `{"session": "<id>", "deleted": true}`. |
 | `rave comment edit <comment folder> --input=<json file> [--json]` | Changes the text (`comment`) and the tags (`tags`, an array) of a comment a RAVE module saved; what the input leaves out stays. shidashi's own store writes it (`shidashi::comment_store()`: `meta.json`, `context.md` and the session's `tags.json`), so the build needs shidashi 0.3.1.3 or newer; an older one is told to update RAVE. What a person typed comes in a JSON file, never on the command line. The work is R's (`R/cli-comments.R`); the profile is read, not applied. |
 | `rave comment reply <comment folder> --input=<json file> [--json]` | Adds a reply (`author`, `text`) to a comment, or with `id` changes the text of that reply, which only its author may. The replies are in `replies.json` in the comment's folder: `{"replies": [{id, author, created_at, updated_at, text}]}`, oldest first, written under a lock through a temporary file. |
-| `rave comment apply --session-path=<session folder> <comment folder> [--json]` | Loads the settings the comment was made with (`pipeline-settings.yaml`, else the copy in `meta.json`; values that only point at `$extdata` files are left out) into `<session folder>/modules/<module>` with the pipeline's own `set_settings()`. It refuses when ravepipeline did not open that very folder (it opens the installed pipeline of the same name for a folder that is not a pipeline). A session job with `--from-comment` runs it. |
+| `rave comment settings --session-path=<session folder> <comment folder>... [--json]` | Saves beside each comment the settings of the pipeline of the module it was made in, as the pipeline gives them: `ravepipeline::pipeline_from_path(<session folder>/modules/<module>)$get_settings()`, which also reads the values the module keeps in its `data/` folder (a placeholder such as `${EXTDATA-SETTINGS\|localization_list\|json}` in `settings.yaml`). They go to `pipeline-settings.rds`, with the pipeline's name and version (its `DESCRIPTION`) as the attributes `pipeline_name` and `pipeline_version`; a comment without `pipeline-settings.yaml` also gets the module's `settings.yaml` there. A module has a pipeline when its folder has `make-main.R` and `make-<pipeline>.R`, the pipeline being the comment's `pipeline_name`, else the module's id; a module without one (epoch_generator, say) gets nothing. A comment that fails never stops the others; the exit status is then 1. With `--json`: `{"comments": [{folder, id, module, pipeline, version, error}]}` (`pipeline` and `version` are null without a pipeline). The launcher runs it for its comments (see Comments in the launcher). |
+| `rave comment apply --session-path=<session folder> <comment folder> [--json]` | Loads the settings the comment was made with (`pipeline-settings.rds` when it is there, as it is; else `pipeline-settings.yaml`, else the copy in `meta.json`, both without the values that only point at a file of the module's `data/` folder: `${EXTDATA-SETTINGS\|...}` and `$extdata...`) into `<session folder>/modules/<module>` with the pipeline's own `set_settings()`. It refuses when ravepipeline did not open that very folder (it opens the installed pipeline of the same name for a folder that is not a pipeline). A session job with `--from-comment` runs it. |
 | `rave comment report --output=<folder> --input=<json file> [--json]` | One report of several comments (`comments`, an array of comment folders, in order; `title` and `by` are optional): `<folder>/report.md`, the pictures it shows in `<folder>/report_images/`, and `<folder>/report.html`, one file that needs no other (rmarkdown with the profile's pandoc). Every text a person typed is escaped, so none of it is read as Markdown or HTML. |
 | `rave --log <file> <command> [args]` | `--log` comes before the command and may be combined with `--profile`. Appends to `<file>` (its folder is made) the lines `# command: rave <args>`, `# profile: <path or installer>`, `# account: <user>`, `# build: <BuildId>`, `# pid: <the wrapper's pid>` and `# started: <iso>`; runs the same script without `--log` as a child, with standard output and error appended; then `# finished <iso>, exit status <n>, <s> s`. The exit status is the command's. `start` is the exception: it `exec`s after the header (no footer), so the logged pid is R's, which carries `rave-pkg-start:<BuildId>`. |
 | anything else | Prints the usage; exit status 1. |
@@ -1464,11 +1465,34 @@ gone.
   by hand saves elsewhere, and those comments are not listed.
 - The index: one row a comment in the launcher's database (`Comment`: which of the two
   folders, `<session id>/<comment id>` below it, owner, group, author, time, tags, subject,
-  module, the first 300 characters of the text, counts). A worker reads the folders when
+  module, the first 300 characters of the text, counts, and the name and version of the
+  module's pipeline, which the page does not show). A worker reads the folders when
   the launcher starts and every minute, and Update on the page reads them at once; it
   opens a comment's record only when the record or its replies changed. The table, its
   filters and "Select all" read the index only; a comment's files are opened for the
   panel of that one comment. A folder that cannot be listed keeps its rows.
+- Comments saved in a session's folder: a RAVE session that was given no comment folder
+  (with an older ravedash) saves its comments in `<session folder>/comments/`, which may
+  be a temporary folder that a restart clears. The worker copies those of the sessions in
+  the RAVE Sessions table whose folder is there to
+  `~/Library/Application Support/RAVE/comments/<session id>/<comment id>`: when the
+  launcher starts, every minute, at Update, after the launcher stops a session and before
+  it deletes one. A comment without a copy is copied whole (into a hidden folder first, so
+  that half a copy is never listed). One whose record (`meta.json`) changed in the session
+  since its last copy is copied over its copy, which keeps its own files (`replies.json`,
+  `pipeline-settings.rds`). The record in the session is compared with a fingerprint
+  (sha256) of it taken at the last copy and kept in the database (`CommentCopy`), not with
+  the copy: an edit made on the page changes only the copy and stays; when both changed,
+  RAVE's wins. From then on the copy is the comment: the table lists it once, and replies
+  and edits go to it. Copies are never deleted, also not when the comment is deleted in
+  RAVE or its session goes. The comments of `~/rave_data/comment_dir` are not copied.
+- Pipeline settings: the first time the worker indexes a comment of the launcher's folder
+  while its session's folder is there, it runs `rave comment settings` (one run a session,
+  stopped after 5 minutes), which saves `pipeline-settings.rds` beside the comment when
+  the module has a pipeline; the index keeps the pipeline's name and version (empty
+  without a pipeline, or when the session was gone first). A comment whose settings could
+  not be saved is tried again at Update, at a stop or delete, and after the launcher
+  restarts, not every minute.
 - Who sees a comment: the owner of the session it was made in and, when the session
   belongs to a group, the members of that group while it is enabled: the rule of the RAVE
   Sessions table. The owner and the group are copied from the session the first time the
@@ -1498,7 +1522,8 @@ gone.
   them.
 - Reproduce starts a session job with `--from-comment=<comment folder>` for the person who
   clicked, in the comment's group when they belong to it, else private. The job writes the
-  comment's saved pipeline settings into the new session's copy of the module, and its
+  comment's saved pipeline settings (`pipeline-settings.rds` when it is there) into the new
+  session's copy of the module, and its
   "runs at" message links to that module. A comment without saved settings cannot be
   reproduced. When the settings cannot be loaded, the job fails and says why; started
   again, its session is an ordinary one.

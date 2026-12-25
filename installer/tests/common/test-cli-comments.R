@@ -258,9 +258,11 @@ test_that("comment_apply_settings() loads the saved settings into the session's 
   skip_if_not_installed("ravepipeline")
   root <- comment_root()
   folder <- ravemanager:::comment_folder(make_test_comment(root))
-  # the file wins over the record; "$extdata" pointers and unnamed values stay out
+  # the file wins over the record; placeholders of data/ files ("$extdata",
+  # ravepipeline's "${EXTDATA-SETTINGS|...}") and unnamed values stay out
   writeLines(c("project_name: demo", "subject_code: DemoSubject", "loaded_electrodes: 13-16,24",
-               "epoch_table: $extdata/epoch.csv"), file.path(folder, "pipeline-settings.yaml"))
+               "epoch_table: $extdata/epoch.csv", "localization_list: ${EXTDATA-SETTINGS|localization_list|json}"),
+             file.path(folder, "pipeline-settings.yaml"))
   session <- file.path(root, "session one")
   module_dir <- file.path(session, "modules", "power_explorer")
   dir.create(module_dir, recursive = TRUE)
@@ -345,6 +347,172 @@ test_that("comment apply writes the settings file of a real pipeline folder, and
   expect_match(run$err, "rave comment apply needs --session-path=<the session's folder>.", fixed = TRUE)
   run <- run_comment("apply", "--session-path=/nowhere/session", folder)
   expect_match(run$err, "rave comment apply: no session folder at /nowhere/session", fixed = TRUE)
+})
+
+# ---- settings ------------------------------------------------------------------
+
+test_that("comment_pipeline_settings() takes pipeline-settings.rds first, as it is", {
+  skip_if_not_installed("jsonlite")
+  skip_if_not_installed("ravepipeline")
+  root <- comment_root()
+  folder <- ravemanager:::comment_folder(make_test_comment(root, settings = NULL))
+  expect_false(ravemanager:::comment_has_settings(folder))
+  table <- data.frame(Electrode = 1:2, Label = c("A1", "A2"))
+  saveRDS(structure(list(project_name = "demo", localization_list = table, 7),
+                    pipeline_name = "power_explorer", pipeline_version = "1.0.0"),
+          file.path(folder, "pipeline-settings.rds"))
+  # the RDS alone counts, wins over the YAML, and keeps a data frame a data frame
+  writeLines("project_name: other", file.path(folder, "pipeline-settings.yaml"))
+  expect_true(ravemanager:::comment_has_settings(folder))
+  expect_identical(ravemanager:::comment_pipeline_settings(folder),
+                   list(project_name = "demo", localization_list = table))
+  # an RDS that cannot be read is never replaced by the YAML
+  writeLines("not an RDS file", file.path(folder, "pipeline-settings.rds"))
+  expect_error(ravemanager:::comment_pipeline_settings(folder),
+               sprintf("The settings of %s (pipeline-settings.rds) cannot be read.", basename(folder)), fixed = TRUE)
+})
+
+# A pipeline as comment_save_settings() uses one: gives `settings`
+settings_pipeline <- function(path, settings, version = "0.0.7") {
+  seen <- new.env(parent = emptyenv())
+  seen$opened <- NULL
+  list(
+    seen = seen,
+    open = function(dir) {
+      seen$opened <- dir
+      list(pipeline_path = path, pipeline_name = basename(path), description = list(Version = version),
+           get_settings = function() settings)
+    }
+  )
+}
+
+test_that("comment_save_settings() saves what the pipeline gives, only for a module with a pipeline", {
+  skip_if_not_installed("jsonlite")
+  root <- comment_root()
+  folder <- ravemanager:::comment_folder(make_test_comment(root))
+  rds <- file.path(folder, "pipeline-settings.rds")
+  session <- file.path(root, "session one")
+  module_dir <- file.path(session, "modules", "power_explorer")
+  dir.create(module_dir, recursive = TRUE)
+  settings <- list(project_name = "demo", localization_list = list(list(Electrode = 1L, Label = "A1")))
+  fake <- settings_pipeline(module_dir, settings)
+  none <- list(id = basename(folder), module = "power_explorer", pipeline = NA_character_, version = NA_character_)
+
+  # no make files, then make-main.R alone (as epoch_generator): no pipeline, nothing opened or saved
+  expect_identical(ravemanager:::comment_save_settings(folder, session, open = fake$open), none)
+  file.create(file.path(module_dir, "make-main.R"))
+  expect_identical(ravemanager:::comment_save_settings(folder, session, open = fake$open), none)
+  expect_null(fake$seen$opened)
+  expect_false(file.exists(rds))
+
+  # make-<pipeline name>.R too: get_settings() as it is, with the name and the version
+  file.create(file.path(module_dir, "make-power_explorer.R"))
+  saved <- ravemanager:::comment_save_settings(folder, session, open = fake$open)
+  expect_identical(saved, list(id = basename(folder), module = "power_explorer", pipeline = "power_explorer",
+                               version = "0.0.7"))
+  expect_identical(fake$seen$opened, module_dir)
+  expect_identical(readRDS(rds), structure(settings, pipeline_name = "power_explorer", pipeline_version = "0.0.7"))
+  expect_identical(list.files(folder, pattern = "^[.]pipeline-settings-", all.files = TRUE), character())
+  # the comment's own YAML stays as the module copied it
+  expect_identical(readLines(file.path(folder, "pipeline-settings.yaml")),
+                   c("project_name: demo", "subject_code: DemoSubject"))
+
+  # the pipeline name is the record's, not the module's id
+  other <- ravemanager:::comment_folder(make_test_comment(
+    root, id = "comment-261222T113332-oth1", meta = list(pipeline_name = "other_pipeline")))
+  expect_identical(ravemanager:::comment_save_settings(other, session, open = fake$open)$pipeline, NA_character_)
+  file.create(file.path(module_dir, "make-other_pipeline.R"))
+  expect_identical(ravemanager:::comment_save_settings(other, session, open = fake$open)$pipeline, "other_pipeline")
+
+  # a comment without a settings file gets the module's; no version in DESCRIPTION
+  bare <- ravemanager:::comment_folder(make_test_comment(root, id = "comment-261222T113332-bar1", settings = NULL))
+  writeLines("project_name: demo", file.path(module_dir, "settings.yaml"))
+  fake <- settings_pipeline(module_dir, settings, version = NULL)
+  saved <- ravemanager:::comment_save_settings(bare, session, open = fake$open)
+  expect_identical(saved$version, NA_character_)
+  expect_identical(attr(readRDS(file.path(bare, "pipeline-settings.rds")), "pipeline_version"), NA_character_)
+  expect_identical(readLines(file.path(bare, "pipeline-settings.yaml")), "project_name: demo")
+
+  # ravepipeline gave another folder's pipeline; a session without the module
+  unlink(rds)
+  fake <- settings_pipeline(file.path(root, "installed", "power_explorer"), settings)
+  expect_error(ravemanager:::comment_save_settings(folder, session, open = fake$open),
+               "could not be opened as a pipeline.", fixed = TRUE)
+  expect_false(file.exists(rds))
+  expect_error(ravemanager:::comment_save_settings(folder, file.path(root, "session two"), open = fake$open),
+               "has no module power_explorer.", fixed = TRUE)
+})
+
+# A pipeline folder ravepipeline opens: <session>/modules/<module>, its
+# settings.yaml with a placeholder for the list it keeps in data/
+make_test_pipeline <- function(session, module, electrodes, pipeline = TRUE) {
+  module_dir <- file.path(session, "modules", module)
+  dir.create(file.path(module_dir, "data"), recursive = TRUE)
+  writeLines(c(sprintf("target_name <- '%s'", module), "target_script <- 'make-main.R'",
+               "target_directory <- '_targets'"), file.path(module_dir, "common.R"))
+  file.create(file.path(module_dir, "make-main.R"))
+  if (pipeline) {
+    file.create(file.path(module_dir, sprintf("make-%s.R", module)))
+  }
+  writeLines(c(paste("Package:", module), "Type: rave-pipeline", "Title: A test pipeline", "Version: 0.0.7"),
+             file.path(module_dir, "DESCRIPTION"))
+  writeLines(c("project_name: demo", "localization_list: ${EXTDATA-SETTINGS|localization_list|json}"),
+             file.path(module_dir, "settings.yaml"))
+  list_json <- asNamespace("jsonlite")$toJSON(
+    data.frame(Electrode = electrodes, Label = paste0("A", electrodes)), dataframe = "rows")
+  writeLines(as.character(list_json), file.path(module_dir, "data", "localization_list.json"))
+  module_dir
+}
+
+test_that("comment settings saves a real pipeline's data/ values, and apply loads them, not the placeholder", {
+  skip_on_cran()
+  skip_if_not_installed("jsonlite")
+  skip_if_not_installed("ravepipeline")
+  root <- comment_root()
+  module <- "rmcommenttest"
+  folder <- make_test_comment(root, module = module, settings = list(project_name = "demo"))
+  session <- file.path(root, "session-261223-090000-EST-AB12")
+  make_test_pipeline(session, module, electrodes = 1:2)
+
+  run <- run_comment("settings", paste0("--session-path=", session), folder, "--json")
+  expect_identical(run$err, "")
+  expect_identical(run$status, 0L)
+  answer <- asNamespace("jsonlite")$fromJSON(paste(run$out, collapse = "\n"), simplifyVector = FALSE)
+  expect_identical(answer$comments[[1]][c("folder", "module", "pipeline", "version")],
+                   list(folder = folder, module = module, pipeline = module, version = "0.0.7"))
+  expect_null(answer$comments[[1]]$error)
+  saved <- readRDS(file.path(folder, "pipeline-settings.rds"))
+  expect_identical(saved$project_name, "demo")
+  # the list itself, read from data/localization_list.json, where settings.yaml has a placeholder
+  expect_s3_class(saved$localization_list, "data.frame")
+  expect_identical(saved$localization_list$Label, c("A1", "A2"))
+
+  # a new session's module: its data/ file gets the comment's list, never the placeholder text
+  other <- file.path(root, "session-261223-100000-EST-CD34")
+  other_dir <- make_test_pipeline(other, module, electrodes = 9L)
+  run <- run_comment("apply", paste0("--session-path=", other), folder)
+  expect_identical(run$err, "")
+  expect_identical(run$status, 0L)
+  # (read as the module reads it: ravepipeline writes its own JSON form of the table)
+  written <- asNamespace("ravepipeline")$pipeline_from_path(other_dir)$get_settings()
+  expect_identical(written$localization_list$Label, c("A1", "A2"))
+  expect_true(any(grepl("${EXTDATA-SETTINGS|localization_list|json}",
+                        readLines(file.path(other_dir, "settings.yaml")), fixed = TRUE)))
+
+  # a module without a pipeline gets no RDS; a folder that is no comment fails alone, status 1
+  plain <- make_test_comment(root, id = "comment-261223T090100-pl1n", module = "rmnopipe",
+                             settings = list(project_name = "demo"))
+  make_test_pipeline(session, "rmnopipe", electrodes = 1L, pipeline = FALSE)
+  run <- run_comment("settings", paste0("--session-path=", session), plain, file.path(root, "nothing"))
+  expect_identical(run$status, 1L)
+  expect_identical(run$out, c(
+    sprintf("comment-261223T090100-pl1n: its module rmnopipe has no pipeline, so there are no settings to save"),
+    sprintf("nothing: %s is not a comment's folder.", file.path(root, "nothing"))
+  ))
+  expect_false(file.exists(file.path(plain, "pipeline-settings.rds")))
+
+  run <- run_comment("settings", folder)
+  expect_match(run$err, "rave comment settings needs --session-path=<the session's folder>.", fixed = TRUE)
 })
 
 # ---- report ------------------------------------------------------------------

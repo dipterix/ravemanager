@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.utils import timezone
 
+from . import comments
 from .models import Action, PendingSessionGroup, Toast
 from .rave import RaveError, rave_command
 from .tls import TlsError
@@ -109,9 +110,22 @@ def _unexpected(action, error):
         type(error).__name__, error)
 
 
+def _keep_comments(rave):
+    """Copy the comments saved in the sessions' folders and save their
+    pipeline settings (comments.scan(), trying again what failed): before
+    Delete takes a session's folder away, and after Stop, as the folder of
+    a stopped session may be a temporary one that a restart clears. Never
+    fails the action."""
+    try:
+        comments.scan(retry=True, rave=rave)
+    except Exception:
+        logger.exception("The comments of the sessions could not be copied.")
+
+
 def run_action(action_id, rave=None):
     """Run one Action; whatever happens, it ends "done" or "failed" with
-    `finished` set."""
+    `finished` set. Delete and Stop keep the sessions' comments first and
+    afterwards (_keep_comments())."""
     action = Action.objects.get(pk=action_id)
     action.status = "running"
     action.save(update_fields=["status"])
@@ -121,7 +135,13 @@ def run_action(action_id, rave=None):
             action.output = https_action(json.loads(action.words))
         else:
             rave = rave or rave_command()
-            action.output = rave.run(json.loads(action.words))
+            if action.kind == "delete":
+                _keep_comments(rave)
+            try:
+                action.output = rave.run(json.loads(action.words))
+            finally:
+                if action.kind == "stop":
+                    _keep_comments(rave)
         action.status = "done"
     except RaveError as error:
         action.output = error.message

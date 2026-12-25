@@ -112,9 +112,10 @@ Usage:
                                 Stop one session, or with --all the sessions
                                 recorded in your account (any RAVE build) and
                                 this installation's unrecorded ones
-  rave comment edit|reply|apply|report
+  rave comment edit|reply|settings|apply|report
                                 Change the text and tags of a comment a RAVE
-                                module saved, reply to it, load its settings
+                                module saved, reply to it, save its module's
+                                pipeline settings beside it, load its settings
                                 into a session, or write a report of several
   rave remote add|list|show|test|remove ...
                                 Manage saved remote RAVE launcher connections

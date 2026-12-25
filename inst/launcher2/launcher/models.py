@@ -282,7 +282,14 @@ class Comment(models.Model):
     that "has all of these tags" is a question SQLite answers. `subject_key`
     is the key the module stamped the comment with (shidashi's digest of the
     subject code), `subject` that code. `meta_stamp` and `replies_stamp` are
-    the modification times (ns) of meta.json and replies.json as last read."""
+    the modification times (ns) of meta.json and replies.json as last read.
+
+    `pipeline_name` and `pipeline_version` are those of the pipeline of the
+    comment's module, as `rave comment settings` found it in the session's
+    module folder when it saved the pipeline's settings beside the comment
+    (pipeline-settings.rds); None when the module has no pipeline, or when
+    that was never read (`pipeline_checked` None: not yet, or the session was
+    gone first). The Comments page does not show them."""
 
     source = models.CharField(max_length=10)
     relpath = models.CharField(max_length=160)
@@ -309,6 +316,9 @@ class Comment(models.Model):
     has_settings = models.BooleanField(default=False)
     meta_stamp = models.BigIntegerField(default=0)
     replies_stamp = models.BigIntegerField(default=0)
+    pipeline_name = models.CharField(max_length=160, null=True, blank=True)
+    pipeline_version = models.CharField(max_length=40, null=True, blank=True)
+    pipeline_checked = models.DateTimeField(null=True, blank=True)
     indexed = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -331,6 +341,23 @@ class Comment(models.Model):
         except ValueError:
             return []
         return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
+class CommentCopy(models.Model):
+    """A comment RAVE saved in a session's own folder that the index copied
+    into the launcher's comment folder (launcher/comments.py
+    copy_from_sessions()): `relpath` is <session id>/<comment id>, `digest`
+    the sha256 of the session's meta.json when it was last copied. Every
+    change of a comment rewrites its meta.json, so a different one in the
+    session is copied again, while a change made to the copy (an edit on the
+    Comments page) is not taken for one."""
+
+    relpath = models.CharField(max_length=160, unique=True)
+    digest = models.CharField(max_length=64)
+    copied = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.relpath
 
 
 class CommentArchive(models.Model):

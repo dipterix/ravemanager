@@ -55,9 +55,11 @@ class RaveCommand:
                 env.pop(key, None)
         return env
 
-    def _call(self, words):
+    def _call(self, words, timeout=None):
         """The ended subprocess of `rave <words>`; RaveError when it cannot
-        run."""
+        run, or when it is still running after `timeout` seconds (None: no
+        limit). `rave` hands over to Rscript with exec, so stopping it at the
+        limit stops R as well."""
         if not self.path:
             raise RaveError(
                 "The launcher has no rave command: start it with "
@@ -69,7 +71,10 @@ class RaveCommand:
             return subprocess.run(
                 [self.path, *words], stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
-                env=self.environment(), cwd=cwd)
+                env=self.environment(), cwd=cwd, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RaveError(
+                "rave %s did not end within %s seconds." % (" ".join(words), timeout), words)
         except OSError as error:
             raise RaveError("Could not run %s: %s" % (self.path, error), words)
 
@@ -89,13 +94,14 @@ class RaveCommand:
             logger.debug("rave %s: %s", " ".join(words), done.stderr.strip())
         return done.stdout
 
-    def json_result(self, words):
+    def json_result(self, words, timeout=None):
         """The JSON object `rave <words>` printed, whatever its exit status:
         `rave profile check|set|import --json` print their answer and end
         with status 1 when problems remain. RaveError when it printed no
-        JSON object: then standard error says why (an R error, say)."""
+        JSON object: then standard error says why (an R error, say), or when
+        it ran past `timeout` seconds."""
         words = list(words)
-        done = self._call(words)
+        done = self._call(words, timeout=timeout)
         try:
             answer = json.loads(done.stdout)
         except ValueError:

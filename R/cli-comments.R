@@ -1,14 +1,16 @@
 # `rave comment`: what launcher 2 does with the comments that RAVE's modules
 # save (shidashi's commenting): change the text and the tags of one, add or
-# change a reply, load the settings one was made with into a session's
-# module, and write a report of several.
+# change a reply, save the settings of its module's pipeline beside it, load
+# the settings one was made with into a session's module, and write a report
+# of several.
 #
 # A comment is a folder comment-<yymmddTHHMMSS>-<4 characters> in the folder
 # of its session (<comments>/<session id>/, as ravedash makes it), with
 # meta.json (its record), context.md, screenshot.png, figures/ and tables/,
 # and, from a RAVE module, pipeline-settings.yaml. The session's folder also
 # holds tags.json. replies.json, in the comment's folder, is this file's own:
-# {"replies": [{id, author, created_at, updated_at, text}]}, oldest first.
+# {"replies": [{id, author, created_at, updated_at, text}]}, oldest first;
+# so is pipeline-settings.rds (`rave comment settings`).
 #
 # What a person typed (texts, tags, the list of comments) comes in a JSON
 # file, --input=<file>, never on the command line, so quotes, line breaks and
@@ -68,19 +70,51 @@ comment_session_id <- function(folder) {
   if (grepl(session_id_pattern, id)) id else ""
 }
 
+# The file `rave comment settings` saves in a comment's folder: the settings
+# of its module's pipeline as the pipeline reads them (get_settings()), an R
+# list with their structure kept
+comment_settings_rds <- "pipeline-settings.rds"
+
 # Whether the comment in `folder` has the settings of its pipeline: the file
-# a RAVE module saves, or the copy in its record
+# `rave comment settings` saves, the file a RAVE module saves, or the copy in
+# its record
 comment_has_settings <- function(folder, meta = comment_meta(folder)) {
-  file.exists(file.path(folder, "pipeline-settings.yaml")) ||
+  file.exists(file.path(folder, comment_settings_rds)) ||
+    file.exists(file.path(folder, "pipeline-settings.yaml")) ||
     (is.list(meta$pipeline_settings) && length(meta$pipeline_settings) > 0L)
 }
 
-# The settings a comment was made with, as a named list: pipeline-settings.yaml,
-# else the copy in its record; without the unnamed ones and the ones that
-# only point at data a pipeline keeps in a file of its own (a string that
-# starts with "$extdata"), the rule of restore_comment_pipeline() in
-# rave-pipelines. list() when there are none.
+# Whether `value` stands in settings.yaml for a value that a pipeline keeps in
+# a file of its own in its data/ folder: ravepipeline's
+# "${EXTDATA-SETTINGS|<name>|<format>}", or a text that starts with "$extdata"
+# (the rule of restore_comment_pipeline() in rave-pipelines). Loaded as a
+# setting, the text itself would be saved as that data.
+comment_settings_placeholder <- function(value) {
+  is.character(value) && length(value) == 1L && !is.na(value) &&
+    (startsWith(value, "${EXTDATA-SETTINGS|") || startsWith(value, "$extdata"))
+}
+
+# The settings a comment was made with, as a named list without the unnamed
+# ones. pipeline-settings.rds when the comment has it: the pipeline's own
+# values, those of its data/ folder included (stops when the file cannot be
+# read). Else pipeline-settings.yaml, else the copy in its record, both
+# without the placeholders of comment_settings_placeholder(). list() when
+# there are none.
 comment_pipeline_settings <- function(folder, meta = comment_meta(folder)) {
+  rds <- file.path(folder, comment_settings_rds)
+  if (file.exists(rds)) {
+    settings <- tryCatch(readRDS(rds), error = function(e) NULL)
+    if (!is.list(settings)) {
+      stop(sprintf("The settings of %s (%s) cannot be read.", basename(folder), comment_settings_rds),
+           call. = FALSE)
+    }
+    names <- names(settings)
+    if (is.null(names)) {
+      return(list())
+    }
+    # (`[` also drops the attributes pipeline_name and pipeline_version)
+    return(settings[!is.na(names) & nzchar(names)])
+  }
   settings <- NULL
   file <- file.path(folder, "pipeline-settings.yaml")
   if (file.exists(file)) {
@@ -107,10 +141,7 @@ comment_pipeline_settings <- function(folder, meta = comment_meta(folder)) {
     return(list())
   }
   settings <- settings[!is.na(names) & nzchar(names)]
-  points_at_data <- vapply(settings, function(value) {
-    is.character(value) && length(value) == 1L && !is.na(value) && startsWith(value, "$extdata")
-  }, NA)
-  settings[!points_at_data]
+  settings[!vapply(settings, comment_settings_placeholder, NA)]
 }
 
 # For `rave job start --type=rave_session --from-comment=<folder>`: list(folder,
@@ -323,14 +354,28 @@ cli_comment_reply <- function(words, options, ctx) {
 
 # ---- `rave comment apply` ------------------------------------------------------
 
+# The pipeline of `module_dir`, the folder of the module `module` in the
+# session at `session_path`, opened by `open` (ravepipeline's
+# pipeline_from_path()). ravepipeline opens the installed pipeline of the
+# same name when the folder is not a pipeline, so the pipeline it gives must
+# be that folder; stops otherwise.
+comment_open_module <- function(module_dir, module, session_path, open) {
+  pipeline <- open(module_dir)
+  opened <- comment_string(as.character(pipeline$pipeline_path))
+  if (!nzchar(opened) || !identical(normalizePath(opened, mustWork = FALSE), normalizePath(module_dir))) {
+    stop(sprintf("The module %s of the session at %s could not be opened as a pipeline.", module, session_path),
+         call. = FALSE)
+  }
+  pipeline
+}
+
 # Loads the settings the comment in `folder` was made with
-# (comment_pipeline_settings()) into the module of that comment in the
-# session at `session_path`: <session_path>/modules/<module>, through the
-# pipeline's own set_settings(). `open` opens a pipeline folder
-# (ravepipeline's pipeline_from_path()). ravepipeline opens the installed
-# pipeline of the same name when the folder is not a pipeline, so the
-# pipeline it gives must be that folder, else nothing is written. Returns
-# list(id, module, settings = the names loaded).
+# (comment_pipeline_settings(): pipeline-settings.rds when it has one) into
+# the module of that comment in the session at `session_path`:
+# <session_path>/modules/<module>, through the pipeline's own set_settings().
+# `open` opens a pipeline folder (comment_open_module()); nothing is written
+# when it gives another folder's pipeline. Returns list(id, module, settings
+# = the names loaded).
 comment_apply_settings <- function(folder, session_path,
                                    open = asNamespace("ravepipeline")$pipeline_from_path) {
   id <- basename(folder)
@@ -347,12 +392,7 @@ comment_apply_settings <- function(folder, session_path,
   if (!dir.exists(module_dir)) {
     stop(sprintf("The session at %s has no module %s.", session_path, module), call. = FALSE)
   }
-  pipeline <- open(module_dir)
-  opened <- comment_string(as.character(pipeline$pipeline_path))
-  if (!nzchar(opened) || !identical(normalizePath(opened, mustWork = FALSE), normalizePath(module_dir))) {
-    stop(sprintf("The module %s of the session at %s could not be opened as a pipeline.", module, session_path),
-         call. = FALSE)
-  }
+  pipeline <- comment_open_module(module_dir, module, session_path, open)
   name <- comment_string(meta$pipeline_name)
   if (nzchar(name) && !identical(comment_string(pipeline$pipeline_name), name)) {
     stop(sprintf(
@@ -389,6 +429,129 @@ cli_comment_apply <- function(words, options, ctx) {
     ))
   }
   0L
+}
+
+# ---- `rave comment settings` ---------------------------------------------------
+
+# The name of the pipeline in the module folder `module_dir` that the comment
+# with the record `meta` was made with: its record's pipeline_name, else its
+# module's id (the two are the same in RAVE's modules), when that folder has
+# make-main.R and make-<name>.R. "" when it has not: a module without a
+# pipeline (epoch_generator has make-main.R alone), whose settings.yaml is
+# the module's only.
+comment_module_pipeline <- function(module_dir, meta) {
+  name <- comment_string(meta$pipeline_name)
+  if (!nzchar(name)) {
+    name <- comment_module_id(meta)
+  }
+  if (!nzchar(name) || !plain_name(name)) {
+    return("")
+  }
+  if (all(file.exists(file.path(module_dir, c("make-main.R", sprintf("make-%s.R", name)))))) name else ""
+}
+
+# Saves the settings of the pipeline of the module that the comment in
+# `folder` was made in, in the session at `session_path`, into `folder`: what
+# the pipeline's get_settings() gives (the values it keeps in its data/
+# folder included, where settings.yaml has only a placeholder) as
+# pipeline-settings.rds, with the attributes pipeline_name and
+# pipeline_version, through a temporary file; and the module's settings.yaml
+# as pipeline-settings.yaml when the comment has none. A module without a
+# pipeline (comment_module_pipeline()) gets nothing. `open` opens a pipeline
+# folder (comment_open_module()). Returns list(id, module, pipeline,
+# version), pipeline and version NA without a pipeline (version also when
+# the pipeline's DESCRIPTION has none).
+comment_save_settings <- function(folder, session_path,
+                                  open = asNamespace("ravepipeline")$pipeline_from_path) {
+  id <- basename(folder)
+  meta <- comment_meta(folder)
+  module <- comment_module_id(meta)
+  if (!nzchar(module) || !plain_name(module)) {
+    stop(sprintf("%s does not say which module it was made in.", id), call. = FALSE)
+  }
+  module_dir <- file.path(session_path, "modules", module)
+  if (!dir.exists(module_dir)) {
+    stop(sprintf("The session at %s has no module %s.", session_path, module), call. = FALSE)
+  }
+  saved <- list(id = id, module = module, pipeline = NA_character_, version = NA_character_)
+  name <- comment_module_pipeline(module_dir, meta)
+  if (!nzchar(name)) {
+    return(saved)
+  }
+  pipeline <- comment_open_module(module_dir, module, session_path, open)
+  settings <- pipeline$get_settings()
+  if (!is.list(settings)) {
+    stop(sprintf("The pipeline of the module %s of the session at %s gave no settings.", module, session_path),
+         call. = FALSE)
+  }
+  version <- comment_string(as.character(pipeline$description$Version))
+  attr(settings, "pipeline_name") <- name
+  attr(settings, "pipeline_version") <- if (nzchar(version)) version else NA_character_
+  temp <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".rds")
+  on.exit(unlink(temp), add = TRUE)
+  saveRDS(settings, temp)
+  if (!file.rename(temp, file.path(folder, comment_settings_rds))) {
+    stop(sprintf("The settings of %s cannot be saved in its folder.", id), call. = FALSE)
+  }
+  yaml <- file.path(folder, "pipeline-settings.yaml")
+  module_yaml <- file.path(module_dir, "settings.yaml")
+  if (!file.exists(yaml) && file.exists(module_yaml)) {
+    temp_yaml <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".yaml")
+    on.exit(unlink(temp_yaml), add = TRUE)
+    if (file.copy(module_yaml, temp_yaml)) {
+      file.rename(temp_yaml, yaml)
+    }
+  }
+  saved$pipeline <- name
+  if (nzchar(version)) {
+    saved$version <- version
+  }
+  saved
+}
+
+# `rave comment settings --session-path=<folder> <comment folder>... [--json]`:
+# comment_save_settings() for each comment, all made in that session. Prints
+# a line a comment, or with --json {"comments": [{folder (as given), id,
+# module, pipeline, version, error}]}, null where there is none. One comment
+# that fails never stops the others; the status is then 1.
+cli_comment_settings <- function(words, options, ctx) {
+  cli_allow(options, c("session-path", "json"), "comment settings")
+  if (!length(words)) {
+    return(cli_usage(ctx))
+  }
+  session_path <- command_option(options, "session-path")
+  if (!nzchar(session_path)) {
+    stop("rave comment settings needs --session-path=<the session's folder>.", call. = FALSE)
+  }
+  if (!dir.exists(session_path)) {
+    stop(sprintf("rave comment settings: no session folder at %s", session_path), call. = FALSE)
+  }
+  results <- lapply(words, function(path) {
+    tryCatch(
+      c(list(folder = path), comment_save_settings(comment_folder(path), session_path),
+        list(error = NA_character_)),
+      error = function(e) {
+        list(folder = path, id = basename(path), module = NA_character_, pipeline = NA_character_,
+             version = NA_character_, error = conditionMessage(e))
+      }
+    )
+  })
+  failed <- vapply(results, function(result) !is.na(result$error), NA)
+  if (ctx$json) {
+    cli_out(cli_json(list(comments = results)))
+  } else {
+    cli_out(vapply(results, function(result) {
+      if (!is.na(result$error)) {
+        sprintf("%s: %s", result$id, result$error)
+      } else if (is.na(result$pipeline)) {
+        sprintf("%s: its module %s has no pipeline, so there are no settings to save", result$id, result$module)
+      } else {
+        sprintf("%s: saved the settings of the pipeline %s %s", result$id, result$pipeline,
+                if (is.na(result$version)) "(no version)" else result$version)
+      }
+    }, ""))
+  }
+  if (any(failed)) 1L else 0L
 }
 
 # ---- `rave comment report` -----------------------------------------------------
