@@ -919,6 +919,21 @@ body.launcher-frame {
   margin-right: 0.5rem;
 }
 
+/* The Server menu in the card's header: this Mac's comments or those of a
+   remote server */
+.launcher-comments-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0.75rem 0 0;
+  white-space: nowrap;
+}
+
+.launcher-comments-server .form-select {
+  width: auto;
+  max-width: 14rem;
+}
+
 .launcher-comments-notice:not([hidden]) {
   display: flex;
   flex-wrap: wrap;

@@ -119,10 +119,12 @@ Usage:
                                 into a session, or write a report of several
   rave remote add|list|show|test|remove ...
                                 Manage saved remote RAVE launcher connections
-  rave remote --remote=<name> status|whoami|profile|session|job ...
+  rave remote --remote=<name> status|whoami|profile|session|job|comment ...
                                 Query and control a remote RAVE launcher via
                                 its REST API (non-blocking job start; use
-                                job show/wait --timeout=<sec> to wait)
+                                job show/wait --timeout=<sec> to wait); comment
+                                lists, shows, edits, replies to, archives,
+                                exports, reports and reproduces its comments
   rave --log <file> <command> [args...]
                                 Run the command and append what it prints to
                                 <file>, with a header and a footer

@@ -4,6 +4,7 @@ Uses Python's standard library (urllib + ssl + ThreadPoolExecutor). Remote
 credentials are decrypted from the caller's own encrypted 0600 DCF file in
 `<DATA_DIR>/tokens/` (launcher/tokens.py) and never shared across users.
 """
+import http.client
 import ipaddress
 import json
 import logging
@@ -24,6 +25,15 @@ logger = logging.getLogger("launcher")
 REMOTE_TIMEOUT = 5.0
 POLL_TIMEOUT = 3.0
 CACHE_TTL = 5.0
+# the comments of a server (launcher/comment_api.py): reading a table or a
+# comment; a change, for which the server runs `rave comment edit|reply`;
+# Update, for which it may run `rave comment settings` (300 s at most);
+# Reproduce, for which it runs `rave job start`; an export or a report
+COMMENTS_TIMEOUT = 15.0
+WRITE_TIMEOUT = 60.0
+UPDATE_TIMEOUT = 330.0
+REPRODUCE_TIMEOUT = 120.0
+DOWNLOAD_TIMEOUT = 1800.0
 
 
 class RemoteError(Exception):
@@ -115,11 +125,14 @@ class RemoteClient:
         self.insecure = bool(insecure)
         self.timeout = float(timeout)
 
-    def _request(self, method: str, path: str, payload: dict | None = None,
-                 timeout: float | None = None) -> dict:
+    def _open(self, method: str, path: str, payload: dict | None = None,
+              timeout: float | None = None, accept: str = "application/json"):
+        """Send a request; the open response, which the caller reads and
+        closes. RemoteError for an error answer (with the `error` of its
+        JSON when it has one), or when the server cannot be reached."""
         full_url = f"{self.url}{path}"
         headers = {
-            "Accept": "application/json",
+            "Accept": accept,
             "Authorization": f"Bearer {self.token}",
             "User-Agent": "RAVE-Launcher2-Remote/1",
         }
@@ -131,11 +144,12 @@ class RemoteClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(full_url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                status_code = resp.status
+            return urllib.request.urlopen(req, timeout=timeout or self.timeout)
         except urllib.error.HTTPError as error:
-            raw = error.read().decode("utf-8", errors="replace")
+            try:
+                raw = error.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException):
+                raw = ""
             msg = ""
             try:
                 parsed = json.loads(raw)
@@ -146,7 +160,17 @@ class RemoteClient:
             raise RemoteError(msg or f"Remote server returned HTTP {error.code}.", error.code) from error
         except urllib.error.URLError as error:
             raise RemoteError(f"Could not reach remote server: {error.reason}") from error
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
+            raise RemoteError(f"Could not reach remote server: {error}") from error
+
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 timeout: float | None = None) -> dict:
+        resp = self._open(method, path, payload, timeout)
+        try:
+            with resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                status_code = resp.status
+        except (OSError, http.client.HTTPException) as error:
             raise RemoteError(f"Could not reach remote server: {error}") from error
 
         try:
@@ -197,6 +221,102 @@ class RemoteClient:
             "GET",
             f"/api/v1/logs/{urllib.parse.quote(kind, safe='')}/{urllib.parse.quote(ident, safe='')}/?{qs}",
         )
+
+    # ---- comments (the server's launcher/comment_api.py) ----
+    # `params` are the values of the Comments page's requests (a QueryDict,
+    # a dict or (name, value) pairs): the filters, `page`, `ids` or `all`.
+    # A comment is its number on the server (`id` of the table).
+
+    def comments(self, params=None) -> dict:
+        """A page of the server's table of comments."""
+        return self._request("GET", "/api/v1/comments/" + _query(params),
+                             timeout=COMMENTS_TIMEOUT)
+
+    def comments_update(self) -> dict:
+        """The server looks for new and changed comments now."""
+        return self._request("POST", "/api/v1/comments/update/", {}, timeout=UPDATE_TIMEOUT)
+
+    def comment(self, ident) -> dict:
+        return self._request("GET", f"/api/v1/comments/{_quoted(ident)}/",
+                             timeout=COMMENTS_TIMEOUT)
+
+    def comment_edit(self, ident, comment: str, tags) -> dict:
+        return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/edit/",
+                             {"comment": comment, "tags": tags}, timeout=WRITE_TIMEOUT)
+
+    def comment_reply(self, ident, text: str, reply: str = "") -> dict:
+        payload = {"text": text}
+        if reply:
+            payload["reply"] = reply
+        return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/reply/", payload,
+                             timeout=WRITE_TIMEOUT)
+
+    def comment_reproduce(self, ident) -> dict:
+        return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/reproduce/", {},
+                             timeout=REPRODUCE_TIMEOUT)
+
+    def comments_archive(self, params) -> dict:
+        return self._request("POST", "/api/v1/comments/archive/", _payload(params),
+                             timeout=WRITE_TIMEOUT)
+
+    def comments_report(self, params) -> dict:
+        return self._request("POST", "/api/v1/comments/report/", _payload(params),
+                             timeout=WRITE_TIMEOUT)
+
+    def comment_report_status(self, ident) -> dict:
+        return self._request("GET", f"/api/v1/comments/report/{_quoted(ident)}/",
+                             timeout=COMMENTS_TIMEOUT)
+
+    # the files, as open responses that the caller reads and closes
+
+    def comment_file(self, ident, name: str):
+        """An image of a comment (its screenshot, a figure)."""
+        return self._open("GET", f"/api/v1/comments/{_quoted(ident)}/file/"
+                                 f"{urllib.parse.quote(name, safe='/')}",
+                          timeout=COMMENTS_TIMEOUT, accept="*/*")
+
+    def comments_export(self, params):
+        """The zip of the comments' folders."""
+        return self._open("GET", "/api/v1/comments/export/" + _query(params),
+                          timeout=DOWNLOAD_TIMEOUT, accept="*/*")
+
+    def comment_report_file(self, ident):
+        return self._open("GET", f"/api/v1/comments/report/{_quoted(ident)}/file/",
+                          timeout=DOWNLOAD_TIMEOUT, accept="*/*")
+
+
+def _quoted(part) -> str:
+    return urllib.parse.quote(str(part), safe="")
+
+
+def _pairs(params) -> list:
+    """(name, value) pairs of a QueryDict, of a dict (a list repeats the
+    name) or of pairs."""
+    if params is None:
+        return []
+    if hasattr(params, "lists"):
+        return [(key, value) for key, values in params.lists() for value in values]
+    if isinstance(params, dict):
+        return [(key, item) for key, value in params.items()
+                for item in (value if isinstance(value, (list, tuple)) else [value])]
+    return list(params)
+
+
+def _query(params) -> str:
+    pairs = _pairs(params)
+    return "?" + urllib.parse.urlencode(pairs) if pairs else ""
+
+
+def _payload(params) -> dict:
+    """The JSON object of a POST: a name given more than once (`tag`) as a
+    list."""
+    data = {}
+    for key, value in _pairs(params):
+        if key in data:
+            data[key] = (data[key] if isinstance(data[key], list) else [data[key]]) + [value]
+        else:
+            data[key] = value
+    return data
 
 
 def client_for_user_remote(user, remote_name: str, *, timeout: float = REMOTE_TIMEOUT) -> tuple[dict, RemoteClient]:

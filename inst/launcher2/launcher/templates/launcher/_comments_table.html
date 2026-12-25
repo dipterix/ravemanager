@@ -1,4 +1,6 @@
-{% if rows %}
+{% if note %}
+<p class="text-muted my-1" data-launcher-comments-note>{{ note }}</p>
+{% elif rows %}
 <table class="table table-sm table-hover align-middle mb-0 launcher-comments">
   <thead>
     <tr>
@@ -30,8 +32,8 @@
 {% else %}
 <p class="text-muted my-1">No comments yet. A comment saved in a RAVE module shows here after the next update.</p>
 {% endif %}
-<div class="launcher-comments-foot" data-launcher-comments-count="{{ count }}" data-launcher-comments-page="{{ pager.number }}">
-  {% if pager.paginator.num_pages > 1 %}
+<div class="launcher-comments-foot" data-launcher-comments-count="{{ count }}" data-launcher-comments-page="{{ pager.number|default:1 }}">
+  {% if not note and pager.paginator.num_pages > 1 %}
   <nav aria-label="Pages of comments">
     <ul class="pagination pagination-sm mb-0">
       <li class="page-item{% if not pager.has_previous %} disabled{% endif %}"><button type="button" class="page-link" data-launcher-comments-goto="{% if pager.has_previous %}{{ pager.previous_page_number }}{% endif %}" aria-label="Previous page"{% if not pager.has_previous %} disabled{% endif %}>&lsaquo;</button></li>
@@ -43,5 +45,5 @@
     </ul>
   </nav>
   {% endif %}
-  <span class="small text-muted launcher-comments-total">{{ count }} comment{{ count|pluralize }}, {{ per_page }} per page</span>
+  {% if not note %}<span class="small text-muted launcher-comments-total">{{ count }} comment{{ count|pluralize }}, {{ per_page }} per page</span>{% endif %}
 </div>

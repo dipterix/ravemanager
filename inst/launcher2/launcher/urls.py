@@ -2,8 +2,8 @@ from django.urls import path
 from django.views.generic import RedirectView
 
 from . import (
-    about_views, admin_views, api_views, comment_views, config_views, profile_views, remote_views,
-    views,
+    about_views, admin_views, api_views, comment_api, comment_views, config_views, profile_views,
+    remote_comment_views, remote_views, views,
 )
 
 app_name = "launcher"
@@ -34,6 +34,29 @@ urlpatterns = [
     path("comments/<int:pk>/reply/", comment_views.reply, name="comment_reply"),
     path("comments/<int:pk>/reproduce/", comment_views.reproduce, name="comment_reproduce"),
     path("comments/<int:pk>/file/<path:name>", comment_views.comment_file, name="comment_file"),
+    # the comments of a remote server (the Server menu; launcher/remote_comment_views.py)
+    path("comments/remote/<str:server>/table/", remote_comment_views.table,
+         name="remote_comments_table"),
+    path("comments/remote/<str:server>/update/", remote_comment_views.update,
+         name="remote_comments_update"),
+    path("comments/remote/<str:server>/archive/", remote_comment_views.archive,
+         name="remote_comments_archive"),
+    path("comments/remote/<str:server>/export/", remote_comment_views.export,
+         name="remote_comments_export"),
+    path("comments/remote/<str:server>/report/", remote_comment_views.report,
+         name="remote_comments_report"),
+    path("comments/remote/<str:server>/report/<int:pk>/", remote_comment_views.report_file,
+         name="remote_comments_report_file"),
+    path("comments/remote/<str:server>/<int:pk>/", remote_comment_views.detail,
+         name="remote_comment_detail"),
+    path("comments/remote/<str:server>/<int:pk>/edit/", remote_comment_views.edit,
+         name="remote_comment_edit"),
+    path("comments/remote/<str:server>/<int:pk>/reply/", remote_comment_views.reply,
+         name="remote_comment_reply"),
+    path("comments/remote/<str:server>/<int:pk>/reproduce/", remote_comment_views.reproduce,
+         name="remote_comment_reproduce"),
+    path("comments/remote/<str:server>/<int:pk>/file/<path:name>",
+         remote_comment_views.comment_file, name="remote_comment_file"),
     path("tools/", admin_views.admin_tools_page, name="tools"),
     path("tools/remotes/add/", remote_views.remote_add, name="remote_add"),
     path("tools/remotes/<str:name>/", remote_views.remote_edit, name="remote_edit"),
@@ -87,6 +110,25 @@ urlpatterns = [
     path("api/v1/jobs/<str:ident>/stop/", api_views.job_stop, name="api_job_stop"),
     path("api/v1/jobs/<str:ident>/delete/", api_views.job_delete, name="api_job_delete"),
     path("api/v1/logs/<str:kind>/<str:ident>/", api_views.log_tail, name="api_log_tail"),
+    # the comments over the same API (launcher/comment_api.py); a comment is
+    # named by its number or its name, after the fixed paths
+    path("api/v1/comments/", comment_api.comment_list, name="api_comments"),
+    path("api/v1/comments/update/", comment_api.comment_update, name="api_comments_update"),
+    path("api/v1/comments/archive/", comment_api.comment_archive, name="api_comments_archive"),
+    path("api/v1/comments/export/", comment_api.comment_export, name="api_comments_export"),
+    path("api/v1/comments/report/", comment_api.comment_report, name="api_comments_report"),
+    path("api/v1/comments/report/<int:pk>/", comment_api.comment_report_status,
+         name="api_comments_report_status"),
+    path("api/v1/comments/report/<int:pk>/file/", comment_api.comment_report_file,
+         name="api_comments_report_file"),
+    path("api/v1/comments/<str:ident>/", comment_api.comment_detail, name="api_comment"),
+    path("api/v1/comments/<str:ident>/file/<path:name>", comment_api.comment_image,
+         name="api_comment_file"),
+    path("api/v1/comments/<str:ident>/edit/", comment_api.comment_edit, name="api_comment_edit"),
+    path("api/v1/comments/<str:ident>/reply/", comment_api.comment_reply,
+         name="api_comment_reply"),
+    path("api/v1/comments/<str:ident>/reproduce/", comment_api.comment_reproduce,
+         name="api_comment_reproduce"),
     # the old Profile page and Settings page are cards of Admin Tools
     path("profile/", RedirectView.as_view(url="/admin-tools/", query_string=True,
                                           permanent=False), name="profile"),

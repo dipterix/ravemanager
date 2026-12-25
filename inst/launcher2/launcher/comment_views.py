@@ -25,6 +25,14 @@ comment_report, its files in <data folder>/comment-reports/<action id>/),
 and Reproduce is a start Action whose `rave job start` gets
 --from-comment=<folder>. Archive marks are the launcher's own
 (CommentArchive), a person's each.
+
+What the page does to comments is in functions of a person (edit_comment(),
+reply_comment(), archive_comments(), export_response(), start_report(),
+report_response(), reproduce_check(), image_response()), which the REST
+API (launcher/comment_api.py) calls too: a remote launcher or `rave remote`
+gets the page's own rules. They raise Problem with the answer's text and
+status; render_detail() draws the panel, also from what a remote server
+gave (launcher/remote_comment_views.py).
 """
 import json
 import os
@@ -32,6 +40,7 @@ import tempfile
 import zipfile
 import shutil
 from datetime import date, datetime, timedelta, timezone as utc_zone
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.core.paginator import Paginator
@@ -56,6 +65,7 @@ from .auth import (
 from .models import Action, CommentArchive
 from .net import normal_address
 from .rave import RaveError, rave_command
+from .remote_views import remote_rows
 from .views import CANNOT_START, _error, _https_base, _local, remote_host
 
 PER_PAGE = 25
@@ -63,8 +73,11 @@ REPORT_FORMATS = ("html", "zip")
 REPORT_TITLE = "RAVE comments"
 MAX_FILTER_TAGS = 50
 MAX_IDS = 5000
+# the longest subject code a filter takes (`subject_code`)
+MAX_SUBJECT_CODE = 200
 
 NO_COMMENT = "There is no such comment."
+NO_IMAGE = "This comment has no such image."
 GONE = "This comment's files are no longer there. Update the table."
 NOTHING_TICKED = "Tick the comments first."
 TOO_MANY_TAGS = f"Choose at most {MAX_FILTER_TAGS} tags."
@@ -86,12 +99,21 @@ REPORT_GONE = "That report is no longer kept. Make it again."
 SKIPPED_ENDINGS = (".lock", ".tmp")
 
 
-class Refused(Exception):
+class Problem(Exception):
+    """What a request cannot have: `text` says why, `status` is the HTTP
+    status of the answer."""
+
+    def __init__(self, text: str, status: int = 400):
+        super().__init__(text)
+        self.text = text
+        self.status = status
+
+
+class Refused(Problem):
     """A request value that cannot be read: `text` says which, for a 400."""
 
     def __init__(self, text: str):
-        super().__init__(text)
-        self.text = text
+        super().__init__(text, 400)
 
 
 # ---- filters and the rows they give ---------------------------------------------
@@ -122,7 +144,9 @@ def _day_start(day):
 class Filters:
     """The table's filters as a request gives them (`params`: request.GET
     or request.POST). Refused when a day or the subject cannot be read; only
-    `archived=1` shows archived comments, and empty tags are left out."""
+    `archived=1` shows archived comments, and empty tags are left out.
+    `subject_code` (the subject code itself, not its key) is the REST API's:
+    `rave remote` knows the codes, the page sends keys."""
 
     def __init__(self, params):
         self.start = _day(params.get("from", ""))
@@ -133,13 +157,18 @@ class Filters:
         self.subject = params.get("subject", "").strip()
         if self.subject and not comments.SUBJECT_KEY.fullmatch(self.subject):
             raise Refused(SUBJECT_TEXT)
+        # as the index keeps a code: spaces made one
+        self.subject_code = " ".join(params.get("subject_code", "").split())
+        if len(self.subject_code) > MAX_SUBJECT_CODE:
+            raise Refused(SUBJECT_TEXT)
         self.archived = params.get("archived", "") == "1"
 
     @property
     def none(self) -> bool:
         """Whether no filter is set (then the open page draws its table
         again by itself, every minute)."""
-        return not (self.start or self.end or self.tags or self.subject or self.archived)
+        return not (self.start or self.end or self.tags or self.subject or self.subject_code
+                    or self.archived)
 
 
 def _marked(user):
@@ -170,6 +199,8 @@ def matching(user, filters: Filters):
         rows = rows.filter(**{f"{name}__gt": 0})
     if filters.subject:
         rows = rows.filter(subject_key=filters.subject)
+    if filters.subject_code:
+        rows = rows.filter(subject=filters.subject_code)
     return rows
 
 
@@ -188,18 +219,24 @@ def _ids(text: str) -> list:
     return found
 
 
-def selection(request, params):
-    """The comments a bulk action is about, newest first: with `all=1` every
-    comment that matches the request's filters, else those of `ids`; always
-    among the ones the person sees. Refused when there are none."""
+def selection_for(user, params):
+    """The comments a bulk action of `user` is about, newest first: with
+    `all=1` every comment that matches the filters of `params`, else those
+    of `ids`; always among the ones the person sees. Refused when there are
+    none."""
     if params.get("all", "") == "1":
-        rows = matching(request.user, Filters(params))
+        rows = matching(user, Filters(params))
     else:
         ids = _ids(params.get("ids", ""))
-        rows = _marked(request.user).filter(pk__in=ids) if ids else None
+        rows = _marked(user).filter(pk__in=ids) if ids else None
     if rows is None or not rows.exists():
         raise Refused(NOTHING_TICKED)
     return rows
+
+
+def selection(request, params):
+    """selection_for() of the person of `request`."""
+    return selection_for(request.user, params)
 
 
 def menus(user) -> dict:
@@ -266,24 +303,38 @@ def table_context(user, filters: Filters, number: int) -> dict:
     }
 
 
+def when_text(moment) -> str:
+    """A time as "Last updated" shows it: the time of day today, else the
+    day too; "" for None."""
+    if moment is None:
+        return ""
+    local = timezone.localtime(moment)
+    today = timezone.localdate() == local.date()
+    return local.strftime("%H:%M:%S" if today else "%Y-%m-%d %H:%M:%S")
+
+
 def updated_text() -> str:
     """When the index was last brought up to date, for "Last updated"; ""
     before the first scan."""
-    scanned = comments.last_scan()
-    if scanned is None:
-        return ""
-    local = timezone.localtime(scanned)
-    today = timezone.localdate() == local.date()
-    return local.strftime("%H:%M:%S" if today else "%Y-%m-%d %H:%M:%S")
+    return when_text(comments.last_scan())
+
+
+def last_report_action(user):
+    """The Action of the last report the person made, while it is kept (a
+    day); None without one."""
+    since = timezone.now() - timedelta(days=comments.REPORT_DAYS)
+    action = (Action.objects.filter(user=user, kind="comment_report", status="done",
+                                    created__gte=since).order_by("-pk").first())
+    if action is None or not (comments.report_dir(action.pk) / "report.html").is_file():
+        return None
+    return action
 
 
 def last_report(user) -> str:
     """Where the person downloads the last report they made, while it is
     kept (a day); "" without one."""
-    since = timezone.now() - timedelta(days=comments.REPORT_DAYS)
-    action = (Action.objects.filter(user=user, kind="comment_report", status="done",
-                                    created__gte=since).order_by("-pk").first())
-    if action is None or not (comments.report_dir(action.pk) / "report.html").is_file():
+    action = last_report_action(user)
+    if action is None:
         return ""
     return reverse("launcher:comments_report_file", args=[action.pk])
 
@@ -304,11 +355,24 @@ def _table_answer(request, filters: Filters, number: int, **more) -> JsonRespons
 
 @require_GET
 def comments_page(request):
-    """The page, with the first page of the table and no filter set."""
-    context = table_context(request.user, Filters(QueryDict("")), 1)
-    context.update(menus(request.user))
-    context.update(page="comments", updated=updated_text(),
-                   last_report=last_report(request.user))
+    """The page, with the first page of the table and no filter set. Its
+    Server menu offers this Mac and the remote servers the person saved
+    (Tools, Remote Server); `server` (one of them) opens the page on that
+    server's comments, which the page then reads
+    (launcher/remote_comment_views.py)."""
+    servers = [item["name"] for item in remote_rows(request.user)]
+    server = request.GET.get("server", "").strip()
+    if server not in servers:
+        server = ""
+    if server:
+        context = {"rows": [], "count": 0, "per_page": PER_PAGE, "tags": [], "subjects": [],
+                   "note": f"Reading the comments of {server}...", "updated": "",
+                   "last_report": ""}
+    else:
+        context = table_context(request.user, Filters(QueryDict("")), 1)
+        context.update(menus(request.user))
+        context.update(updated=updated_text(), last_report=last_report(request.user))
+    context.update(page="comments", servers=servers, server=server)
     return render(request, "launcher/comments.html", context)
 
 
@@ -326,6 +390,14 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" + ("" if count == 1 else "s")
 
 
+def update_text(found: dict) -> str:
+    """What an Update says of a scan (comments.scan()'s summary)."""
+    changes = [f"{found[key]} {word}" for key, word in (
+        ("added", "new"), ("changed", "changed"), ("removed", "removed")) if found[key]]
+    return ("Comments: " + ", ".join(changes) + "." if changes
+            else "The comments are up to date.")
+
+
 @require_POST
 def update(request):
     """Update: bring the rows up to date with the comment folders now, then
@@ -335,17 +407,35 @@ def update(request):
     except Refused as refused:
         return _error(refused.text, 400)
     found = comments.scan(retry=True)
-    changes = [f"{found[key]} {word}" for key, word in (
-        ("added", "new"), ("changed", "changed"), ("removed", "removed")) if found[key]]
-    text = ("Comments: " + ", ".join(changes) + "." if changes
-            else "The comments are up to date.")
-    return _table_answer(request, filters, number, text=text)
+    return _table_answer(request, filters, number, text=update_text(found))
 
 
 # ---- one comment --------------------------------------------------------------------
 
 def _visible(request, pk):
     return _marked(request.user).filter(pk=pk).first()
+
+
+def render_detail(row, detail: dict, *, archived: bool, can_edit: bool, file_url,
+                  server: str = "") -> str:
+    """The panel of a comment (_comment_detail.html): `row` has the fields
+    of a Comment row the panel shows, `detail` is what comments.detail()
+    gives, each reply with `mine`. `file_url(name)` is where the panel loads
+    an image of the comment from; `server` names the remote server the
+    comment is on ("" for this Mac's)."""
+    module = row.module_label or row.module_id or "Comment"
+    return render_to_string("launcher/_comment_detail.html", {
+        "row": row,
+        "detail": detail,
+        "title": f"{module} - {row.subject}" if row.subject else module,
+        "edited": bool(row.updated_at and row.created_at and row.updated_at > row.created_at),
+        "archived": archived,
+        "can_edit": can_edit,
+        "tags_text": ", ".join(detail["tags"]),
+        "screenshot_url": file_url(detail["screenshot"]) if detail["screenshot"] else "",
+        "figure_urls": [file_url(name) for name in detail["figures"]],
+        "server": server,
+    })
 
 
 def _detail_html(request, row) -> str | None:
@@ -357,16 +447,11 @@ def _detail_html(request, row) -> str | None:
     name = request.user.get_username()
     for reply in detail["replies"]:
         reply["mine"] = bool(reply["author"] and reply["author"] == name)
-    module = row.module_label or row.module_id or "Comment"
-    return render_to_string("launcher/_comment_detail.html", {
-        "row": row,
-        "detail": detail,
-        "title": f"{module} - {row.subject}" if row.subject else module,
-        "edited": bool(row.updated_at and row.created_at and row.updated_at > row.created_at),
-        "archived": CommentArchive.objects.filter(user=request.user, comment=row).exists(),
-        "can_edit": can_edit_comment(request.user, row),
-        "tags_text": ", ".join(detail["tags"]),
-    })
+    return render_detail(
+        row, detail,
+        archived=CommentArchive.objects.filter(user=request.user, comment=row).exists(),
+        can_edit=can_edit_comment(request.user, row),
+        file_url=lambda image: reverse("launcher:comment_file", args=[row.pk, image]))
 
 
 def _detail_answer(request, row, **more) -> JsonResponse:
@@ -387,18 +472,17 @@ def detail(request, pk):
     return _detail_answer(request, row)
 
 
-@require_GET
-def comment_file(request, pk, name):
-    """An image of a comment (its screenshot, a figure), under a name its
-    record lists."""
-    row = _visible(request, pk)
+def image_response(row, name: str):
+    """An image of `row` (its screenshot, a figure), under a name its record
+    lists, as the answer; else the error answer (no such comment, no such
+    image of it, a file that is gone)."""
     folder = comments.folder_of(row) if row is not None else None
     meta = comments.read_meta(folder) if folder is not None else None
     if meta is None:
         return _error(NO_COMMENT, 404)
     screenshot, figures = comments.image_names(folder, meta)
     if name not in ([screenshot] if screenshot else []) + figures:
-        return _error("This comment has no such image.", 404)
+        return _error(NO_IMAGE, 404)
     try:
         handle = open(folder / name, "rb")
     except OSError:
@@ -408,6 +492,13 @@ def comment_file(request, pk, name):
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, max-age=300"
     return response
+
+
+@require_GET
+def comment_file(request, pk, name):
+    """An image of a comment (its screenshot, a figure), under a name its
+    record lists."""
+    return image_response(_visible(request, pk), name)
 
 
 def _rave_comment(command: str, folder, data: dict) -> dict:
@@ -421,15 +512,84 @@ def _rave_comment(command: str, folder, data: dict) -> dict:
     return answer if isinstance(answer, dict) else {}
 
 
-def _folder_or_error(row):
-    """(folder, None), or (None, the answer that says why not)."""
+def comment_folder(row):
+    """The folder of a comment a person sees (`row`). Problem when there is
+    no such comment (None), or when its folder is gone: then its row goes
+    too, as the next scan would take it."""
     if row is None:
-        return None, _error(NO_COMMENT, 404)
+        raise Problem(NO_COMMENT, 404)
     folder = comments.folder_of(row)
     if folder is None or not folder.is_dir():
         comments.index_one(row)
-        return None, _error(GONE, 404)
-    return folder, None
+        raise Problem(GONE, 404)
+    return folder
+
+
+def tag_list(value) -> list:
+    """The tags an edit gives: a list of them (the REST API's), or one text
+    with them separated by commas or line breaks (the page's form). None
+    takes every tag away."""
+    if isinstance(value, (list, tuple)):
+        return comments.clean_tags([item for item in value if isinstance(item, str)])
+    text = value if isinstance(value, str) else ""
+    return comments.clean_tags(text.replace(",", "\n").split("\n"))
+
+
+def _given_text(value) -> str:
+    return value.replace("\r\n", "\n").strip() if isinstance(value, str) else ""
+
+
+def edit_comment(user, row, text, tags):
+    """Change the text and the tags (tag_list()) of the comment `row` as
+    `user`, who must be its session's owner or the launcher's owner
+    (can_edit_comment()). Gives the row read again; Problem otherwise."""
+    folder = comment_folder(row)
+    if not can_edit_comment(user, row):
+        raise Problem(EDIT_ONLY, 403)
+    text = _given_text(text)
+    if not text:
+        raise Problem(EMPTY_COMMENT, 400)
+    try:
+        _rave_comment("edit", folder, {"comment": text, "tags": tag_list(tags)})
+    except RaveError as error:
+        # rave may have written before it failed: the row says what is there
+        comments.index_one(row)
+        raise Problem(error.message, 502)
+    row = comments.index_one(row)
+    if row is None:
+        raise Problem(GONE, 404)
+    return row
+
+
+def reply_comment(user, row, text, ident=""):
+    """Add a reply of `user` to the comment `row`, or with `ident` (a reply's
+    id) change the text of that reply, which only its author may. Gives (the
+    row read again, what to say); Problem otherwise."""
+    folder = comment_folder(row)
+    text = _given_text(text)
+    if not text:
+        raise Problem(EMPTY_REPLY, 400)
+    author = user.get_username()
+    data = {"author": author, "text": text}
+    ident = ident.strip() if isinstance(ident, str) else ""
+    if ident:
+        if not comments.REPLY_ID.fullmatch(ident):
+            raise Problem(NO_REPLY, 400)
+        written = {item["id"]: item["author"] for item in comments.read_replies(folder)}
+        if ident not in written:
+            raise Problem(NO_REPLY, 404)
+        if written[ident] != author:
+            raise Problem(f"Only {written[ident]} can change this reply.", 403)
+        data["id"] = ident
+    try:
+        _rave_comment("reply", folder, data)
+    except RaveError as error:
+        comments.index_one(row)
+        raise Problem(error.message, 502)
+    row = comments.index_one(row)
+    if row is None:
+        raise Problem(GONE, 404)
+    return row, ("Saved the reply." if ident else "Added the reply.")
 
 
 @require_POST
@@ -437,25 +597,11 @@ def edit(request, pk):
     """Change a comment's text (`comment`) and tags (`tags`, separated by
     commas or line breaks; none takes them all away): its session's owner
     or the launcher's owner (can_edit_comment()). {text, html, id}."""
-    row = _visible(request, pk)
-    folder, refused = _folder_or_error(row)
-    if refused is not None:
-        return refused
-    if not can_edit_comment(request.user, row):
-        return _error(EDIT_ONLY, 403)
-    text = request.POST.get("comment", "").replace("\r\n", "\n").strip()
-    if not text:
-        return _error(EMPTY_COMMENT, 400)
-    tags = comments.clean_tags(request.POST.get("tags", "").replace(",", "\n").split("\n"))
     try:
-        _rave_comment("edit", folder, {"comment": text, "tags": tags})
-    except RaveError as error:
-        # rave may have written before it failed: the row says what is there
-        comments.index_one(row)
-        return _error(error.message, 502)
-    row = comments.index_one(row)
-    if row is None:
-        return _error(GONE, 404)
+        row = edit_comment(request.user, _visible(request, pk),
+                           request.POST.get("comment", ""), request.POST.get("tags", ""))
+    except Problem as problem:
+        return _error(problem.text, problem.status)
     return _detail_answer(request, row, text="Saved the comment.")
 
 
@@ -464,38 +610,39 @@ def reply(request, pk):
     """Add a reply (`text`) to a comment a person sees, or, with `reply` (a
     reply's id), change the text of that reply, which only its author may.
     {text, html, id}."""
-    row = _visible(request, pk)
-    folder, refused = _folder_or_error(row)
-    if refused is not None:
-        return refused
-    text = request.POST.get("text", "").replace("\r\n", "\n").strip()
-    if not text:
-        return _error(EMPTY_REPLY, 400)
-    author = request.user.get_username()
-    data = {"author": author, "text": text}
-    ident = request.POST.get("reply", "").strip()
-    if ident:
-        if not comments.REPLY_ID.fullmatch(ident):
-            return _error(NO_REPLY, 400)
-        written = {item["id"]: item["author"] for item in comments.read_replies(folder)}
-        if ident not in written:
-            return _error(NO_REPLY, 404)
-        if written[ident] != author:
-            return _error(f"Only {written[ident]} can change this reply.", 403)
-        data["id"] = ident
     try:
-        _rave_comment("reply", folder, data)
-    except RaveError as error:
-        comments.index_one(row)
-        return _error(error.message, 502)
-    row = comments.index_one(row)
-    if row is None:
-        return _error(GONE, 404)
-    return _detail_answer(request, row,
-                          text="Saved the reply." if ident else "Added the reply.")
+        row, text = reply_comment(request.user, _visible(request, pk),
+                                  request.POST.get("text", ""), request.POST.get("reply", ""))
+    except Problem as problem:
+        return _error(problem.text, problem.status)
+    return _detail_answer(request, row, text=text)
 
 
 # ---- several comments ----------------------------------------------------------------
+
+def archive_comments(user, rows, wanted: bool) -> tuple:
+    """Archive (`wanted`) or unarchive the comments `rows` for `user` only.
+    Gives (what to say, how many marks changed)."""
+    ids = list(rows.values_list("pk", flat=True))
+    if wanted:
+        marked = set()
+        for start in range(0, len(ids), 500):
+            marked.update(
+                CommentArchive.objects.filter(
+                    user=user, comment_id__in=ids[start:start + 500]
+                ).values_list("comment_id", flat=True)
+            )
+        new = [CommentArchive(user=user, comment_id=pk) for pk in ids if pk not in marked]
+        CommentArchive.objects.bulk_create(new, batch_size=500, ignore_conflicts=True)
+        count = len(new)
+        return (f"Archived {_plural(count, 'comment')}." if count else "Archived already."), count
+    count = 0
+    for start in range(0, len(ids), 500):
+        count += CommentArchive.objects.filter(
+            user=user, comment_id__in=ids[start:start + 500]
+        ).delete()[0]
+    return (f"Unarchived {_plural(count, 'comment')}." if count else "Not archived."), count
+
 
 @require_POST
 def archive(request):
@@ -505,27 +652,7 @@ def archive(request):
         rows = selection(request, request.POST)
     except Refused as refused:
         return _error(refused.text, 400)
-    wanted = request.POST.get("archive", "1") != "0"
-    ids = list(rows.values_list("pk", flat=True))
-    if wanted:
-        marked = set()
-        for start in range(0, len(ids), 500):
-            marked.update(
-                CommentArchive.objects.filter(
-                    user=request.user, comment_id__in=ids[start:start + 500]
-                ).values_list("comment_id", flat=True)
-            )
-        new = [CommentArchive(user=request.user, comment_id=pk) for pk in ids if pk not in marked]
-        CommentArchive.objects.bulk_create(new, batch_size=500, ignore_conflicts=True)
-        count = len(new)
-        text = f"Archived {_plural(count, 'comment')}." if count else "Archived already."
-    else:
-        count = 0
-        for start in range(0, len(ids), 500):
-            count += CommentArchive.objects.filter(
-                user=request.user, comment_id__in=ids[start:start + 500]
-            ).delete()[0]
-        text = f"Unarchived {_plural(count, 'comment')}." if count else "Not archived."
+    text, count = archive_comments(request.user, rows, request.POST.get("archive", "1") != "0")
     return JsonResponse({"text": text, "count": count})
 
 
@@ -555,22 +682,19 @@ def _zip_folder(archive_file, folder, prefix: str) -> int:
     return added
 
 
-def _back_with(request, text: str):
-    """A download that cannot be given: back to the page, which shows why."""
+def _back_with(request, text: str, server: str = ""):
+    """A download that cannot be given: back to the page (on the comments
+    of `server`, a remote server), which shows why."""
     messages.error(request, text)
+    if server:
+        return redirect(reverse("launcher:comments") + "?" + urlencode({"server": server}))
     return redirect("launcher:comments")
 
 
-@require_GET
-def export(request):
-    """Export: a zip of the folders of the comments of selection(), as they
-    are on disk: <session id>/<comment id>/... (vanilla RAVE's under
-    vanilla/). The browser opens this address, so what goes wrong sends it
-    back to the page with a message."""
-    try:
-        rows = selection(request, request.GET)
-    except Refused as refused:
-        return _back_with(request, refused.text)
+def export_response(rows):
+    """Export: a zip of the folders of the comments `rows`, as they are on
+    disk: <session id>/<comment id>/... (vanilla RAVE's under vanilla/), as
+    a download. Problem when no file of them is there."""
     scratch = tempfile.TemporaryFile()
     added = 0
     try:
@@ -584,37 +708,46 @@ def export(request):
                     prefix = f"vanilla/{prefix}"
                 added += _zip_folder(archive_file, folder, prefix)
         if not added:
-            scratch.close()
-            return _back_with(request, GONE)
+            raise Problem(GONE, 404)
         scratch.seek(0)
-    except Exception:
+    except BaseException:
         scratch.close()
         raise
     return FileResponse(scratch, as_attachment=True, filename=_stamp_name("rave-comments", "zip"),
                         content_type="application/zip")
 
 
-@require_POST
-def report(request):
-    """Report: one report of the comments of selection(), newest first, made
-    by `rave comment report` as an Action (202 {action, text}); its toast
-    says when it is ready, and report_file() gives it. `format`: html (one
-    file) or zip (with the Markdown it was made from)."""
-    kind = request.POST.get("format", "html")
-    if kind not in REPORT_FORMATS:
-        return _error(FORMAT_TEXT, 400)
+@require_GET
+def export(request):
+    """Export of the comments of selection() (export_response()). The
+    browser opens this address, so what goes wrong sends it back to the
+    page with a message."""
     try:
-        rows = selection(request, request.POST)
-    except Refused as refused:
-        return _error(refused.text, 400)
+        return export_response(selection(request, request.GET))
+    except Problem as problem:
+        return _back_with(request, problem.text)
+
+
+def report_text(count: int) -> str:
+    """What the start of a report of `count` comments says."""
+    return f"Making a report of {_plural(count, 'comment')}..."
+
+
+def start_report(user, rows, kind: str) -> tuple:
+    """Start one report of the comments `rows` (newest first) for `user`,
+    made by `rave comment report` as an Action (kind comment_report, target
+    `kind`: html, one file, or zip, with the Markdown it was made from); its
+    toast says when it is ready, and report_response() gives it. Gives (the
+    Action, how many comments); Problem when no folder of them is there, or
+    when the report's folder cannot be made."""
     folders = []
     for row in rows.iterator():
         folder = comments.folder_of(row)
         if folder is not None and folder.is_dir():
             folders.append(str(folder))
     if not folders:
-        return _error(GONE, 404)
-    action = new_action(request.user, "comment_report", kind, [])
+        raise Problem(GONE, 404)
+    action = new_action(user, "comment_report", kind, [])
     output = comments.report_dir(action.pk)
     try:
         # what an older report of the same number left (the numbers start
@@ -624,35 +757,48 @@ def report(request):
         output.mkdir(parents=True)
         with open(output / "input.json", "w", encoding="utf-8") as handle:
             json.dump({"comments": folders, "title": REPORT_TITLE,
-                       "by": request.user.get_username()}, handle)
+                       "by": user.get_username()}, handle)
     except OSError as error:
         action.delete()
-        return _error(f"The report's folder cannot be made: {error}", 500)
+        raise Problem(f"The report's folder cannot be made: {error}", 500)
     action.words = json.dumps(["comment", "report", f"--output={output}",
                                f"--input={output / 'input.json'}", "--json"])
     action.save(update_fields=["words"])
     get_runner().submit(action)
+    return action, len(folders)
+
+
+@require_POST
+def report(request):
+    """Report: one report of the comments of selection() (start_report()),
+    202 {action, text, url}. `format`: html or zip."""
+    kind = request.POST.get("format", "html")
+    if kind not in REPORT_FORMATS:
+        return _error(FORMAT_TEXT, 400)
+    try:
+        action, count = start_report(request.user, selection(request, request.POST), kind)
+    except Problem as problem:
+        return _error(problem.text, problem.status)
     return JsonResponse(
-        {"action": action.pk, "text": f"Making a report of {_plural(len(folders), 'comment')}...",
+        {"action": action.pk, "text": report_text(count),
          "url": reverse("launcher:comments_report_file", args=[action.pk])}, status=202)
 
 
-@require_GET
-def report_file(request, pk):
-    """The report an Action made, for the person who asked for it: report.html,
-    or for a zip report the HTML, its Markdown and the images. The browser
-    opens this address, so what goes wrong sends it back to the page."""
-    action = Action.objects.filter(pk=pk, kind="comment_report", user=request.user,
+def report_response(user, pk):
+    """The report the Action `pk` of `user` made, as a download: report.html,
+    or for a zip report the HTML, its Markdown and the images; None when it
+    is not kept (or not made yet, or not theirs)."""
+    action = Action.objects.filter(pk=pk, kind="comment_report", user=user,
                                    status="done").first()
     folder = comments.report_dir(pk)
     html = folder / "report.html"
     if action is None or not html.is_file():
-        return _back_with(request, REPORT_GONE)
+        return None
     if action.target != "zip":
         try:
             handle = open(html, "rb")
         except OSError:
-            return _back_with(request, REPORT_GONE)
+            return None
         response = FileResponse(
             handle, as_attachment=True, content_type="text/html",
             filename=_stamp_name("rave-comments-report", "html", action.created))
@@ -669,7 +815,7 @@ def report_file(request, pk):
         scratch.seek(0)
     except OSError:
         scratch.close()
-        return _back_with(request, REPORT_GONE)
+        return None
     except Exception:
         scratch.close()
         raise
@@ -677,37 +823,61 @@ def report_file(request, pk):
                         filename=_stamp_name("rave-comments-report", "zip", action.created))
 
 
+@require_GET
+def report_file(request, pk):
+    """The report an Action made, for the person who asked for it
+    (report_response()). The browser opens this address, so what goes wrong
+    sends it back to the page."""
+    response = report_response(request.user, pk)
+    return response if response is not None else _back_with(request, REPORT_GONE)
+
+
 # ---- reproduce -----------------------------------------------------------------------
 
-@require_POST
-def reproduce(request, pk):
-    """Reproduce: a new RAVE session of the person, started at once, whose
-    module the comment was made in gets the comment's saved pipeline
-    settings (`rave job start --from-comment=<folder>`). Its profile is the
-    person's default one; its group is the group of the comment's session
-    when the person belongs to it (and it is enabled), else none; its host
-    is 127.0.0.1 with HTTPS or from this Mac, else the address of this Mac
-    the person reached the launcher at. 202 {action, text}."""
-    user = request.user
-    row = _visible(request, pk)
-    folder, refused = _folder_or_error(row)
-    if refused is not None:
-        return refused
+def reproduce_check(user, row) -> tuple:
+    """What a Reproduce of the comment `row` by `user` starts from: (its
+    folder, the profile, the group). The profile is the person's default
+    one; the group is the group of the comment's session when the person
+    belongs to it (and it is enabled), else None. Problem when the comment
+    has no saved pipeline settings, or the person may not start sessions."""
+    folder = comment_folder(row)
     if not row.has_settings:
-        return _error(NO_SETTINGS.format(ident=row.comment_id), 400)
+        raise Problem(NO_SETTINGS.format(ident=row.comment_id), 400)
     if user.is_superuser:
         profile = default_profile_for(user)
         if profile is None:
-            return _error(NO_PROFILE, 403)
+            raise Problem(NO_PROFILE, 403)
     else:
         profile = allowed_profile(user)
         if profile is None:
-            return _error(CANNOT_START, 403)
+            raise Problem(CANNOT_START, 403)
     group = None
     if row.group_id is not None and user.groups.filter(pk=row.group_id).exists():
         ok, group = resolve_session_group(user, row.group.name)
         if not ok:
             group = None
+    return folder, profile, group
+
+
+def reproduce_text(row) -> str:
+    """What the start of a Reproduce of `row` says."""
+    return f"Starting a RAVE session with the settings of {row.comment_id}..."
+
+
+@require_POST
+def reproduce(request, pk):
+    """Reproduce: a new RAVE session of the person, started at once, whose
+    module the comment was made in gets the comment's saved pipeline
+    settings (`rave job start --from-comment=<folder>`), with the profile
+    and the group of reproduce_check(); its host is 127.0.0.1 with HTTPS or
+    from this Mac, else the address of this Mac the person reached the
+    launcher at. 202 {action, text, module}."""
+    user = request.user
+    row = _visible(request, pk)
+    try:
+        folder, profile, group = reproduce_check(user, row)
+    except Problem as problem:
+        return _error(problem.text, problem.status)
     https_active = bool(_https_base())
     host = "127.0.0.1" if https_active or _local(request) else remote_host(request)
     words = start_words(profile=profile, host=host, port="", session="",
@@ -717,6 +887,5 @@ def reproduce(request, pk):
                         from_comment=str(folder))
     action = new_action(user, "start", "", words, group=group)
     get_runner().submit(action)
-    text = f"Starting a RAVE session with the settings of {row.comment_id}..."
-    return JsonResponse({"action": action.pk, "text": text, "module": row.module_id},
+    return JsonResponse({"action": action.pk, "text": reproduce_text(row), "module": row.module_id},
                         status=202)

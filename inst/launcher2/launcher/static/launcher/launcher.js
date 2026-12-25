@@ -132,12 +132,9 @@
     aboutModules: '/about/modules/',
     aboutModule: '/about/module/',
     aboutOpenLogs: '/about/open-logs/',
-    comments: '/comments/',
-    commentsTable: '/comments/table/',
-    commentsUpdate: '/comments/update/',
-    commentsArchive: '/comments/archive/',
-    commentsExport: '/comments/export/',
-    commentsReport: '/comments/report/'
+    // the comments of this Mac; a remote server's are under
+    // /comments/remote/<name>/ (commentsBase())
+    comments: '/comments/'
   };
   var STATE_MS = 3000;
   var SOON_MS = 1000;
@@ -2846,9 +2843,19 @@
   // id across pages and redraws; "Select all N matching" stands for every
   // comment that matches the filters, on all pages: the launcher applies the
   // filters again itself. A change of the filters unticks everything, so a
-  // bulk action never takes a row that is no longer shown.
+  // bulk action never takes a row that is no longer shown. The Server menu
+  // shows the comments of a remote server instead: the same requests, under
+  // /comments/remote/<name>/, which this Mac's launcher passes on to it.
   var REDRAW_MS = 60000;
   var commentsUi = null;
+
+  // Where the comments are read from: this Mac's, or those of the remote
+  // server the Server menu chose
+  function commentsBase() {
+    return commentsUi.server
+      ? URLS.comments + 'remote/' + encodeURIComponent(commentsUi.server) + '/'
+      : URLS.comments;
+  }
 
   function commentFilters() {
     var params = new URLSearchParams();
@@ -3063,8 +3070,8 @@
     var params = commentFilters();
     params.append('page', String(options.page || commentsUi.page));
     var asked = options.update
-      ? request('POST', URLS.commentsUpdate, params)
-      : request('GET', URLS.commentsTable + '?' + params.toString());
+      ? request('POST', commentsBase() + 'update/', params)
+      : request('GET', commentsBase() + 'table/?' + params.toString());
     return asked.then(function (answer) {
       commentsUi.loading--;
       if (options.update && answer.ok && answer.data.text) {
@@ -3123,6 +3130,40 @@
     loadComments({ page: 1 });
   }
 
+  // Another choice in the Server menu ("" for this Mac): its comments from
+  // the first page, with no filter set, nothing ticked and the panel
+  // closed. The rows shown go at once: a click on one of them would open
+  // the comment of the same number on the other server. The address keeps
+  // the choice (?server=), so that a reload stays on it.
+  function switchServer(name) {
+    commentsUi.server = name;
+    try {
+      var address = new URL(window.location.href);
+      if (name) {
+        address.searchParams.set('server', name);
+      } else {
+        address.searchParams.delete('server');
+      }
+      window.history.replaceState(window.history.state, '',
+        address.pathname + address.search + address.hash);
+    } catch (e) {
+      logError(e);
+    }
+    setCommentOpen(false);
+    commentsUi.form.reset();
+    showLastReport('');
+    commentsUi.box.textContent = '';
+    var note = document.createElement('p');
+    note.className = 'text-muted my-1';
+    note.setAttribute('data-launcher-comments-note', '');
+    note.textContent = name ? 'Reading the comments of ' + name + '...' : 'Reading the comments...';
+    commentsUi.box.appendChild(note);
+    commentsUi.count = 0;
+    commentsUi.page = 1;
+    filtersChanged();
+    syncComments();
+  }
+
   // -- the panel of one comment
 
   function setCommentOpen(open) {
@@ -3153,7 +3194,7 @@
   // commentsUi.open stay on the comment shown before.
   function openComment(id, keep) {
     var token = ++commentsUi.openToken;
-    request('GET', URLS.comments + encodeURIComponent(id) + '/').then(function (answer) {
+    request('GET', commentsBase() + encodeURIComponent(id) + '/').then(function (answer) {
       if (token !== commentsUi.openToken) {
         return;
       }
@@ -3237,10 +3278,13 @@
     if (submit && submit.disabled) {
       return;
     }
-    var url = URLS.comments + encodeURIComponent(id) + '/' + kind + '/';
+    var base = commentsBase();
+    var url = base + encodeURIComponent(id) + '/' + kind + '/';
     commentPost(url, new URLSearchParams(new FormData(form)), submit,
       function (data) {
-        if (commentsUi.open === id && typeof data.html === 'string') {
+        // the panel still shows that comment (the same number on another
+        // server is another comment)
+        if (commentsUi.open === id && commentsBase() === base && typeof data.html === 'string') {
           var top = commentsUi.body.scrollTop;
           showComment(data);
           commentsUi.body.scrollTop = top;
@@ -3252,7 +3296,7 @@
 
   function archiveComments(params, archive, button, done) {
     params.append('archive', archive ? '1' : '0');
-    commentPost(URLS.commentsArchive, params, button, function (data) {
+    commentPost(commentsBase() + 'archive/', params, button, function (data) {
       showToast('success', data.text, 'comments-archive');
       done();
     });
@@ -3260,20 +3304,24 @@
 
   // The browser opens the zip's address: the page stays, the download starts
   function exportComments(params) {
-    window.location.assign(URLS.commentsExport + '?' + params.toString());
+    window.location.assign(commentsBase() + 'export/?' + params.toString());
   }
 
   // A report is made in the background: its toast (of /state/) says when it
   // is ready, and then its download starts, if this page is still open
   function reportComments(params, format, button) {
     params.append('format', format);
-    commentPost(URLS.commentsReport, params, button, function (data) {
+    var base = commentsBase();
+    commentPost(base + 'report/', params, button, function (data) {
       var key = actionKey(data);
       showToast('info', data.text, key);
       if (key && typeof data.url === 'string') {
         onActionDone(key, function (toast) {
           if (toast && toast.level === 'success') {
-            showLastReport(data.url);
+            // the link is of the comments shown: those of the same server
+            if (commentsUi && commentsBase() === base) {
+              showLastReport(data.url);
+            }
             window.location.assign(data.url);
           }
         });
@@ -3286,7 +3334,7 @@
   // names its job, and the job's toast, once the session runs, where
   // (commentsToast())
   function reproduceComment(button) {
-    var url = URLS.comments + encodeURIComponent(commentsUi.open) + '/reproduce/';
+    var url = commentsBase() + encodeURIComponent(commentsUi.open) + '/reproduce/';
     commentPost(url, {}, button, function (data) {
       var key = actionKey(data);
       showToast('info', data.text, key);
@@ -3539,10 +3587,26 @@
       // the jobs of the sessions Reproduce started, until they run
       jobs: {},
       tagsDrawn: '',
-      subjectsDrawn: ''
+      subjectsDrawn: '',
+      // the remote server whose comments are shown ("" for this Mac's)
+      server: ''
     };
     // A page that the browser brings back (Back) keeps its form's values
     commentsUi.form.reset();
+    // The Server menu shows what the page was drawn for (?server=), not a
+    // choice the browser kept from before a reload
+    var serverMenu = root.querySelector('[data-launcher-comments-server]');
+    if (serverMenu) {
+      for (var k = 0; k < serverMenu.options.length; k++) {
+        if (serverMenu.options[k].defaultSelected) {
+          serverMenu.value = serverMenu.options[k].value;
+        }
+      }
+      commentsUi.server = serverMenu.value;
+      serverMenu.addEventListener('change', function () {
+        switchServer(serverMenu.value);
+      });
+    }
     root.addEventListener('click', clickComments);
     root.addEventListener('change', changeComments);
     root.addEventListener('keydown', function (evt) {
@@ -3572,6 +3636,10 @@
     syncComments();
     showTagCount();
     scheduleCommentRedraw();
+    // a server's comments are read once the page shows
+    if (commentsUi.server) {
+      loadComments({ page: 1 });
+    }
   }
 
   // ---- the theme ------------------------------------------------------------------

@@ -1,10 +1,14 @@
 """Start, Stop and Delete (Apps), the jobs of Configuration and the reports
 of Comments (kind "comment_report") as Action rows, run by worker threads
 through `rave`; the HTTPS requests of Admin Tools (kind "https") through
-frontend.https_action()."""
+frontend.https_action(); and the waits for a remote server's comments
+(launcher/remote_comment_views.py): until its report is ready (kind
+remote_report) or the session its Reproduce started runs (kind
+remote_reproduce), through its REST API."""
 import json
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from django.utils import timezone
@@ -12,9 +16,24 @@ from django.utils import timezone
 from . import comments
 from .models import Action, PendingSessionGroup, Toast
 from .rave import RaveError, rave_command
+from .remote_client import RemoteError, client_for_user_remote
 from .tls import TlsError
 
 logger = logging.getLogger("launcher")
+
+REMOTE_KINDS = ("remote_report", "remote_reproduce")
+# how long a remote server's report is waited for, and how often it is asked
+REPORT_WAIT = 2 * 3600.0
+REPORT_EVERY = 5.0
+# how long the session of a remote Reproduce is waited for, and how long one
+# request waits on the server (its job view waits up to 60 s)
+SESSION_WAIT = 600.0
+SESSION_STEP = 30.0
+# the answers a server gives again when asked again
+FINAL_STATUSES = (400, 401, 403, 404)
+# the clock and the pause of the waits (the tests' own)
+_clock = time.monotonic
+_sleep = time.sleep
 
 
 def start_words(*, profile, host, port, session, owner, client, open_browser, from_comment=""):
@@ -88,6 +107,21 @@ def action_toast(action):
             return "success", "The report of %d comment%s is ready." % (
                 count, "" if count == 1 else "s")
         return "success", "The report is ready."
+    if action.kind == "remote_report":
+        server, _, _, count = _remote_words(action)
+        count = int(count) if count.isdigit() else 0
+        return "success", "The report of %d comment%s on %s is ready." % (
+            count, "" if count == 1 else "s", server)
+    if action.kind == "remote_reproduce":
+        server, job_id = _remote_words(action)[:2]
+        job = _job_of(action)
+        session = job.get("session_id") or "The new session"
+        if job.get("status") == "running":
+            if job.get("url"):
+                return "success", "%s runs on %s at %s." % (session, server, job.get("url"))
+            return "success", "%s runs on %s." % (session, server)
+        return "info", "%s on %s (%s) has not started yet: Apps shows it once it runs." % (
+            session, server, job_id)
     lines = [line.strip() for line in action.output.splitlines() if line.strip()]
     if action.kind == "delete" and action.target == "all-inactive":
         # Delete inactive (Settings, the card Jobs): how many, not a line a job
@@ -100,7 +134,81 @@ def action_toast(action):
 def _toast_job(action):
     if action.kind in ("start", "job"):
         return str(_job_of(action).get("job") or "")
+    if action.kind == "remote_report":
+        # its target is a server's name
+        return ""
     return action.target if action.target.startswith("job-") else ""
+
+
+def _remote_words(action) -> list:
+    """The words of a remote Action, as texts: [server, the server's report
+    or job, ...]."""
+    try:
+        words = json.loads(action.words)
+    except ValueError:
+        words = []
+    words = [str(word) for word in words] if isinstance(words, list) else []
+    return words + [""] * (4 - len(words))
+
+
+def _wait_report(client, report_id: str) -> str:
+    """Wait until the server's report `report_id` is ready: the text of its
+    status. RemoteError when it failed, is gone, or is not ready after
+    REPORT_WAIT seconds; a server that does not answer is asked again."""
+    deadline = _clock() + REPORT_WAIT
+    while True:
+        try:
+            data = client.comment_report_status(report_id)
+        except RemoteError as error:
+            if error.status in FINAL_STATUSES or _clock() >= deadline:
+                raise
+            data = {}
+        status = str(data.get("status") or "")
+        text = str(data.get("text") or "")
+        if status == "done" and data.get("ready") is True:
+            return text
+        if status in ("done", "failed"):
+            raise RemoteError(text or "The report could not be made.")
+        if _clock() >= deadline:
+            raise RemoteError("The report is not ready after %d hours." % (REPORT_WAIT // 3600))
+        _sleep(REPORT_EVERY)
+
+
+def _wait_session(client, job_id: str) -> dict:
+    """Wait until the server's job `job_id` (a new RAVE session) runs: its
+    record, as the server's job view gives it; the record as it is when it
+    still starts after SESSION_WAIT seconds. RemoteError when the job ended
+    before it ran."""
+    deadline = _clock() + SESSION_WAIT
+    while True:
+        wait = max(0.0, min(SESSION_STEP, deadline - _clock()))
+        try:
+            data = client.job_show(job_id, timeout=wait)
+        except RemoteError as error:
+            if error.status in FINAL_STATUSES or _clock() >= deadline:
+                raise
+            _sleep(REPORT_EVERY)
+            continue
+        status = str(data.get("status") or "")
+        if status == "running":
+            return data
+        if status in ("done", "failed", "stopped"):
+            why = str(data.get("error") or data.get("message") or "")
+            raise RemoteError("The session did not start (%s)%s" % (
+                status, ": " + why if why else "."))
+        if _clock() >= deadline:
+            return data
+        _sleep(1.0)
+
+
+def _run_remote(action) -> str:
+    """The output of a remote Action: the text of the server's report, or
+    the record of the job of its new session (JSON)."""
+    server, ident = _remote_words(action)[:2]
+    _, client = client_for_user_remote(action.user, server)
+    if action.kind == "remote_report":
+        return _wait_report(client, ident)
+    return json.dumps(_wait_session(client, ident))
 
 
 def _unexpected(action, error):
@@ -133,6 +241,8 @@ def run_action(action_id, rave=None):
         if action.kind == "https":
             from .frontend import https_action
             action.output = https_action(json.loads(action.words))
+        elif action.kind in REMOTE_KINDS:
+            action.output = _run_remote(action)
         else:
             rave = rave or rave_command()
             if action.kind == "delete":
@@ -148,6 +258,9 @@ def run_action(action_id, rave=None):
         action.status = "failed"
     except TlsError as error:
         action.output = str(error)
+        action.status = "failed"
+    except RemoteError as error:
+        action.output = "%s: %s" % (_remote_words(action)[0], error.message)
         action.status = "failed"
     except Exception as error:
         _unexpected(action, error)
@@ -184,25 +297,35 @@ def _wake_poller(action):
 
 
 class ActionRunner:
-    """Runs Actions off the request: four workers, and one more for the
-    reports of comments, which run one at a time. A report waits for R,
-    rmarkdown and pandoc over any number of comments, and must never hold
-    the workers that start, stop and delete sessions. A runner given one
-    `executor` only (the tests') keeps everything in it."""
+    """Runs Actions off the request: four workers, one more for the reports
+    of comments, which run one at a time, and four for the waits for remote
+    servers. A report waits for R, rmarkdown and pandoc over any number of
+    comments, and a wait for a remote server's report may last hours: they
+    must never hold the workers that start, stop and delete sessions. A
+    runner given one `executor` only (the tests') keeps everything in it."""
 
     def __init__(self, executor=None, on_done=None, close_connections=True,
-                 report_executor=None):
+                 report_executor=None, remote_executor=None):
         if report_executor is None:
             report_executor = executor or ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="launcher-report")
+        if remote_executor is None:
+            remote_executor = executor or ThreadPoolExecutor(
+                max_workers=4, thread_name_prefix="launcher-remote-wait")
         self.executor = executor or ThreadPoolExecutor(
             max_workers=4, thread_name_prefix="launcher-action")
         self.report_executor = report_executor
+        self.remote_executor = remote_executor
         self.on_done = on_done or _wake_poller
         self.close_connections = close_connections
 
     def submit(self, action):
-        executor = self.report_executor if action.kind == "comment_report" else self.executor
+        if action.kind == "comment_report":
+            executor = self.report_executor
+        elif action.kind in REMOTE_KINDS:
+            executor = self.remote_executor
+        else:
+            executor = self.executor
         return executor.submit(self._work, action.pk)
 
     def _work(self, action_id):

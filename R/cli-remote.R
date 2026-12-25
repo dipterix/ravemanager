@@ -448,24 +448,27 @@ remote_curl_escape <- function(text) {
   gsub("\"", "\\\\\"", text)
 }
 
-remote_http <- function(target, method, path, body = NULL, timeout = 15) {
+# Runs curl for `method` `path` of the remote launcher of `target`, its token
+# in a 0600 config file (never on the command line), the answer's body
+# written to `out_file`; `body` (a list) goes as JSON. Gives the HTTP status
+# (NA when curl gives none); stops when curl cannot reach the server.
+remote_curl <- function(target, method, path, body, timeout, accept, out_file) {
   curl <- remote_curl_bin()
   if (!nzchar(curl)) {
     stop("curl is not available.", call. = FALSE)
   }
   url <- paste0(remote_validate_url(target$url, insecure = isTRUE(target$insecure)), path)
   cfg <- tempfile("rave-curl-cfg-")
-  out_file <- tempfile("rave-curl-out-")
   err_file <- tempfile("rave-curl-err-")
   body_file <- NULL
-  on.exit(unlink(c(cfg, out_file, err_file, body_file)), add = TRUE)
-  file.create(cfg, out_file, err_file)
-  Sys.chmod(c(cfg, out_file, err_file), "0600", use_umask = FALSE)
+  on.exit(unlink(c(cfg, err_file, body_file)), add = TRUE)
+  file.create(cfg, err_file)
+  Sys.chmod(c(cfg, err_file), "0600", use_umask = FALSE)
 
   cfg_lines <- c(
     sprintf('url = "%s"', remote_curl_escape(url)),
     sprintf('request = "%s"', method),
-    'header = "Accept: application/json"',
+    sprintf('header = "Accept: %s"', accept),
     sprintf('header = "Authorization: Bearer %s"', remote_curl_escape(target$token)),
     sprintf('max-time = "%s"', as.integer(max(5, ceiling(timeout))))
   )
@@ -497,9 +500,14 @@ remote_http <- function(target, method, path, body = NULL, timeout = 15) {
     stop(sprintf("Could not reach %s: %s", target$url, if (nzchar(err_txt)) err_txt else paste("curl status", status)),
          call. = FALSE)
   }
-  http_code <- suppressWarnings(as.integer(trimws(paste(code_out, collapse = ""))))
-  raw_body <- if (file.exists(out_file) && file.info(out_file)$size > 0) {
-    paste(readLines(out_file, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+  suppressWarnings(as.integer(trimws(paste(code_out, collapse = ""))))
+}
+
+# The answer in `file` as text ("" when there is none), and as JSON (NULL
+# when it is not JSON)
+remote_answer <- function(file) {
+  raw_body <- if (file.exists(file) && file.info(file)$size > 0) {
+    paste(readLines(file, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
   } else {
     ""
   }
@@ -507,17 +515,61 @@ remote_http <- function(target, method, path, body = NULL, timeout = 15) {
     if (nzchar(raw_body)) asNamespace("jsonlite")$fromJSON(raw_body, simplifyVector = FALSE) else list(),
     error = function(e) NULL
   )
+  list(text = raw_body, json = parsed)
+}
+
+# Stops with why the server refused: the `error` of its JSON answer, else
+# its HTTP status
+remote_refused <- function(parsed, http_code) {
+  msg <- if (is.list(parsed) && !is.null(parsed$error)) as.character(parsed$error) else ""
+  if (!nzchar(msg)) {
+    msg <- sprintf("Remote server returned HTTP %s.", if (is.na(http_code)) "error" else http_code)
+  }
+  stop(msg, call. = FALSE)
+}
+
+remote_http <- function(target, method, path, body = NULL, timeout = 15) {
+  out_file <- tempfile("rave-curl-out-")
+  on.exit(unlink(out_file), add = TRUE)
+  file.create(out_file)
+  Sys.chmod(out_file, "0600", use_umask = FALSE)
+  http_code <- remote_curl(target, method, path, body, timeout, "application/json", out_file)
+  parsed <- remote_answer(out_file)$json
   if (is.na(http_code) || http_code < 200L || http_code >= 300L) {
-    msg <- if (is.list(parsed) && !is.null(parsed$error)) as.character(parsed$error) else ""
-    if (!nzchar(msg)) {
-      msg <- sprintf("Remote server returned HTTP %s.", if (is.na(http_code)) "error" else http_code)
-    }
-    stop(msg, call. = FALSE)
+    remote_refused(parsed, http_code)
   }
   if (is.null(parsed)) {
     stop(sprintf("Remote server returned invalid JSON (HTTP %d).", http_code), call. = FALSE)
   }
   parsed
+}
+
+# GETs the file at `path` of the remote launcher into `output`, written whole
+# (through a temporary file beside it, renamed when complete); stops with the
+# server's error when it refuses. Gives the number of bytes.
+remote_download <- function(target, path, output, timeout = 1800) {
+  if (dir.exists(output)) {
+    stop(sprintf("%s is a folder: --output names the file to write.", output), call. = FALSE)
+  }
+  folder <- dirname(normalizePath(output, mustWork = FALSE))
+  if (!dir.exists(folder)) {
+    stop(sprintf("There is no folder %s to write %s in.", folder, basename(output)), call. = FALSE)
+  }
+  part <- tempfile(paste0(".", basename(output), "-"), tmpdir = folder)
+  on.exit(unlink(part), add = TRUE)
+  http_code <- remote_curl(target, "GET", path, NULL, timeout, "*/*", part)
+  if (is.na(http_code) || http_code < 200L || http_code >= 300L) {
+    remote_refused(remote_answer(part)$json, http_code)
+  }
+  if (!file.exists(part)) {
+    file.create(part)
+  }
+  if (!file.rename(part, output)) {
+    if (!file.copy(part, output, overwrite = TRUE)) {
+      stop(sprintf("Could not write %s.", output), call. = FALSE)
+    }
+  }
+  file.info(output)$size
 }
 
 # ---- Option & target resolution ---------------------------------------------
@@ -922,6 +974,379 @@ cli_remote_job <- function(words, options, ctx) {
     return(0L)
   }
   stop("Usage: rave remote --remote=<name> job list|show|wait|stop|delete|log ...", call. = FALSE)
+}
+
+# ---- `rave remote ... comment`: a remote launcher's comments ------------------
+#
+# What the server's Comments page shows and does, for the token's account, by
+# the server's own rules (its REST API, launcher/comment_api.py). A comment is
+# named by the number `comment list` prints or by its name (comment-...).
+
+remote_comment_usage <- paste0(
+  "Usage: rave remote --remote=<name> comment list|show|update|edit|reply|archive|",
+  "unarchive|export|report|reproduce ..."
+)
+remote_comment_id_pattern <- "^comment-[0-9]{6}T[0-9]{6}-[a-z0-9]{4}$"
+remote_comment_filter_opts <- c("from", "to", "tag", "subject", "archived")
+# a report: how often it is asked for while the server makes it
+remote_report_every <- 2
+
+# The tests' own pause
+remote_sleep <- function(seconds) {
+  Sys.sleep(seconds)
+}
+
+# "?name=value&..." of `fields`, a named list whose values are texts (a vector
+# repeats its name); "" without any
+remote_query <- function(fields) {
+  pairs <- unlist(lapply(names(fields), function(name) {
+    vapply(as.character(fields[[name]]), function(value) {
+      paste0(utils::URLencode(name, reserved = TRUE), "=", utils::URLencode(value, reserved = TRUE))
+    }, "", USE.NAMES = FALSE)
+  }))
+  if (length(pairs)) paste0("?", paste(pairs, collapse = "&")) else ""
+}
+
+# The filters as the server takes them: from, to (days), tag (every --tag: a
+# comment must carry all), subject_code (--subject), archived
+remote_comment_filters <- function(options) {
+  fields <- list()
+  for (name in c("from", "to")) {
+    value <- command_option(options, name)
+    if (nzchar(value)) fields[[name]] <- value
+  }
+  tags <- unname(options[names(options) == "tag"])
+  tags <- tags[nzchar(tags)]
+  if (length(tags)) fields$tag <- tags
+  subject <- command_option(options, "subject")
+  if (nzchar(subject)) fields$subject_code <- subject
+  if (identical(command_option(options, "archived"), "true")) fields$archived <- "1"
+  fields
+}
+
+# A comment as a path part: a number or a comment's name; stops otherwise
+remote_comment_ident <- function(word) {
+  if (!grepl("^[0-9]+$", word) && !grepl(remote_comment_id_pattern, word)) {
+    stop(sprintf("rave remote comment: name a comment by its number (comment list) or its name (comment-...), not '%s'.",
+                 word), call. = FALSE)
+  }
+  utils::URLencode(word, reserved = TRUE)
+}
+
+# What a command on several comments takes: the comments `words` names (the
+# server's numbers; a name is looked up), or with --all every comment that
+# matches the filters. A named list for the server.
+remote_comment_selection <- function(target, words, options, command) {
+  all <- identical(command_option(options, "all"), "true")
+  filters <- remote_comment_filters(options)
+  if (all == (length(words) > 0L) || (!all && length(filters))) {
+    stop(sprintf("Usage: rave remote --remote=<name> comment %s <comment>... | --all [--from=<day>] [--to=<day>] [--tag=<tag>]... [--subject=<code>] [--archived]",
+                 command), call. = FALSE)
+  }
+  if (all) {
+    return(c(list(all = "1"), filters))
+  }
+  ids <- vapply(words, function(word) {
+    ident <- remote_comment_ident(word)
+    if (grepl("^[0-9]+$", word)) {
+      return(word)
+    }
+    found <- remote_http(target, "GET", sprintf("/api/v1/comments/%s/", ident))
+    as.character(found$id)
+  }, "", USE.NAMES = FALSE)
+  list(ids = paste(ids, collapse = ","))
+}
+
+# A selection as a JSON object: a name with several values as an array
+remote_comment_body <- function(fields) {
+  lapply(fields, function(value) if (length(value) > 1L) as.list(value) else value)
+}
+
+# An ISO time of the server as "YYYY-MM-DD HH:MM" on this computer's clock;
+# the text itself when it cannot be read
+remote_time_text <- function(text) {
+  text <- as.character(text %||% "")
+  if (!nzchar(text)) {
+    return("")
+  }
+  plain <- sub("([+-][0-9]{2}):([0-9]{2})$", "\\1\\2", sub("Z$", "+0000", text))
+  time <- as.POSIXct(plain, format = "%Y-%m-%dT%H:%M:%OS%z", tz = "UTC")
+  if (is.na(time)) text else format(time, "%Y-%m-%d %H:%M", tz = "")
+}
+
+remote_cut <- function(text, width) {
+  text <- gsub("[[:space:]]+", " ", trimws(as.character(text %||% "")))
+  if (nchar(text) > width) paste0(substr(text, 1L, width - 3L), "...") else text
+}
+
+remote_tags_text <- function(tags) {
+  paste(as.character(unlist(tags)), collapse = ", ")
+}
+
+# The input file of edit and reply (--input): a JSON object
+remote_comment_input <- function(options, command) {
+  file <- command_option(options, "input")
+  if (!nzchar(file)) {
+    stop(sprintf("rave remote comment %s needs --input=<json file>.", command), call. = FALSE)
+  }
+  if (!file.exists(file) || dir.exists(file)) {
+    stop(sprintf("rave remote comment %s: no input file at %s", command, file), call. = FALSE)
+  }
+  input <- tryCatch(asNamespace("jsonlite")$fromJSON(file, simplifyVector = FALSE), error = function(e) NULL)
+  if (!is.list(input) || (length(input) && is.null(names(input)))) {
+    stop(sprintf("rave remote comment %s: %s is not a JSON object.", command, file), call. = FALSE)
+  }
+  input
+}
+
+remote_comment_output <- function(options, command) {
+  output <- command_option(options, "output")
+  if (!nzchar(output)) {
+    stop(sprintf("rave remote comment %s needs --output=<file>.", command), call. = FALSE)
+  }
+  output
+}
+
+remote_comment_list <- function(target, words, options, ctx) {
+  cli_allow(options, c(remote_target_opts, remote_comment_filter_opts, "page"), "remote comment list")
+  if (length(words)) {
+    stop("Usage: rave remote --remote=<name> comment list [--from=<day>] [--to=<day>] [--tag=<tag>]... [--subject=<code>] [--archived] [--page=<n>]",
+         call. = FALSE)
+  }
+  fields <- remote_comment_filters(options)
+  page <- command_option(options, "page")
+  if (nzchar(page)) fields$page <- page
+  res <- remote_http(target, "GET", paste0("/api/v1/comments/", remote_query(fields)))
+  if (ctx$json) {
+    cli_out(cli_json(res))
+    return(0L)
+  }
+  rows <- res$comments %||% list()
+  if (!length(rows)) {
+    cli_out(if (length(remote_comment_filters(options))) "No comment matches these filters." else "No comments.")
+    return(0L)
+  }
+  table_rows <- lapply(rows, function(row) {
+    c(as.character(row$id %||% ""), remote_time_text(row$created), row$author %||% "",
+      row$subject %||% "", row$module %||% "", remote_tags_text(row$tags),
+      as.character(row$replies %||% 0L), paste0(if (isTRUE(row$archived)) "(archived) " else "",
+                                                remote_cut(row$preview, 60L)))
+  })
+  cli_out(c(
+    cli_table(table_rows, c("ID", "DATE", "AUTHOR", "SUBJECT", "MODULE", "TAGS", "REPLIES", "COMMENT")),
+    sprintf("Page %s of %s, %s comment%s.", res$page %||% 1L, res$pages %||% 1L, res$count %||% 0L,
+            if (identical(as.integer(res$count %||% 0L), 1L)) "" else "s")
+  ))
+  0L
+}
+
+remote_comment_show <- function(target, words, options, ctx) {
+  cli_allow(options, remote_target_opts, "remote comment show")
+  if (length(words) != 1L) {
+    stop("Usage: rave remote --remote=<name> comment show <comment>", call. = FALSE)
+  }
+  res <- remote_http(target, "GET", sprintf("/api/v1/comments/%s/", remote_comment_ident(words[[1]])))
+  if (ctx$json) {
+    cli_out(cli_json(res))
+    return(0L)
+  }
+  module <- as.character(res$module_label %||% "")
+  fields <- list(
+    Comment = sprintf("%s (%s)", res$id %||% "", res$comment_id %||% ""),
+    Session = res$session %||% "",
+    Author = res$author %||% "",
+    Created = remote_time_text(res$created)
+  )
+  if (isTRUE(res$edited)) {
+    fields$Changed <- remote_time_text(res$updated)
+  }
+  fields <- c(fields, list(
+    Tags = remote_tags_text(res$tags),
+    Subject = res$subject %||% "",
+    Module = if (nzchar(module)) module else res$module %||% "",
+    Archived = if (isTRUE(res$archived)) "yes" else "no",
+    Settings = if (isTRUE(res$has_settings)) "saved (it can be reproduced)" else "none",
+    Editable = if (isTRUE(res$can_edit)) "yes" else "no"
+  ))
+  replies <- vapply(res$replies %||% list(), function(reply) {
+    sprintf("  %s, %s: %s", reply$author %||% "", remote_time_text(reply$created_at),
+            gsub("\n", "\n    ", as.character(reply$text %||% ""), fixed = TRUE))
+  }, "")
+  cli_out(c(
+    cli_record(fields), "", as.character(res$comment %||% ""), "",
+    if (length(replies)) c("Replies:", replies) else "No replies."
+  ))
+  0L
+}
+
+remote_comment_update <- function(target, words, options, ctx) {
+  cli_allow(options, remote_target_opts, "remote comment update")
+  if (length(words)) {
+    stop("Usage: rave remote --remote=<name> comment update", call. = FALSE)
+  }
+  res <- remote_http(target, "POST", "/api/v1/comments/update/", body = list(), timeout = 330)
+  cli_out(if (ctx$json) cli_json(res) else (res$text %||% ""))
+  0L
+}
+
+# `edit <comment> --input=<file>`: `comment` (its text) and `tags` (an array;
+# an empty one takes them all away), as for `rave comment edit`: what the
+# input leaves out stays
+remote_comment_edit <- function(target, words, options, ctx) {
+  cli_allow(options, c(remote_target_opts, "input"), "remote comment edit")
+  if (length(words) != 1L) {
+    stop("Usage: rave remote --remote=<name> comment edit <comment> --input=<json file>", call. = FALSE)
+  }
+  ident <- remote_comment_ident(words[[1]])
+  input <- remote_comment_input(options, "edit")
+  given <- intersect(c("comment", "tags"), names(input))
+  if (!length(given)) {
+    stop("rave remote comment edit: the input has neither `comment` nor `tags`.", call. = FALSE)
+  }
+  if (length(given) < 2L) {
+    now <- remote_http(target, "GET", sprintf("/api/v1/comments/%s/", ident))
+    if (!"comment" %in% given) input$comment <- now$comment %||% ""
+    if (!"tags" %in% given) input$tags <- now$tags %||% list()
+  }
+  body <- list(
+    comment = paste(as.character(unlist(input$comment)), collapse = "\n"),
+    tags = as.list(as.character(unlist(input$tags)))
+  )
+  res <- remote_http(target, "POST", sprintf("/api/v1/comments/%s/edit/", ident), body = body, timeout = 60)
+  cli_out(if (ctx$json) cli_json(res) else (res$text %||% "Saved the comment."))
+  0L
+}
+
+# `reply <comment> --input=<file>`: `text`, and `id` to change one of the
+# account's replies; the author is the token's account on the server
+remote_comment_reply <- function(target, words, options, ctx) {
+  cli_allow(options, c(remote_target_opts, "input"), "remote comment reply")
+  if (length(words) != 1L) {
+    stop("Usage: rave remote --remote=<name> comment reply <comment> --input=<json file>", call. = FALSE)
+  }
+  ident <- remote_comment_ident(words[[1]])
+  input <- remote_comment_input(options, "reply")
+  body <- list(text = paste(as.character(unlist(input$text)), collapse = "\n"))
+  reply_id <- as.character(unlist(input$id) %||% "")
+  if (length(reply_id) == 1L && nzchar(reply_id)) {
+    body$reply <- reply_id
+  }
+  res <- remote_http(target, "POST", sprintf("/api/v1/comments/%s/reply/", ident), body = body, timeout = 60)
+  cli_out(if (ctx$json) cli_json(res) else (res$text %||% "Saved the reply."))
+  0L
+}
+
+remote_comment_archive <- function(target, words, options, ctx, archive = TRUE) {
+  command <- if (archive) "archive" else "unarchive"
+  cli_allow(options, c(remote_target_opts, remote_comment_filter_opts, "all"), paste("remote comment", command))
+  body <- remote_comment_body(remote_comment_selection(target, words, options, command))
+  body$archive <- if (archive) "1" else "0"
+  res <- remote_http(target, "POST", "/api/v1/comments/archive/", body = body, timeout = 60)
+  cli_out(if (ctx$json) cli_json(res) else (res$text %||% ""))
+  0L
+}
+
+remote_comment_export <- function(target, words, options, ctx) {
+  cli_allow(options, c(remote_target_opts, remote_comment_filter_opts, "all", "output"), "remote comment export")
+  output <- remote_comment_output(options, "export")
+  fields <- remote_comment_selection(target, words, options, "export")
+  bytes <- remote_download(target, paste0("/api/v1/comments/export/", remote_query(fields)), output)
+  cli_out(if (ctx$json) cli_json(list(output = output, bytes = bytes)) else paste("Saved", output))
+  0L
+}
+
+# `report ... --output=<file>`: the server makes the report in its queue;
+# this waits for it (--timeout seconds, 1800 by default), then writes it
+remote_comment_report <- function(target, words, options, ctx) {
+  cli_allow(options, c(remote_target_opts, remote_comment_filter_opts, "all", "output", "format", "timeout"),
+            "remote comment report")
+  output <- remote_comment_output(options, "report")
+  format <- command_option(options, "format", "html")
+  if (!format %in% c("html", "zip")) {
+    stop("--format is html (one HTML file) or zip (the HTML and its Markdown).", call. = FALSE)
+  }
+  timeout <- suppressWarnings(as.numeric(command_option(options, "timeout", "1800")))
+  if (is.na(timeout) || timeout < 0) {
+    stop("--timeout must be a non-negative number of seconds.", call. = FALSE)
+  }
+  body <- remote_comment_body(remote_comment_selection(target, words, options, "report"))
+  body$format <- format
+  started <- remote_http(target, "POST", "/api/v1/comments/report/", body = body, timeout = 60)
+  action <- as.character(started$action %||% "")
+  if (!grepl("^[0-9]+$", action)) {
+    stop("The server did not start a report.", call. = FALSE)
+  }
+  deadline <- as.numeric(Sys.time()) + timeout
+  repeat {
+    state <- remote_http(target, "GET", sprintf("/api/v1/comments/report/%s/", action))
+    if (isTRUE(state$ready)) {
+      break
+    }
+    if ((state$status %||% "") %in% c("done", "failed")) {
+      stop(state$text %||% "The report could not be made.", call. = FALSE)
+    }
+    if (as.numeric(Sys.time()) >= deadline) {
+      message(sprintf("The report (%s on the server) is not ready after %g seconds.", action, timeout))
+      return(124L)
+    }
+    remote_sleep(remote_report_every)
+  }
+  bytes <- remote_download(target, sprintf("/api/v1/comments/report/%s/file/", action), output)
+  if (ctx$json) {
+    cli_out(cli_json(list(action = as.integer(action), count = started$count %||% NA,
+                          format = format, output = output, bytes = bytes)))
+  } else {
+    cli_out(sprintf("Saved %s (a report of %s comment%s).", output, started$count %||% "?",
+                    if (identical(as.integer(started$count %||% 0L), 1L)) "" else "s"))
+  }
+  0L
+}
+
+# `reproduce <comment>`: a new RAVE session of the token's account on the
+# server with the comment's saved pipeline settings; it starts in the
+# background (`rave remote job wait <job>` waits for it)
+remote_comment_reproduce <- function(target, words, options, ctx) {
+  cli_allow(options, remote_target_opts, "remote comment reproduce")
+  if (length(words) != 1L) {
+    stop("Usage: rave remote --remote=<name> comment reproduce <comment>", call. = FALSE)
+  }
+  res <- remote_http(target, "POST", sprintf("/api/v1/comments/%s/reproduce/", remote_comment_ident(words[[1]])),
+                     body = list(), timeout = 120)
+  if (ctx$json) {
+    cli_out(cli_json(res))
+  } else {
+    cli_out(c(res$text %||% "", cli_record(list(
+      Job = res$job %||% "",
+      Status = res$status %||% "",
+      Session = res$session_id %||% "",
+      URL = res$url %||% ""
+    ))))
+  }
+  0L
+}
+
+cli_remote_comment <- function(words, options, ctx) {
+  sub <- if (length(words)) words[[1]] else ""
+  rest <- if (length(words) > 1L) words[-1L] else character()
+  handler <- switch(
+    sub,
+    list = remote_comment_list,
+    show = remote_comment_show,
+    update = remote_comment_update,
+    edit = remote_comment_edit,
+    reply = remote_comment_reply,
+    archive = remote_comment_archive,
+    unarchive = function(...) remote_comment_archive(..., archive = FALSE),
+    export = remote_comment_export,
+    report = remote_comment_report,
+    reproduce = remote_comment_reproduce,
+    NULL
+  )
+  if (is.null(handler)) {
+    stop(remote_comment_usage, call. = FALSE)
+  }
+  # the target is a promise: read once the handler has checked the options
+  handler(remote_resolve_target(options, ctx), rest, options, ctx)
 }
 
 cli_topic_remote <- function(words, options, ctx) {

@@ -5,6 +5,14 @@
   <div class="card-header">
     <h5 class="card-title">Comments</h5>
     <div class="card-tools">
+      {% if servers %}
+      <label class="small launcher-comments-server" title="Whose comments the table shows: this Mac's, or those of a remote server you saved under Tools, Remote Server">Server
+        <select class="form-select form-select-sm" data-launcher-comments-server>
+          <option value=""{% if not server %} selected{% endif %}>This Mac</option>
+          {% for name in servers %}<option value="{{ name }}"{% if name == server %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endif %}
       <span class="small text-muted launcher-comments-updated" title="When the launcher last looked for new and changed comments. It looks every minute; Update looks now.">Last updated <span data-launcher-comments-updated>{{ updated|default:"not yet" }}</span></span>
       <button type="button" class="btn btn-sm btn-primary" data-launcher-comments="update" title="Look for new and changed comments now, then draw the table again"><i class="fas fa-rotate" aria-hidden="true"></i> Update</button>
     </div>

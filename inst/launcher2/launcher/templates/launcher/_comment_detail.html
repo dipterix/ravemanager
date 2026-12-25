@@ -4,8 +4,8 @@
     {% for tag in detail.tags %}<span class="badge text-bg-secondary">{{ tag }}</span> {% endfor %}
     {% if archived %}<span class="badge text-bg-warning">archived</span>{% endif %}
   </div>
-  {% if detail.screenshot %}
-  <a class="launcher-comment-screenshot" href="{% url 'launcher:comment_file' row.pk detail.screenshot %}" target="_blank" rel="noopener" title="Open the screenshot in a new tab"><img src="{% url 'launcher:comment_file' row.pk detail.screenshot %}" alt="Screenshot of the commented area"></a>
+  {% if screenshot_url %}
+  <a class="launcher-comment-screenshot" href="{{ screenshot_url }}" target="_blank" rel="noopener" title="Open the screenshot in a new tab"><img src="{{ screenshot_url }}" alt="Screenshot of the commented area"></a>
   {% endif %}
 
   <div data-launcher-comment-part="comment">
@@ -63,7 +63,7 @@
     {% endif %}
     <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="export" title="Download this comment's folder as a zip"><i class="fas fa-file-zipper" aria-hidden="true"></i> Export</button>
     <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-comment-do="report" title="Make a report of this comment (one HTML file)"><i class="fas fa-file-lines" aria-hidden="true"></i> Report</button>
-    <button type="button" class="btn btn-sm btn-primary" data-launcher-comment-do="reproduce"{% if row.has_settings %} title="Start a new RAVE session of yours with the pipeline settings this comment was made with"{% else %} aria-disabled="true" title="This comment has no saved pipeline settings, so it cannot be reproduced"{% endif %}><i class="fas fa-play" aria-hidden="true"></i> Reproduce in a new session</button>
+    <button type="button" class="btn btn-sm btn-primary" data-launcher-comment-do="reproduce"{% if row.has_settings %} title="Start a new RAVE session of yours{% if server %} on {{ server }}{% endif %} with the pipeline settings this comment was made with"{% else %} aria-disabled="true" title="This comment has no saved pipeline settings, so it cannot be reproduced"{% endif %}><i class="fas fa-play" aria-hidden="true"></i> Reproduce in a new session</button>
   </div>
 
   <h6 class="launcher-comment-heading">Details</h6>
@@ -78,10 +78,10 @@
     <dt>Comment</dt><dd class="launcher-comment-id">{{ row.comment_id }}</dd>
   </dl>
 
-  {% if detail.figures %}
+  {% if figure_urls %}
   <h6 class="launcher-comment-heading">Figures</h6>
   <div class="launcher-comment-figures">
-    {% for name in detail.figures %}<a href="{% url 'launcher:comment_file' row.pk name %}" target="_blank" rel="noopener" title="Open figure {{ forloop.counter }} in a new tab"><img src="{% url 'launcher:comment_file' row.pk name %}" alt="Figure {{ forloop.counter }}" loading="lazy"></a>{% endfor %}
+    {% for url in figure_urls %}<a href="{{ url }}" target="_blank" rel="noopener" title="Open figure {{ forloop.counter }} in a new tab"><img src="{{ url }}" alt="Figure {{ forloop.counter }}" loading="lazy"></a>{% endfor %}
   </div>
   {% endif %}
 
