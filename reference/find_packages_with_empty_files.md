@@ -27,7 +27,7 @@ A list of packages (and files) containing empty files.
 
 find_packages_with_empty_files()
 #> The following packages have empty files: 
-#> ravemanager     - [4%] 5 empty of 118 files
+#> ravemanager     - [4%] 5 empty of 119 files
 #> rpyANTs         - [2%] 1 empty of 45 files
 #> reticulate      - [2%] 1 empty of 63 files
 #> ravecore        - [1%] 1 empty of 74 files
