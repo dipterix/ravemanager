@@ -13,15 +13,15 @@ Two other files have the rest:
   helper behind each difference, and what was found out by trying.
 
 Status (2026-12-26): the build, the setup program and the tests work on a Windows 11 PC. The
-workflows on GitHub have not run yet. The setup program is not signed (see "Not in this version").
+workflows on GitHub have not passed yet. The setup program is not signed (see "Not in this version").
 
 ## What it is
 
 `RAVE-<BuildId>-R<x.y>-x64.exe`, made with [Inno Setup](https://jrsoftware.org/isinfo.php), about
-1.0 GiB, for 64-bit Windows 10 (version 1903) or later. In about seven minutes it installs 4.0 GiB:
+0.8 GiB, for 64-bit Windows 10 (version 1903) or later. In about five minutes it installs 2.7 GiB:
 
 - R `<x.y.z>`, RAVE's own: another R on the computer, and its packages, stay as they are;
-- RAVE's R packages (228 in build 2026.12.0) as binaries, its pipelines and snippets, one template
+- RAVE's R packages (228 in build 2026.12.3) as binaries, its pipelines and snippets, one template
   brain (`cvs_avg35_inMNI152`) and pandoc;
 - a small Python that runs the `rave` command and the launcher;
 - `RAVE-launcher.exe`, the launcher in a window of its own, which is in the Start menu;
@@ -65,7 +65,7 @@ data. Everything but the profiles stays on the computer (`AppData\Local`).
 
 **Another folder for the programs.** conda cannot work in a folder with a letter outside ASCII, and
 Windows' own programs stop at paths of 259 characters. When the account's folder has such a letter
-or is too long for the longest path in RAVE (198 characters in build 2026.12.0), the programs go to
+or is too long for the longest path in RAVE (198 characters in build 2026.12.3), the programs go to
 `C:\ProgramData\RAVE-<user_md5>` instead, which only the account itself, administrators and Windows
 can open. `rave_install_roots()` in [R/system-helpers.R](../../R/system-helpers.R) knows both places.
 
@@ -149,7 +149,7 @@ python installer/windows/build.py --help
 
 It needs Windows x64, any Python 3.9 or newer, git, the internet, and about 15 GB. It leaves nothing
 on the computer outside its build folder (`%TEMP%\rave-installer\<BuildId>`, `--build-dir`). A full
-build takes about 40 minutes on a PC with 16 processors.
+build takes about half an hour on a PC with 16 processors.
 
 [build.py](build.py) runs the stages in order. Each has a step in R, in Python, or both
 ([steps](steps)), a log in `logs\<stage>.log`, and a file in `state\` with the facts that later
@@ -159,10 +159,10 @@ stages need. `roots\` has the files that ship, a folder per part.
 | --- | --- |
 | r | `roots\r`: CRAN's R, unpacked by its own installer. The build uses this R, too |
 | library | `roots\build\library`: RAVE's packages, ready-made ones only, and this checkout's ravemanager |
-| assets | `roots\shared`: pipelines, snippets, the template brain; `roots\build\share`: package data |
+| assets | `roots\shared`: pipelines, snippets, the template brain with its license; `roots\build\share`: package data |
 | pandoc, nodejs | `roots\pandoc`, `roots\nodejs`: from their zip files |
 | python | `roots\python`: python.org's embeddable Python with the packages of [requirements.txt](requirements.txt) |
-| conda | `roots\conda`: Miniforge, and RAVE's environment made by `ravemanager::configure_python()` |
+| conda | `roots\conda`: Miniforge, and RAVE's environment made by `ravemanager::configure_python()`, with OpenBLAS |
 | app | `roots\app`: `RAVE-launcher.exe`, by the C# compiler that is a part of Windows, and Microsoft's DLLs for the web view |
 | info | `BUILD`, `LOCK` and the profile's template; the front and postinstall.py; `roots\bin\rave.exe` |
 | sign | nothing yet: `--no-sign` is required |
@@ -186,24 +186,37 @@ only from files that passed.
 that the first line of that file names. So the command needs no program of RAVE's own, which would not be
 signed. The programs that pip made in RAVE's environment get the same program, for the same reason.
 
-**Paths of the build.** conda and pip write the path of their folder into about 470 files. The build
+**Paths of the build.** conda and pip write the path of their folder into about 450 files. The build
 writes `C:\RAVE-INSTALL-ROOT` in place of it and lists the files (`files-with-paths.txt` in the conda
 folder); postinstall.py puts the real folder in. conda unpacks files with paths too long for Windows, so
 its stage works in a folder with a short path and moves the result.
 
 **Compiled Python files** (`.pyc`) are not in the setup program, which is 60 MiB smaller without them:
 each names the folder it was made in. postinstall.py makes the 14,500 files on the computer, with RAVE's
-own Pythons (51 s here). They have to be there after the install, as the launcher's Python runs with
+own Pythons (42 s here). They have to be there after the install, as the launcher's Python runs with
 `-B` and writes none: it would compile Django at every start.
 
 **A virus scanner** holds up each file that it has not seen lately, by about 10 ms, and RAVE has
-95,000. So stage check reads many files at the same time, and stage setup reads them just ahead of
+83,000. So stage check reads many files at the same time, and stage setup reads them just ahead of
 Inno Setup, which takes them one by one (`read_ahead()` in [helpers.py](helpers.py)). Without that,
-stage setup took 22 minutes instead of 6.
+stage setup took 22 minutes instead of 6 in an earlier build, which had 109,000 files.
 
 **Test builds.** `--quick` makes a larger setup program in less than half the time, and does not ask
 for stage check. After a full build, `--stages app,info,sign,setup --build-id <next> --no-sign --quick`
 makes one with another build id from the same files, to try an update.
+
+## Licenses
+
+The setup program as a whole is released under the GNU General Public License, version 3, because RAVE
+uses R packages that are under it. ravemanager itself stays under the MIT License, and every part keeps
+its own license. The setup shows [license.txt](resources/license.txt) and installs it: stage setup puts
+in the name, version, license and source of each part. Stage conda stops at a proprietary Python package,
+such as Intel's MKL; only Microsoft's runtime DLLs pass.
+
+The template brain is under FreeSurfer's license, which wants its whole text in every copy. "Licenses and
+sources" in the [macOS README](../macos/README.md) says why it can ship beside the GPL's programs, and
+what to do for a template brain of another origin. The texts of both licenses are in
+[installer/common/licenses](../common/licenses).
 
 ## CI
 

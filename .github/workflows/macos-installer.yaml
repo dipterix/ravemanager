@@ -513,6 +513,7 @@ jobs:
           {
             echo "RAVE installer for macOS (Apple silicon), build $BUILD_ID: installs R $R_VERSION and RAVE."
             echo "Signed and notarized. installer/macos/README.md in this repository describes it."
+            echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the brain template has FreeSurfer's: the License screen shows them all."
             echo
             echo "SHA-256:"
             echo

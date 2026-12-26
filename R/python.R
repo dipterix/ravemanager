@@ -11,6 +11,13 @@ get_python_package_name <- function(lib) {
   }))
 }
 
+# What conda installs together with numpy, for the linear algebra of RAVE's
+# Python: OpenBLAS, which works in one process with R's own library. conda-forge
+# gives it by itself on macOS and Linux, and Intel's MKL on Windows.
+conda_blas <- function() {
+  if (on_windows()) "libblas=*=*openblas"
+}
+
 
 #' @name configure-python
 #' @title Install & Configure 'python' environment for 'RAVE'
@@ -385,14 +392,14 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
     # Increase timeout to 30min
     options("timeout" = 60 * 30)
     tryCatch({
-      rpymat$configure_conda(python_ver = python_ver, force = TRUE, standalone = standalone)
+      rpymat$configure_conda(python_ver = python_ver, packages = conda_blas(), force = TRUE, standalone = standalone)
     }, error = function(e) {
       rpymat$set_conda(temporary = TRUE)
       rpymat$miniconda_installer_url()
       reticulate <- asNamespace("reticulate")
       reticulate$install_miniconda(path = rpymat$conda_path(),
                                    update = TRUE, force = TRUE)
-      rpymat$configure_conda(python_ver = python_ver, force = TRUE)
+      rpymat$configure_conda(python_ver = python_ver, packages = conda_blas(), force = TRUE)
     })
   }
 
@@ -407,11 +414,12 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
     rpymat$add_packages(get_python_package_name(pkgs))
   }
 
-  # install jupyter lab to the conda environment
+  # install jupyter lab to the conda environment; matplotlib-base is matplotlib
+  # without Qt, whose windows RAVE does not use
   pkgs <- c("notebook", "jupyterlab")
   if (!all(pkgs %in% installed_pkgs_tbl$package)) {
     try({
-      rpymat$add_packages(packages = get_python_package_name(c("notebook", "numpy", "h5py", "matplotlib", "pandas", "jupyterlab")))
+      rpymat$add_packages(packages = get_python_package_name(c("notebook", "numpy", "h5py", "matplotlib-base", "pandas", "jupyterlab")))
       rpymat$jupyter_register_R()
     })
   }

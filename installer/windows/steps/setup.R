@@ -37,7 +37,9 @@ local({
     SMALL_PYTHON_PACKAGES = lines(lock(ctx$roots$python)),
     PYTHON_PACKAGE_COUNT = nrow(python), PYTHON_PACKAGES = lines(python, paste0(" in ", python$Environment)),
     NODE_LICENSE = text(ctx$roots$nodejs, "LICENSE"), WEBVIEW2_VERSION = facts[["WebView2Version"]],
-    WEBVIEW2_LICENSE = text(ctx$roots$app, "ExternBin", "webview2", "LICENSE.txt")
+    WEBVIEW2_LICENSE = text(ctx$roots$app, "ExternBin", "webview2", "LICENSE.txt"),
+    FREESURFER_LICENSE = text(common_license(ctx$checkout, "FreeSurfer")),
+    GPL_LICENSE = text(common_license(ctx$checkout, "GPL-3.0"))
   )
   documents <- file.path(ctx$tmp, "documents")
   remove_tree(documents)

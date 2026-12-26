@@ -399,8 +399,9 @@ test_that("port_answers() keeps its time limit while a job of the later package 
   expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
 })
 
-test_that("port_accepts() gives up in time on a port that takes no more connections", {
+test_that("port_accepts() and port_answers() give up in time on a port that takes no more connections", {
   skip_on_cran()
+  skip_if_not_installed("later")
   skip_if(test_on_windows(), "Windows refuses such connections")
   python <- test_python()
   port <- free_port()
@@ -422,9 +423,22 @@ test_that("port_accepts() gives up in time on a port that takes no more connecti
   process <- asNamespace("processx")$process$new(python, c("-I", file, port), stdout = "|")
   on.exit(process$kill(), add = TRUE)
   process$poll_io(10000)
-  started <- Sys.time()
-  expect_false(ravemanager:::port_accepts(port))
-  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
+  gives_up <- function(tries) {
+    started <- Sys.time()
+    expect_false(tries(port, timeout = 1))
+    expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
+  }
+  gives_up(ravemanager:::port_accepts)
+  gives_up(ravemanager:::port_answers)
+  # While a job of the later package waits, R's own time limit never ends the
+  # try
+  later <- asNamespace("later")
+  later$later(function() NULL, 0)
+  on.exit(later$run_now(), add = TRUE)
+  gives_up(ravemanager:::port_accepts)
+  gives_up(ravemanager:::port_answers)
+  # And the limit does not outlast the try
+  expect_no_error(Sys.sleep(2))
 })
 
 test_that("port_accepts() is TRUE only while something listens on the port", {

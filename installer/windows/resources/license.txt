@@ -1,4 +1,6 @@
-This installer brings together software from several projects. Each part keeps its own license, listed below with where its source is.
+RAVE @BUILD_ID@ for Windows is free software. As a whole it is released under the GNU General Public License, version 3, whose text is at the end. It comes without any warranty.
+
+It brings together software from several projects. Each part keeps its own license as well, listed below with where its source is. The template brains are data beside the programs: FreeSurfer's license, also below, applies to them, and not the GNU General Public License.
 
 
 RAVEMANAGER @RAVEMANAGER_VERSION@ (installs and sets up RAVE, and the rave command)
@@ -20,9 +22,14 @@ RAVE's library has these @PACKAGE_COUNT@ packages, each under the license that i
 @PACKAGES@
 
 
-RAVE'S PIPELINES, SNIPPETS AND TEMPLATE BRAINS
+RAVE'S PIPELINES AND SNIPPETS
 
-Pipelines: https://github.com/rave-ieeg/rave-pipelines at commit @PIPELINES_COMMIT@. Snippets: https://github.com/rave-ieeg/rave-gists at commit @GISTS_COMMIT@. Each under the license that its repository states. The template brains (@TEMPLATES@) are the ones that the R package threeBrain downloads, under the terms of each template.
+Pipelines: https://github.com/rave-ieeg/rave-pipelines at commit @PIPELINES_COMMIT@. Snippets: https://github.com/rave-ieeg/rave-gists at commit @GISTS_COMMIT@. Each is under the license that its repository states or, where it states none, under the GNU General Public License, version 3.
+
+
+TEMPLATE BRAINS (@TEMPLATES@)
+
+@FREESURFER_LICENSE@
 
 
 PANDOC @PANDOC_VERSION@
@@ -60,3 +67,8 @@ NODE.JS @NODE_VERSION@ (OPTIONAL)
 The Node.js project's release for Windows, unchanged. Node.js is under the MIT License; the code it includes keeps its own licenses, all in its LICENSE file, below. Source: https://nodejs.org/dist/v@NODE_VERSION@/.
 
 @NODE_LICENSE@
+
+
+GNU GENERAL PUBLIC LICENSE (RAVE FOR WINDOWS AS A WHOLE)
+
+@GPL_LICENSE@

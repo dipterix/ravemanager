@@ -62,6 +62,13 @@ class CiTests(ScratchTestCase):
                 for option in re.findall(r" (--[a-z-]+)", command):
                     self.assertIn(f"  {option} ", usage, file.name)
 
+    def test_rscript_gets_no_code_of_several_lines(self):
+        # R's bin/Rscript.exe, the one on the runner's PATH, crashes on it (R 4.6)
+        for file in WORKFLOWS.glob("windows-installer*.yaml"):
+            text = file.read_text(encoding="utf-8")
+            for _, code in re.findall(r"(?s)Rscript[^\n]* -e (['\"])(.*?)\1", text):
+                self.assertNotIn("\n", code, file.name)
+
     def test_the_build_cache_is_saved_as_it_is_restored(self):
         text = (WORKFLOWS / "windows-installer.yaml").read_text(encoding="utf-8")
         found = re.findall(r"uses: actions/cache/(restore|save)@\S+\n(?:.*\n)*?\s+path: \|\n((?:\s+\$\{\{ runner[.]temp.*\n)+)", text)

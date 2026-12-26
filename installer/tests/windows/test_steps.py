@@ -384,6 +384,12 @@ class SetupStepTests(StepTestCase):
         for line in ("demo 3.4: GPL (>= 2) (CRAN)", "Django 6: BSD <3> (PyPI)", "numpy 6 in conda: BSD <3> (PyPI)",
                      "Node.js is © its authors & others", "Copyright (C) Microsoft"):
             self.assertIn(f"\n{line}\n", text)
+        # The whole is under the GPL, the template brain under FreeSurfer's license: both in full
+        self.assertTrue(text.startswith("\ufeffRAVE 2026.12.0 for Windows is free software. As a whole it is released "
+                                        "under the GNU General Public License, version 3"))
+        for name in ("GPL-3.0", "FreeSurfer"):
+            license = INSTALLER.parent / "common" / "licenses" / f"{name}.txt"
+            self.assertIn(license.read_text(encoding="utf-8").rstrip("\n"), text)
         page = (documents / "readme.html").read_text(encoding="utf-8")
         self.assertIn("RAVE-2026.12.0-R4.6-x64.exe /VERYSILENT", page)
         for made in (text, page):

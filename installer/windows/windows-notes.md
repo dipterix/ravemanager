@@ -206,7 +206,7 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
 - **The longest path** in the installed programs has 198 characters below RAVE's folder (a file of
   JupyterLab), so that folder may have 60. With an account name of more than 23 letters the
   programs go to ProgramData.
-- **Files that hold their folder.** conda and pip write it into 474 files, some of them in its short
+- **Files that hold their folder.** conda and pip write it into about 450 files, some of them in its short
   form (`JANEDO~1`). The build puts `C:\RAVE-INSTALL-ROOT` there.
 - **`.pyc` files** hold the folder they were made in too, as the name of their source. Otherwise they
   depend on the version of Python only, not on Windows or the computer. The build leaves them out, which
@@ -216,9 +216,19 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
 - **`%TEMP%` is a short name** for an account whose name has more than 8 letters or a space
   (`C:\Users\RUNNER~1\...` on GitHub's runner), while R and conda write the long one. The build gives
   its steps the long name, or the paths above would not be found.
-- **numpy** crashes (0xC06D007F) when the environment's `Library\bin` is not on `PATH`: MKL looks
-  for its DLLs there. RAVE's profile has that folder in `paths/bin`; a program that starts RAVE's
-  Python by itself has to add it.
+- **numpy's linear algebra** is OpenBLAS, as on macOS: `configure_python()` asks for it
+  (`conda_blas()`). conda-forge's choice on Windows is Intel's MKL, which takes 563 MiB, was the only
+  proprietary part of RAVE besides Microsoft's own runtime DLLs, and made numpy crash (0xC06D007F) when
+  the environment's `Library\bin` was not on `PATH`. rpymat's lines on BLAS look for `.dylib` and `.so`
+  files only. In one process with R 4.6.2 and its own `Rblas.dll`, both libraries passed the same
+  check: 224 kinds of conversion between R and numpy, linear algebra in R and numpy in turn, and the
+  packages RAVE uses. OpenBLAS is as fast as MKL or faster for products, covariances and linear systems.
+  The SVD and eigenvalues take 2.5 times as long (SVD of 1500 x 1500: 1.2 s, not 0.5 s) and least
+  squares 3 to 5 times. With one thread per core instead of two (`OPENBLAS_NUM_THREADS`) these take 15
+  to 50% less time, and products of matrices 25% more.
+- **Qt** (590 MiB) came with conda's package `matplotlib`, on Windows and Linux only. RAVE opens none
+  of its windows, so `configure_python()` installs `matplotlib-base`, which is the same without Qt.
+  `plt.show()` still opens a window, with Tk, which comes with Python.
 - **numpy and scipy** were replaced by pip's while it installed antspyx, as on macOS before.
   `configure_python()` keeps conda's on both systems now.
 - **DLLs that are missing** show only when a program needs them, so stage check reads which DLLs each
@@ -322,6 +332,9 @@ Done with the Windows sides (2026-12-26):
   one to test: `python` (the front) or `bash` (the script, on macOS only).
 - The tests' dead proxy is a small server on Windows, which closes every connection at once: a
   closed port takes 2 s to fail, and pak tries it dozens of times.
+- On GitHub's runner `Rscript` is `bin\Rscript.exe`, which goes through cmd.exe and crashes (exit
+  status 139) on `-e` with code of more than one line. `bin\x64\Rscript.exe` runs it. So R code in
+  the workflow is a step of its own, with `shell: Rscript {0}`.
 
 ## Components
 
@@ -694,4 +707,6 @@ administrator can allow it.
 5. Jobs, sessions and updates with that front. Done.
 6. The build: `installer/windows/build.py`. Done.
 7. The setup program (items 20 and 21). Done.
-8. CI, and `installer/windows/README.md`. Written; the workflows have not run on GitHub yet.
+8. CI, and `installer/windows/README.md`. Written. The tests' workflow ran on the pull request and
+   stopped before the first test, because of a mistake in the workflow (corrected since). The
+   build's workflow has not run yet.

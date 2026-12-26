@@ -358,6 +358,7 @@ jobs:
             echo "RAVE installer for Windows (x64), build $BUILD_ID: installs RAVE, with R $R_VERSION of its own, for one account."
             echo "Not signed: Windows warns before it runs, and Smart App Control may block it."
             echo "installer/windows/README.md in this repository describes it."
+            echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the template brain has FreeSurfer's: license.txt, which the setup shows, has them all."
             echo
             echo "SHA-256:"
             echo

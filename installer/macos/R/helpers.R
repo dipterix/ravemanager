@@ -1260,7 +1260,7 @@ build_resources <- function(template_dir, out_dir, values, fragments = character
 # (out_dir/resources) for build `build_id`, from the build's state and
 # library, the Python LOCK (roots/conda/LOCK), Node.js's LICENSE
 # (roots/nodejs/LICENSE), Caddy's (roots/caddy/LICENSE), the checkout's
-# LICENSE.md, CRAN's expanded R pkg
+# LICENSE.md and common_license()s, CRAN's expanded R pkg
 # (`cran_dir`) and gfortran's expanded pkg (`gfortran_dir`, NA when stage
 # buildtools left it out). Returns cran_components(cran_dir), for the log.
 write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_dir, gfortran_dir, out_dir) {
@@ -1282,6 +1282,7 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
   licenses <- package_licenses(lib)
   python_lock <- as.data.frame(read.dcf(file.path(build_dir, "roots", "conda", "LOCK")), stringsAsFactors = FALSE)
   libraries <- split(facts[["BuildtoolsLibraries"]])
+  text <- function(...) html_escape(paste(readLines(file.path(...), warn = FALSE), collapse = "\n"))
   values <- list(
     BUILD_ID = build_id, R_VERSION = facts[["RVersion"]], R_MINOR = facts[["RMinor"]],
     MIN_MACOS = facts[["MinMacOS"]], TEMPLATES = split(facts[["Templates"]]),
@@ -1313,14 +1314,13 @@ write_pkg_documents <- function(build_dir, installer, checkout, build_id, cran_d
   ))
   build_resources(file.path(installer, "resources"), file.path(out_dir, "resources"), screens, c(
     PACKAGE_ROWS = paste(license_rows_html(licenses), collapse = "\n"),
-    RAVEMANAGER_LICENSE = html_escape(paste(readLines(file.path(checkout, "LICENSE.md"), warn = FALSE),
-                                            collapse = "\n")),
+    RAVEMANAGER_LICENSE = text(checkout, "LICENSE.md"),
     GFORTRAN_HTML = gfortran_license_html(gfortran),
     PYTHON_PACKAGE_ROWS = paste(python_license_rows_html(python_lock), collapse = "\n"),
-    NODE_LICENSE = html_escape(paste(readLines(file.path(build_dir, "roots", "nodejs", "LICENSE"), warn = FALSE),
-                                     collapse = "\n")),
-    CADDY_LICENSE = html_escape(paste(readLines(file.path(build_dir, "roots", "caddy", "LICENSE"), warn = FALSE),
-                                      collapse = "\n"))
+    NODE_LICENSE = text(build_dir, "roots", "nodejs", "LICENSE"),
+    CADDY_LICENSE = text(build_dir, "roots", "caddy", "LICENSE"),
+    FREESURFER_LICENSE = text(common_license(checkout, "FreeSurfer")),
+    GPL_LICENSE = text(common_license(checkout, "GPL-3.0"))
   ))
   invisible(components)
 }

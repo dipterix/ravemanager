@@ -1053,10 +1053,17 @@ python_lock <- function(conda_root) {
   lock
 }
 
-# The LOCK records from somewhere other than conda-forge or PyPI, one line each
+# The LOCK records that an installer cannot ship, one line each: those from
+# somewhere other than conda-forge or PyPI, and proprietary ones such as Intel's
+# MKL, since the installers are released under the GPL. Microsoft's runtime
+# DLLs pass: the GPL makes an exception for a system's own libraries.
 python_lock_problems <- function(lock) {
-  bad <- lock[!lock$Repository %in% c("conda-forge", "PyPI"), , drop = FALSE]
-  sprintf("%s: %s %s comes from %s", bad$Environment, bad$Package, bad$Version, bad$Repository)
+  lines <- function(bad, form, field) {
+    sprintf(form, lock$Environment[bad], lock$Package[bad], lock$Version[bad], lock[[field]][bad])
+  }
+  c(lines(!lock$Repository %in% c("conda-forge", "PyPI"), "%s: %s %s comes from %s", "Repository"),
+    lines(grepl("propriet|LicenseRef-(Intel|NVIDIA)", lock$License, ignore.case = TRUE),
+          "%s: %s %s is proprietary (%s)", "License"))
 }
 
 # Writes python_lock(conda_root) to `path` as DCF, one record per package
@@ -1093,8 +1100,8 @@ conda_python <- function(environment) {
   if (build_on_windows()) file.path(environment, "python.exe") else file.path(environment, "bin", "python")
 }
 
-# What activating a conda environment puts on Windows' PATH. Its programs need
-# that: numpy crashes when MKL finds other DLLs than those in Library/bin.
+# What activating a conda environment puts on Windows' PATH, where its programs
+# look for their DLLs
 conda_windows_path <- function(environment) {
   c(environment, file.path(environment, c("Scripts", "Library/bin")))
 }
@@ -1200,6 +1207,24 @@ fill_template <- function(text, values) {
   }
   regmatches(text, m) <- lapply(found, function(x) unname(values[gsub("@", "", x, fixed = TRUE)]))
   text
+}
+
+# A license that both installers show in full, in installer/common/licenses:
+# "GPL-3.0", for each installer as a whole, or "FreeSurfer", for the template
+# brains. FreeSurfer's asks for the sentence before it, and to be in every copy.
+common_license <- function(checkout, name) {
+  file.path(checkout, "installer", "common", "licenses", paste0(name, ".txt"))
+}
+
+# Stops unless the template brains are FreeSurfer's: threeBrain knows others
+# too, whose terms the installers do not show
+check_template_licenses <- function(templates) {
+  other <- setdiff(templates, c("bert", "cvs_avg35", "cvs_avg35_inMNI152", "fsaverage", "fsaverage_sym"))
+  if (length(other)) {
+    stop(sprintf(paste("%s: not a template brain of FreeSurfer. Add its license to installer/common/licenses",
+                       "and to both installers' license texts first."), paste(other, collapse = ", ")),
+         call. = FALSE)
+  }
 }
 
 # ---- Stage check ------------------------------------------------------------

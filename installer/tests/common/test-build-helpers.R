@@ -364,10 +364,15 @@ test_that("the Python LOCK lists the conda and pip packages of the base and ever
     "BSD-3-Clause", "Python-2.0", "Apache 2.0", "unknown", "MIT License",
     "LicenseRef-ProprietaryIntel", "BSD-3-Clause", "BSD-3-Clause", "Python-2.0", "unknown"))
 
-  # Only conda-forge and PyPI pass
+  # Only conda-forge and PyPI pass, and nothing proprietary but Microsoft's runtime DLLs
   expect_identical(python_lock_problems(lock), c(
     "rave-rpymat-conda-env: localpkg 0.1 comes from file:///Users/someone/src/localpkg",
-    "rave-rpymat-conda-env: mkl 2023.1.0 comes from https://repo.anaconda.com/pkgs/main"))
+    "rave-rpymat-conda-env: mkl 2023.1.0 comes from https://repo.anaconda.com/pkgs/main",
+    "rave-rpymat-conda-env: mkl 2023.1.0 is proprietary (LicenseRef-ProprietaryIntel)"))
+  forge <- data.frame(Environment = "base", Package = c("mkl", "vc14_runtime"), Version = "1", Repository = "conda-forge",
+                      License = c("LicenseRef-IntelSimplifiedSoftwareOct2022", "LicenseRef-MicrosoftVisualCpp2015-2022Runtime"))
+  expect_identical(python_lock_problems(forge),
+                   "base: mkl 1 is proprietary (LicenseRef-IntelSimplifiedSoftwareOct2022)")
   expect_identical(python_lock_problems(lock[lock$Repository %in% c("conda-forge", "PyPI"), ]), character())
 
   path <- file.path(tmp, "LOCK")
@@ -520,6 +525,33 @@ test_that("a template's placeholders are filled once, and one without a value is
   expect_error(fill_template(c("@A@ @B@", "@C@ @A@"), list(B = "b")),
                "The template has placeholders without a value: @A@, @C@", fixed = TRUE)
   expect_identical(html_escape(c("a<b>&\"c'", "plain")), c("a&lt;b&gt;&amp;&quot;c&#39;", "plain"))
+})
+
+test_that("both installers show the GPL and FreeSurfer's license, and ship no template brain with other terms", {
+  read <- function(...) paste(readLines(file.path(...), warn = FALSE), collapse = "\n")
+  gpl <- read(common_license(build_test_checkout, "GPL-3.0"))
+  expect_match(gpl, "GNU GENERAL PUBLIC LICENSE\n +Version 3, 29 June 2007")
+  expect_match(gpl, "END OF TERMS AND CONDITIONS", fixed = TRUE)
+  # FreeSurfer's license wants this sentence before it in every copy (part B, 1 b)
+  freesurfer <- gsub("[[:space:]]+", " ", read(common_license(build_test_checkout, "FreeSurfer")))
+  expect_match(freesurfer, paste(
+    "All or portions of this licensed product (such portions are the \"Software\") have been obtained under license",
+    "from The General Hospital Corporation \"MGH\" and are subject to the following terms and conditions:",
+    "FreeSurfer Software License Agreement (\"Agreement\") Version 1.0 (February 2011)"
+  ), fixed = TRUE)
+  for (part in c("PART A. CONTRIBUTION AGREEMENT", "PART B. DOWNLOADING AGREEMENT", "PART C. MISCELLANEOUS")) {
+    expect_match(freesurfer, part, fixed = TRUE)
+  }
+
+  for (system in c("macos", "windows")) {
+    text <- read(build_test_installers, system, "resources", if (system == "macos") "license.html" else "license.txt")
+    for (name in c("@GPL_LICENSE@", "@FREESURFER_LICENSE@", "@TEMPLATES@")) {
+      expect_match(text, name, fixed = TRUE, info = system)
+    }
+    templates <- read.dcf(file.path(build_test_installers, system, "pins.dcf"), fields = "Templates")[[1]]
+    expect_no_error(check_template_licenses(strsplit(templates, ", *")[[1]]))
+  }
+  expect_error(check_template_licenses(c("fsaverage", "N27")), "^N27: not a template brain of FreeSurfer[.]")
 })
 
 test_that("gate (f) checks the shipped Python offline: imports, pip check and Jupyter's R kernel", {

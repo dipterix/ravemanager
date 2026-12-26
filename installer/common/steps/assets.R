@@ -15,7 +15,8 @@
 #       the Templates of pins.dcf, unpacked by
 #       threeBrain::download_template_subject() and loaded once with
 #       threeBrain::merge_brain(), which makes what a first load would make:
-#       surf/{lh,rh}.pial-outer-smoothed, when the zip lacks them
+#       surf/{lh,rh}.pial-outer-smoothed, when the zip lacks them. With
+#       FreeSurfer's license (LICENSE.txt), which has to be in every copy
 #   R/shidashi/bslib-bare
 #       shidashi's app template (shidashi::template_root()), and whatever
 #       else loading rave writes there
@@ -87,6 +88,7 @@ local({
                  gists_zip)
 
   urls <- get("DEFAULT_TEMPLATES", envir = asNamespace("threeBrain"))
+  check_template_licenses(pins$Templates)
   unknown <- setdiff(pins$Templates, names(urls))
   if (length(unknown)) {
     stop("threeBrain has no download URL for: ", paste(unknown, collapse = ", "), call. = FALSE)
@@ -153,6 +155,9 @@ local({
     unlink(file.path(three, paste0(name, "_fs.zip")))
     if (!dir.exists(file.path(three, name))) {
       stop(zips[[name]], " did not unpack into ", file.path(three, name), call. = FALSE)
+    }
+    if (!file.copy(common_license(ctx$checkout, "FreeSurfer"), file.path(three, name, "LICENSE.txt"))) {
+      stop("Cannot put FreeSurfer's license into ", file.path(three, name), call. = FALSE)
     }
   }
   unlink(file.path(three, "__MACOSX"), recursive = TRUE)

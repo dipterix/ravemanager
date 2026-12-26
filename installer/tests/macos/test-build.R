@@ -1483,7 +1483,8 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
   )
   fragments <- c(PACKAGE_ROWS = "<tr><td>x</td></tr>", RAVEMANAGER_LICENSE = "MIT &amp; more",
                  GFORTRAN_HTML = gfortran_license_html(NA), PYTHON_PACKAGE_ROWS = "<tr><td>numpy</td></tr>",
-                 NODE_LICENSE = "Node.js is licensed &lt;MIT&gt;", CADDY_LICENSE = "Apache License &lt;2.0&gt;")
+                 NODE_LICENSE = "Node.js is licensed &lt;MIT&gt;", CADDY_LICENSE = "Apache License &lt;2.0&gt;",
+                 FREESURFER_LICENSE = "FreeSurfer &lt;terms&gt;", GPL_LICENSE = "GPL &lt;text&gt;")
   paths <- build_resources(templates, out, values, fragments)
   expect_identical(basename(paths), c("welcome.html", "readme.html", "license.html", "conclusion.html"))
   for (p in paths) {
@@ -1519,7 +1520,9 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
                  "<tr><td>numpy</td></tr>", "<pre>Node.js is licensed &lt;MIT&gt;</pre>", "Node.js 26.15.0",
                  "https://github.com/conda-forge", "https://pypi.org", "https://nodejs.org/dist/v26.15.0/",
                  "Caddy 2.11.9", "<pre>Apache License &lt;2.0&gt;</pre>",
-                 "https://github.com/caddyserver/caddy/releases/tag/v2.11.9")) {
+                 "https://github.com/caddyserver/caddy/releases/tag/v2.11.9",
+                 "RAVE 2026.12.5 for macOS is free software", "GNU General Public License, version 3",
+                 "<pre>FreeSurfer &lt;terms&gt;</pre>", "<pre>GPL &lt;text&gt;</pre>")) {
     expect_match(license, text, fixed = TRUE, info = text)
   }
 
@@ -2267,10 +2270,12 @@ test_that("the pkg stage stops when an install script of a component is missing,
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
   build_test_pkg_build(tmp, b, r)
-  # A copy of installer/macos, in a checkout of its own (with the LICENSE.md
-  # the License screen shows), outside the build folder
+  # A copy of installer/macos, in a checkout of its own (with
+  # installer/common, and the LICENSE.md the License screen shows), outside
+  # the build folder
   dir.create(file.path(tmp, "checkout", "installer"), recursive = TRUE)
-  expect_true(file.copy(build_test_installer, file.path(tmp, "checkout", "installer"), recursive = TRUE))
+  expect_true(all(file.copy(file.path(build_test_checkout, "installer", c("macos", "common")),
+                            file.path(tmp, "checkout", "installer"), recursive = TRUE)))
   expect_true(file.copy(file.path(build_test_checkout, "LICENSE.md"), file.path(tmp, "checkout")))
   copy <- file.path(tmp, "checkout", "installer", basename(build_test_installer))
   expect_true(file.exists(file.path(copy, "build.sh")))

@@ -379,7 +379,7 @@ link_to_folder <- function(folder, link) {
 # Packs `file` into the archive `zip`, without its folder
 zip_file <- function(zip, file) {
   if (test_on_windows()) {
-    system2(test_python(), c("-m", "zipfile", "-c", shQuote(zip), shQuote(file)))
+    system2(test_python(), c("-B", "-m", "zipfile", "-c", shQuote(zip), shQuote(file)))
   } else {
     utils::zip(zip, file, flags = "-jq")
   }

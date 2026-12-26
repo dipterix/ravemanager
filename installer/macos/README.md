@@ -379,10 +379,12 @@ As read from CRAN's R 4.6.2 arm64 installer:
   mix with a `ravemanager::install()` RAVE in one account, or with the Homebrew RAVE on
   one Mac; the plain-R `use_profile()` line); removing RAVE (`uninstall.sh`); for IT, the
   silent `installer` command.
-- License: ravemanager's license (the checkout's `LICENSE.md`), then R (GPL 2 or 3; some
+- License: that the pkg as a whole is released under the GPL, version 3 (its text comes
+  last), then ravemanager's license (the checkout's `LICENSE.md`), R (GPL 2 or 3; some
   files LGPL 2.1; source on CRAN and mac.r-project.org), a table of every package in the
   library with its version, license and repository (from its `DESCRIPTION`), the
-  pipelines' and snippets' commits and the templates, pandoc (GPL-2.0-or-later, GitHub),
+  pipelines' and snippets' commits, the templates with FreeSurfer's license in full,
+  pandoc (GPL-2.0-or-later, GitHub),
   Python for RAVE (Miniforge, BSD-3-Clause; Python, PSF License; then a table of every
   package in its `LOCK`, conda's and pip's, with version, license and source), Node.js
   (MIT, followed by its whole `LICENSE` file, which lists the code it includes), Caddy
@@ -404,7 +406,8 @@ facts, escaped as HTML (`@BUILD_ID@`, `@R_VERSION@`, `@R_MINOR@`, `@TEMPLATES@`,
 HTML made by the
 build (`@PACKAGE_ROWS@`, `@RAVEMANAGER_LICENSE@`, `@GFORTRAN_HTML@`,
 `@PYTHON_PACKAGE_ROWS@` from the Python `LOCK`, `@NODE_LICENSE@` from Node.js's
-`LICENSE`, `@CADDY_LICENSE@` from Caddy's). A placeholder without a value stops the stage. They use the system font and
+`LICENSE`, `@CADDY_LICENSE@` from Caddy's, `@FREESURFER_LICENSE@` and `@GPL_LICENSE@` from
+`installer/common/licenses/`). A placeholder without a value stops the stage. They use the system font and
 follow the Mac's light or dark appearance.
 
 ### Checks before installing
@@ -2077,8 +2080,9 @@ already there is used again. The log has every downloaded file's SHA-256.
      the stage. ravepipeline copies the folder that holds the archive's too, so the second
      copy of the pipelines this leaves in `R/raveio` is removed;
    - unpacks each template with `threeBrain::download_template_subject()` from its
-     downloaded zip (a `file://` URL), deletes the `<name>_fs.zip` it leaves behind, and
-     loads each once with `threeBrain::merge_brain()`, which makes what a first load would
+     downloaded zip (a `file://` URL), deletes the `<name>_fs.zip` it leaves behind, puts
+     FreeSurfer's license into it (`LICENSE.txt`, see "Licenses and sources"), and loads
+     each once with `threeBrain::merge_brain()`, which makes what a first load would
      make: `surf/{lh,rh}.pial-outer-smoothed`, when the zip lacks them. (`threeBrain()`
      reads a template folder directly; the old `RAVE/common.digest` cache, which only the
      unused `import_from_freesurfer()` writes, is not made.)
@@ -2146,7 +2150,8 @@ already there is used again. The log has every downloaded file's SHA-256.
       change nothing outside `pkgs/`, which shows that the environment is complete, so
       nothing needs the internet after the install.
    5. Every package must come from conda-forge or PyPI, none from Anaconda's own channels,
-      which `configure_python()`'s fallback (Miniconda) would use.
+      which `configure_python()`'s fallback (Miniconda) would use. None may be proprietary
+      (`python_lock_problems()`), as the pkg is released under the GPL.
    6. `conda clean --all`, then `pkgs/` (conda's package cache) is removed: nothing needs
       it, and it would push the pkg past 2 GiB.
    7. `LOCK` (`write_python_lock()`): one DCF record per conda and pip package of the base
@@ -2523,7 +2528,7 @@ For the steps:
 - stage `library`, with the CI cache: `library_extras(lib, keep)` (the packages in `lib`
   outside the hard-dependency closure of `keep`);
 - stage `assets`: `pipeline_missing_packages()`, `template_zip_path()`,
-  `remove_stale_template_zips()`;
+  `remove_stale_template_zips()`, `check_template_licenses()`, `common_license()`;
 - stage `python`: `same_length_stage(final)`, `rewrite_prefix(dir, from, to)` (returns the
   files it changed), `adhoc_resign()`, `prefix_leftovers(dir, strings)`,
   `python_lock()` and `write_python_lock(conda_root, path)`;
@@ -2940,8 +2945,8 @@ In `installer/macos/`:
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
 support), with tests in `installer/tests/common/test-profile-dcf.R` and
-`installer/tests/common/test-profile-pkg.R`; `installer/common/`, the steps and helpers of
-the build that the Windows installer (`installer/windows/`) uses too; `installer/cli/`, the
+`installer/tests/common/test-profile-pkg.R`; `installer/common/`, the steps, helpers and
+license texts of the build that the Windows installer (`installer/windows/`) uses too; `installer/cli/`, the
 `rave` command in Python, which Windows has; the tests of the installer and the launchers,
 `installer/tests/` (see "Tests"); RAVE's logo, `installer/rave-logo.icns` (the app's
 icon); and the workflows `.github/workflows/macos-installer.yaml` and
@@ -3146,6 +3151,18 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   `source=Notarized Developer ID`. The release lists its SHA-256.
 
 ## Licenses and sources
+
+The pkg as a whole is released under the GNU General Public License, version 3, because
+RAVE uses R packages that are under it. ravemanager itself stays under the MIT License, and
+every part keeps its own license.
+
+FreeSurfer's license, for the templates, allows copies and changes, but asks for its whole
+text, after a sentence of its own, in every copy, and for a mark on changed ones. So the
+License screen shows it, and stage `assets` puts it into each template's folder. It is not
+compatible with the GPL, and need not be: a template is data beside the programs (the GPL's
+section 5 calls this an aggregate). A template of another origin stops the stage
+(`check_template_licenses()`): add its license to `installer/common/licenses/` and to both
+installers' license texts first.
 
 The License screen (see "Screens") lists every component with its license and where its
 source is: ravemanager (`LICENSE.md`); R (GPL 2 or 3; CRAN and mac.r-project.org); each

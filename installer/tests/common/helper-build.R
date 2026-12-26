@@ -188,7 +188,7 @@ build_test_real_python <- function(env) {
 # Packs the file or folder `path` into the new archive `zip`, by its own name
 build_test_zip <- function(zip, path) {
   withr::with_dir(dirname(path), if (test_on_windows()) {
-    system2(test_python(), c("-m", "zipfile", "-c", shQuote(zip), shQuote(basename(path))))
+    system2(test_python(), c("-B", "-m", "zipfile", "-c", shQuote(zip), shQuote(basename(path))))
   } else {
     utils::zip(zip, basename(path), flags = "-rq")
   })

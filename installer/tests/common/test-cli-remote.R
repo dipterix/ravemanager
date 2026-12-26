@@ -156,7 +156,7 @@ test_that("remote_http() and remote_download() ask a server through curl and giv
   expect_error(remote_http(target, "GET", "/api/v1/whoami/", timeout = 5), "^Could not reach http://127[.]0[.]0[.]1:")
 })
 
-test_that("a request goes through a temporary folder whose name has a space, or a letter that is not ASCII", {
+test_that("a request goes through a temporary folder whose name has a letter that is not ASCII, or a space", {
   skip_if_not_installed("processx")
   skip_if_not(l10n_info()[["UTF-8"]], "this R's locale has no such letter")
   base <- cli_test_home()
@@ -168,7 +168,8 @@ test_that("a request goes through a temporary folder whose name has a space, or 
     sprintf("target <- %s", paste(deparse(target), collapse = "\n")),
     "cat(ns$remote_http(target, 'POST', '/api/v1/echo/', body = list(text = 'it works'))$text)"
   ), code)
-  for (name in c("temporary folder", "Jos\u00e9")) {
+  # Elsewhere R does not start with a space in TMPDIR
+  for (name in c("Jos\u00e9", if (test_on_windows()) "temporary folder")) {
     folder <- file.path(base, name)
     dir.create(folder)
     child <- asNamespace("processx")$run(

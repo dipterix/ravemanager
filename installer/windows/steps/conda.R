@@ -31,7 +31,8 @@
 #    succeed and change nothing outside pkgs/, which shows that the
 #    environment is complete.
 # 5. Every package comes from conda-forge or PyPI: none from Anaconda's own
-#    channels, which configure_python()'s fallback (Miniconda) would use.
+#    channels, which configure_python()'s fallback (Miniconda) would use. And
+#    none is proprietary, as Intel's MKL is.
 # 6. conda clean --all, then pkgs/ (conda's package cache) is removed.
 # 7. LOCK (write_python_lock()): a record per conda and pip package of the
 #    base and the environment, with its version, source and license.
@@ -197,10 +198,10 @@ local({
   }
   build_say(took())
 
-  # 5. Where the packages come from
+  # 5. Where the packages come from, and their licenses
   problems <- python_lock_problems(python_lock(root))
   if (length(problems)) {
-    stop(paste(c("Packages from somewhere other than conda-forge or PyPI:", problems), collapse = "\n"),
+    stop(paste(c("Packages that the installer cannot ship:", problems), collapse = "\n"),
          call. = FALSE)
   }
 

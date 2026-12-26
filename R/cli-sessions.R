@@ -114,6 +114,21 @@ process_has_marker <- function(pid, marker) {
   !is.na(command) && grepl(marker, command, fixed = TRUE, useBytes = TRUE)
 }
 
+# A connection to host:port, or NULL when none is made within `timeout` seconds
+# (a whole number: R waits a minute for less than 1). R's own time limit counts
+# only while nothing else wakes R, as port_answers() says below; setTimeLimit()
+# ends the wait then, half a second later.
+port_connection <- function(port, host, timeout, open, blocking) {
+  on.exit(setTimeLimit())
+  setTimeLimit(elapsed = timeout + 0.5, transient = TRUE)
+  tryCatch(
+    suppressWarnings(socketConnection(
+      host, port, open = open, blocking = blocking, timeout = timeout
+    )),
+    error = function(e) NULL
+  )
+}
+
 # TRUE when something on host:port replies to `HEAD / HTTP/1.0` with a line
 # starting `HTTP/` within `timeout` seconds. The reply is read from a socket
 # that does not block, on this function's own clock. R's time limit for a
@@ -126,12 +141,7 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   if (length(port) != 1 || is.na(port) || port_is_closed(port)) {
     return(FALSE)
   }
-  con <- tryCatch(
-    suppressWarnings(socketConnection(
-      host, port, open = "r+", blocking = FALSE, timeout = timeout
-    )),
-    error = function(e) NULL
-  )
+  con <- port_connection(port, host, timeout, open = "r+", blocking = FALSE)
   if (is.null(con)) {
     return(FALSE)
   }
@@ -155,20 +165,15 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
 }
 
 # TRUE when host:port takes a TCP connection within `timeout` seconds (a whole
-# number: R waits a minute for less than 1); it need not reply. A RAVE whose R
-# is busy still takes them: the system completes a connection to a listening
-# socket before the program reads it.
+# number); it need not reply. A RAVE whose R is busy still takes them: the
+# system completes a connection to a listening socket before the program reads
+# it.
 port_accepts <- function(port, host = "127.0.0.1", timeout = 1L) {
   port <- suppressWarnings(as.integer(port))
   if (length(port) != 1 || is.na(port) || port < 1L || port > 65535L) {
     return(FALSE)
   }
-  con <- tryCatch(
-    suppressWarnings(socketConnection(
-      host, port, open = "r+b", blocking = TRUE, timeout = timeout
-    )),
-    error = function(e) NULL
-  )
+  con <- port_connection(port, host, timeout, open = "r+b", blocking = TRUE)
   if (is.null(con)) {
     return(FALSE)
   }

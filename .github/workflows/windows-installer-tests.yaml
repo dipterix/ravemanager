@@ -80,16 +80,19 @@ jobs:
             "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
           echo "$(pin WebView2SHA256) *$RUNNER_TEMP/webview2.nupkg" | sha256sum -c
           echo "RAVE_TEST_WEBVIEW2=$RUNNER_TEMP\\webview2.nupkg" >> "$GITHUB_ENV"
-          Rscript -e '
-            packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "jsonlite", "openssl", "pak", "processx", "ps", "rave")
-            install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))
-            missing <- packages[!vapply(packages, function(p) length(find.package(p, quiet = TRUE)) > 0L, logical(1))]
-            if (length(missing)) stop("Not installed: ", paste(missing, collapse = ", "))
-          '
           python -m venv "$RUNNER_TEMP/python"
           "$RUNNER_TEMP/python/Scripts/python.exe" -m pip install --only-binary :all: --require-hashes \
             -r installer/windows/requirements.txt
           echo "RAVE_TEST_PYTHON=$RUNNER_TEMP\\python\\Scripts\\python.exe" >> "$GITHUB_ENV"
+
+      # A step of its own: on Windows, `Rscript -e` crashes when its code has more than one line
+      - name: The R packages that the tests need
+        shell: Rscript {0}
+        run: |
+          packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "jsonlite", "openssl", "pak", "processx", "ps", "rave")
+          install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))
+          missing <- packages[!vapply(packages, function(p) length(find.package(p, quiet = TRUE)) > 0L, logical(1))]
+          if (length(missing)) stop("Not installed: ", paste(missing, collapse = ", "))
 
       # Offline, as in macos-installer-tests.yaml: every download goes to the dead proxy.
       # Windows takes the names of variables in any case.
