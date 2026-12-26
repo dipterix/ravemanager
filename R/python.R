@@ -437,9 +437,10 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
   pkgs <- pkgs[!pkgs %in% installed_pkgs_tbl$package]
   if (length(pkgs)) {
     # antspyx pins numpy<2.4 & scipy<1.16. Left to pip, they get replaced by PyPI
-    # wheels, and PyPI scipy<1.16 for macOS arm64 fails to load on macOS 27.
+    # wheels: PyPI scipy<1.16 for macOS arm64 fails to load on macOS 27, and on
+    # Windows conda no longer knows of the numpy and scipy its packages need.
     # Get the pinned versions from conda-forge first so pip keeps them.
-    if (identical(get_os(), "darwin")) {
+    if (get_os() %in% c("darwin", "windows")) {
       try({
         rpymat$add_packages(packages = c("numpy<2.4", "scipy<1.16"))
       })

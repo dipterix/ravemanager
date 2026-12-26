@@ -12,12 +12,20 @@ profile_editable_fields <- c(
   "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache"
 )
 
+# Whether `installer` names a file: the installer's profile is there
+installer_profile_there <- function(installer = Sys.getenv("RAVE_PKG_PROFILE")) {
+  length(installer) == 1 && !is.na(installer) && nzchar(installer) &&
+    file.exists(installer) && !dir.exists(installer)
+}
+
 # The folder of the application's profiles: the folder of the installer's
-# profile (`<root>/profiles`, /Applications/rave/profiles), "" when
-# `installer` names no file
-application_profile_dir <- function(installer = Sys.getenv("RAVE_PKG_PROFILE")) {
-  if (length(installer) == 1 && !is.na(installer) && nzchar(installer) &&
-      file.exists(installer) && !dir.exists(installer)) {
+# profile (`<root>/profiles`, /Applications/rave/profiles); "" when `installer`
+# names no file, or when it lies among the account's own profiles
+# (`personal_dir`), as in a RAVE installed for one account. Such a RAVE has no
+# other application profile: every other one there is the account's.
+application_profile_dir <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
+                                    personal_dir = rave_paths()$profiles) {
+  if (installer_profile_there(installer) && !same_folder(dirname(installer), personal_dir)) {
     dirname(installer)
   } else {
     ""
@@ -42,15 +50,17 @@ is_profile_file <- function(path) {
 # put in `application_dir` (/Applications/rave/profiles); kind "user": the
 # account's own, in `personal_dir`. A profile there is a `*.dcf` file that
 # reads as one (is_profile_file()), named by its file name; each kind is
-# sorted by file name. The label is what a person sees: "<name>
-# (Application)" or "<name> (User)", as the old launcher's menus showed it.
+# sorted by file name. An installer's profile that lies in `personal_dir`
+# itself (application_profile_dir()) is listed once, as the application's. The
+# label is what a person sees: "<name> (Application)" or "<name> (User)", as
+# the old launcher's menus showed it.
 list_profiles <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
                           personal_dir = rave_paths()$profiles,
-                          application_dir = application_profile_dir(installer)) {
+                          application_dir = application_profile_dir(installer, personal_dir)) {
   name <- character()
   path <- character()
   kind <- character()
-  has_installer <- nzchar(application_profile_dir(installer))
+  has_installer <- installer_profile_there(installer)
   if (has_installer) {
     name <- "default"
     path <- installer
@@ -64,11 +74,13 @@ list_profiles <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
     files[vapply(files, is_profile_file, NA)]
   }
   application <- found(application_dir)
-  if (has_installer) {
-    same <- normalizePath(application, mustWork = FALSE) == normalizePath(installer, mustWork = FALSE)
-    application <- application[!same]
-  }
   user <- found(personal_dir)
+  if (has_installer) {
+    application <- application[file_key(application) != file_key(installer)]
+    if (same_folder(dirname(installer), personal_dir)) {
+      user <- user[file_key(user) != file_key(installer)]
+    }
+  }
   name <- c(name, tools::file_path_sans_ext(basename(c(application, user))))
   path <- c(path, application, user)
   kind <- c(kind, rep("application", length(application)), rep("user", length(user)))
@@ -85,7 +97,7 @@ list_profiles <- function(installer = Sys.getenv("RAVE_PKG_PROFILE"),
 # the same file under any spelling (a link, `./`), or, for a file not
 # listed, "<its file name without .dcf> (not listed)"
 profile_label <- function(path, profiles = list_profiles()) {
-  same <- normalizePath(profiles$path, mustWork = FALSE) == normalizePath(path, mustWork = FALSE)
+  same <- file_key(profiles$path) == file_key(path)
   if (any(same)) {
     return(profiles$label[which(same)[[1]]])
   }
@@ -111,8 +123,8 @@ save_profile_fields <- function(source, fields, target = source, mode = NULL) {
       paste(other, collapse = ", "), paste(profile_editable_fields, collapse = ", ")
     ), call. = FALSE)
   }
-  if (!identical(normalizePath(target, mustWork = FALSE), normalizePath(source, mustWork = FALSE)) &&
-      !grepl("^[A-Za-z0-9][A-Za-z0-9._-]*\\.dcf$", basename(target))) {
+  if (!identical(file_key(target), file_key(source)) &&
+      (!grepl("^[A-Za-z0-9][A-Za-z0-9._-]*\\.dcf$", basename(target)) || is_device_name(basename(target)))) {
     stop(sprintf(
       "`%s` is not a valid profile file name: use letters, digits, `.`, `_` and `-`, ending in .dcf",
       basename(target)
@@ -313,12 +325,12 @@ find_profile <- function(what, profiles = list_profiles()) {
   }
   is_file <- file.exists(what) && !dir.exists(what)
   if (!is_file) {
-    if (grepl("/", what, fixed = TRUE) || grepl("[.]dcf$", what, ignore.case = TRUE)) {
+    if (is_path_text(what) || grepl("[.]dcf$", what, ignore.case = TRUE)) {
       stop(sprintf("rave profile: no profile file at %s", what), call. = FALSE)
     }
     stop(sprintf("rave profile: no profile named %s", what), call. = FALSE)
   }
-  same <- which(normalizePath(profiles$path, mustWork = FALSE) == normalizePath(what, mustWork = FALSE))
+  same <- which(file_key(profiles$path) == file_key(what))
   if (length(same)) {
     return(row(same[[1]]))
   }
@@ -385,11 +397,11 @@ profile_save_target <- function(entry) {
 
 # The folders a new profile goes to: "user", the account's own
 # (`personal_dir`), and "application", the folder of the application's
-# profiles (`application_dir`, "" when there is no installer's profile); each
-# as list(path =, writable =), writable when this account can write a new
+# profiles (`application_dir`, "" when there is none: application_profile_dir());
+# each as list(path =, writable =), writable when this account can write a new
 # file there or make the folder
 profile_folders <- function(personal_dir = rave_paths()$profiles,
-                            application_dir = application_profile_dir()) {
+                            application_dir = application_profile_dir(personal_dir = personal_dir)) {
   folder <- function(dir) {
     known <- length(dir) == 1 && !is.na(dir) && nzchar(dir)
     list(path = if (known) dir else "", writable = known && isTRUE(folder_usable(dir)))
@@ -410,7 +422,8 @@ profile_folders <- function(personal_dir = rave_paths()$profiles,
 # the refusal of a name taken says that it can be overwritten.
 profile_copy_target <- function(name, to = "user", overwrite = FALSE, profiles = list_profiles(),
                                 personal_dir = rave_paths()$profiles,
-                                application_dir = application_profile_dir(), offer = TRUE) {
+                                application_dir = application_profile_dir(personal_dir = personal_dir),
+                                offer = TRUE) {
   name <- profile_name(name)
   if (!nzchar(name)) {
     return(list(problem = "Type a name for the profile."))
@@ -420,12 +433,19 @@ profile_copy_target <- function(name, to = "user", overwrite = FALSE, profiles =
       "%s: use letters, digits, '.', '_' or '-', starting with a letter or a digit.", name
     )))
   }
+  if (is_device_name(name)) {
+    return(list(problem = sprintf("%s: Windows keeps this name for itself. Choose another one.", name)))
+  }
   if (!identical(to, "user") && !identical(to, "application")) {
     return(list(problem = sprintf("--to must be user or application, not %s.", to)))
   }
   dir <- profile_folders(personal_dir, application_dir)[[to]]
   if (!nzchar(dir$path)) {
-    return(list(problem = "There is no folder of application profiles: the installer's profile is not there."))
+    return(list(problem = if (installer_profile_there()) {
+      "This RAVE is installed for your account only, so every new profile is yours: leave out --to=application."
+    } else {
+      "There is no folder of application profiles: the installer's profile is not there."
+    }))
   }
   listed <- profiles[profiles$kind == to, , drop = FALSE]
   hit <- which(tolower(listed$name) == tolower(name))
@@ -438,7 +458,7 @@ profile_copy_target <- function(name, to = "user", overwrite = FALSE, profiles =
     }
   }
   if (nzchar(existing)) {
-    known <- normalizePath(profiles$path, mustWork = FALSE) == normalizePath(existing, mustWork = FALSE)
+    known <- file_key(profiles$path) == file_key(existing)
     if (!any(known)) {
       return(list(problem = sprintf("%s is there and is not a RAVE profile. Choose another name.", existing)))
     }
@@ -513,7 +533,7 @@ cli_profile_list <- function(words, options, ctx) {
 # next lines, indented by four spaces, its description and, for a field with
 # a default (profile_field_defaults()), "When empty: <what empty means>"),
 # then the problems. An installer's profile without paths/comments shows that
-# field with its default (profile_default_comments). In the JSON each field
+# field with its default (profile_default_comments()). In the JSON each field
 # is {field, value, description, editable, default}, `default` being "" for
 # a field without one; it also has `templates`, the template brains
 # installed with RAVE (what threeBrain/template_subject may name), and
@@ -533,7 +553,7 @@ cli_profile_show <- function(words, options, ctx) {
   # never editable
   if ("build/root" %in% names(record) && nzchar(record[["build/root"]]) &&
       (!"paths/comments" %in% names(fields) || !nzchar(fields[["paths/comments"]]))) {
-    fields[["paths/comments"]] <- profile_default_comments
+    fields[["paths/comments"]] <- profile_default_comments()
   }
   described <- function(field) {
     if (field %in% names(profile_field_descriptions)) profile_field_descriptions[[field]] else ""

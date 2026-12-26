@@ -1,12 +1,19 @@
-skip_on_os("windows")
 
 test_that("rave_paths() names the logs, jobs, support and profiles folders", {
-  paths <- ravemanager:::rave_paths(home = "/h")
+  paths <- as_macos(ravemanager:::rave_paths(home = "/h"))
   expect_identical(names(paths), c("logs", "jobs", "support", "profiles"))
   expect_identical(paths$logs, "/h/Library/Logs/RAVE")
   expect_identical(paths$jobs, "/h/Library/Logs/RAVE/Jobs")
   expect_identical(paths$support, "/h/Library/Application Support/RAVE")
   expect_identical(paths$profiles, "/h/Library/Application Support/RAVE/profiles")
+  # On Windows the profiles are apart from the other files
+  # (test-system-helpers.R has every way to name these folders)
+  paths <- as_windows(ravemanager:::rave_paths(home = "/h"))
+  expect_identical(names(paths), c("logs", "jobs", "support", "profiles"))
+  expect_identical(paths$logs, "/h/AppData/Local/RAVE/Logs")
+  expect_identical(paths$jobs, "/h/AppData/Local/RAVE/Logs/Jobs")
+  expect_identical(paths$support, "/h/AppData/Local/RAVE")
+  expect_identical(paths$profiles, "/h/AppData/Roaming/RAVE/profiles")
 })
 
 test_that("with_file_lock() gives the value of its expression and lets the lock go", {
@@ -221,7 +228,7 @@ fake_additions_world <- function(tmp) {
   # numpy-base is another package than numpy
   file.create(file.path(meta, c("scikit-learn-1.3.0-py311h2.json", "numpy-base-1.26.4-py311h1.json",
                                 "history")))
-  site <- file.path(environment, "lib", "python3.11", "site-packages")
+  site <- env_site_packages(environment)
   dir.create(file.path(site, "some_package-2.0.dist-info"), recursive = TRUE)
   dir.create(file.path(site, "scikit_learn-1.3.0.dist-info"))
   dir.create(file.path(site, "absent"))
@@ -277,6 +284,7 @@ test_that("missing_additions() takes the Python environment from the applied pro
 })
 
 test_that("write_updated_record() leaves UPDATED group writable (664), new or replaced, under umask 022", {
+  skip_if_no_folder_modes()
   skip_if_not_installed("withr")
   old <- Sys.umask("022")
   asNamespace("withr")$defer(Sys.umask(old))

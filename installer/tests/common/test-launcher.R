@@ -1,6 +1,5 @@
 run_launcher <- function(args, env = character()) {
   skip_on_cran()
-  skip_on_os("windows")
   skip_if_not_installed("docopt")
   skip_if_not_installed("rave")
 
@@ -17,11 +16,11 @@ run_launcher <- function(args, env = character()) {
     ),
     deparse(script)
   )
-  output <- suppressWarnings(system2(
-    file.path(R.home("bin"), "Rscript"),
+  output <- asNamespace("withr")$with_envvar(env, suppressWarnings(system2(
+    ravemanager:::rscript_program(),
     args = c("--no-init-file", "-e", shQuote(code), args),
-    env = env, stdout = TRUE, stderr = TRUE
-  ))
+    stdout = TRUE, stderr = TRUE
+  )))
   status <- attr(output, "status")
   list(output = paste(output, collapse = "\n"),
        status = if (is.null(status)) 0L else status)
@@ -38,13 +37,13 @@ test_that("launcher binds to localhost by default", {
 })
 
 test_that("RAVE_HOST changes the default host", {
-  res <- run_launcher("start", env = "RAVE_HOST=0.0.0.0")
+  res <- run_launcher("start", env = c(RAVE_HOST = "0.0.0.0"))
   expect_identical(res$status, 0L)
   expect_match(res$output, "host: 0.0.0.0", fixed = TRUE)
 })
 
 test_that("--host wins over RAVE_HOST", {
-  res <- run_launcher(c("start", "--host=10.0.0.5"), env = "RAVE_HOST=0.0.0.0")
+  res <- run_launcher(c("start", "--host=10.0.0.5"), env = c(RAVE_HOST = "0.0.0.0"))
   expect_identical(res$status, 0L)
   expect_match(res$output, "host: 10.0.0.5", fixed = TRUE)
 })

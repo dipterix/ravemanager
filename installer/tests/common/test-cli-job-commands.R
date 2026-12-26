@@ -3,16 +3,15 @@
 # by hand, and start no process. The tests after them stop processes they
 # started: real runners (a child R running this package's code, the runner
 # option of Task 6) with fake_rave() (helper-cli.R) as `rave`; bash
-# stand-ins whose command lines look like a runner's, a command's or a
-# session's, or like a `rave job wait` or `rave job log --follow` that a stop
-# must spare; and R processes that look like RAVE sessions. Every HOME is a
-# scratch one named "home with space". cli_command() runs with
-# RAVE_PKG_PROFILE set to "" (jc_cli()), and job_sweep() is given scratch
-# profiles, a table and a fixed time, so that no test lists, stops or deletes
-# a session or job of this Mac's account. Each test kills, with its group,
-# every process it started that still runs (jc_kill()).
+# stand-ins (Python on Windows) whose command lines look like a runner's, a
+# command's or a session's, or like a `rave job wait` or `rave job log
+# --follow` that a stop must spare; and R processes that look like RAVE
+# sessions. Every HOME is a scratch one named "home with space". cli_command()
+# runs with RAVE_PKG_PROFILE set to "" (jc_cli()), and job_sweep() is given
+# scratch profiles, a table and a fixed time, so that no test lists, stops or
+# deletes a session or job of this computer's account. Each test kills, with
+# its group, every process it started that still runs (jc_kill()).
 
-skip_on_os("windows")
 
 # ---- Helpers -----------------------------------------------------------------
 
@@ -54,7 +53,8 @@ jc_session_id <- function(n) {
 }
 
 # A process table as process_command_table() gives it: this R, then `pid`
-# with `command`. A pid above 99999 is never a real one on macOS.
+# with `command`. A pid above 99999 is never a real one on macOS, and on
+# Windows no pid is one that 4 does not divide.
 jc_table <- function(pid = integer(), command = character()) {
   data.frame(
     pid = as.integer(c(Sys.getpid(), pid)), uid = rep(501L, length(pid) + 1L),
@@ -186,9 +186,13 @@ jc_kill <- function(paths, needles = character()) {
 
 # A bash that sleeps, in a process group of its own, with `words` on its
 # command line (`/bin/bash -c sleep 60; exit 0 <words>`): a stand-in for a
-# process whose command line holds them
+# process whose command line holds them. On Windows it is a Python.
 jc_double <- function(words) {
-  asNamespace("processx")$process$new("/bin/bash", c("-c", "sleep 60; exit 0", words))
+  process <- asNamespace("processx")$process
+  if (test_on_windows()) {
+    return(process$new(test_python(), c("-c", "import time; time.sleep(60)", words)))
+  }
+  process$new("/bin/bash", c("-c", "sleep 60; exit 0", words))
 }
 
 # A stand-in for job `job`'s runner: a bash with `job-runner <job> <base>` on
@@ -199,7 +203,35 @@ jc_double <- function(words) {
 # writes that pid to the file `spawned`, appends it to `record` (a job.dcf)
 # as Pid when that is given, and ends. What it spawns is given in its
 # environment, so its own command line holds neither.
-jc_runner_double <- function(job, base, log = "", session = "", spawned = "", record = "") {
+#
+# Windows has no TERM: a stop ends a runner at once, and what the runner may
+# have spawned by then is what it spawned after the stop had read the
+# processes. There this R spawns it, on the first signal of the stop to the
+# stand-in (send_signal(), until the test `env` ends).
+jc_runner_double <- function(job, base, log = "", session = "", spawned = "", record = "", env = parent.frame()) {
+  if (test_on_windows()) {
+    runner <- jc_double(c("job-runner", job, base))
+    words <- if (nzchar(session)) {
+      c("rave", "start", "--session", session, "--no-browser", base)
+    } else if (nzchar(log)) {
+      c("rave", "--log", log, "snippets", "update")
+    }
+    child <- NULL
+    send <- ravemanager:::send_signal
+    testthat::local_mocked_bindings(send_signal = function(signal, targets) {
+      if (length(words) && is.null(child) && runner$get_pid() %in% targets) {
+        child <<- jc_double(words)
+        if (nzchar(spawned)) {
+          writeLines(as.character(child$get_pid()), spawned)
+        }
+        if (nzchar(record)) {
+          cat(sprintf("Pid: %d\n", child$get_pid()), file = record, append = TRUE)
+        }
+      }
+      send(signal, targets)
+    }, .env = env)
+    return(runner)
+  }
   script <- paste(c(
     "spawn() {",
     "  if [ -n \"$JC_SESSION\" ]; then",
@@ -231,22 +263,56 @@ jc_runner_double <- function(job, base, log = "", session = "", spawned = "", re
 jc_session_process <- function(port, base, id = NULL) {
   args <- c("--no-init-file", "-e", "# rave-pkg-start:test", "-e", http_server_code(port), "start",
             if (length(id)) c("--session", id), base)
-  asNamespace("processx")$process$new(file.path(R.home("bin"), "Rscript"), args)
+  asNamespace("processx")$process$new(ravemanager:::rscript_program(), args)
+}
+
+# An R that stops job `job` (job_stop()), under a bash (a Python on Windows),
+# both with `rave --log <the job's output.log> job stop <job>` on their
+# command lines. The R writes what the stop returned to the file `out`: its
+# text, then TRUE or FALSE. With `own`, that bash is the job's command: it
+# records its pid as the job's Pid first.
+jc_stopper <- function(job, paths, home, out, own = FALSE) {
+  code <- paste0(
+    child_package_code(), "; a <- commandArgs(TRUE); ",
+    "r <- ns$job_stop(a[[length(a)]], paths = ns$rave_paths(home = Sys.getenv('JC_HOME')), wait = 5); ",
+    "writeLines(c(r$text, format(r$ok)), Sys.getenv('JC_OUT'))"
+  )
+  folder <- ravemanager:::job_dir(job, paths)
+  if (test_on_windows()) {
+    program <- test_python()
+    run <- paste(c(
+      "import os, subprocess, sys",
+      if (own) "print('Pid:', os.getpid(), file=open(os.environ['JC_RECORD'], 'a'))",
+      "subprocess.call([os.environ['JC_RSCRIPT'], '--no-init-file', '-e', os.environ['JC_CODE'], *sys.argv[2:]])"
+    ), collapse = "\n")
+  } else {
+    program <- "/bin/bash"
+    run <- paste(c(
+      if (own) "printf 'Pid: %s\\n' \"$$\" >>\"$JC_RECORD\";",
+      "\"$JC_RSCRIPT\" --no-init-file -e \"$JC_CODE\" \"$@\"; exit 0"
+    ), collapse = " ")
+  }
+  asNamespace("processx")$process$new(
+    program, c("-c", run, "rave", "--log", file.path(folder, "output.log"), "job", "stop", job),
+    env = c("current", child_vars(home), JC_HOME = home, JC_RSCRIPT = ravemanager:::rscript_program(), JC_CODE = code,
+            JC_OUT = out, JC_RECORD = file.path(folder, "job.dcf")),
+    stdout = "|", stderr = "2>&1"
+  )
 }
 
 # Skips a test that starts processes where it cannot
 jc_skip_processes <- function() {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
 }
 
 # A scratch HOME named "home with space" and, beside it, a root "apps rave"
 # with a usable profile whose sessions are under the root, and fake_rave()
-# as its bin/rave. Until the calling test ends: HOME is the scratch HOME,
-# R_LIBS gives children this R's libraries, RAVE_PKG_PROFILE is "", the other
-# profile variables, RAVE_BUILD_DIR and the FAKE_RAVE_ variables are unset
-# but FAKE_RAVE_SESSION_ROOT, the profile's session folder; a runner runs
+# as its bin/rave. Until the calling test ends: HOME is the scratch HOME and
+# children get this R's libraries (child_vars()), RAVE_PKG_PROFILE is "", the
+# other profile variables, RAVE_BUILD_DIR and the FAKE_RAVE_ variables are
+# unset but FAKE_RAVE_SESSION_ROOT, the profile's session folder; a runner runs
 # this package's code (child_package_code()). Then every process of the
 # test's jobs and sessions, and every process with the scratch folder on its
 # command line, is killed with its group (jc_kill()).
@@ -262,10 +328,9 @@ jc_fixture <- function(env = parent.frame()) {
   sessions <- jc_sessions(profile)
   withr <- asNamespace("withr")
   withr$local_envvar(c(
-    HOME = home, R_LIBS = paste(.libPaths(), collapse = ":"), RAVE_PKG_PROFILE = "", RAVE_PROFILE_PATH = NA,
-    RAVE_PROFILE_STRICT = NA, RAVE_BUILD_DIR = NA, FAKE_RAVE_SESSION_ROOT = sessions, FAKE_RAVE_START = NA,
-    FAKE_RAVE_NEW_STATUS = NA, FAKE_RAVE_WARN = NA, FAKE_RAVE_TRACE = NA, FAKE_RAVE_SLEEP = NA,
-    FAKE_RAVE_STATUS = NA
+    child_vars(home), RAVE_PKG_PROFILE = "", RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA, RAVE_BUILD_DIR = NA,
+    FAKE_RAVE_SESSION_ROOT = sessions, FAKE_RAVE_START = NA, FAKE_RAVE_NEW_STATUS = NA, FAKE_RAVE_WARN = NA,
+    FAKE_RAVE_TRACE = NA, FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA
   ), .local_envir = env)
   withr$local_options(list(ravemanager.job_runner_code = paste0(
     child_package_code(),
@@ -370,11 +435,7 @@ test_that("rave job stop and job delete refuse what is not a job, an unknown opt
 
 test_that("an empty --owner or --by gets the usage: job stop --all --owner= stops nobody's jobs, job list --owner= lists none", {
   paths <- jc_paths()
-  # A stand-in bin/rave that prints `Usage: test` for --help
-  script <- tempfile("rave-script-")
-  writeLines(c("#!/bin/bash", 'echo "Usage: test"'), script)
-  Sys.chmod(script, "0755")
-  on.exit(unlink(script), add = TRUE)
+  script <- usage_script()
   usage <- list(status = 1L, out = character(), messages = "Usage: test")
   # A queued job of alice's (made now, its runner not yet recorded)
   job <- jc_job(paths, "install", Owner = "alice")
@@ -467,14 +528,13 @@ test_that("job delete removes a session folder only by its name, and the job's f
   path2 <- jc_session(paths, locked, id2, c(Status = "stopped"))
   job2 <- jc_job(paths, "rave_session", SessionId = id2, SessionPath = path2, Pid = "900022",
                  StopRequested = stopped_at)
-  Sys.chmod(locked, "555", use_umask = FALSE)
-  on.exit(Sys.chmod(locked, "755", use_umask = FALSE), add = TRUE)
+  unlock <- lock_folder(locked)
   expect_identical(ravemanager:::job_delete(job2, paths, table),
                    list(ok = FALSE, text = sprintf("Could not delete %s.", path2)))
   expect_true(dir.exists(path2))
   expect_false(dir.exists(ravemanager:::session_log_dir(id2, paths)))
   expect_true(dir.exists(ravemanager:::job_dir(job2, paths)))
-  Sys.chmod(locked, "755", use_umask = FALSE)
+  unlock()
   expect_identical(ravemanager:::job_delete(job2, paths, table), list(ok = TRUE, text = paste("Deleted", job2)))
   expect_false(any(dir.exists(c(path2, ravemanager:::job_dir(job2, paths)))))
 })
@@ -806,21 +866,8 @@ test_that("job stop never signals the stopper or its ancestors, though their com
   # A command of the job that no record names
   command <- jc_double(c("rave", "--log", log, "snippets", "update"))
 
-  # The stopper is an R under a bash, both with `rave --log <the job's
-  # output.log> job stop <job>` on their command lines
   out <- file.path(base, "stopper said")
-  code <- paste0(
-    child_package_code(), "; a <- commandArgs(TRUE); ",
-    "r <- ns$job_stop(a[[length(a)]], paths = ns$rave_paths(home = Sys.getenv('HOME')), wait = 5); ",
-    "writeLines(c(r$text, format(r$ok)), Sys.getenv('JC_OUT'))"
-  )
-  stopper <- asNamespace("processx")$process$new(
-    "/bin/bash", c("-c", "\"$JC_RSCRIPT\" --no-init-file -e \"$JC_CODE\" \"$@\"; exit 0",
-                   "rave", "--log", log, "job", "stop", job),
-    env = c("current", JC_RSCRIPT = file.path(R.home("bin"), "Rscript"), JC_CODE = code, JC_OUT = out,
-            HOME = home, R_LIBS = paste(.libPaths(), collapse = ":")),
-    stdout = "|", stderr = "2>&1"
-  )
+  stopper <- jc_stopper(job, paths, home, out)
   stopper$wait(120000)
   said <- stopper$read_all_output()
   expect_identical(stopper$get_exit_status(), 0L, info = said)
@@ -832,16 +879,7 @@ test_that("job stop never signals the stopper or its ancestors, though their com
   # runs it): that process is never signalled, and the stop says so
   job2 <- jc_job(paths, "update_snippets")
   out2 <- file.path(base, "stopper 2 said")
-  stopper2 <- asNamespace("processx")$process$new(
-    "/bin/bash", c("-c", paste(
-      "printf 'Pid: %s\\n' \"$$\" >>\"$JC_RECORD\";",
-      "\"$JC_RSCRIPT\" --no-init-file -e \"$JC_CODE\" \"$@\"; exit 0"
-    ), "rave", "--log", file.path(ravemanager:::job_dir(job2, paths), "output.log"), "job", "stop", job2),
-    env = c("current", JC_RSCRIPT = file.path(R.home("bin"), "Rscript"), JC_CODE = code, JC_OUT = out2,
-            JC_RECORD = file.path(ravemanager:::job_dir(job2, paths), "job.dcf"), HOME = home,
-            R_LIBS = paste(.libPaths(), collapse = ":")),
-    stdout = "|", stderr = "2>&1"
-  )
+  stopper2 <- jc_stopper(job2, paths, home, out2, own = TRUE)
   stopper2$wait(120000)
   said <- stopper2$read_all_output()
   expect_identical(stopper2$get_exit_status(), 0L, info = said)
@@ -859,7 +897,12 @@ test_that("job stop never signals a rave job wait or a rave job log --follow of 
   log <- file.path(ravemanager:::job_dir(job, paths), "output.log")
   writeLines("ran snippets update", log)
   waiting <- jc_double(c("rave", "job", "wait", job))
-  following <- asNamespace("processx")$process$new("/usr/bin/tail", c("-n", "+1", "-f", log))
+  # `rave job log --follow` runs tail on macOS; on Windows it is itself
+  following <- if (test_on_windows()) {
+    jc_double(c("rave", "job", "log", "--follow", job))
+  } else {
+    asNamespace("processx")$process$new("/usr/bin/tail", c("-n", "+1", "-f", log))
+  }
   # The same with the job's output.log after --log
   waiting_logged <- jc_double(c("rave", "--log", log, "job", "wait", job))
   following_logged <- jc_double(c("rave", "--log", log, "job", "log", "--follow", job))
@@ -1035,13 +1078,13 @@ test_that("a session job whose runner is stopped during its port wait ends with 
     expect_false(jc_lives(c(job, session)))
   }
 
-  # A runner that cannot look at its record again (SIGSTOP): the stop ends it,
-  # stops the session and writes server.dcf itself
+  # A runner that cannot look at its record again (SIGSTOP; suspended on
+  # Windows): the stop ends it, stops the session and writes server.dcf itself
   job <- jc_started(jc_start(fx, "rave_session", options = paste0("--port=", free_port())))
   expect_true(jc_wait_for(function() in_port_wait(job), 60))
   runner <- as.integer(jc_field(job, fx$paths, "RunnerPid"))
   expect_true(ravemanager:::job_process_alive(runner, job, ravemanager:::process_command_table()))
-  system2("/bin/kill", c("-STOP", runner))
+  suspend_process(runner)
   expect_identical(ravemanager:::job_stop(job, paths = fx$paths, wait = 2),
                    list(ok = TRUE, text = paste("Stopped", job)))
   ended(job)

@@ -1,0 +1,119 @@
+# Runs the offline tests of the RAVE installer and launchers (installer/tests, through
+# installer/tests/starter.R) and ravemanager's own tests on a Windows runner: when the
+# installer, the code it ships, or its workflows change, and as job unit-tests of
+# windows-installer.yaml. The tests build and install only small stand-ins; nothing here makes
+# or installs a real setup program. installer/windows/README.md ("Tests" and "CI") describes
+# both workflows; macos-installer-tests.yaml does the same on a Mac.
+name: windows-installer-tests
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "installer/**"
+      - "R/**"
+      - "inst/shell/**"
+      - "inst/launcher2/**"
+      - "DESCRIPTION"
+      - ".Rbuildignore"
+      - ".github/workflows/windows-installer*.yaml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "installer/**"
+      - "R/**"
+      - "inst/shell/**"
+      - "inst/launcher2/**"
+      - "DESCRIPTION"
+      - ".Rbuildignore"
+      - ".github/workflows/windows-installer*.yaml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      caller_run:
+        description: "The calling run's id (github.run_id), for the concurrency group"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A push cancels the tests of an earlier push to the same branch. A called run has its caller's
+# run id in the group, so no push cancels it.
+concurrency:
+  group: windows-installer-tests-${{ github.ref }}-${{ inputs.caller_run }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: installer tests
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+
+      # The minor version of the small Python that RAVE ships (SmallPythonVersion in pins.dcf)
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      # The tests skip what they do not find here, so its absence fails this step instead. The
+      # runner has conda (%CONDA%), whose signed program becomes rave.exe, Inno Setup, and the
+      # WebView2 of Microsoft Edge, which the launcher's window shows its page with. Its package
+      # is the one of pins.dcf. The Python gets the launcher's packages, for its Django tests.
+      - name: What the tests need
+        run: |
+          set -euo pipefail
+          ls -l "$CONDA/Lib/site-packages/conda/shell/cli-64.exe" "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          reg.exe query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv
+          pin() { sed -n "s/^$1:[[:space:]]*//p" installer/windows/pins.dcf | tr -d '\r'; }
+          version=$(pin WebView2Version)
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/webview2.nupkg" \
+            "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
+          echo "$(pin WebView2SHA256) *$RUNNER_TEMP/webview2.nupkg" | sha256sum -c
+          echo "RAVE_TEST_WEBVIEW2=$RUNNER_TEMP\\webview2.nupkg" >> "$GITHUB_ENV"
+          Rscript -e '
+            packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "jsonlite", "openssl", "pak", "processx", "ps", "rave")
+            install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))
+            missing <- packages[!vapply(packages, function(p) length(find.package(p, quiet = TRUE)) > 0L, logical(1))]
+            if (length(missing)) stop("Not installed: ", paste(missing, collapse = ", "))
+          '
+          python -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/Scripts/python.exe" -m pip install --only-binary :all: --require-hashes \
+            -r installer/windows/requirements.txt
+          echo "RAVE_TEST_PYTHON=$RUNNER_TEMP\\python\\Scripts\\python.exe" >> "$GITHUB_ENV"
+
+      # Offline, as in macos-installer-tests.yaml: every download goes to the dead proxy.
+      # Windows takes the names of variables in any case.
+      - name: The installer's and launchers' tests, offline
+        env:
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+        run: |
+          set -uo pipefail
+          failed=""
+          for target in installer launcher; do
+            echo "::group::starter.R $target"
+            if ! Rscript installer/tests/starter.R "$target"; then
+              failed="$failed $target"
+            fi
+            echo "::endgroup::"
+          done
+          echo "::group::ravemanager's own tests (tests/testthat)"
+          if ! Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'; then
+            failed="$failed tests/testthat"
+          fi
+          echo "::endgroup::"
+          if [ -n "$failed" ]; then
+            echo "::error::Failed:$failed"
+            exit 1
+          fi

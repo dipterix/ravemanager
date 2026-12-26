@@ -1,11 +1,29 @@
-# Shared fixtures for the `rave` command tests: nothing here touches the real
-# ~/Library/Logs/RAVE or ~/Library/Application Support/RAVE; every root is a
-# temporary folder.
+# Shared fixtures for the `rave` command tests: nothing here touches the
+# account's real RAVE folders (~/Library/Logs/RAVE and ~/Library/Application
+# Support/RAVE on macOS, %LOCALAPPDATA%\RAVE and %APPDATA%\RAVE on Windows);
+# every root is a temporary folder.
 
-# Skips a test that needs macOS's /bin/ps, /bin/kill, /usr/sbin/lsof or
-# process groups: the helpers are macOS-only
+test_on_windows <- function() {
+  identical(.Platform$OS.type, "windows")
+}
+
+# Skips a test of what only macOS has: its folders, /bin/ps, /usr/sbin/lsof,
+# signals and process groups
 skip_if_not_macos <- function() {
-  testthat::skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "these helpers run on macOS only")
+  testthat::skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "this is about macOS only")
+}
+
+# Skips a test of what only Windows has
+skip_if_not_windows <- function() {
+  testthat::skip_if_not(test_on_windows(), "this is about Windows only")
+}
+
+# Skips a test that looks up, starts or stops processes on a system whose
+# processes ravemanager's helpers do not know (Linux)
+skip_if_no_processes <- function() {
+  testthat::skip_if_not(
+    test_on_windows() || identical(Sys.info()[["sysname"]], "Darwin"), "the process helpers are for macOS and Windows"
+  )
 }
 
 # Scratch homes are removed when the test R session ends
@@ -14,19 +32,186 @@ reg.finalizer(cli_test_homes, function(e) {
   unlink(unlist(mget(ls(e), envir = e), use.names = FALSE), recursive = TRUE)
 }, onexit = TRUE)
 
+# tempfile(<pattern>), on Windows spelled as ravemanager spells paths: with
+# "/", and with the temporary folder's long name (R's may be RUNNER~1)
+temp_path <- function(pattern) {
+  path <- tempfile(pattern)
+  if (test_on_windows()) file.path(normalizePath(dirname(path), winslash = "/"), basename(path)) else path
+}
+
 cli_test_home <- function() {
-  home <- tempfile("cli-home-")
+  home <- temp_path("cli-home-")
   dir.create(home, recursive = TRUE)
   assign(basename(home), home, envir = cli_test_homes)
   home
 }
 
-# Kills a process, and its process group when it leads one. Tests call
+# The environment variables that make `home` the account's home folder, for
+# this R (withr's local_envvar()) or a child's `env`
+home_vars <- function(home) {
+  if (!test_on_windows()) {
+    return(c(HOME = home))
+  }
+  home <- gsub("/", "\\", home, fixed = TRUE)
+  c(USERPROFILE = home, LOCALAPPDATA = paste0(home, "\\AppData\\Local"), APPDATA = paste0(home, "\\AppData\\Roaming"))
+}
+
+# `code`, run by helpers that take this system for Windows or for macOS. Only
+# for helpers that put text together: the system itself stays what it is.
+as_windows <- function(code) {
+  testthat::with_mocked_bindings(code, on_windows = function(os = "windows") identical(os, "windows"),
+                                 .package = "ravemanager")
+}
+as_macos <- function(code) {
+  testthat::with_mocked_bindings(code, on_windows = function(os = "unix") identical(os, "windows"),
+                                 .package = "ravemanager")
+}
+
+# A Python that runs, which the stand-ins of `rave` need on Windows: the one
+# RAVE_TEST_PYTHON names, else the one on PATH; without one the test is
+# skipped. For one of a virtual environment, whose python.exe only starts
+# another, it is that other: the pid of a stand-in is then its Python's.
+test_python <- function() {
+  python <- Sys.getenv("RAVE_TEST_PYTHON")
+  if (!nzchar(python)) {
+    python <- unname(Sys.which(if (test_on_windows()) "python" else "python3"))
+  }
+  if (is.null(test_pythons[[python]])) {
+    code <- "import sys; print(getattr(sys, '_base_executable', None) or sys.executable)"
+    found <- if (nzchar(python)) suppressWarnings(system2(python, c("-c", shQuote(code)), stdout = TRUE, stderr = FALSE))
+    test_pythons[[python]] <- if (length(found) == 1L && file.exists(found)) normalizePath(found, winslash = "/") else ""
+  }
+  testthat::skip_if_not(nzchar(test_pythons[[python]]), "no Python (RAVE_TEST_PYTHON, or on PATH)")
+  test_pythons[[python]]
+}
+
+# What test_python() found, by the name it was asked for
+test_pythons <- new.env(parent = emptyenv())
+
+# This R's library paths, as R_LIBS has them
+r_libs_text <- function() {
+  paste(.libPaths(), collapse = .Platform$path.sep)
+}
+
+# The environment variables of a test whose `rave` and R are processes of
+# their own: `home` is the account's home folder, R_LIBS gives them this R's
+# libraries, which a scratch home hides, and on Windows RAVE_PYTHON names the
+# Python that runs fake_rave() and other stand-ins (rave_program())
+child_vars <- function(home) {
+  c(home_vars(home), R_LIBS = r_libs_text(), if (test_on_windows()) c(RAVE_PYTHON = test_python()))
+}
+
+# normalizePath() with "/" on Windows too, as ravemanager writes paths
+true_path <- function(path, ...) {
+  normalizePath(path, winslash = "/", ...)
+}
+
+# `folder` as PATH has it: with "\" on Windows
+path_entry <- function(folder) {
+  if (test_on_windows()) gsub("/", "\\", folder, fixed = TRUE) else folder
+}
+
+# `path` as a full path of this system: "/x" is "C:/x" on Windows
+full <- function(path) {
+  if (test_on_windows()) paste0("C:", path) else path
+}
+
+# Skips a test of file and folder modes (0664): Windows keeps rights in other
+# ways
+skip_if_no_folder_modes <- function() {
+  testthat::skip_if(test_on_windows(), "Windows has no folder modes")
+}
+
+# Expects the file's or folder's mode `mode` ("664"), where there are modes
+expect_mode <- function(path, mode) {
+  if (test_on_windows()) testthat::succeed() else testthat::expect_identical(format(file.mode(path)), mode)
+}
+
+# How a message names the start of a full path ("starting with /")
+path_start <- function() {
+  if (test_on_windows()) "a drive, as in C:/" else "/"
+}
+
+# Makes `folder` one that this account cannot write into, until the test that
+# calls this ends or calls the function this gives: nothing can be made,
+# renamed or removed in it. Skips the test for an account that can write
+# anywhere (root).
+lock_folder <- function(folder, env = parent.frame()) {
+  if (test_on_windows()) {
+    # *S-1-1-0 is everyone, in every language. The second rule is for what is
+    # in the folder: Windows removes a file that may be removed itself,
+    # whatever its folder says.
+    rights <- function(...) {
+      system2("icacls", c(shQuote(gsub("/", "\\", folder, fixed = TRUE)), ...), stdout = FALSE, stderr = FALSE)
+    }
+    rights("/deny", "*S-1-1-0:(WD,AD,DC)", "*S-1-1-0:(OI)(CI)(NP)(IO)(DE)")
+    unlock <- function() rights("/remove:d", "*S-1-1-0")
+  } else {
+    Sys.chmod(folder, "0555", use_umask = FALSE)
+    unlock <- function() Sys.chmod(folder, "0755", use_umask = FALSE)
+  }
+  asNamespace("withr")$defer(unlock(), envir = env)
+  testthat::skip_if(file.access(folder, 2L) == 0L, "running as a user who can write anywhere")
+  invisible(unlock)
+}
+
+# A program that prints `text`, whatever its arguments: <dir>/<name>, or
+# <dir>/<name>.cmd on Windows, which runs no file without an extension. Gives
+# its path.
+echo_program <- function(text, name, dir = tempdir()) {
+  if (test_on_windows()) {
+    path <- file.path(dir, paste0(name, ".cmd"))
+    writeLines(c("@echo off", paste("echo", text)), path)
+  } else {
+    path <- file.path(dir, name)
+    writeLines(c("#!/bin/sh", paste("echo", shQuote(text))), path)
+    Sys.chmod(path, "0755", use_umask = FALSE)
+  }
+  path
+}
+
+# A stand-in for bin/rave that prints `Usage: test`, in a temporary file
+usage_script <- function() {
+  echo_program("Usage: test", basename(tempfile("rave-script-")))
+}
+
+# The site-packages folder of the conda environment in the folder `env`
+env_site_packages <- function(env) {
+  if (test_on_windows()) file.path(env, "Lib", "site-packages") else file.path(env, "lib", "python3.11", "site-packages")
+}
+
+# Kills a process, and its process group when it leads one (on Windows, the
+# processes it started). Tests call
 # `on.exit(kill_process_group(pid), add = TRUE)` for every child they start.
 kill_process_group <- function(pid) {
+  if (test_on_windows()) {
+    system2("taskkill", c("/T", "/F", "/PID", pid), stdout = FALSE, stderr = FALSE)
+    return(invisible())
+  }
   system2("/bin/kill", c("-KILL", "--", paste0("-", pid)), stdout = FALSE, stderr = FALSE)
   system2("/bin/kill", c("-KILL", pid), stdout = FALSE, stderr = FALSE)
   invisible()
+}
+
+# Suspends the process `pid`: it does nothing more until it is killed.
+# Windows suspends a process thread by thread, and ps gives up when one of
+# them ends meanwhile, so it gets a few tries.
+suspend_process <- function(pid) {
+  if (!test_on_windows()) {
+    return(invisible(system2("/bin/kill", c("-STOP", pid))))
+  }
+  ps <- asNamespace("ps")
+  for (try in 1:40) {
+    problem <- tryCatch({
+      ps$ps_suspend(ps$ps_handle(as.integer(pid)))
+      NULL
+    }, error = identity)
+    if (is.null(problem)) {
+      return(invisible())
+    }
+    Sys.sleep(0.05)
+  }
+  stop(problem)
 }
 
 # A pkg profile (one with build/root) whose folders all live under `root`.
@@ -66,18 +251,18 @@ make_test_profile <- function(root, name = "installer.dcf", extra = list(),
 }
 
 # Starts `Rscript -e <marker comment> -e <code>` in a process group of its own
-# and returns its pid once `code` has written it to a file. The caller must
-# kill it: `on.exit(kill_process_group(pid), add = TRUE)`.
+# (Windows has none) and returns its pid once `code` has written it to a file.
+# The caller must kill it: `on.exit(kill_process_group(pid), add = TRUE)`.
 spawn_marked_r <- function(code, marker = NULL) {
   pidfile <- tempfile("pid-")
   code <- paste0("writeLines(as.character(Sys.getpid()), ", deparse(pidfile), "); ", code)
-  args <- c("-e", shQuote("setpgrp(0,0); exec @ARGV"),
-            file.path(R.home("bin"), "Rscript"))
-  if (length(marker)) {
-    args <- c(args, "-e", shQuote(paste("#", marker)))
+  args <- c(if (length(marker)) c("-e", shQuote(paste("#", marker))), "-e", shQuote(code))
+  if (test_on_windows()) {
+    system2(ravemanager:::rscript_program(), args, wait = FALSE, stdout = FALSE, stderr = FALSE)
+  } else {
+    system2("/usr/bin/perl", c("-e", shQuote("setpgrp(0,0); exec @ARGV"), file.path(R.home("bin"), "Rscript"), args),
+            wait = FALSE, stdout = FALSE, stderr = FALSE)
   }
-  args <- c(args, "-e", shQuote(code))
-  system2("/usr/bin/perl", args, wait = FALSE, stdout = FALSE, stderr = FALSE)
   for (i in seq_len(300)) {
     if (file.exists(pidfile)) {
       pid <- suppressWarnings(as.integer(readLines(pidfile, warn = FALSE)))
@@ -134,7 +319,8 @@ http_server_code <- function(port) {
 }
 
 # Writes `<dir>/rave`, a bash stand-in for bin/rave (mode 755), and returns
-# its path. What it does with its words:
+# its path. On Windows it is `<dir>/rave.py`, made from fake_rave.py beside
+# this file, which must do the same with its words:
 # - `--log <file>` first: appends `# command: rave <words>` (the words after
 #   the file, as bin/rave's run_logged() writes them), runs itself without
 #   --log with its output appended, then appends `# finished <time>, exit
@@ -150,19 +336,28 @@ http_server_code <- function(port) {
 #   "<http_server_code(n)>" --args start --session <id>`, an R that looks
 #   like a RAVE session; with FAKE_RAVE_START=exit it exits 3, =silent runs
 #   the marked R without listening, =nomarker runs the server without the
-#   marker line. First it adds $FAKE_RAVE_WARN, when set, as a line to the
-#   file RAVE_WARNING_FILE names, as bin/rave adds the warnings of `rave
-#   start` there, and writes RAVE_SESSION_OWNER, as it got it, to the file
-#   $FAKE_RAVE_ENV_FILE names, when set;
+#   marker line. On Windows, which has no exec, that R is its child. First it
+#   adds $FAKE_RAVE_WARN, when set, as a line to the file RAVE_WARNING_FILE
+#   names, as bin/rave adds the warnings of `rave start` there, and writes
+#   RAVE_SESSION_OWNER, as it got it, to the file $FAKE_RAVE_ENV_FILE names,
+#   when set;
 # - any other words: appends them to $FAKE_RAVE_TRACE when set, prints `ran
 #   <words>`, sleeps ${FAKE_RAVE_SLEEP:-0} s and exits ${FAKE_RAVE_STATUS:-0}.
 fake_rave <- function(dir) {
+  rscript <- ravemanager:::rscript_program()
   server <- sub("serverSocket(0)", "serverSocket(@PORT@)", http_server_code(0L), fixed = TRUE)
+  if (test_on_windows()) {
+    path <- file.path(dir, "rave.py")
+    code <- readLines(testthat::test_path("fake_rave.py"))
+    code <- sub("@RSCRIPT@", rscript, code, fixed = TRUE)
+    writeLines(sub("@SERVER@", server, code, fixed = TRUE), path)
+    return(path)
+  }
   path <- file.path(dir, "rave")
   writeLines(c(
     "#!/bin/bash",
     "# A stand-in for bin/rave, written by fake_rave() (installer/tests/common/helper-cli.R)",
-    paste0("rscript=", shQuote(file.path(R.home("bin"), "Rscript"))),
+    paste0("rscript=", shQuote(rscript)),
     paste0("server=", shQuote(server)),
     "marker='# rave-pkg-start:test'",
     "iso_now() {",

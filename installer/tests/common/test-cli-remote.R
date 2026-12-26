@@ -1,5 +1,13 @@
+# Skips a test of saved tokens where ravemanager cannot encrypt one: with
+# neither the openssl program, which Windows has not, nor the R package
+skip_if_no_openssl <- function() {
+  if (!nzchar(ravemanager:::openssl_program())) {
+    skip_if_not_installed("openssl")
+  }
+}
+
 test_that("remote_safe_username and encrypted token round-trip work with 0600 permissions", {
-  skip_if_not_macos()
+  skip_if_no_openssl()
   home <- cli_test_home()
   old <- Sys.getenv("RAVE_LAUNCHER2_HOME", unset = NA_character_)
   on.exit({
@@ -20,13 +28,13 @@ test_that("remote_safe_username and encrypted token round-trip work with 0600 pe
   dcf_file <- file.path(tdir, "alice.dcf")
   expect_true(file.exists(key_file))
   expect_true(file.exists(dcf_file))
-  expect_equal(as.character(file.info(tdir)$mode), "700")
-  expect_equal(as.character(file.info(key_file)$mode), "600")
-  expect_equal(as.character(file.info(dcf_file)$mode), "600")
+  expect_mode(tdir, "700")
+  expect_mode(key_file, "600")
+  expect_mode(dcf_file, "600")
 
   raw_text <- paste(readLines(dcf_file, warn = FALSE), collapse = "\n")
   expect_false(grepl(secret, raw_text, fixed = TRUE))
-  expect_true(grepl("Remote.lab.Token: v1:", raw_text, fixed = TRUE))
+  expect_true(grepl(sprintf("Remote.lab.Token: %s:", remote_token_format()), raw_text, fixed = TRUE))
 
   got <- remote_store_get("alice", "lab", include_token = TRUE)
   expect_equal(got$token, secret)
@@ -44,6 +52,31 @@ test_that("remote_safe_username and encrypted token round-trip work with 0600 pe
   expect_false(file.exists(dcf_file))
 })
 
+test_that("the token format of Windows (v2) is the one launcher/tokens.py reads and writes", {
+  skip_if_not_installed("openssl")
+  expect_identical(as_windows(remote_token_format()), "v2")
+  expect_identical(as_macos(remote_token_format()), "v1")
+  master <- paste(sprintf("%02x", 0:31), collapse = "")
+  token <- "rave_token_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+  # The same value is in inst/launcher2/launcher/tests/test_remote_api.py
+  known <- paste0(
+    "v2:AAECAwQFBgcICQoLDA0ODw0jx/KJV8194T62WSTy9EcAVTynWSqKEwhQzt0ihk1AFmYzDgRzL9Ua34o2FUcGi9ZGm0tADw==:",
+    "82a8f32d66db54150e3bc6656ca009b1eb25758dc89b9e917b482c13a70b294e"
+  )
+  expect_identical(remote_encrypt_token(master, "alice", "lab", token, format = "v2", nonce = as.raw(0:15)), known)
+  expect_identical(remote_decrypt_token(master, "alice", "lab", known), token)
+  # Each has a nonce of its own, so the same token never looks the same
+  made <- vapply(1:2, function(i) remote_encrypt_token(master, "alice", "lab", token, format = "v2"), "")
+  expect_false(made[[1]] == made[[2]])
+  expect_identical(remote_decrypt_token(master, "alice", "lab", made[[1]]), token)
+  # One that was changed, or is another user's or server's, is refused
+  expect_error(remote_decrypt_token(master, "alice", "lab", sub("AAEC", "BAEC", known, fixed = TRUE)), "integrity")
+  expect_error(remote_decrypt_token(master, "alice", "lab", sub("v2", "v1", known, fixed = TRUE)), "integrity")
+  expect_error(remote_decrypt_token(master, "bob", "lab", known), "integrity")
+  expect_error(remote_decrypt_token(master, "alice", "lab2", known), "integrity")
+  expect_error(remote_decrypt_token(master, "alice", "lab", sub("v2", "v3", known, fixed = TRUE)), "format is invalid")
+})
+
 test_that("remote_validate_url enforces HTTPS for non-loopback hosts", {
   expect_equal(remote_validate_url("https://lab.example.org:8443/"), "https://lab.example.org:8443")
   expect_equal(remote_validate_url("http://127.0.0.1:17283/"), "http://127.0.0.1:17283")
@@ -52,6 +85,128 @@ test_that("remote_validate_url enforces HTTPS for non-loopback hosts", {
     remote_validate_url("http://lab.example.org:17283", insecure = TRUE),
     "http://lab.example.org:17283"
   )
+})
+
+# ---- Requests through curl ---------------------------------------------------
+
+# Starts an R that answers at a free port of this computer as a remote
+# launcher does, until the calling test ends, and returns its target (as
+# remote_resolve_target() gives one). It adds a line for each request to the
+# file `asked`: its method, path, token, user and body.
+remote_test_server <- function(asked, env = parent.frame()) {
+  skip_on_cran()
+  skip_if_not_installed("httpuv")
+  skip_if_not_installed("jsonlite")
+  skip_if_not(nzchar(ravemanager:::curl_program()), "no curl")
+  serve <- function(port, asked) {
+    json <- function(status, body) {
+      list(status = status, headers = list("Content-Type" = "application/json"), body = body)
+    }
+    asNamespace("httpuv")$runServer("127.0.0.1", port, list(call = function(req) {
+      body <- rawToChar(req$rook.input$read())
+      path <- paste0(req$PATH_INFO, req$QUERY_STRING)
+      line <- c(req$REQUEST_METHOD, path, req$HTTP_AUTHORIZATION, req$HTTP_X_RAVE_USER, body)
+      cat(paste(line, collapse = " | "), "\n", sep = "", file = asked, append = TRUE)
+      switch(
+        req$PATH_INFO,
+        "/api/v1/whoami/" = json(200L, "{\"user\": \"alice\", \"host_name\": \"lab computer\"}"),
+        "/api/v1/echo/" = json(200L, body),
+        "/api/v1/refused/" = json(403L, "{\"error\": \"Not yours.\"}"),
+        "/api/v1/file/" = list(status = 200L, headers = list("Content-Type" = "application/zip"), body = as.raw(0:255)),
+        list(status = 500L, headers = list("Content-Type" = "text/plain"), body = "broken")
+      )
+    }))
+  }
+  code <- tempfile("server-", fileext = ".R")
+  writeLines(c("serve <-", deparse(serve)), code)
+  port <- free_port()
+  # The tests run with a proxy that does not answer, which this address passes
+  asNamespace("withr")$local_envvar(no_proxy = "127.0.0.1", .local_envir = env)
+  pid <- spawn_marked_r(sprintf("source(%s); serve(%d, %s)", deparse(code), port, deparse(asked)))
+  asNamespace("withr")$defer(kill_process_group(pid), envir = env)
+  for (i in 1:100) {
+    if (ravemanager:::port_accepts(port)) break
+    Sys.sleep(0.1)
+  }
+  list(name = "lab", url = sprintf("http://127.0.0.1:%d", port), remote_user = "alice", insecure = FALSE,
+       token = "a \"token\" \\ x")
+}
+
+test_that("remote_http() and remote_download() ask a server through curl and give its answer, its file or its refusal", {
+  base <- cli_test_home()
+  asked <- file.path(base, "asked.txt")
+  target <- remote_test_server(asked)
+  expect_identical(remote_http(target, "GET", "/api/v1/whoami/"), list(user = "alice", host_name = "lab computer"))
+  text <- "caf\u00e9 \"quoted\" \\ and\nanother line"
+  expect_identical(remote_http(target, "POST", "/api/v1/echo/?a=1&b=2", body = list(text = text))$text, text)
+  expect_identical(sub(" [|] [{].*$", "", readLines(asked, encoding = "UTF-8")), paste0(
+    c("GET | /api/v1/whoami/", "POST | /api/v1/echo/?a=1&b=2"), " | Bearer ", target$token, " | alice", c(" | ", "")
+  ))
+  expect_error(remote_http(target, "GET", "/api/v1/refused/"), "^Not yours[.]$")
+  expect_error(remote_http(target, "GET", "/api/v1/broken/"), "^Remote server returned HTTP 500[.]$")
+
+  output <- file.path(base, "folder with space", "comments.zip")
+  dir.create(dirname(output))
+  expect_equal(remote_download(target, "/api/v1/file/", output), 256)
+  expect_identical(readBin(output, "raw", 1000), as.raw(0:255))
+  expect_error(remote_download(target, "/api/v1/refused/", output), "^Not yours[.]$")
+  expect_identical(list.files(dirname(output), all.files = TRUE, no.. = TRUE), "comments.zip")
+
+  target$url <- sprintf("http://127.0.0.1:%d", free_port())
+  expect_error(remote_http(target, "GET", "/api/v1/whoami/", timeout = 5), "^Could not reach http://127[.]0[.]0[.]1:")
+})
+
+test_that("a request goes through a temporary folder whose name has a space, or a letter that is not ASCII", {
+  skip_if_not_installed("processx")
+  skip_if_not(l10n_info()[["UTF-8"]], "this R's locale has no such letter")
+  base <- cli_test_home()
+  target <- remote_test_server(file.path(base, "asked.txt"))
+  code <- file.path(base, "ask.R")
+  writeLines(c(
+    child_package_code(),
+    "stopifnot(startsWith(normalizePath(tempdir()), normalizePath(Sys.getenv('TMPDIR'))))",
+    sprintf("target <- %s", paste(deparse(target), collapse = "\n")),
+    "cat(ns$remote_http(target, 'POST', '/api/v1/echo/', body = list(text = 'it works'))$text)"
+  ), code)
+  for (name in c("temporary folder", "Jos\u00e9")) {
+    folder <- file.path(base, name)
+    dir.create(folder)
+    child <- asNamespace("processx")$run(
+      ravemanager:::rscript_program(), c("--no-init-file", code), error_on_status = FALSE, timeout = 120,
+      env = c("current", R_LIBS = r_libs_text(), TMPDIR = folder, TMP = folder, TEMP = folder)
+    )
+    expect_identical(child$stdout, "it works", info = paste(name, child$stderr))
+  }
+})
+
+test_that("rave remote add checks the token with the server and saves it; list, show, test and remove work with it", {
+  skip_if_no_openssl()
+  base <- cli_test_home()
+  asked <- file.path(base, "asked.txt")
+  target <- remote_test_server(asked)
+  asNamespace("withr")$local_envvar(RAVE_LAUNCHER2_HOME = file.path(base, "launcher2"), RAVE_REMOTE_TOKEN = NA)
+  remote <- function(...) {
+    out <- utils::capture.output(
+      status <- ravemanager:::cli_command(c("remote", ...), "/apps rave", "/apps rave/r4.6/bin/rave")
+    )
+    list(status = status, out = out)
+  }
+  token_file <- file.path(base, "token file")
+  writeLines(target$token, token_file)
+  expect_identical(
+    remote("add", "lab", paste0("--addr=", target$url, "/"), paste0("--token-file=", token_file)),
+    list(status = 0L, out = sprintf("Saved remote lab (%s as alice).", target$url))
+  )
+  expect_match(readLines(asked), paste("Bearer", target$token), fixed = TRUE)
+  listed <- remote("list")
+  expect_identical(listed$status, 0L)
+  expect_match(listed$out[[2]], sprintf("^lab +alice +%s$", target$url))
+  expect_true("Token: (encrypted)" %in% remote("show", "lab")$out)
+  expect_identical(remote("test", "lab"),
+                   list(status = 0L, out = sprintf("Connected to lab computer (%s) as alice.", target$url)))
+  expect_match(readLines(asked)[[2]], paste("Bearer", target$token), fixed = TRUE)
+  expect_identical(remote("remove", "lab"), list(status = 0L, out = "Removed remote lab."))
+  expect_identical(remote("list"), list(status = 0L, out = "No remote servers configured."))
 })
 
 # ---- `rave remote ... comment` (R/cli-remote.R) ------------------------------

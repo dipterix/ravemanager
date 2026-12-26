@@ -1,12 +1,12 @@
 {% comment %}The body of the dialog launcher_https_dialog (Request a certificate, Update address).{% endcomment %}
 <p class="mb-2">Name: <code>{{ https.name }}</code></p>
 {% if https.addresses %}
-<label class="form-label" for="launcher_https_address">This Mac's address on the network</label>
+<label class="form-label" for="launcher_https_address">This computer's address on the network</label>
 <select id="launcher_https_address" name="address" class="form-select">
   {% for address in https.addresses %}<option value="{{ address }}"{% if address == https.suggested %} selected{% endif %}>{{ address }}</option>{% endfor %}
 </select>
 <p class="small text-muted launcher-field-help">People on this network reach the launcher at the name, which points at this address. Public addresses must be allowed by {{ https.broker }}.</p>
 {% else %}
-<p class="text-danger" data-launcher-https-none>This Mac has no network IPv4 address. Connect it to a network first.</p>
+<p class="text-danger" data-launcher-https-none>This computer has no network IPv4 address. Connect it to a network first.</p>
 {% endif %}
-<p class="small text-muted mb-0">A private key is made on this Mac and never leaves it. Only a certificate request, the name and this address go to {{ https.broker }}, which has Let's Encrypt sign the certificate. The name and the address become public in DNS, and the name in Certificate Transparency logs. The launcher renews the certificate by itself.</p>
+<p class="small text-muted mb-0">A private key is made on this computer and never leaves it. Only a certificate request, the name and this address go to {{ https.broker }}, which has Let's Encrypt sign the certificate. The name and the address become public in DNS, and the name in Certificate Transparency logs. The launcher renews the certificate by itself.</p>

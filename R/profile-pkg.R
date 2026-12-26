@@ -1,4 +1,4 @@
-# Profiles in DCF files, and profiles made by the RAVE installer for macOS
+# Profiles in DCF files, and profiles made by the RAVE installer
 #
 # A DCF profile is one record of `<section>/<key>: value` fields read with
 # `read.dcf()` once its `#` comment lines are dropped, so it can be read and
@@ -123,8 +123,9 @@ user_md5 <- function(user) {
 }
 
 # `{user}` and `{user_md5}` in every `paths` value become the user name and
-# `user_md5(user)`, so one profile file gives each account its own folders.
-# Other sections are left as they are.
+# `user_md5(user)`, so one profile file gives each account its own folders. On
+# Windows a leading `~` becomes the account's home folder too (replace_r_home()
+# says why). Other sections are left as they are.
 expand_profile_paths <- function(config, user = Sys.info()[["user"]]) {
   if (!is.list(config) || !is.list(config$paths)) {
     return(config)
@@ -135,7 +136,7 @@ expand_profile_paths <- function(config, user = Sys.info()[["user"]]) {
       return(value)
     }
     value <- gsub("{user_md5}", token, value, fixed = TRUE)
-    gsub("{user}", user, value, fixed = TRUE)
+    replace_r_home(gsub("{user}", user, value, fixed = TRUE))
   })
   config
 }
@@ -240,9 +241,8 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
       next
     }
     problem <- path_problem(folder, paste0("config.paths.", key))
-    if (!length(problem) && !startsWith(folder, "/") && !identical(folder, "~") &&
-        !startsWith(folder, "~/")) {
-      problem <- sprintf("paths/%s %s must start with / or ~/", key, folder)
+    if (!length(problem) && !is_full_path(folder) && !is_home_path(folder)) {
+      problem <- sprintf("paths/%s %s must start with %s or ~/", key, folder, full_path_start())
     }
     problems <- c(problems, problem)
   }
@@ -296,19 +296,15 @@ profile_problems <- function(config, r_minor = running_r_minor()) {
   problems
 }
 
-# What `paths/comments` is in a profile made by the RAVE installer that has
-# no such field: `comments` in the account's RAVE folder (rave_paths()$support),
-# where launcher 2 looks for the comments of its sessions
-profile_default_comments <- "~/Library/Application Support/RAVE/comments"
-
 # The folder a profile keeps comments in, each session's in a folder of its
 # own (<folder>/<session id>, as ravedash makes it): `paths/comments`, a
 # leading `~` being the account's home folder `home`; for a profile made by
 # the RAVE installer (one with `build/root`) without the field,
-# profile_default_comments; NULL for any other profile, which leaves RAVE's
-# own setting (ravepipeline's `comment_dir`) as it is. `config` is the profile
-# as read_profile() gives it, its paths expanded. Nothing is made.
-profile_comment_dir <- function(config, home = Sys.getenv("HOME")) {
+# profile_default_comments() (R/system-helpers.R); NULL for any other
+# profile, which leaves RAVE's own setting (ravepipeline's `comment_dir`) as
+# it is. `config` is the profile as read_profile() gives it, its paths
+# expanded. Nothing is made.
+profile_comment_dir <- function(config, home = account_home()) {
   paths <- if (is.list(config) && is.list(config$paths)) config$paths else list()
   value <- paths$comments
   if (!is.character(value) || length(value) != 1 || is.na(value) || !nzchar(value)) {
@@ -316,9 +312,9 @@ profile_comment_dir <- function(config, home = Sys.getenv("HOME")) {
     if (!is.character(build_root) || length(build_root) != 1 || is.na(build_root) || !nzchar(build_root)) {
       return(NULL)
     }
-    value <- profile_default_comments
+    value <- profile_default_comments(home)
   }
-  if (identical(value, "~") || startsWith(value, "~/")) {
+  if (is_home_path(value)) {
     if (!is.character(home) || length(home) != 1 || is.na(home) || !nzchar(home)) {
       return(NULL)
     }
@@ -409,10 +405,14 @@ pkg_profile_env <- function(path) {
 # this process's standard output, as records that each end with a NUL byte:
 # "NAME=value" sets a variable and a bare "NAME" unsets it. The last record is
 # RAVE_RUN_END, so `rave run` can tell a complete list from one an error cut
-# short.
+# short. `con` may also be the path of a file, which is what `rave` gives on
+# Windows: R there cannot write NUL bytes to its standard output.
 write_env_records <- function(env, con = NULL) {
   if (is.null(con)) {
     con <- file("/dev/stdout", open = "wb", raw = TRUE)
+    on.exit(close(con), add = TRUE)
+  } else if (is.character(con)) {
+    con <- file(con, open = "wb")
     on.exit(close(con), add = TRUE)
   }
   records <- ifelse(is.na(env), names(env), paste0(names(env), "=", env))
@@ -443,7 +443,7 @@ pkg_python_environment <- function() {
   if (!nzchar(environment) || !dir.exists(environment)) {
     return("")
   }
-  environment
+  file_path(environment)
 }
 
 # Where the profile at `path` keeps what `rave install` and `rave update`
@@ -525,7 +525,7 @@ python_problem <- function(message) {
 # replace scipy, or pip downgrade it. Pinning keeps `rave install py-<name>`
 # from changing the two packages every account shares. It stops (a
 # `rave_python_problem`) when the record cannot be read, since no pins would
-# let the installer replace them: an environment without bin/python (conda
+# let the installer replace them: an environment without its Python (conda
 # would rebuild it online), without conda-meta (conda), or a `pip list` that
 # fails (pip). No pins come back only when the record was read and lists
 # neither package.
@@ -539,9 +539,9 @@ python_pins <- function(environment, method = c("conda", "pip")) {
       environment, what
     ))
   }
-  python <- file.path(environment, "bin", "python")
+  python <- conda_env_python(environment)
   if (!file.exists(python)) {
-    stop(cannot_read("there is no bin/python"))
+    stop(cannot_read(sprintf("there is no %s", substring(python, nchar(environment) + 2L))))
   }
   if (method == "conda") {
     meta <- file.path(environment, "conda-meta")
@@ -641,9 +641,9 @@ check_pkg_python <- function() {
     return(FALSE)
   }
 
+  python <- conda_env_python(environment)
   version <- suppressWarnings(tryCatch(
-    system2(file.path(environment, "bin", "python"), "--version",
-            stdout = TRUE, stderr = TRUE)[[1]],
+    system2(python, "--version", stdout = TRUE, stderr = TRUE)[[1]],
     error = function(e) "Python"
   ))
   cat(sprintf("Python for RAVE works: %s in %s\n", version, environment))
@@ -686,7 +686,7 @@ merge_profile_fields <- function(template, target) {
 # umask). A folder that cannot be made or written to is not used: RAVE warns
 # and uses `fallback`. Nothing else is checked: who owns the folder, its mode,
 # and whether it is a link are left alone (the maintainer's call).
-ensure_runtime_dir <- function(path, fallback = file.path(Sys.getenv("TMPDIR", tempdir()), "rave-runtime")) {
+ensure_runtime_dir <- function(path, fallback = file.path(account_temp_dir(), "rave-runtime")) {
   if (!dir.exists(path)) {
     dir.create(path, showWarnings = FALSE, recursive = TRUE, mode = "0775")
   }
@@ -705,11 +705,11 @@ ensure_runtime_dir <- function(path, fallback = file.path(Sys.getenv("TMPDIR", t
   fallback
 }
 
-# The shared snippet folder of a RAVE installer's build: in the root next to
-# the build (`<root>/UserPreferences/shared`, writable by every account).
+# The shared snippet folder of a RAVE installer's build, among the files that
+# every account using that RAVE shares and may write (shared_files_root()).
 # `build_root` is the build's folder, or `<root>/current`, which links to it.
 shared_snippet_dir <- function(build_root) {
-  file.path(dirname(build_root), "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
+  file.path(shared_files_root(build_root), "UserPreferences", "shared", "data", "R", "raveio", "rave-gists-main")
 }
 
 # The snippet folder of this R, where ravepipeline keeps the snippets: in R's
@@ -719,47 +719,19 @@ account_snippet_dir <- function() {
   file.path(tools::R_user_dir("raveio", which = "cache"), "rave-gists-main")
 }
 
-# Makes `link` a symbolic link to the folder `target`, making its parent
-# folder when missing. The link is made under a temporary name next to it and
-# renamed onto `link`, which replaces a link already there in one step: when
-# two first starts link at once, the second replaces the first's link.
-# (file.symlink() onto a link to a folder would make the link inside that
-# folder instead.) Anything else at `link`, a folder or a file, is never
-# replaced: an error (and no temporary link is left). Returns `link`,
-# invisibly.
+# Makes `link` a link to the folder `target` (link_folder(), in
+# R/system-helpers.R), making its parent folder when missing. A link already
+# there is replaced in one step: when two first starts link at once, the
+# second replaces the first's link. Anything else at `link`, a folder or a
+# file, is never replaced: an error (and no temporary link is left). Returns
+# `link`, invisibly.
 link_shared_dir <- function(target, link) {
-  existing <- Sys.readlink(link)
+  existing <- read_folder_link(link)
   if (file.exists(link) && !(!is.na(existing) && nzchar(existing))) {
     stop(sprintf("%s is there and is not a link", link), call. = FALSE)
   }
-  parent <- dirname(link)
-  dir.create(parent, showWarnings = FALSE, recursive = TRUE)
-  temp <- file.path(parent, basename(tempfile(paste0(".", basename(link), ".link-"))))
-  problem <- NULL
-  made <- withCallingHandlers(
-    file.symlink(target, temp),
-    warning = function(w) {
-      problem <<- conditionMessage(w)
-      invokeRestart("muffleWarning")
-    }
-  )
-  if (!isTRUE(made)) {
-    stop(sprintf("could not make a link in %s: %s", parent, if (is.null(problem)) "file.symlink() failed" else problem),
-         call. = FALSE)
-  }
-  renamed <- withCallingHandlers(
-    file.rename(temp, link),
-    warning = function(w) {
-      problem <<- conditionMessage(w)
-      invokeRestart("muffleWarning")
-    }
-  )
-  if (!isTRUE(renamed)) {
-    unlink(temp)
-    stop(sprintf("could not put the link at %s: %s", link, if (is.null(problem)) "file.rename() failed" else problem),
-         call. = FALSE)
-  }
-  invisible(link)
+  dir.create(dirname(link), showWarnings = FALSE, recursive = TRUE)
+  link_folder(target, link)
 }
 
 # Per-account set-up for a RAVE installer's build, when this account has no
@@ -779,7 +751,7 @@ seed_build_profile <- function(build_root, snippet_dir,
   actions <- character()
   snippets <- file.path(build_root, "share", "rave-gists.zip")
   # A link to a folder that is gone does not "exist", but is the account's
-  target <- Sys.readlink(snippet_dir)
+  target <- read_folder_link(snippet_dir)
   has_own <- dir.exists(snippet_dir) || (!is.na(target) && nzchar(target))
   if (has_own) {
     return(invisible(actions))
@@ -823,7 +795,7 @@ link_shared_ants <- function(data_dir, shared_data, own_data = account_r_dir("da
   }
   link <- file.path(data_dir, "R", "rpyANTs")
   target <- file.path(shared_data, "R", "rpyANTs")
-  existing <- Sys.readlink(link)
+  existing <- read_folder_link(link)
   if (file.exists(link) || (!is.na(existing) && nzchar(existing)) || !dir.exists(target)) {
     return(invisible(FALSE))
   }
@@ -858,12 +830,12 @@ use_shared_snippets <- function(build_root, snippet_dir = account_snippet_dir(),
     ), shared_dir, snippet_dir), call. = FALSE)
   }
   is_link <- function(path) {
-    target <- Sys.readlink(path)
+    target <- read_folder_link(path)
     !is.na(target) && nzchar(target)
   }
-  # file.exists() follows links: FALSE for a link to a folder that is gone
-  if (file.exists(snippet_dir) &&
-      identical(normalizePath(snippet_dir), normalizePath(shared_dir))) {
+  there <- file.exists(snippet_dir) && !is_dead_link(snippet_dir)
+  if (there &&
+      identical(file_key(snippet_dir), file_key(shared_dir))) {
     message(sprintf(
       "Your snippet folder %s already links to the shared snippet folder %s.", snippet_dir, shared_dir
     ))
@@ -871,7 +843,7 @@ use_shared_snippets <- function(build_root, snippet_dir = account_snippet_dir(),
   }
 
   kept <- NA_character_
-  if (file.exists(snippet_dir)) {
+  if (there) {
     name <- sprintf("%s.own-%s", basename(snippet_dir), format(Sys.time(), "%Y%m%d-%H%M%S"))
     kept <- file.path(dirname(snippet_dir), name)
     n <- 1L
@@ -879,7 +851,7 @@ use_shared_snippets <- function(build_root, snippet_dir = account_snippet_dir(),
       n <- n + 1L
       kept <- file.path(dirname(snippet_dir), sprintf("%s-%d", name, n))
     }
-    if (!isTRUE(suppressWarnings(file.rename(snippet_dir, kept)))) {
+    if (!isTRUE(suppressWarnings(replace_file(snippet_dir, kept)))) {
       stop(sprintf(
         "Your snippet folder %s could not be renamed to %s, so it is left as it is.", snippet_dir, kept
       ), call. = FALSE)
@@ -890,7 +862,7 @@ use_shared_snippets <- function(build_root, snippet_dir = account_snippet_dir(),
     error = function(e) {
       # What was kept goes back
       if (!is.na(kept)) {
-        file.rename(kept, snippet_dir)
+        replace_file(kept, snippet_dir)
       }
       stop(sprintf(
         "Your snippet folder %s could not be linked to the shared snippet folder %s: %s",
@@ -915,9 +887,8 @@ foreign_namespaces <- function(lib) {
     if (length(path) != 1 || !nzchar(path)) {
       next
     }
-    path <- normalizePath(path, winslash = "/", mustWork = FALSE)
-    ours <- normalizePath(file.path(libraries, pkg), winslash = "/", mustWork = FALSE)
-    if (!path %in% ours) {
+    path <- real_path(path)
+    if (!path_key(path) %in% file_key(file.path(libraries, pkg))) {
       found[[pkg]] <- dirname(path)
     }
   }

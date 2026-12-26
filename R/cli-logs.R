@@ -1,5 +1,5 @@
-# Logs of RAVE sessions under ~/Library/Logs/RAVE: pruning. Base R only;
-# everything is internal.
+# Logs of RAVE sessions (rave_paths()$logs): pruning. Base R only; everything
+# is internal.
 #
 # A RAVE session writes its own output to Session-<ID>/console.log, with its
 # record, server.dcf, beside it.
@@ -23,8 +23,7 @@ prune_session_logs <- function(paths = rave_paths(), now = Sys.time(),
       next
     }
     id <- paste0("session-", sub("^Session-", "", basename(folder)))
-    if (!(id %in% keep) && !isTRUE(session_running(id))) {
-      unlink(folder, recursive = TRUE)
+    if (!(id %in% keep) && !isTRUE(session_running(id)) && remove_folder(folder)) {
       deleted <- c(deleted, folder)
     }
   }

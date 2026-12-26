@@ -6,7 +6,6 @@
 # named "home with space", and each test kills, with its group, every process
 # it started that still runs.
 
-skip_on_os("windows")
 
 # A scratch rave_paths() under a HOME, "home with space", in `base`
 runner_test_paths <- function(base = cli_test_home()) {
@@ -295,7 +294,7 @@ test_that("job_start() makes the job's record, then spawns its runner and record
   start_log <- file.path(ravemanager:::job_dir(job, paths), "start.log")
   expect_identical(record[-(3:4)], c(
     Job = job, Type = "install", Title = "Install r-foo r-bar", Owner = "bob", Client = "10.0.0.2",
-    Profile = normalizePath(profile), Command = "rave install r-foo r-bar", Open = "no", StartLog = start_log,
+    Profile = true_path(profile), Command = "rave install r-foo r-bar", Open = "no", StartLog = start_log,
     RunnerPid = "4242"
   ))
   expect_identical(ravemanager:::job_words(job, paths), c("install", "r-foo", "r-bar"))
@@ -322,7 +321,7 @@ test_that("job_start() makes the job's record, then spawns its runner and record
   job <- ravemanager:::job_start("rave_session", checked, c(type = "rave_session", open = "true"), ctx)
   record <- ravemanager:::job_read(job, paths)
   expect_identical(record[c("Type", "Title", "Profile", "Command", "Open", "Method")], c(
-    Type = "rave_session", Title = "RAVE session", Profile = normalizePath(broken), Command = "rave start --port 1",
+    Type = "rave_session", Title = "RAVE session", Profile = true_path(broken), Command = "rave start --port 1",
     Open = "yes", Method = "x"
   ))
   expect_identical(ravemanager:::job_words(job, paths), c("start", "--port", "1"))
@@ -459,9 +458,7 @@ test_that("rave job wait prints the line and ends with its status, and refuses w
   expect_identical(job_cli(c("job", "wait", done, "--json"), paths)$messages,
                    "rave: unknown option --json for job wait.\n")
   # No job, or two: the usage
-  script <- file.path(base, "usage")
-  writeLines(c("#!/bin/bash", "echo \"Usage: test\""), script)
-  Sys.chmod(script, "755")
+  script <- usage_script()
   for (args in list(c("job", "wait"), c("job", "wait", done, queued))) {
     expect_identical(job_cli(args, paths, script = script)[c("status", "messages")],
                      list(status = 1L, messages = "Usage: test\n"))
@@ -501,9 +498,7 @@ test_that("rave job restart refuses what is not a failed job of a type it knows,
   expect_identical(restart(failed, "--wait"),
                    list(status = 1L, messages = "rave: unknown option --wait for job restart.\n"))
   # No job, or two: the usage
-  script <- file.path(base, "usage")
-  writeLines(c("#!/bin/bash", "echo \"Usage: test\""), script)
-  Sys.chmod(script, "755")
+  script <- usage_script()
   for (args in list(c("job", "restart"), c("job", "restart", failed, done))) {
     expect_identical(job_cli(args, paths, script = script)[c("status", "messages")],
                      list(status = 1L, messages = "Usage: test\n"))
@@ -532,13 +527,13 @@ kill_job_processes <- function(paths) {
 # A scratch HOME named "home with space" and, beside it, a root "apps rave"
 # with a test profile that has a library, and fake_rave() as its bin/rave.
 # Until the calling test ends: HOME is the scratch HOME (a runner finds the
-# jobs there), R_LIBS gives children this R's libraries (which a scratch
-# HOME hides), the FAKE_RAVE_ and profile variables are unset, and a runner
-# runs this package's code (child_package_code()). Then every runner and
-# command of its jobs that still runs is killed with its group.
+# jobs there) and children get this R's libraries (child_vars()), the
+# FAKE_RAVE_ and profile variables are unset, and a runner runs this package's
+# code (child_package_code()). Then every runner and command of its jobs that
+# still runs is killed with its group.
 local_job_fixture <- function(env = parent.frame()) {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   skip_if_not_installed("httpuv")
   base <- cli_test_home()
@@ -549,8 +544,8 @@ local_job_fixture <- function(env = parent.frame()) {
   dir.create(file.path(root, "bin"))
   withr <- asNamespace("withr")
   withr$local_envvar(c(
-    HOME = home, R_LIBS = paste(.libPaths(), collapse = ":"), RAVE_PKG_PROFILE = NA, RAVE_PROFILE_PATH = NA,
-    RAVE_PROFILE_STRICT = NA, FAKE_RAVE_TRACE = NA, FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA
+    child_vars(home), RAVE_PKG_PROFILE = NA, RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA,
+    FAKE_RAVE_TRACE = NA, FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA
   ), .local_envir = env)
   withr$local_options(list(ravemanager.job_runner_code = paste0(
     child_package_code(),
@@ -585,7 +580,7 @@ status_now <- function(job, paths) {
 
 test_that("job_spawn_runner() starts Rscript with the runner's code and the job's words, detached, logging to runner.log", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   base <- cli_test_home()
   paths <- runner_test_paths(base)
@@ -602,10 +597,12 @@ test_that("job_spawn_runner() starts Rscript with the runner's code and the job'
   expect_true(wait_for(function() file.exists(out) && identical(readLines(runner_log), "runner output"), 30))
   expect_identical(readLines(out), c("job-runner", job, "/apps rave", out,
                                      dirname(getNamespaceInfo("ravemanager", "path"))))
-  # Its command line holds the job id, and it leads a process group of its
-  # own: it outlives `rave job start`
+  # Its command line holds the job id, and on macOS it leads a process group
+  # of its own: it outlives `rave job start` (the next test)
   expect_true(ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table()))
-  expect_identical(as.integer(ravemanager:::ps_value(pid, "pgid")), as.integer(pid))
+  if (!test_on_windows()) {
+    expect_identical(as.integer(ravemanager:::ps_value(pid, "pgid")), as.integer(pid))
+  }
 
   # The code a runner runs by default: ravemanager from the library given,
   # then job_runner_main(); never the session marker
@@ -616,20 +613,69 @@ test_that("job_spawn_runner() starts Rscript with the runner's code and the job'
   expect_false(grepl(ravemanager:::session_marker_prefix, ravemanager:::job_runner_default_code, fixed = TRUE))
 })
 
+test_that("a runner outlives the R that started it, and whoever reads that R's output is not kept waiting", {
+  skip_on_cran()
+  skip_if_no_processes()
+  skip_if_not_installed("processx")
+  base <- cli_test_home()
+  home <- file.path(base, "home with space")
+  dir.create(home)
+  paths <- ravemanager:::rave_paths(home = home)
+  job <- ravemanager:::job_create("install", paths = paths)
+  # What `rave job start` does, in an R of its own that then ends: it prints
+  # the runner's pid
+  code <- paste0(
+    child_package_code(), "; options(ravemanager.job_runner_code = 'Sys.sleep(60)'); ",
+    sprintf("cat(ns$job_spawn_runner('%s', '/apps rave', '/x', ns$rave_paths(home = %s)))", job, deparse(home))
+  )
+  starter <- asNamespace("processx")$process$new(
+    ravemanager:::rscript_program(), c("--no-init-file", "-e", code), stdout = "|", stderr = "|",
+    env = c("current", child_vars(home))
+  )
+  on.exit(starter$kill(), add = TRUE)
+  output <- ""
+  read_to_end <- function() {
+    output <<- paste0(output, starter$read_output())
+    !starter$is_incomplete_output()
+  }
+  # Its output ends when it ends, as a program that reads it (the launcher)
+  # needs: the runner does not hold it open
+  expect_true(wait_for(read_to_end, 50), info = output)
+  expect_true(wait_for(function() !starter$is_alive(), 10))
+  expect_identical(starter$get_exit_status(), 0L, info = starter$read_all_error())
+  pid <- as.integer(output)
+  on.exit(if (ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table())) {
+    kill_process_group(pid)
+  }, add = TRUE)
+  expect_true(ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table()))
+})
+
 test_that("job_spawn_rave() runs <script> --log <log> --profile=<profile> <words>, with the variables added", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   dir <- file.path(cli_test_home(), "apps rave")
   dir.create(dir)
-  script <- file.path(dir, "rave")
-  writeLines(c(
-    "#!/bin/bash",
-    "out=\"$(dirname \"$0\")/args.txt\"",
-    "printf '%s\\n' \"$@\" \"${JOB_TEST_GIVEN:-unset}\" \"${JOB_TEST_KEPT:-unset}\" >\"$out\""
-  ), script)
-  Sys.chmod(script, "755")
-  asNamespace("withr")$local_envvar(JOB_TEST_KEPT = "kept", JOB_TEST_GIVEN = NA)
+  withr <- asNamespace("withr")
+  if (test_on_windows()) {
+    script <- file.path(dir, "rave.py")
+    writeLines(c(
+      "import os, sys",
+      "with open(os.path.join(os.path.dirname(__file__), 'args.txt'), 'w', encoding='utf-8') as out:",
+      "    given = [os.environ.get(name, 'unset') for name in ('JOB_TEST_GIVEN', 'JOB_TEST_KEPT')]",
+      "    print(*sys.argv[1:], *given, sep='\\n', file=out)"
+    ), script)
+    withr$local_envvar(RAVE_PYTHON = test_python())
+  } else {
+    script <- file.path(dir, "rave")
+    writeLines(c(
+      "#!/bin/bash",
+      "out=\"$(dirname \"$0\")/args.txt\"",
+      "printf '%s\\n' \"$@\" \"${JOB_TEST_GIVEN:-unset}\" \"${JOB_TEST_KEPT:-unset}\" >\"$out\""
+    ), script)
+    Sys.chmod(script, "755")
+  }
+  withr$local_envvar(JOB_TEST_KEPT = "kept", JOB_TEST_GIVEN = NA)
   log <- file.path(dir, "out put.log")
   process <- ravemanager:::job_spawn_rave(script, c("install", "r-a b"), log, "/p q.dcf",
                                           env = c(JOB_TEST_GIVEN = "given"))
@@ -653,7 +699,7 @@ test_that("an install job runs rave --log <job>/output.log --profile=<p> install
 
   dir <- ravemanager:::job_dir(job, fx$paths)
   log <- file.path(dir, "output.log")
-  profile <- normalizePath(fx$profile)
+  profile <- true_path(fx$profile)
   record <- ravemanager:::job_read(job, fx$paths)
   expect_identical(record[c("Type", "Title", "Owner", "Profile", "Command", "Open", "StartLog", "Log")], c(
     Type = "install", Title = "Install r-foo", Owner = Sys.info()[["user"]], Profile = profile,
@@ -721,6 +767,8 @@ test_that("rave job start --json prints the job at once, and with --wait one obj
 test_that("rave job restart runs a failed job's words again as a new job, with new running options, owner and client", {
   fx <- local_job_fixture()
   skip_if_not_installed("jsonlite")
+  # Windows refuses --ignore-running (test-cli-job-types.R)
+  testthat::local_mocked_bindings(can_replace_loaded_packages = function(os = "") TRUE)
   withr <- asNamespace("withr")
   withr$local_envvar(FAKE_RAVE_TRACE = fx$trace, FAKE_RAVE_STATUS = "1")
   r <- start_job(fx, "install", "r-foo", options = c("--stop-running", "--wait"))
@@ -738,7 +786,7 @@ test_that("rave job restart runs a failed job's words again as a new job, with n
   record <- ravemanager:::job_read(new, fx$paths)
   expect_identical(record[c("Type", "Title", "Owner", "Client", "Profile", "Command")], c(
     Type = "install", Title = "Install r-foo", Owner = "alice", Client = "10.0.0.2",
-    Profile = normalizePath(fx$profile), Command = "rave install r-foo --ignore-running"
+    Profile = true_path(fx$profile), Command = "rave install r-foo --ignore-running"
   ))
   # The old answer about a RAVE that runs is gone, the new one is there
   expect_identical(ravemanager:::job_words(new, fx$paths), c("install", "r-foo", "--ignore-running"))
@@ -863,7 +911,7 @@ test_that("job start refuses a profile with problems and makes no job", {
 
 test_that("a waiting runner keeps working after its package's lazy-load database is replaced", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   checkout <- getNamespaceInfo(asNamespace("ravemanager"), "path")
   skip_if_not(length(list.files(file.path(checkout, "R"), pattern = "[.][Rr]$")) > 0L,
@@ -873,7 +921,7 @@ test_that("a waiting runner keeps working after its package's lazy-load database
   dir.create(home)
   paths <- ravemanager:::rave_paths(home = home)
   # This checkout, built and then installed into a scratch library, as
-  # installer/tests/macos/helper-fake-root.R does: R CMD build first, so that
+  # installer/tests/cli/helper-fake-root.R does: R CMD build first, so that
   # .Rbuildignore holds (it writes the tarball into its working folder)
   r_command <- file.path(R.home("bin"), "R")
   work <- file.path(base, "build")
@@ -927,10 +975,9 @@ test_that("a waiting runner keeps working after its package's lazy-load database
                                     time = Sys.time() + 0.5)
     files <- file.path(base, paste(mode, c("ready", "go", "result", "log"), sep = "-"))
     child <- asNamespace("processx")$process$new(
-      file.path(R.home("bin"), "Rscript"),
+      ravemanager:::rscript_program(),
       c("--no-init-file", code, lib, home, job, files[1:3], mode),
-      stdout = files[[4]], stderr = "2>&1", cleanup = TRUE,
-      env = c("current", HOME = home, R_LIBS = paste(.libPaths(), collapse = ":"))
+      stdout = files[[4]], stderr = "2>&1", cleanup = TRUE, env = c("current", home_vars(home), R_LIBS = r_libs_text())
     )
     on.exit(if (child$is_alive()) kill_process_group(child$get_pid()), add = TRUE)
     # The lines of a file the child writes, once it has written them (or ended)

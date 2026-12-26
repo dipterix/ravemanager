@@ -1,7 +1,6 @@
 # `rave status [--json]`: rave_status() and cli_topic_status(). Every test
 # works in a scratch HOME whose name has a space.
 
-skip_on_os("windows")
 skip_if_not_installed("jsonlite")
 
 st_paths <- function() {
@@ -33,13 +32,6 @@ st_run <- function(args, paths, script = "script") {
     }
   )
   list(status = status, out = out, messages = messages)
-}
-
-st_script <- function() {
-  script <- tempfile("rave-script-")
-  writeLines(c("#!/bin/bash", 'echo "Usage: test"'), script)
-  Sys.chmod(script, "0755")
-  script
 }
 
 st_ids <- c(a = "session-261216-150000-EST-AAAA", c = "session-261216-140000-EST-CCCC")
@@ -89,7 +81,7 @@ st_parse <- function(line) asNamespace("jsonlite")$fromJSON(line, simplifyVector
 test_that("rave status --json gives the sessions of session list --all --json and the jobs of job list --json", {
   fx <- st_fixture()
   st_mock(fx)
-  script <- st_script()
+  script <- usage_script()
   sessions <- st_run(c("session", "list", "--all", "--json"), fx$paths, script)
   jobs <- st_run(c("job", "list", "--json"), fx$paths, script)
   status <- st_run(c("status", "--json"), fx$paths, script)
@@ -130,7 +122,7 @@ test_that("rave status reads each job record once and the process table once", {
 test_that("rave status prints one line for sessions and one for jobs", {
   fx <- st_fixture()
   st_mock(fx)
-  run <- st_run("status", fx$paths, st_script())
+  run <- st_run("status", fx$paths, usage_script())
   expect_identical(run$status, 0L)
   expect_identical(run$out, c(
     "Sessions: 0 running, 0 starting, 2 in all", "Jobs: 0 queued, 0 starting, 1 running, 2 in all"
@@ -151,17 +143,17 @@ test_that("rave status --json with nothing gives two empty arrays", {
     },
     .package = "ravemanager"
   )
-  run <- st_run(c("status", "--json"), paths, st_script())
+  run <- st_run(c("status", "--json"), paths, usage_script())
   expect_identical(run$status, 0L)
   expect_identical(run$out, '{"sessions":[],"jobs":[]}')
 })
 
 test_that("rave status refuses an option it does not take, and words", {
   paths <- st_paths()
-  run <- st_run(c("status", "--typo"), paths, st_script())
+  run <- st_run(c("status", "--typo"), paths, usage_script())
   expect_identical(run$status, 1L)
   expect_true("rave: unknown option --typo for status." %in% run$messages)
-  run <- st_run(c("status", "extra"), paths, st_script())
+  run <- st_run(c("status", "extra"), paths, usage_script())
   expect_identical(run$status, 1L)
   expect_identical(run$messages, "Usage: test")
 })

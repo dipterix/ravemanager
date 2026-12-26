@@ -106,7 +106,7 @@ class PageTests(RemoteCommentsCase):
     def test_the_server_menu_offers_this_mac_and_the_saved_servers(self):
         text = self.browser.get("/comments/").content.decode()
         self.assertIn("data-launcher-comments-server", text)
-        self.assertRegex(text, r'<option value="" selected>This Mac</option>')
+        self.assertRegex(text, r'<option value="" selected>This computer</option>')
         self.assertIn('<option value="lab">lab</option>', text)
         # alice saved no server: no menu
         self.assertNotIn("data-launcher-comments-server",
@@ -120,7 +120,7 @@ class PageTests(RemoteCommentsCase):
         self.assertEqual(self.trip.asked, [])
         # a server dave did not save: this Mac's comments
         text = self.browser.get("/comments/", {"server": "nothing"}).content.decode()
-        self.assertRegex(text, r'<option value="" selected>This Mac</option>')
+        self.assertRegex(text, r'<option value="" selected>This computer</option>')
         self.assertIn("No comments yet.", text)
 
 

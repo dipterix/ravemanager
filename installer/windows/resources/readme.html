@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!-- The Read Me that the RAVE setup program for Windows puts beside RAVE's programs.
+     Stage setup of installer/windows/build.py fills the placeholders (steps/setup.R). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>RAVE @BUILD_ID@</title>
+<style>
+body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; max-width: 46em; margin: 2em auto; padding: 0 1em; }
+h1 { font-size: 1.5em; }
+h2 { font-size: 1.15em; margin: 1.6em 0 0.4em; }
+code { font: 0.92em Consolas, ui-monospace, monospace; }
+table { border-collapse: collapse; }
+td { padding: 0.2em 1em 0.2em 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>RAVE @BUILD_ID@ with R @R_VERSION@</h1>
+
+<h2>Starting RAVE</h2>
+<p>Open RAVE from the Start menu. Its window shows RAVE's launcher, where you start and stop RAVE sessions. A session opens in your web browser. When you close the window, the launcher ends; while sessions are running, it asks whether to stop them too or to keep them running.</p>
+<p>In a new Command Prompt or PowerShell window, <code>rave launcher</code> opens the launcher in your web browser instead. <code>rave start</code> opens RAVE itself, without the launcher, and <code>rave --help</code> lists the other commands.</p>
+<p>If RAVE does not start, its logs say why. They are in <code>%LOCALAPPDATA%\RAVE\Logs</code>: <code>Launcher\launcher.log</code> for the launcher, a folder <code>Session-*</code> for each session and <code>Jobs</code> for each job.</p>
+
+<h2>Where things are</h2>
+<table>
+<tr><td><code>%LOCALAPPDATA%\RAVE\data</code></td><td>subject data: <code>data_dir</code>, <code>raw_dir</code> and <code>bids_dir</code></td></tr>
+<tr><td><code>%APPDATA%\RAVE\profiles</code></td><td>RAVE's profiles. <code>default.dcf</code> says where the subject data and RAVE's other folders are</td></tr>
+<tr><td><code>%LOCALAPPDATA%\RAVE</code></td><td>comments, logs, and what the launcher keeps; in <code>UserPreferences</code>, RAVE's pipelines, template brains and settings</td></tr>
+<tr><td>the folder of this file</td><td>RAVE's programs: R and its packages, pandoc, and Python and Node.js when they are installed</td></tr>
+</table>
+<p>All of it is for your account only: another account of this computer installs RAVE for itself.</p>
+
+<h2>R, Python and Node.js</h2>
+<p>RAVE has its own R, Python and Node.js, and uses them without the internet. The R that this computer may have, and its packages, stay as they are. <code>rave run &lt;program&gt;</code> runs a program with RAVE's setup, for example <code>rave run R</code>, <code>rave run python</code>, <code>rave run jupyter lab</code> or <code>rave run node</code>. Only <code>rave</code> itself is added to your <code>PATH</code>.</p>
+
+<h2>Using other folders for subject data</h2>
+<p>Change <code>paths/data</code>, <code>paths/raw</code> and <code>paths/bids</code> in <code>%APPDATA%\RAVE\profiles\default.dcf</code>, with the launcher (Profiles) or with an editor, and move your data there. RAVE reads the file each time it starts.</p>
+
+<h2>Another RAVE in this account</h2>
+<p>A RAVE that you installed with <code>ravemanager::install()</code> keeps working, with its own settings. If your account has the folder <code>rave_data</code> of such a RAVE, the profile <code>user</code> uses the subject data in it: choose it in the launcher. If that folder came later, run <code>rave profile vanilla</code> once.</p>
+
+<h2>Updating RAVE</h2>
+<p><code>rave update</code> installs the newest versions of RAVE's packages (it needs the internet). While a RAVE session runs it refuses; <code>rave update --stop-running</code> stops the sessions first. <code>rave install r-&lt;name&gt;</code> adds an R package.</p>
+<p>A newer RAVE installer replaces RAVE's programs, and keeps your data, comments and profiles. Packages that you added are gone then: <code>rave package missing</code> lists them.</p>
+
+<h2>Removing RAVE</h2>
+<p>In Windows' Settings, under Apps, choose RAVE and Uninstall. This removes RAVE's programs, pipelines, template brains and settings. Your subject data, comments, logs and profiles stay in <code>%LOCALAPPDATA%\RAVE</code> and <code>%APPDATA%\RAVE</code>: delete these two folders when you no longer need them.</p>
+
+<h2>For IT</h2>
+<p>Run in the account that will use RAVE, without an administrator: <code>RAVE-@BUILD_ID@-R@R_MINOR@-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART</code>. The exit status is 0 when RAVE is installed. <code>/LOG=&lt;file&gt;</code> names the log, and <code>/COMPONENTS=python</code> or <code>/COMPONENTS=nodejs</code> installs only that one of the two optional parts.</p>
+
+<p>Licenses: <code>license.txt</code> in the folder of this file. More about RAVE: <a href="https://rave.wiki">rave.wiki</a>.</p>
+</body>
+</html>

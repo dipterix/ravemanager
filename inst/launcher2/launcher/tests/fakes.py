@@ -1,5 +1,5 @@
 """The fake rave for tests (pure Python, no Django), a sample comment
-(make_comment()), and page_messages()."""
+(make_comment()), a link to a folder (link_folder()), and page_messages()."""
 import base64
 import json
 import os
@@ -15,7 +15,7 @@ class FakeRave:
     def __init__(self, tmp):
         self.dir = os.path.join(tmp, "fake-rave")
         os.makedirs(self.dir, exist_ok=True)
-        self.path = os.path.join(tmp, "rave")
+        self.path = os.path.join(tmp, "rave.py")
         self.trace = os.path.join(self.dir, "trace.txt")
         self.env = {"FAKE_RAVE_DIR": self.dir, "FAKE_RAVE_TRACE": self.trace}
 
@@ -57,12 +57,22 @@ class FakeRave:
 
 def make_fake_rave(tmp):
     fake = FakeRave(tmp)
-    shutil.copyfile(os.path.join(HERE, "fake_rave.sh"), fake.path)
+    shutil.copyfile(os.path.join(HERE, "fake_rave.py"), fake.path)
     os.chmod(fake.path, 0o755)
     for name in os.listdir(DATA):
         if name.endswith(".out"):
             shutil.copyfile(os.path.join(DATA, name), os.path.join(fake.dir, name))
     return fake
+
+
+def link_folder(target, link):
+    """Make the folder link `link` to `target` as any account can: a symbolic
+    link, on Windows a junction (a symbolic link needs an administrator)."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link)
 
 
 def canned(key):

@@ -54,13 +54,14 @@ packages (see \code{\link[tools:R_user_dir]{tools::R_user_dir()}}), with three f
 \code{r_user_data} (sets \code{R_USER_DATA_DIR}; \code{RAVE} keeps its pipelines and
 modules there), \code{r_user_config} (sets \code{R_USER_CONFIG_DIR}; settings and
 module registries) and \code{r_user_cache} (sets \code{R_USER_CACHE_DIR}; code
-snippets). A value starts with \code{/} or \verb{~/}, and \code{{user}} in it stands for
-the account name. A folder that is missing is made; one that cannot be
-made or written to is not used, with a warning. Without \code{r_user_data},
-the data folder is \code{UserPreferences/shared/data} under the profile's
-\code{share_root}. The template brains of the 3D viewer are always in that
-shared folder, whatever the data folder is, so no profile needs its own
-copy.
+snippets). A value is a full path or starts with \verb{~/}, which stands for the
+home folder of the account (on \code{Windows} its user folder, not \code{Documents});
+\code{{user}} in it stands for the account name. A folder that is missing is
+made; one that cannot be made or written to is not used, with a warning.
+Without \code{r_user_data}, the data folder is \code{UserPreferences/shared/data}
+under the profile's \code{share_root}. The template brains of the 3D viewer are
+always in that shared folder, whatever the data folder is, so no profile
+needs its own copy.
 }
 \examples{
 \dontrun{

@@ -31,10 +31,13 @@ from launcher.frontend import (
 )
 from launcher.management.commands.runlauncher import serve_options
 from launcher.models import Toast
-from launcher.tests.fake_broker import CaddyStandIn, FakeBroker, TestCA
+from launcher.system import own_ports
+from launcher.tests.fake_broker import CaddyStandIn, FakeBroker, TestCA, needs_https
 
 DAY = 86400.0
 
+
+@needs_https
 class CaCase:
     @classmethod
     def setUpClass(cls):
@@ -66,6 +69,7 @@ class CaCase:
         return name
 
 
+@needs_https
 class CaddyConfigTests(SimpleTestCase):
     def test_listen_follows_host(self):
         self.assertEqual(caddy_listen("0.0.0.0", 8443), ":8443")
@@ -248,7 +252,7 @@ class HttpsWorkTests(CaCase, TestCase):
         name = tls.Identity.load(self.folder).name
         self.assertEqual(self.launcher().https, "yes")
         self.assertTrue(self.front.running())
-        self.assertEqual(text, f"HTTPS works: https://{name}:18443/ {name} and this Mac's "
+        self.assertEqual(text, f"HTTPS works: https://{name}:18443/ {name} and this computer's "
                                "address 192.168.1.20 are now in public DNS.")
         self.assertEqual(self.toasts(), [("success", text)])
         [toast] = Toast.objects.all()
@@ -377,7 +381,7 @@ class HttpsWorkTests(CaCase, TestCase):
         # no private address now: the status bar says so
         self.local.return_value = frozenset({"127.0.0.1"})
         self.mocks["default_route_address"].return_value = None
-        self.assertIn("is no longer this Mac's address", upkeep())
+        self.assertIn("is no longer this computer's address", upkeep())
 
     def test_upkeep_starts_a_caddy_that_stopped(self):
         self.write_settings("HTTPS: yes\n")
@@ -552,13 +556,12 @@ class HttpsRedirectTests(TestCase):
 
 
 class TrustedProxyTests(SimpleTestCase):
-    """A real waitress with runlauncher's serve_options()."""
+    """A real waitress with runlauncher's serve_options() and own_ports()."""
 
     def serve(self, host):
         from waitress.server import create_server
         port = free_port("127.0.0.1")
-        options = serve_options(host, port, 2)
-        server = create_server(echo_app, **options)
+        server = create_server(echo_app, **own_ports(serve_options(host, port, 2)))
 
         def run():
             try:

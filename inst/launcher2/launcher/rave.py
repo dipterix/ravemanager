@@ -7,6 +7,9 @@ import json
 import logging
 import os
 import subprocess
+import sys
+
+from .system import run_with_time_limit
 
 JOB_KEYS = ("job", "type", "title", "status", "owner", "client", "created", "started",
             "finished", "profile", "command", "method", "session_id", "session_path", "host",
@@ -35,6 +38,14 @@ class RaveCommand:
         self.path = path
         self.cwd = cwd
 
+    def program(self):
+        """The words that start `rave`: its path, after this Python when it is
+        a Python script (the tests' stand-in, a checkout's front): Windows
+        starts only programs (.exe)."""
+        if self.path.lower().endswith(".py"):
+            return [sys.executable, self.path]
+        return [self.path]
+
     def environment(self):
         """os.environ without the profile variables (Django passes --profile
         when it means one) and without PYTHONDONTWRITEBYTECODE, which
@@ -58,8 +69,7 @@ class RaveCommand:
     def _call(self, words, timeout=None):
         """The ended subprocess of `rave <words>`; RaveError when it cannot
         run, or when it is still running after `timeout` seconds (None: no
-        limit). `rave` hands over to Rscript with exec, so stopping it at the
-        limit stops R as well."""
+        limit); run_with_time_limit() stops what `rave` runs at the limit."""
         if not self.path:
             raise RaveError(
                 "The launcher has no rave command: start it with "
@@ -68,10 +78,10 @@ class RaveCommand:
             raise RaveError("There is no rave command at %s." % self.path, words)
         cwd = self.cwd if self.cwd and os.path.isdir(self.cwd) else None
         try:
-            return subprocess.run(
-                [self.path, *words], stdin=subprocess.DEVNULL, capture_output=True,
+            return run_with_time_limit(
+                [*self.program(), *words], timeout, stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
-                env=self.environment(), cwd=cwd, timeout=timeout)
+                env=self.environment(), cwd=cwd)
         except subprocess.TimeoutExpired:
             raise RaveError(
                 "rave %s did not end within %s seconds." % (" ".join(words), timeout), words)

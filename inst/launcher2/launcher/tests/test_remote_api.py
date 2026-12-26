@@ -11,8 +11,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import Client, TestCase, override_settings
 
+from launcher import tokens
 from launcher.models import ApiToken, GroupSettings, Job, Profile, Session, UserSettings
 from launcher.remote_client import RemoteCache, RemoteError, set_remote_cache, validate_remote_url
+from launcher.system import openssl_program, token_format
 from launcher.tokens import (
     TokenError,
     UserRemoteStore,
@@ -24,6 +26,12 @@ from launcher.tokens import (
 )
 
 from .fakes import make_fake_rave
+
+# A token in format v2, made outside launcher/tokens.py from the description
+# there: key 00..1f, nonce 00..0f, user alice, server lab
+KNOWN_TOKEN = "rave_token_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+KNOWN_V2 = ("v2:AAECAwQFBgcICQoLDA0ODw0jx/KJV8194T62WSTy9EcAVTynWSqKEwhQzt0ihk1AFmYzDgRzL9Ua34o2FUcG"
+            "i9ZGm0tADw==:82a8f32d66db54150e3bc6656ca009b1eb25758dc89b9e917b482c13a70b294e")
 
 
 class TokenStoreTests(TestCase):
@@ -40,14 +48,17 @@ class TokenStoreTests(TestCase):
         tdir = self.home / "tokens"
         key_file = tdir / ".key"
         dcf_file = tdir / "alice.dcf"
-        self.assertEqual(stat.S_IMODE(os.stat(tdir).st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(dcf_file).st_mode), 0o600)
+        if os.name == "posix":
+            # Windows has no such modes: there the account's own folder keeps others out
+            self.assertEqual(stat.S_IMODE(os.stat(tdir).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(key_file).st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(os.stat(dcf_file).st_mode), 0o600)
+        self.assertEqual(len(key_file.read_text(encoding="ascii").strip()), 64)
 
         # Plaintext token must NEVER appear on disk
         raw_text = dcf_file.read_text(encoding="utf-8")
         self.assertNotIn(secret, raw_text)
-        self.assertIn("Remote.lab.Token: v1:", raw_text)
+        self.assertIn(f"Remote.lab.Token: {token_format()}:", raw_text)
 
         # Listing omits decrypted token; get_remote(include_token=True) decrypts
         listed = store.list_remotes()
@@ -82,7 +93,44 @@ class TokenStoreTests(TestCase):
         with self.assertRaises(TokenError):
             decrypt_token(key, safe_username("alice"), "other", enc)
 
-        # Separate users use separate files
+    def test_each_format_is_written_as_the_system_asks_and_both_are_read(self):
+        key = ensure_master_key(self.home)
+        for form in ("v1", "v2") if openssl_program() else ("v2",):
+            with self.subTest(form):
+                with mock.patch.object(tokens, "token_format", return_value=form):
+                    first = encrypt_token(key, "alice", "lab", "rave_token_caf\u00e9")
+                    second = encrypt_token(key, "alice", "lab", "rave_token_caf\u00e9")
+                self.assertTrue(first.startswith(form + ":"))
+                self.assertNotEqual(first, second)
+                self.assertEqual(decrypt_token(key, "alice", "lab", first), "rave_token_caf\u00e9")
+                # another format's name on it, or a changed letter: refused
+                other = "v2" if form == "v1" else "v1"
+                body = first.split(":")[1]
+                changed = first.replace(body, ("A" if body[0] != "A" else "B") + body[1:])
+                for bad in (other + first[2:], changed, "v3" + first[2:], first + ":x", ""):
+                    with self.assertRaises(TokenError):
+                        decrypt_token(key, "alice", "lab", bad)
+
+    def test_a_known_v2_token_reads_as_r_reads_it(self):
+        # the same value is in installer/tests/common/test-cli-remote.R
+        key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        with (mock.patch.object(tokens, "token_format", return_value="v2"),
+              mock.patch("launcher.tokens.secrets.token_bytes",
+                         return_value=bytes(range(16)))):
+            made = encrypt_token(key, "alice", "lab", KNOWN_TOKEN)
+        self.assertEqual(made, KNOWN_V2)
+        self.assertEqual(decrypt_token(key, "alice", "lab", KNOWN_V2), KNOWN_TOKEN)
+
+    def test_a_v1_token_without_the_openssl_program_says_what_to_do(self):
+        key = ensure_master_key(self.home)
+        body = "AAAA"
+        encoded = f"v1:{body}:{tokens._token_mac(key, 'v1', 'alice', 'lab', body)}"
+        with (mock.patch.object(tokens, "openssl_program", return_value=""),
+              self.assertRaises(TokenError) as caught):
+            decrypt_token(key, "alice", "lab", encoded)
+        self.assertIn("save the server again with its token", str(caught.exception))
+
+    def test_separate_users_use_separate_files(self):
         alice = UserRemoteStore(self.home, "alice")
         bob = UserRemoteStore(self.home, "bob")
         alice.save_remote("lab", "https://a.example.org", "alice", "rave_token_a")

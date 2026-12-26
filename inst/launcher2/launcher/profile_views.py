@@ -43,7 +43,7 @@ FOLDERS = ("user", "application")
 # a profile is a few hundred bytes
 MAX_UPLOAD = 64 * 1024
 
-OWNER_ONLY = "Only the owner edits this Mac's RAVE profiles."
+OWNER_ONLY = "Only the owner edits this computer's RAVE profiles."
 PROFILE_TEXT = "Choose a profile from the list."
 FOLDER_TEXT = "Choose where to save it: user or application."
 NOT_EDITABLE = "{field} cannot be changed in this profile."

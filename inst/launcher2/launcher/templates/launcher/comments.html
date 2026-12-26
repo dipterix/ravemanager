@@ -6,9 +6,9 @@
     <h5 class="card-title">Comments</h5>
     <div class="card-tools">
       {% if servers %}
-      <label class="small launcher-comments-server" title="Whose comments the table shows: this Mac's, or those of a remote server you saved under Tools, Remote Server">Server
+      <label class="small launcher-comments-server" title="Whose comments the table shows: this computer's, or those of a remote server you saved under Tools, Remote Server">Server
         <select class="form-select form-select-sm" data-launcher-comments-server>
-          <option value=""{% if not server %} selected{% endif %}>This Mac</option>
+          <option value=""{% if not server %} selected{% endif %}>This computer</option>
           {% for name in servers %}<option value="{{ name }}"{% if name == server %} selected{% endif %}>{{ name }}</option>{% endfor %}
         </select>
       </label>

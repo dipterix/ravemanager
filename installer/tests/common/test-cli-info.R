@@ -2,7 +2,6 @@
 # scratch folders, so no test depends on what the owner has installed, and
 # nothing here signals a process.
 
-skip_on_os("windows")
 
 # A fake ctx: a build folder with a library and BUILD/UPDATED, under a path
 # with a space
@@ -48,7 +47,7 @@ fake_python <- function() {
   env <- file.path(cli_test_home(), "env")
   dir.create(file.path(env, "conda-meta"), recursive = TRUE)
   file.create(file.path(env, "conda-meta", c("numpy-1.26.4-py311_0.json", "scipy-1.11.0-py311_1.json")))
-  dist <- file.path(env, "lib", "python3.11", "site-packages", "tqdm-4.66.1.dist-info")
+  dist <- file.path(env_site_packages(env), "tqdm-4.66.1.dist-info")
   dir.create(dist, recursive = TRUE)
   writeLines("pip", file.path(dist, "INSTALLER"))
   env
@@ -95,9 +94,7 @@ test_that("package list names the target, who may change it and its packages; --
 
   # the build's own library, which this account cannot write
   shared <- file.path(ctx$build, "library")
-  Sys.chmod(shared, "0555")
-  on.exit(Sys.chmod(shared, "0755"), add = TRUE)
-  skip_if(file.access(shared, 2L) == 0L, "running as a user who can write anywhere")
+  lock_folder(shared)
   testthat::local_mocked_bindings(
     profile_targets = function(path) c(library = shared, python = "", data = "", conda_env = "")
   )
@@ -115,9 +112,7 @@ test_that("package list names the target, who may change it and its packages; --
 test_that("a package list of a folder this account cannot write says so", {
   ctx <- info_ctx()
   lib <- fake_library()
-  Sys.chmod(lib, "0555")
-  on.exit(Sys.chmod(lib, "0755"), add = TRUE)
-  skip_if(file.access(lib, 2L) == 0L, "running as a user who can write anywhere")
+  lock_folder(lib)
   testthat::local_mocked_bindings(
     cli_profile_path = function(ctx) "/p/profile.dcf",
     profile_targets = function(path) c(library = lib, python = "", data = "", conda_env = "")
@@ -130,11 +125,9 @@ test_that("package missing lists what additions.dcf names and the library lacks"
   skip_if_not_installed("jsonlite")
   ctx <- info_ctx()
   lib <- fake_library()
-  dir.create(file.path(ctx$root, "profiles"))
-  ravemanager:::record_additions(
-    file.path(ctx$root, "profiles", "additions.dcf"),
-    c("r-alpha", "r-gone", "py-numpy", "pip-requests"), "test-build-0000"
-  )
+  additions <- ravemanager:::additions_file(ctx$root, ctx$paths)
+  dir.create(dirname(additions), recursive = TRUE)
+  ravemanager:::record_additions(additions, c("r-alpha", "r-gone", "py-numpy", "pip-requests"), "test-build-0000")
   testthat::local_mocked_bindings(
     cli_profile_path = function(ctx) "/p/profile.dcf",
     profile_targets = function(path) c(library = lib, python = "", data = "", conda_env = "")
@@ -232,13 +225,11 @@ test_that("build_sessions_everywhere() finds the processes of one build in every
 test_that("info gives the account, the build, its age, the paths, 127.0.0.1 first, and no 0.0.0.0", {
   skip_if_not_installed("jsonlite")
   ctx <- info_ctx(json = TRUE)
-  env <- file.path(cli_test_home(), "pyenv")
-  dir.create(file.path(env, "bin"), recursive = TRUE)
-  writeLines(c("#!/bin/sh", "echo 'Python 3.11.9'"), file.path(env, "bin", "python"))
-  Sys.chmod(file.path(env, "bin", "python"), "0755")
+  env <- cli_test_home()
   testthat::local_mocked_bindings(
     cli_profile_path = function(ctx) "/p/profile.dcf",
     profile_targets = function(path) c(library = "", python = env, data = "", conda_env = ""),
+    conda_env_python = function(env) echo_program("Python 3.11.9", "python", env),
     mac_addresses = function(...) c("127.0.0.1", "10.0.0.2"),
     process_command_table = function() data.frame(
       pid = 77L, uid = 501L, command = "R rave-pkg-start:test-build-0000", stringsAsFactors = FALSE
@@ -255,7 +246,7 @@ test_that("info gives the account, the build, its age, the paths, 127.0.0.1 firs
   expect_identical(parsed$python, "Python 3.11.9")
   expect_identical(parsed$paths$root, ctx$root)
   expect_identical(parsed$paths$library, file.path(ctx$build, "library"))
-  expect_identical(parsed$paths$uninstall, file.path(ctx$build, "uninstall.sh"))
+  expect_identical(parsed$paths$uninstall, ravemanager:::uninstall_program(ctx$root, ctx$build))
   expect_identical(parsed$paths$profile, "/p/profile.dcf")
   expect_true(all(c("root", "build", "library", "profile", "logs", "jobs", "uninstall") %in% names(parsed$paths)))
   expect_identical(unlist(parsed$addresses), c("127.0.0.1", "10.0.0.2"))
@@ -362,8 +353,10 @@ test_that("a list that cannot be read says so and the command still ends 0", {
 
 test_that("snippets status tells whether the shared snippets are offered", {
   skip_if_not_installed("jsonlite")
+  home <- cli_test_home()
+  asNamespace("withr")$local_envvar(home_vars(home))
   ctx <- info_ctx()
-  own <- file.path(cli_test_home(), "own")
+  own <- file.path(home, "own")
   dir.create(own)
   dir.create(ravemanager:::shared_snippet_dir(ctx$build), recursive = TRUE)
   testthat::local_mocked_bindings(account_snippet_dir = function() own)
@@ -371,7 +364,7 @@ test_that("snippets status tells whether the shared snippets are offered", {
   expect_true(parsed$offered)
   expect_false(parsed$link)
   unlink(own, recursive = TRUE)
-  file.symlink(ravemanager:::shared_snippet_dir(ctx$build), own)
+  ravemanager:::link_folder(ravemanager:::shared_snippet_dir(ctx$build), own)
   parsed <- parse_json(run_info(ravemanager:::cli_snippets_status, character(), ctx, c(json = "true"))$lines)
   expect_true(parsed$link)
   expect_false(parsed$offered)

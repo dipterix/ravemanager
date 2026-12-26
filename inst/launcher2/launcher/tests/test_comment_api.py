@@ -146,6 +146,7 @@ class ApiCommentTests(ApiCase):
         figure = self.api(self.alice, "GET", f"comments/{C1}/file/figures/"
                                              "figure-01-power_explorer-brain_viewer.png")
         self.assertEqual(figure.status_code, 200)
+        self.assertEqual(b"".join(figure.streaming_content), TINY_PNG)
         missing = self.api(self.alice, "GET", f"comments/{self.pk(C1)}/file/context.md")
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json()["error"], "This comment has no such image.")

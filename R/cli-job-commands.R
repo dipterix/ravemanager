@@ -35,7 +35,7 @@ job_start <- function(type, checked, options, ctx) {
     Title = checked$title,
     Owner = owner,
     Client = command_option(options, "client"),
-    Profile = normalizePath(profile, mustWork = FALSE),
+    Profile = real_path(profile),
     Command = paste(c("rave", checked$words), collapse = " "),
     Open = if (identical(command_option(options, "open"), "true")) "yes" else "no"
   )
@@ -83,7 +83,7 @@ job_restart_cleared <- c(
 # do its other fields. Then the new runner starts (job_start_runner()).
 job_restart <- function(job, checked, options, ctx) {
   fields <- stats::setNames(rep("", length(job_restart_cleared)), job_restart_cleared)
-  fields[["Profile"]] <- normalizePath(checked$profile, mustWork = FALSE)
+  fields[["Profile"]] <- real_path(checked$profile)
   fields[["Open"]] <- if (identical(command_option(options, "open"), "true")) "yes" else "no"
   extra <- checked$fields
   if (length(extra)) {
@@ -98,7 +98,7 @@ job_restart <- function(job, checked, options, ctx) {
 # `rave job start --type=rave_session --session=<id>` of a session that
 # already runs (`view` is the job_view() list session_job_check() gave):
 # prints "<id> runs at <url>", or with --json that view, and with --open
-# opens it in this Mac's browser (utils::browseURL()). No job is made or
+# opens it in this computer's browser (utils::browseURL()). No job is made or
 # started; returns 0.
 job_show_running <- function(view, options, ctx) {
   cli_out(if (ctx$json) cli_json(view) else sprintf("%s runs at %s", view$session_id, view$url))
@@ -608,7 +608,7 @@ job_remove_folders <- function(job, record, paths, session_folder = TRUE) {
   if (identical(state_field(record, "Type"), "rave_session") && grepl(session_id_pattern, session)) {
     path <- state_field(record, "SessionPath")
     if (session_folder && nzchar(path)) {
-      if (!startsWith(path, "/") || !identical(basename(path), session)) {
+      if (!is_full_path(path) || !identical(basename(path), session)) {
         return(path)
       }
       folders <- path

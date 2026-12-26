@@ -1,4 +1,3 @@
-skip_on_os("windows")
 
 test_that("prune_session_logs() leaves the log folders of the sessions in keep", {
   paths <- ravemanager:::rave_paths(home = cli_test_home())

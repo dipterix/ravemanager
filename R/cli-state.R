@@ -3,22 +3,8 @@
 #
 # Everything here is internal and uses base R only. The files are DCF, like
 # BUILD and the profile, so the bash `rave` command and RAVE.app read them
-# alike.
-
-# The folders `rave` uses, as a named list. `home` is the account's home
-# folder; a test passes its own. `jobs` is the folder of job folders (one per
-# job) under the logs; `profiles` is the account's own profiles, in
-# Application Support, out of reach of log pruning.
-rave_paths <- function(home = Sys.getenv("HOME")) {
-  logs <- file_path(home, "Library", "Logs", "RAVE")
-  support <- file_path(home, "Library", "Application Support", "RAVE")
-  list(
-    logs = logs,
-    jobs = file_path(logs, "Jobs"),
-    support = support,
-    profiles = file_path(support, "profiles")
-  )
-}
+# alike. Where they live, rave_paths(), is in R/system-helpers.R: it differs
+# between macOS and Windows.
 
 # A time as ISO 8601 with a colon in the offset, for example
 # "2026-12-14T15:31:02-05:00"
@@ -83,7 +69,7 @@ write_lines_atomic <- function(path, lines, mode = NULL) {
   if (!is.null(mode)) {
     Sys.chmod(temp, mode, use_umask = FALSE)
   }
-  if (!file.rename(temp, path)) {
+  if (!replace_file(temp, path)) {
     stop(sprintf("cannot write %s", path), call. = FALSE)
   }
   invisible(path)
@@ -220,7 +206,7 @@ missing_additions <- function(path, library, environment = pkg_python_environmen
       missing[[i]] <- !any(grepl("^[^-]+-[^-]+[.]json$", rest))
     }
     normal <- function(x) gsub("[-_.]+", "_", tolower(x))
-    dist_info <- basename(Sys.glob(file.path(environment, "lib", "python*", "site-packages", "*.dist-info")))
+    dist_info <- basename(Sys.glob(file.path(site_packages_glob(environment), "*.dist-info")))
     pip_names <- normal(sub("-.*$", "", sub("[.]dist-info$", "", dist_info)))
     is_pip <- kind == "pip"
     missing[is_pip] <- !nzchar(name[is_pip]) | !(normal(name[is_pip]) %in% pip_names)

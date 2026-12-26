@@ -78,42 +78,19 @@ local({
   summary <- c(summary, sprintf("links: %d violations", nrow(links$violations)))
 
   # (b) every package loads, from the shipped library only
-  build_say("== Loading every package of ", ctx$library)
-  loads <- check_loads(ctx$library, rscript = ctx$rscript, env = dead)
-  n_total <- length(loads$packages)
-  n_loaded <- n_total - length(loads$failed)
-  for (pkg in names(loads$failed)) {
-    build_say("  ", pkg, " does not load: ", loads$failed[[pkg]])
-  }
-  for (ns in names(loads$foreign)) {
-    build_say("  ", ns, " was loaded from outside the library: ", loads$foreign[[ns]])
-  }
-  passed[["loaded"]] <- n_total > 0L && !length(loads$failed) && !length(loads$foreign)
-  summary <- c(summary, sprintf("loaded: %d/%d", n_loaded, n_total))
+  loads <- check_library_loads(ctx, env = dead)
+  passed[["loaded"]] <- loads$ok
+  summary <- c(summary, loads$line)
 
   # (c) the library's ravemanager is the checkout's
-  manager <- file.path(ctx$library, "ravemanager", "DESCRIPTION")
-  shipped <- if (file.exists(manager)) read.dcf(manager, fields = "Version")[1, 1] else "missing"
-  checkout <- read.dcf(file.path(ctx$checkout, "DESCRIPTION"), fields = "Version")[1, 1]
-  passed[["ravemanager"]] <- identical(shipped, checkout)
-  summary <- c(sprintf("ravemanager: %s (checkout %s)", shipped, checkout), summary)
+  manager <- check_ravemanager(ctx)
+  passed[["ravemanager"]] <- manager$ok
+  summary <- c(manager$line, summary)
 
   # (d) pandoc runs and is the pinned version
-  pandoc <- file.path(ctx$roots$pandoc, "pandoc")
-  reported <- if (file.exists(pandoc)) {
-    suppressWarnings(system2(pandoc, "--version", stdout = TRUE, stderr = TRUE))
-  } else {
-    character()
-  }
-  first <- if (length(reported)) strsplit(reported[[1]], " ", fixed = TRUE)[[1]] else character()
-  pandoc_version <- if (length(first) >= 2L && is.null(attr(reported, "status"))) first[[2]] else ""
-  passed[["pandoc"]] <- identical(pandoc_version, facts[["PandocVersion"]])
-  summary <- c(summary, if (passed[["pandoc"]]) {
-    sprintf("pandoc: %s", pandoc_version)
-  } else {
-    sprintf("pandoc: failed (expected %s, got: %s)", facts[["PandocVersion"]],
-            paste(utils::head(reported, 1L), collapse = ""))
-  })
+  pandoc <- check_pandoc(file.path(ctx$roots$pandoc, "pandoc"), facts[["PandocVersion"]])
+  passed[["pandoc"]] <- pandoc$ok
+  summary <- c(summary, pandoc$line)
 
   # (e) the smoke start
   if (all(passed[c("links", "loaded", "ravemanager", "pandoc")])) {
@@ -166,27 +143,14 @@ local({
   }
 
   # (f) the shipped Python, isolated and offline
-  build_say("== Python: ", file.path(ctx$roots$conda, "envs", "rave-rpymat-conda-env"))
-  python <- python_env_problems(ctx$roots$conda, env = dead)
-  for (problem in python) {
-    build_say(problem)
-  }
-  passed[["python"]] <- !length(python)
-  summary <- c(summary, if (passed[["python"]]) {
-    sprintf("python: %s, %d modules import, pip check passes, R kernel registered",
-            facts[["PythonVersion"]], length(python_check_modules))
-  } else {
-    sprintf("python: %d problems, see above", length(python))
-  })
+  python <- check_python_env(ctx$roots$conda, facts[["PythonVersion"]], env = dead)
+  passed[["python"]] <- python$ok
+  summary <- c(summary, python$line)
 
   # (g) node runs and is the pinned version
-  node <- node_version_problem(file.path(ctx$roots$nodejs, "bin", "node"), facts[["NodeVersion"]])
-  passed[["node"]] <- !nzchar(node)
-  summary <- c(summary, if (passed[["node"]]) {
-    sprintf("node: v%s", facts[["NodeVersion"]])
-  } else {
-    sprintf("node: failed (%s)", node)
-  })
+  node <- check_node(file.path(ctx$roots$nodejs, "bin", "node"), facts[["NodeVersion"]])
+  passed[["node"]] <- node$ok
+  summary <- c(summary, node$line)
 
   # (h) entitlements, once the roots are signed
   if (identical(unname(state["Signed"]), "true")) {

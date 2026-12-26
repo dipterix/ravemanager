@@ -16,7 +16,6 @@ person's session listens.
 """
 import os
 import re
-import subprocess
 from urllib.parse import quote, urlsplit
 
 from django.conf import settings
@@ -38,7 +37,6 @@ from .auth import (
     allowed_profile,
     can_manage_session,
     default_group_for,
-    owner_username,
     resolve_session_group,
     session_owner_label,
     start_groups_for,
@@ -53,6 +51,7 @@ from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Job, Profile, Toast
 from .net import ipv4_addresses, local_addresses, normal_address
 from .poller import get_poller
 from .remote_client import RemoteError, client_for_user_remote, get_remote_cache
+from .system import open_folder, owner_username
 
 PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
 HOST_TEXT = "Choose a host from the list."
@@ -61,7 +60,7 @@ CANNOT_START = ("Your account cannot start RAVE sessions: ask the owner to add y
                 "enabled group.")
 OWNER_ONLY = "Only the owner can stop or delete a session that no job owns."
 SESSION_OWNER_ONLY = "Only the session's owner can stop or delete it."
-ONLY_HERE = "Open folder works only on this Mac."
+ONLY_HERE = "Open folder works only on this computer."
 OFFSET_TEXT = "The offset must be a whole number of bytes."
 STARTING = "Starting a RAVE session..."
 RESTARTING = "The launcher restarts; this page reconnects in a few seconds."
@@ -85,7 +84,7 @@ _WHOLE = re.compile(r"[0-9]{1,18}")
 
 def start_hosts() -> list[tuple[str, str]]:
     """The hosts the owner's start dialog offers, (value, label)."""
-    hosts = [("127.0.0.1", "localhost (this Mac only)"),
+    hosts = [("127.0.0.1", "localhost (this computer only)"),
              ("0.0.0.0", "All network interfaces (0.0.0.0)")]
     return hosts + [(address, address) for address in ipv4_addresses()]
 
@@ -176,7 +175,9 @@ def open_url(session, request) -> str:
 # for one on ::1
 _LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]+)")
 _LOOPBACK_URL_SLASH = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):[0-9]+/?")
-_LOCAL_HINT = re.compile(r" Other computers on the network can open it on port [0-9]+ of this Mac\.")
+# ("of this Mac": a job made before RAVE ran on Windows)
+_LOCAL_HINT = re.compile(r" Other computers on the network can open it on port [0-9]+ of this "
+                         r"(?:computer|Mac)\.")
 _SESSION_ID = re.compile(r"\b(session-[A-Za-z0-9_+-]+)")
 
 
@@ -895,8 +896,8 @@ def delete(request):
 
 @require_POST
 def reveal(request):
-    """Open folder: the session's folder in Finder, for a superuser on this
-    Mac. `open` runs on its own; it is not waited for."""
+    """Open folder: the session's folder in the system's file browser, for a
+    superuser on this computer; not waited for (open_folder())."""
     if not (request.user.is_superuser and _local(request)):
         return _error(ONLY_HERE, 403)
     ident = request.POST.get("session", "")
@@ -907,8 +908,7 @@ def reveal(request):
         return _error(f"The folder of {ident} is not known.", 404)
     if not os.path.isdir(session.path):
         return _error(f"The folder of {ident} is not there: {session.path}", 404)
-    subprocess.Popen(["/usr/bin/open", session.path], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open_folder(session.path)
     return JsonResponse({"text": f"Opened {session.path}."}, status=202)
 
 

@@ -1,16 +1,22 @@
 #!/usr/bin/env python
 """Django's command-line utility for administrative tasks.
 
-Run it as `python -B -E -s manage.py ...` (never -I: it drops this folder
-from sys.path). Before `runlauncher`, the data folder is made and its
-settings.dcf gets a SecretKey and a Port when they are missing.
+Run it as `python -B -E -s manage.py ...`. Before `runlauncher`, the data
+folder is made and its settings.dcf gets a SecretKey and a Port when they
+are missing.
 """
 import os
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
 
 def main():
     """Run administrative tasks."""
+    # Python puts the script's folder on sys.path itself, but for the small
+    # Python of the Windows installer (python.org's embeddable package)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "launcher2.settings")
     if sys.argv[1:2] == ["runlauncher"]:
         from launcher.dcf import data_dir, prepare_data_dir

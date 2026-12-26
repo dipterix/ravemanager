@@ -59,11 +59,11 @@ choose_session_port <- function(port, host = "127.0.0.1") {
 # update with RestartedAt, or job_start()'s new job with the SessionId).
 # So a second start of the same session waits for the lock, then finds the
 # session starting and is refused ("<id> is starting."). "" (no lock) for an
-# id that cannot be a session's (not session_id_pattern, or with a "/"),
-# which the check refuses.
+# id that cannot be a session's (not session_id_pattern, or a path:
+# is_path_text()), which the check refuses.
 session_start_lock <- function(id, paths = rave_paths()) {
   id <- as.character(id)
-  if (length(id) != 1L || is.na(id) || !grepl(session_id_pattern, id) || grepl("/", id, fixed = TRUE)) {
+  if (length(id) != 1L || is.na(id) || !grepl(session_id_pattern, id) || is_path_text(id)) {
     return("")
   }
   file.path(paths$jobs, paste0(".session-", id))
@@ -166,7 +166,7 @@ session_job_check <- function(words, options, ctx) {
   # The profile
   folder <- function(path) text(profile_session_folder(path))
   listed_profile <- function(path) {
-    any(normalizePath(profiles$path, mustWork = FALSE) == normalizePath(path, mustWork = FALSE))
+    any(file_key(profiles$path) == file_key(path))
   }
   profile <- ctx$profile_given
   if (!nzchar(profile) && restart) {
@@ -349,14 +349,16 @@ write_session_record <- function(paths, id, fields) {
 #    (job_spawn_rave()); the job gets SessionId, SessionPath, Host, Port, Pid,
 #    Started and Log in one write.
 # 4. Within `marker_wait` s the session marker must be on the command line of
-#    Pid (process_has_marker()); then server.dcf says starting.
+#    Pid, or of a process below it (session_process_pid(): on Windows RAVE's R
+#    is a process of its own, and becomes the job's Pid); then server.dcf says
+#    starting.
 # 5. Within `port_wait` s the port must answer HTTP at the probe host
 #    (port_answers() at session_probe_host(), 1 s each); then server.dcf
 #    says running with its URL (session_url_for()), the job gets URL, Message
 #    ("<id> runs at <url>.", plus " Other computers on the network can open
-#    it on port <n> of this Mac." for 0.0.0.0) and Warnings
+#    it on port <n> of this computer." for 0.0.0.0) and Warnings
 #    (session_warning_text()), and with Open yes the session opens in this
-#    Mac's browser (utils::browseURL()). With CommentModule (a session made
+#    computer's browser (utils::browseURL()). With CommentModule (a session made
 #    from a comment), the address the Message names and the browser opens is
 #    that module's: <url>?module=<CommentModule>.
 # Every `poll` s while it waits, the record is read first (a stop that was
@@ -374,7 +376,7 @@ write_session_record <- function(paths, id, fields) {
 # other session; an error after the spawn stops them too, and server.dcf
 # then says failed.
 job_run_session <- function(job, record, script, paths = rave_paths(), build = rave_build_dir(script),
-                            marker_wait = 10, port_wait = 180, poll = 0.25) {
+                            marker_wait = session_process_wait(), port_wait = 180, poll = 0.25) {
   field <- function(name) state_field(record, name)
   stop_asked <- function() nzchar(state_field(job_read(job, paths), "StopRequested"))
   if (stop_asked()) {
@@ -509,14 +511,20 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
     SessionId = id, SessionPath = session_path, Host = host, Port = port, Pid = pid, Started = started, Log = log
   ), paths)
 
-  # 4. The session marker on its command line
+  # 4. The session marker on its command line. From here on `pid`, which the
+  # functions above read, is the process that has it.
   deadline <- Sys.time() + marker_wait
   repeat {
     if (stop_asked()) {
       return(stopped())
     }
     alive <- process$is_alive()
-    if (alive && process_has_marker(pid, session_marker_prefix)) {
+    session <- if (alive) session_process_pid(pid, session_marker_prefix) else NA_integer_
+    if (!is.na(session)) {
+      if (!identical(session, as.integer(pid))) {
+        pid <- session
+        job_update(job, c(Pid = pid), paths)
+      }
       break
     }
     if (!alive) {
@@ -559,7 +567,7 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
   }
   where <- sprintf("%s runs at %s.", id, shown)
   if (identical(host, "0.0.0.0")) {
-    where <- paste(where, sprintf("Other computers on the network can open it on port %d of this Mac.", port))
+    where <- paste(where, sprintf("Other computers on the network can open it on port %d of this computer.", port))
   }
   job_update(job, c(URL = url, Message = where, Warnings = session_warning_text(warnings)), paths)
   if (identical(field("Open"), "yes")) {

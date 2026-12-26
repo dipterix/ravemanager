@@ -1,10 +1,9 @@
-skip_on_os("windows")
 
 test_that("session_log_dir() drops the session- prefix", {
   paths <- ravemanager:::rave_paths(home = "/h")
   expect_identical(
     ravemanager:::session_log_dir("session-261214-153000-EST-AB12", paths),
-    "/h/Library/Logs/RAVE/Session-261214-153000-EST-AB12"
+    file.path(paths$logs, "Session-261214-153000-EST-AB12")
   )
   expect_error(ravemanager:::session_log_dir("../x", paths))
   expect_error(ravemanager:::session_log_dir("session-261214-153000-EST-ab12", paths))
@@ -25,7 +24,7 @@ test_that("a session id's zone may be a signed offset, as %Z gives it for a zone
   paths <- ravemanager:::rave_paths(home = "/h")
   expect_identical(
     ravemanager:::session_log_dir("session-261215-063751--03-AB12", paths),
-    "/h/Library/Logs/RAVE/Session-261215-063751--03-AB12"
+    file.path(paths$logs, "Session-261215-063751--03-AB12")
   )
   expect_identical(
     format(ravemanager:::session_id_time("session-261215-063751--03-AB12"), "%Y-%m-%d %H:%M:%S"),
@@ -34,14 +33,14 @@ test_that("a session id's zone may be a signed offset, as %Z gives it for a zone
 })
 
 test_that("session_root_for_profile() matches use_profile()", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   runtime <- file.path(root, "runtime", ravemanager:::user_md5("alice"))
   # A pkg profile's runtime folder is one account's own: the sessions are
   # right in `sessions`, with no folder named after the account
   # the folder is not made yet, and is given with its links resolved
-  runtime <- file.path(normalizePath(dirname(root)), basename(root), "runtime", ravemanager:::user_md5("alice"))
+  runtime <- file.path(true_path(dirname(root)), basename(root), "runtime", ravemanager:::user_md5("alice"))
   expected <- file.path(runtime, "sessions")
   expect_identical(
     as.character(ravemanager:::session_root_for_profile(profile, user = "alice")),
@@ -56,18 +55,18 @@ test_that("session_root_for_profile() matches use_profile()", {
   )
   made <- ravemanager:::session_root_for_config(config, "alice", ensure = TRUE)
   expect_true(dir.exists(file.path(root, "runtime", ravemanager:::user_md5("alice"))))
-  expected <- file.path(normalizePath(runtime), "sessions")
+  expected <- file.path(true_path(runtime), "sessions")
   expect_identical(as.character(made), expected)
   expect_identical(attr(made, "runtime"), dirname(as.character(made)))
   # RAVE's cache (`tensor_temp_path`) is next to the sessions, the account's own too
-  expect_identical(attr(made, "cache"), file.path(normalizePath(runtime), "cache"))
+  expect_identical(attr(made, "cache"), file.path(true_path(runtime), "cache"))
 })
 
 test_that("session_root_for_config() leaves a plain profile's folder as written", {
   root <- tempfile("plain-")
   config <- list(paths = list(runtime_root = root))
   made <- ravemanager:::session_root_for_config(config, "bob", ensure = TRUE)
-  resolved_root <- file.path(normalizePath(dirname(root)), basename(root))
+  resolved_root <- file.path(true_path(dirname(root)), basename(root))
   # Accounts may share its runtime folder (make_profile() puts it under
   # share_root): each account's sessions have a folder, and the cache is `shared`
   expect_identical(
@@ -82,7 +81,7 @@ test_that("session_root_for_config() resolves a runtime folder that does not exi
   # tempdir() is under /var on macOS, a link to /private/var
   root <- file.path(tempdir(), "missing-runtime", "deeper")
   expect_false(dir.exists(dirname(root)))
-  real_tmp <- normalizePath(tempdir())
+  real_tmp <- true_path(tempdir())
   for (build in list(TRUE, FALSE)) {
     config <- list(paths = list(runtime_root = root))
     if (build) config$build <- list(root = "/some/build")
@@ -98,7 +97,7 @@ test_that("session_root_for_config() resolves a runtime folder that does not exi
 
 test_that("process_has_marker() finds a marker on a child R's command line", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   pid <- spawn_marked_r("Sys.sleep(30)", marker = "rave-pkg-start:T1")
   on.exit(kill_process_group(pid), add = TRUE)
   expect_match(ravemanager:::process_command(pid), "rave-pkg-start:T1", fixed = TRUE)
@@ -111,7 +110,7 @@ test_that("process_has_marker() finds a marker on a child R's command line", {
 
 test_that("port_answers() needs an HTTP reply; port_owner() names the listener", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   port <- free_port()
   expect_false(ravemanager:::port_answers(port, timeout = 1))
   expect_null(ravemanager:::port_owner(port))
@@ -136,7 +135,7 @@ test_that("port_answers() needs an HTTP reply; port_owner() names the listener",
 
 test_that("session_status() ignores a live pid without the session marker", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   id <- "session-261214-153000-EST-AB12"
   dir <- ravemanager:::session_log_dir(id, paths)
@@ -151,7 +150,7 @@ test_that("session_status() ignores a live pid without the session marker", {
 
 test_that("session_status() is running when pid, marker and port all answer", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   id <- "session-261214-153000-EST-AB12"
   port <- free_port()
@@ -242,7 +241,7 @@ test_that("session_probe_host() maps the wildcard and localhost to 127.0.0.1 and
 
 test_that("session_status() probes the host the session listens on", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   id <- "session-261214-153000-EST-AB12"
   port <- free_port()
@@ -265,16 +264,17 @@ test_that("session_status() probes the host the session listens on", {
     ))
     as.character(ravemanager:::session_status(id, tempfile(), paths, marker))
   }
-  # Probed at 127.0.0.1: on this Mac only, or on every interface
+  # Probed at 127.0.0.1: on this computer only, or on every interface
   expect_identical(record("127.0.0.1"), "running")
   expect_identical(record("0.0.0.0"), "running")
   # Probed where it listens: nothing answers there, so it is still starting
-  expect_identical(record("127.0.0.2"), "starting")
+  # (on Windows every address 127.x.x.x is this computer's)
+  expect_identical(record(if (test_on_windows()) "::1" else "127.0.0.2"), "starting")
 })
 
 test_that("session_status() reads server-info.log for a session started from Terminal", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   id <- "session-261214-153000-EST-AB12"
   session_path <- tempfile("session-")
@@ -320,7 +320,7 @@ busy_server_code <- function(port) {
 
 test_that("session_status() keeps a busy session running: its port takes connections, nothing replies", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   id <- "session-261214-153000-EST-AB12"
   port <- free_port()
@@ -377,7 +377,7 @@ test_that("session_status() keeps a busy session running: its port takes connect
 
 test_that("port_answers() keeps its time limit while a job of the later package waits", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("later")
   later <- asNamespace("later")
   port <- free_port()
@@ -399,9 +399,37 @@ test_that("port_answers() keeps its time limit while a job of the later package 
   expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
 })
 
+test_that("port_accepts() gives up in time on a port that takes no more connections", {
+  skip_on_cran()
+  skip_if(test_on_windows(), "Windows refuses such connections")
+  python <- test_python()
+  port <- free_port()
+  # A program with room for one waiting connection, which it fills itself
+  file <- tempfile("full-", fileext = ".py")
+  writeLines(c(
+    "import socket, sys, time",
+    "address = ('127.0.0.1', int(sys.argv[1]))",
+    "server = socket.socket()",
+    "server.bind(address)",
+    "server.listen(0)",
+    "waiting = [socket.socket() for i in range(5)]",
+    "for client in waiting:",
+    "    client.setblocking(False)",
+    "    client.connect_ex(address)",
+    "print('full', flush=True)",
+    "time.sleep(60)"
+  ), file)
+  process <- asNamespace("processx")$process$new(python, c("-I", file, port), stdout = "|")
+  on.exit(process$kill(), add = TRUE)
+  process$poll_io(10000)
+  started <- Sys.time()
+  expect_false(ravemanager:::port_accepts(port))
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 5)
+})
+
 test_that("port_accepts() is TRUE only while something listens on the port", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   port <- free_port()
   expect_false(ravemanager:::port_accepts(port))
   expect_false(ravemanager:::port_accepts(NA))
@@ -424,7 +452,7 @@ test_that("list_profile_sessions() returns no rows and the problems for a broken
   expect_gt(length(attr(sessions, "problems")), 0)
 
   # a profile whose share root does not exist
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root, extra = list("paths/share_root" = file.path(root, "nope")))
   sessions <- ravemanager:::list_profile_sessions(profile, paths, "rave-pkg-start:T1", user = "alice")
@@ -434,12 +462,12 @@ test_that("list_profile_sessions() returns no rows and the problems for a broken
 
 test_that("list_profile_sessions() lists session folders newest first and skips other names", {
   paths <- ravemanager:::rave_paths(home = cli_test_home())
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   session_root <- as.character(ravemanager:::session_root_for_profile(profile, user = "alice"))
   dir.create(session_root, recursive = TRUE)
-  session_root <- normalizePath(session_root)
+  session_root <- true_path(session_root)
   ids <- c("session-261201-090000-EST-AAAA", "session-261214-153000-EST-BBBB",
            "session-261207-120000-EST-CCCC")
   for (id in ids) {
@@ -529,7 +557,7 @@ test_that("session_status() and the lists read the marker from a given process t
   marked$pid <- 4242L
 
   # The lists pass the table on
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   profile <- make_test_profile(root)
   session_root <- as.character(ravemanager:::session_root_for_profile(profile, user = "alice"))
@@ -561,7 +589,7 @@ process_alive <- function(pid) {
 
 test_that("stop_session_processes() refuses a pid without the marker", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   pid <- spawn_marked_r("Sys.sleep(30)", marker = "rave-pkg-start:T1")
   on.exit(kill_process_group(pid), add = TRUE)
   # One answer per pid; none of them is stopped
@@ -694,7 +722,6 @@ wait_for_marker <- function(pid, marker) {
 
 test_that("stop_session_processes() never signals a process group the session does not lead", {
   skip_on_cran()
-  skip_on_os("windows")
   skip_if_not_macos()
   marker <- "rave-pkg-start:F5"
   dir <- tempfile("group-")
@@ -731,7 +758,6 @@ test_that("stop_session_processes() never signals a process group the session do
 
 test_that("stop_session_processes() leaves a group whose leader is gone, except the session's own processes in it", {
   skip_on_cran()
-  skip_on_os("windows")
   skip_if_not_macos()
   marker <- "rave-pkg-start:F5"
   dir <- tempfile("group-")
@@ -776,6 +802,46 @@ test_that("stop_session_processes() leaves a group whose leader is gone, except 
   # The sibling is not the session's: no member of the set leads the group
   Sys.sleep(0.3)
   expect_true(ravemanager:::process_alive(sibling))
+})
+
+test_that("on Windows stop_session_processes() takes the processes the session started, and leaves what started it", {
+  skip_on_cran()
+  skip_if_not_windows()
+  marker <- "rave-pkg-start:F5"
+  dir <- temp_path("tree-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  # R processes that start each other, each writing its pid to a file: only
+  # the session has the marker
+  starts <- list(starter = c("bystander", "session"), session = c("job", "helper"), job = "worker",
+                 bystander = NULL, helper = NULL, worker = NULL)
+  words <- function(name) {
+    c("--no-init-file", shQuote(file.path(dir, paste0(name, ".R"))), if (name == "session") marker)
+  }
+  rscript <- ravemanager:::rscript_program()
+  for (name in names(starts)) {
+    writeLines(c(
+      sprintf("writeLines(as.character(Sys.getpid()), %s)", deparse(file.path(dir, paste0(name, ".pid")))),
+      vapply(starts[[name]], function(child) {
+        sprintf("system2(%s, %s, wait = FALSE, stdout = FALSE, stderr = FALSE)",
+                deparse(rscript), paste(deparse(words(child)), collapse = " "))
+      }, ""),
+      "Sys.sleep(60)"
+    ), file.path(dir, paste0(name, ".R")))
+  }
+  system2(rscript, words("starter"), wait = FALSE, stdout = FALSE, stderr = FALSE)
+  pids <- vapply(names(starts), function(name) read_pid_file(file.path(dir, paste0(name, ".pid"))), 0L)
+  stop_later <- killer(pids)
+  on.exit(stop_later(), add = TRUE, after = FALSE)
+  expect_false(anyNA(pids))
+  expect_true(wait_for_marker(pids[["session"]], marker))
+
+  taken <- c("session", "job", "helper", "worker")
+  expect_setequal(ravemanager:::session_process_set(pids[["session"]], ravemanager:::process_table()), pids[taken])
+  expect_identical(ravemanager:::stop_session_processes(pids[["session"]], marker, wait = 5), TRUE)
+  for (name in names(pids)) {
+    expect_identical(ravemanager:::process_alive(pids[[name]]), !(name %in% taken), label = name)
+  }
 })
 
 # ---- the processes a stop takes -------------------------------------------------
@@ -1073,10 +1139,10 @@ test_that("stop_session_processes() sends no bare '-' target when the session le
 
 # ---- the pkg sessions of an installation ------------------------------------------
 
-# The library line `rave start` writes as `ps` shows it: R's front end shows
-# each space of its -e code as ~+~
+# The library line `rave start` writes as its command line shows it: on macOS
+# R's front end shows each space of its -e code as ~+~
 pkg_library_line <- function(root, build = "r4.6") {
-  sprintf('.libPaths(c("%s/%s/library",~+~.libPaths()))', gsub(" ", "~+~", root, fixed = TRUE), build)
+  ravemanager:::code_on_command_line(sprintf('.libPaths(c("%s/%s/library", .libPaths()))', root, build))
 }
 
 test_that("pkg_session_pids() finds this account's processes with the session prefix and the root's library line", {
@@ -1130,8 +1196,8 @@ test_that("unrecorded_session_pids() keeps a scan hit only when no other hit and
 test_that("pkg_session_pids() finds a stand-in of this account through ps, under a root with a space", {
   skip_on_cran()
   skip_if_not_macos()
-  root <- file.path(normalizePath(tempdir()), "pkg sessions root")
-  other <- file.path(normalizePath(tempdir()), "pkg sessions other")
+  root <- file.path(true_path(tempdir()), "pkg sessions root")
+  other <- file.path(true_path(tempdir()), "pkg sessions other")
   dirs <- character()
   on.exit(unlink(dirs, recursive = TRUE), add = TRUE)
   # A process whose arguments are `text` (bash's exec -a), in a group of its own
@@ -1153,6 +1219,21 @@ test_that("pkg_session_pids() finds a stand-in of this account through ps, under
   }
   expect_identical(ravemanager:::pkg_session_pids(root), found)
   expect_identical(ravemanager:::pkg_session_pids(other), elsewhere)
+})
+
+test_that("on Windows pkg_session_pids() finds a session of a root with a letter that is not ASCII, in any case", {
+  skip_on_cran()
+  skip_if_not_windows()
+  root <- file.path(true_path(tempdir()), "pkg s\u00e9ssions root")
+  pid <- spawn_marked_r(
+    sprintf(".libPaths(c(%s, .libPaths())); Sys.sleep(60)", encodeString(file.path(root, "current", "library"), quote = "\"")),
+    marker = "rave-pkg-start:T22"
+  )
+  on.exit(kill_process_group(pid), add = TRUE)
+  expect_identical(ravemanager:::pkg_session_pids(root), pid)
+  expect_identical(ravemanager:::pkg_session_pids(toupper(root)), pid)
+  expect_identical(ravemanager:::pkg_session_pids(gsub("/", "\\", root, fixed = TRUE)), pid)
+  expect_identical(ravemanager:::pkg_session_pids(paste(root, "2")), integer())
 })
 
 # ---- rave session list and rave session stop -------------------------------------
@@ -1179,9 +1260,9 @@ write_session_record <- function(paths, id, fields) {
 
 test_that("session_list_command() prints the profile's sessions, and a session of any build runs", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   profile <- make_test_profile(root)
   session_root <- as.character(ravemanager:::session_root_for_profile(profile))
@@ -1212,13 +1293,13 @@ test_that("session_list_command() prints the profile's sessions, and a session o
 
 test_that("session_stop_command() --all stops the recorded sessions of any build and the installation's unrecorded ones", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   profile <- make_test_profile(root)
   # The installation's root: only a path, as bin/rave passes it
-  install <- file.path(normalizePath(tempdir()), "install root")
+  install <- file.path(true_path(tempdir()), "install root")
   library_code <- function(root) {
     sprintf(".libPaths(c(%s, .libPaths())); Sys.sleep(60)", deparse(file.path(root, "r4.6", "library")))
   }
@@ -1232,7 +1313,7 @@ test_that("session_stop_command() --all stops the recorded sessions of any build
   # A session started from Terminal (no record), and one of another
   # installation
   unrecorded <- spawn_marked_r(library_code(install), marker = "rave-pkg-start:2026.12.0")
-  elsewhere <- spawn_marked_r(library_code(file.path(normalizePath(tempdir()), "other root")),
+  elsewhere <- spawn_marked_r(library_code(file.path(true_path(tempdir()), "other root")),
                               marker = "rave-pkg-start:2026.12.0")
   stop_later <- killer(c(unrecorded, elsewhere))
   on.exit(stop_later(), add = TRUE)
@@ -1262,10 +1343,10 @@ test_that("session_stop_command() --all reports an unrecorded session once, and 
   skip_on_cran()
   skip_if_not_macos()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   profile <- make_test_profile(root)
-  install <- file.path(normalizePath(tempdir()), "install root")
+  install <- file.path(true_path(tempdir()), "install root")
   forks_file <- tempfile("forks-")
   # A session started from Terminal (no record) that forks two workers, as
   # future's multicore does (parallel::mcparallel()): a fork keeps the
@@ -1299,12 +1380,12 @@ test_that("session_stop_command() --all reports an unrecorded session once, and 
 
 test_that("session_stop_command() <id> stops a session of any build, and says when it cannot", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(home = cli_test_home())
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   profile <- make_test_profile(root)
-  install <- file.path(normalizePath(tempdir()), "install root")
+  install <- file.path(true_path(tempdir()), "install root")
   ids <- c("session-261214-153102-EST-AB12", "session-261214-153200-EST-CD34")
   # Each with the marker and its own id on its command line
   pid <- spawn_marked_r("Sys.sleep(60)", marker = paste("rave-pkg-start:2025.01.1 --session", ids[[1]]))
@@ -1344,7 +1425,7 @@ test_that("a process's elapsed time is read from ps's etime, which no locale cha
 
 test_that("a session's start comes from server.dcf, else from its process", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- ravemanager:::rave_paths(cli_test_home())
   id <- "session-261216-101112-EST-AB12"
   dir <- ravemanager:::session_log_dir(id, paths)
@@ -1370,7 +1451,7 @@ test_that("a session's start comes from server.dcf, else from its process", {
 # ---- stop_build_sessions(): `rave update|install --stop-running` ------------
 
 # The processes of `pids` alone, as process_command_table() shows them: with
-# this table, stop_build_sessions() can never reach a real RAVE of this Mac
+# this table, stop_build_sessions() can never reach a real RAVE of this computer
 only_these <- function(pids) {
   table <- ravemanager:::process_command_table()
   table[table$pid %in% pids, , drop = FALSE]
@@ -1378,7 +1459,7 @@ only_these <- function(pids) {
 
 test_that("stop_build_sessions() stops the sessions of its build and no other build's", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   build <- paste0("T-sb-", Sys.getpid())
   other <- paste0("T-sbx-", Sys.getpid())
   pids <- c(
@@ -1409,9 +1490,41 @@ test_that("stop_build_sessions() stops the sessions of its build and no other bu
   expect_identical(stop_them(build, wait = 1), list(status = 0L, out = character()))
 })
 
+test_that("list_build_sessions() prints the process of each session of its build, one per line", {
+  skip_on_cran()
+  skip_if_no_processes()
+  build <- paste0("T-lb-", Sys.getpid())
+  other <- paste0("T-lbx-", Sys.getpid())
+  pids <- c(
+    spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build)),
+    spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build))
+  )
+  spare <- spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", other))
+  on.exit(for (pid in c(pids, spare)) kill_process_group(pid), add = TRUE)
+  list_them <- function(id, ...) {
+    run_command(ravemanager:::list_build_sessions(id, ..., table = only_these(c(pids, spare))))
+  }
+
+  for (everyone in c(TRUE, FALSE)) {
+    listed <- list_them(build, everyone = everyone)
+    expect_identical(listed$value, 0L)
+    expect_setequal(listed$output, as.character(pids))
+  }
+  expect_identical(list_them("")$output, character())
+
+  # As another account: its own sessions only, unless `everyone`'s are asked for
+  expect_identical(list_them(build, everyone = FALSE, uid = 999999L)$output, character())
+  expect_setequal(list_them(build, everyone = TRUE, uid = 999999L)$output, as.character(pids))
+  # An account whose user id cannot be read cannot tell which are its own
+  unknown <- list_them(build, uid = NA_integer_)
+  expect_identical(unknown$value, 1L)
+  expect_identical(unknown$output, character())
+  expect_match(unknown$messages, "user id could not be read", fixed = TRUE)
+})
+
 test_that("stop_build_sessions() leaves another account's session: unseen without `everyone`, reported with it", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   build <- paste0("T-sbo-", Sys.getpid())
   pid <- spawn_marked_r("Sys.sleep(60)", marker = paste0("rave-pkg-start:", build))
   on.exit(kill_process_group(pid), add = TRUE)

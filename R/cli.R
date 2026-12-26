@@ -39,11 +39,23 @@ cli_handlers <- function(env = asNamespace("ravemanager")) {
   handlers
 }
 
+# How R runs the `rave` command `script`, as list(command, args): the program,
+# and the arguments that come before the command's own. One written in Python
+# (a .py file: installer/cli from a checkout, a test's stand-in) runs with the
+# Python that `rave` names in RAVE_PYTHON; any other is a program itself.
+rave_program <- function(script, python = Sys.getenv("RAVE_PYTHON")) {
+  if (grepl("[.]py$", script, ignore.case = TRUE) && nzchar(python)) {
+    return(list(command = python, args = script))
+  }
+  list(command = script, args = character())
+}
+
 # The usage, which only bin/rave holds: what `<script> --help` prints, on
 # standard error. Returns 1L, the status of a command that was not understood.
 cli_usage <- function(ctx) {
+  rave <- rave_program(ctx$script)
   text <- tryCatch(
-    suppressWarnings(system2(ctx$script, "--help", stdout = TRUE, stderr = FALSE)),
+    suppressWarnings(system2(rave$command, c(shQuote(rave$args), "--help"), stdout = TRUE, stderr = FALSE)),
     error = function(e) character()
   )
   if (length(text)) message(paste(text, collapse = "\n"))
@@ -76,9 +88,15 @@ cli_allow <- function(options, allowed, command) {
 # The build folder `rave` runs with: RAVE_BUILD_DIR when it is set and not
 # empty, as bin/rave takes it (installer/macos/rave-debug.sh sets it, so that
 # a checkout's script runs on another build), else the folder above the
-# script's bin/
+# script's bin/, or the `current` in it when that is the build (it has a BUILD
+# file and the folder has none), as on Windows, where rave.exe is in <root>/bin
 rave_build_dir <- function(script, env = Sys.getenv("RAVE_BUILD_DIR")) {
-  if (length(env) == 1L && !is.na(env) && nzchar(env)) env else dirname(dirname(script))
+  if (length(env) == 1L && !is.na(env) && nzchar(env)) {
+    return(env)
+  }
+  above <- dirname(dirname(script))
+  current <- file.path(above, "current")
+  if (!file.exists(file.path(above, "BUILD")) && file.exists(file.path(current, "BUILD"))) current else above
 }
 
 # What the handlers know about the run

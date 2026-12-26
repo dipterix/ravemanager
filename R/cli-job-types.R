@@ -79,10 +79,10 @@ job_check <- function(type, words, options, ctx) {
 # What install and update do about a RAVE that runs, as words for `rave`
 # (bin/rave's check_running()): "--stop-running" and "--ignore-running", each
 # when its option is given; without them `rave` refuses while RAVE runs.
-# Neither takes a value. --ignore-running is refused on Windows (`os`,
-# .Platform$OS.type): a package that a running RAVE has loaded cannot be
-# replaced there, so the change would fail part way. `command` names the
-# command in those messages.
+# Neither takes a value. --ignore-running is refused where a package that a
+# running RAVE has loaded cannot be replaced (can_replace_loaded_packages(),
+# Windows; `os` is a .Platform$OS.type to use instead), since the change
+# would fail part way. `command` names the command in those messages.
 job_running_words <- function(options, os = .Platform$OS.type, command = "job start") {
   words <- character()
   for (name in c("stop-running", "ignore-running")) {
@@ -94,7 +94,7 @@ job_running_words <- function(options, os = .Platform$OS.type, command = "job st
     }
     words <- c(words, paste0("--", name))
   }
-  if ("--ignore-running" %in% words && identical(os, "windows")) {
+  if ("--ignore-running" %in% words && !can_replace_loaded_packages(os)) {
     stop(paste(
       sprintf("rave %s: --ignore-running is not available on Windows: a package that a running RAVE", command),
       "has loaded cannot be replaced there. Use --stop-running."
@@ -207,8 +207,8 @@ job_check_add_subject <- function(words, options, ctx) {
 }
 
 # One subject for `rave subject install`: a folder or a .zip file on this
-# computer (a word that starts with / or ~, passed on expanded), a URL, or a
-# sample subject's name, one that `rave subject samples` lists
+# computer (a full path, or a word that starts with ~, passed on expanded), a
+# URL, or a sample subject's name, one that `rave subject samples` lists
 # (sample_subject_names()). A list that cannot be read (ravecore is missing)
 # is not used: `rave subject install` then decides, as add_template leaves it
 # to `rave template add`. The old page's texts, and add_template's for a
@@ -221,8 +221,8 @@ job_check_native_subject <- function(words) {
   if (!nzchar(what)) {
     stop("Choose a sample subject, or paste a URL, first.", call. = FALSE)
   }
-  if (startsWith(what, "/") || startsWith(what, "~")) {
-    what <- path.expand(what)
+  if (is_full_path(what) || startsWith(what, "~")) {
+    what <- expand_own_home(what)
     if (!dir.exists(what)) {
       if (!grepl("[.]zip$", what, ignore.case = TRUE)) {
         stop(sprintf("%s is not a .zip file.", what), call. = FALSE)
@@ -233,7 +233,8 @@ job_check_native_subject <- function(words) {
     }
   } else if (!grepl("^https?://[^[:space:]]+$", what, ignore.case = TRUE)) {
     if (grepl("[.]zip$", what, ignore.case = TRUE)) {
-      stop(sprintf("Type the full path of the archive, starting with /: %s", what), call. = FALSE)
+      stop(sprintf("Type the full path of the archive, starting with %s: %s", full_path_start(), what),
+           call. = FALSE)
     }
     if (!plain_name(what)) {
       stop(sprintf(

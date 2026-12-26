@@ -31,6 +31,7 @@ from launcher.models import (
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
+from launcher.views import remote_text
 
 User = get_user_model()
 
@@ -178,7 +179,7 @@ class ViewTests(TestCase):
         self.assertInHTML('<span class="badge text-bg-secondary">stopped</span>', sessions)
         # the row buttons: S1 runs (Stop, Open in browser), S2 and S3 do not
         for title in ("Stop", "Start", "Open in browser", "Open in browser (once it runs)",
-                      "Show log", "Open folder in Finder", "Delete", "Delete (stop it first)"):
+                      "Show log", "Open folder", "Delete", "Delete (stop it first)"):
             self.assertIn(f'title="{title}"', sessions)
         self.assertIn('data-launcher-confirm="Delete?"', sessions)
         stop = re.search(r'<button[^>]*data-launcher-action="stop"[^>]*>', sessions).group(0)
@@ -210,7 +211,7 @@ class ViewTests(TestCase):
                           f'<i class="fas fa-user" aria-hidden="true"></i> {owner_username()} '
                           '(admin)</button>', text)
         self.assertContains(response, '<dialog id="launcher_switch"')
-        self.assertContains(response, f"On this Mac, {owner_username()} needs no password.")
+        self.assertContains(response, f"On this computer, {owner_username()} needs no password.")
         self.assertContains(response, "RAVE 2026.12.1")
         self.assertContains(response, "R 4.6.2")
         self.assertContains(response, "launcher-age-dot launcher-age-green")
@@ -284,7 +285,7 @@ class ViewTests(TestCase):
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
-        self.assertNotContains(response, "Open folder in Finder")
+        self.assertNotContains(response, 'title="Open folder"')
         self.assertNotContains(response, f'<option value="{LAB}"')
         self.assertContains(response, "lab (Application)")
         # the state has their rows only
@@ -497,7 +498,7 @@ class ViewTests(TestCase):
         before = Toast.objects.create(level="info", text="before", user=self.alice)
         # rave's message for a session on 0.0.0.0, and the poller's own text
         message = (f"{S2} runs at http://127.0.0.1:18002/. Other computers on the network can "
-                   "open it on port 18002 of this Mac.")
+                   "open it on port 18002 of this computer.")
         own = f"{S2} runs at http://127.0.0.1:18002/."
         for text in (message, own):
             Toast.objects.create(level="success", text=text, user=self.alice)
@@ -505,7 +506,7 @@ class ViewTests(TestCase):
                                  HTTP_HOST="testserver:8000").json()
         self.assertEqual([toast["text"] for toast in data["toasts"]], [
             f"{S2} runs at http://testserver:18002/. Other computers on the network can open it"
-            " on port 18002 of this Mac.",
+            " on port 18002 of this computer.",
             f"{S2} runs at http://testserver:18002/."])
         # a URL that is not this Mac's own loopback is left as rave wrote it
         mine = Toast.objects.create(level="success", user=self.alice,
@@ -514,9 +515,17 @@ class ViewTests(TestCase):
                                  HTTP_HOST="testserver:8000").json()
         self.assertEqual([toast["text"] for toast in data["toasts"]],
                          [f"{S2} runs at http://192.168.1.20:18002/."])
-        # on this Mac nothing changes
+        # on this computer nothing changes
         data = self.client.get("/state/", {"after": before.pk}).json()
         self.assertEqual([toast["text"] for toast in data["toasts"]][:2], [message, own])
+
+    def test_the_https_address_replaces_the_network_hint(self):
+        # "of this Mac": what a job made before RAVE ran on Windows says
+        for where in ("computer", "Mac"):
+            text = (f"{S2} runs at http://127.0.0.1:18002/. Other computers on the network can "
+                    f"open it on port 18002 of this {where}.")
+            self.assertEqual(remote_text(text, None, https_base="https://x.example.org"),
+                             f"{S2} runs at https://x.example.org/s/{S2}/.")
 
     def test_a_start_queues_an_action_and_answers_202_without_running_rave(self):
         response = self.client.post("/apps/start/", {"profile": LAB, "host": "127.0.0.1",
@@ -552,7 +561,7 @@ class ViewTests(TestCase):
             from launcher.views import start_hosts
 
             self.assertEqual(start_hosts(), [
-                ("127.0.0.1", "localhost (this Mac only)"),
+                ("127.0.0.1", "localhost (this computer only)"),
                 ("0.0.0.0", "All network interfaces (0.0.0.0)"),
                 ("192.168.1.20", "192.168.1.20"),
             ])
@@ -1124,35 +1133,32 @@ class ViewTests(TestCase):
             request_exit.assert_called_once_with(75)
         self.assertEqual(self.client.post("/configuration/restart/").status_code, 404)
 
-    def test_open_folder_runs_open_only_for_the_owner_on_this_mac(self):
+    def test_open_folder_opens_it_only_for_the_owner_on_this_computer(self):
         folder = self.home / "RAVE sessions" / S1
         folder.mkdir(parents=True)
         Session.objects.filter(id=S1).update(path=str(folder))
         Session.objects.filter(id=S2).update(path=str(folder))
         root = User.objects.create_superuser("root", password="pw")
-        with mock.patch("launcher.views.subprocess.Popen") as popen:
+        with mock.patch("launcher.views.open_folder") as opened:
             response = self.client.post("/apps/reveal/", {"session": S1})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {"text": f"Opened {folder}."})
-            self.assertEqual(popen.call_count, 1)
-            self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", str(folder)])
-            popen.return_value.wait.assert_not_called()
-            popen.return_value.communicate.assert_not_called()
-            # not on this Mac: a person, or a superuser signed in from
+            opened.assert_called_once_with(str(folder))
+            # not on this computer: a person, or a superuser signed in from
             # elsewhere, whatever the headers say
             for client in (self.remote(), self.remote(root)):
                 response = client.post("/apps/reveal/", {"session": S2},
                                        HTTP_HOST="127.0.0.1", HTTP_X_FORWARDED_FOR="127.0.0.1",
                                        HTTP_X_REAL_IP="127.0.0.1", HTTP_FORWARDED="for=127.0.0.1")
                 self.assertEqual(response.status_code, 403)
-                self.assertEqual(response.json(), {"error": "Open folder works only on this Mac."})
+                self.assertEqual(response.json(), {"error": "Open folder works only on this computer."})
             # a session that is not there, or has no folder
             response = self.client.post("/apps/reveal/", {"session": "session-x"})
             self.assertEqual(response.status_code, 404)
             self.assertEqual(response.json(), {"error": "No session session-x."})
             response = self.client.post("/apps/reveal/", {"session": S3})
             self.assertEqual(response.status_code, 404)
-            self.assertEqual(popen.call_count, 1)
+            self.assertEqual(opened.call_count, 1)
 
     def test_pages_load_nothing_from_outside_the_launcher(self):
         Session.objects.all().delete()

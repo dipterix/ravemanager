@@ -10,6 +10,11 @@
 # models stay the installer's, so the template models the account has are
 # copied into the folder every account shares, once.
 #
+# On Windows the profile is `user.dcf` (vanilla_profile_file()) and has only
+# the vanilla RAVE's data folders: R and its packages stay the installer's
+# (vanilla_takes_library()). The functions here take which of the two as
+# `with_library`.
+#
 # Everything here is internal and uses base R only.
 
 # ---- What a plain R has ------------------------------------------------------
@@ -35,7 +40,7 @@ this_r_facts <- function() {
 # in R_LIBS), and each R_USER_*_DIR a profile gave (profile_gave_r_dir()).
 # What the account set itself, also in ~/.Renviron, stays. When that R
 # cannot be asked, this R answers (this_r_facts()), with a warning.
-plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout = 60,
+plain_r_facts <- function(rscript = rscript_program(), timeout = 60,
                           bundle_library = "") {
   given <- c(Sys.getenv("RAVE_LIB_PATH"), bundle_library)
   given <- given[is.character(given) & !is.na(given) & nzchar(given)]
@@ -58,14 +63,7 @@ plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout
     "writeLines(c(\"RAVE_PLAIN_LIBS\", .libPaths(), \"RAVE_PLAIN_DIRS\", dirs, \"RAVE_PLAIN_END\"))",
     sep = "\n"
   )
-  args <- c(
-    if (length(unset)) as.vector(rbind("-u", unset)),
-    shQuote(rscript), "--no-init-file", "-e", shQuote(code)
-  )
-  out <- tryCatch(
-    suppressWarnings(system2("/usr/bin/env", args, stdout = TRUE, stderr = FALSE, timeout = timeout)),
-    error = function(e) character()
-  )
+  out <- run_plain_r(rscript, c("--no-init-file", "-e", code), unset = unset, timeout = timeout)
   at <- match(c("RAVE_PLAIN_LIBS", "RAVE_PLAIN_DIRS", "RAVE_PLAIN_END"), out)
   if (!anyNA(at) && at[[2]] > at[[1]] && at[[3]] == at[[2]] + 4L) {
     dirs <- out[at[[2]] + 1:3]
@@ -87,7 +85,7 @@ plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout
 # Whether something is at each path: a file, a folder, or a link (also one
 # whose target is gone)
 path_there <- function(path) {
-  target <- Sys.readlink(path)
+  target <- read_folder_link(path)
   file.exists(path) | (!is.na(target) & nzchar(target))
 }
 
@@ -139,24 +137,25 @@ read_flat_settings <- function(path) {
 
 # The data folders of the vanilla RAVE, as c(data =, raw =, bids =): what
 # its settings file (`<config_dir>/R/raveio/settings.yaml`) names, a leading
-# `~` being the account's home folder `home`. RAVE's own default,
-# `<home>/rave_data/{data_dir,raw_dir,bids_dir}`, stands in for a folder the
-# file does not name, one that is no full path, and one that is the folder
-# of the installer's profile (`admin_dirs`, named alike): RAVE saves the
-# folders of the profile it starts with into the settings file, so that one
-# came from a start with the installer's profile.
-vanilla_data_dirs <- function(config_dir, admin_dirs = character(), home = Sys.getenv("HOME")) {
+# `~` being the account's home folder `home` (expand_vanilla_home()). RAVE's
+# own default, `{data_dir,raw_dir,bids_dir}` in `<home>/rave_data`
+# (vanilla_rave_data()), stands in for a folder the file does not name, one
+# that is no full path, and one that is the folder of the installer's profile
+# (`admin_dirs`, named alike): RAVE saves the folders of the profile it starts
+# with into the settings file, so that one came from a start with the
+# installer's profile.
+vanilla_data_dirs <- function(config_dir, admin_dirs = character(), home = account_home()) {
   settings <- read_flat_settings(file.path(config_dir, "R", "raveio", "settings.yaml"))
   keys <- c(data = "data_dir", raw = "raw_data_dir", bids = "bids_data_dir")
   defaults <- c(data = "data_dir", raw = "raw_dir", bids = "bids_dir")
   vapply(names(keys), function(kind) {
-    default <- file_path(home, "rave_data", defaults[[kind]])
+    default <- file_path(vanilla_rave_data(home), defaults[[kind]])
     value <- if (keys[[kind]] %in% names(settings)) settings[[keys[[kind]]]] else ""
     if (value %in% c("", "~", "null", "Null", "NULL")) {
       return(default)
     }
-    value <- expand_home(value, home)
-    if (!startsWith(value, "/")) {
+    value <- expand_vanilla_home(value, home)
+    if (!is_full_path(value)) {
       return(default)
     }
     value <- sub("(.)/+$", "\\1", file_path(value))
@@ -168,13 +167,15 @@ vanilla_data_dirs <- function(config_dir, admin_dirs = character(), home = Sys.g
   }, "")
 }
 
-# ---- local.dcf ---------------------------------------------------------------
+# ---- The profile -------------------------------------------------------------
 
 # The fields a vanilla profile has of its own; the others are the installer's
-vanilla_changed_fields <- c(
-  "paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache",
-  "paths/data", "paths/raw", "paths/bids"
-)
+vanilla_changed_fields <- function(with_library = vanilla_takes_library()) {
+  c(
+    if (with_library) c("paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache"),
+    "paths/data", "paths/raw", "paths/bids"
+  )
+}
 
 # The installer's profile at `installer`, as list(fields, config): its record
 # as written, and the profile with its paths expanded for `user`. Stops when
@@ -197,17 +198,18 @@ vanilla_admin <- function(installer, user = profile_user()) {
 }
 
 # The record of the vanilla profile: the installer's (`admin_fields`, as
-# written, so its {user} tokens stay) with vanilla_changed_fields set to the
-# vanilla RAVE's library, R's own folders (`facts`, plain_r_facts()) and its
-# data folders (`data_dirs`, vanilla_data_dirs()). conda, pandoc, the runtime
-# folder, build/root and the rest stay the installer's.
+# written, so its {user} tokens stay) with vanilla_changed_fields() set to the
+# vanilla RAVE's library (`library`) and R's own folders (`facts`,
+# plain_r_facts()), unless `library` is "", and to its data folders
+# (`data_dirs`, vanilla_data_dirs()). conda, pandoc, the runtime folder,
+# build/root and the rest stay the installer's.
 vanilla_profile_fields <- function(admin_fields, library, facts, data_dirs) {
   fields <- admin_fields
-  changes <- c(
-    library, facts$data, facts$config, facts$cache,
+  with_library <- nzchar(library)
+  fields[vanilla_changed_fields(with_library)] <- c(
+    if (with_library) c(library, facts$data, facts$config, facts$cache),
     data_dirs[["data"]], data_dirs[["raw"]], data_dirs[["bids"]]
   )
-  fields[vanilla_changed_fields] <- changes
   fields
 }
 
@@ -233,12 +235,14 @@ vanilla_problems <- function(fields, user = profile_user(), pending_brains = cha
   problems
 }
 
-# Writes the vanilla profile to `target` (the account's `local.dcf`), from
-# the installer's profile at `installer` and what a plain R has (`facts`,
-# plain_r_facts()). Returns list(found, library, searched, path, saved, kept,
-# problems, fields):
+# Writes the vanilla profile to `target` (the account's `local.dcf` or
+# `user.dcf`), from the installer's profile at `installer` and what a plain R
+# has (`facts`, plain_r_facts()). Returns list(found, library, searched, path,
+# saved, kept, problems, fields):
 # - no library of `facts` has rave (vanilla_library()): found is FALSE, and
-#   nothing is written; `searched` is the libraries looked at;
+#   nothing is written; `searched` is the libraries looked at. Without
+#   `with_library` it is the RAVE's data folders that are looked for
+#   (vanilla_data_dirs()), one that is there is enough, and `library` is "";
 # - a file (or link) at `target` is kept as it is, unless `overwrite`;
 # - a library without the ravemanager package, which every profile's library
 #   needs, or any other problem with paths/library: `problems` says so, and
@@ -249,27 +253,24 @@ vanilla_problems <- function(fields, user = profile_user(), pending_brains = cha
 # With `dry_run` nothing is written: saved is FALSE, and `fields` and
 # `problems` are what a run would write and find.
 make_vanilla_profile <- function(installer, target, facts, overwrite = FALSE, dry_run = FALSE,
-                                 home = Sys.getenv("HOME"), user = profile_user(),
-                                 pending_brains = character()) {
+                                 home = account_home(), user = profile_user(),
+                                 pending_brains = character(), with_library = vanilla_takes_library()) {
   admin <- vanilla_admin(installer, user)
-  result <- list(
-    found = FALSE, library = "", searched = as.character(facts$lib_paths), path = target,
-    saved = FALSE, kept = FALSE, problems = character(), fields = character()
-  )
-  library <- vanilla_library(facts$lib_paths, admin$config$paths$library)
-  if (!nzchar(library)) {
-    return(result)
-  }
-  result$found <- TRUE
-  result$library <- library
-
   admin_dirs <- vapply(c(data = "data", raw = "raw", bids = "bids"), function(key) {
     value <- admin$config$paths[[key]]
     if (is.character(value) && length(value) == 1 && !is.na(value)) value else ""
   }, "")
-  result$fields <- vanilla_profile_fields(
-    admin$fields, library, facts, vanilla_data_dirs(facts$config, admin_dirs, home)
+  data_dirs <- vanilla_data_dirs(facts$config, admin_dirs, home)
+  library <- if (with_library) vanilla_library(facts$lib_paths, admin$config$paths$library) else ""
+  result <- list(
+    found = if (with_library) nzchar(library) else any(dir.exists(data_dirs)),
+    library = library, searched = if (with_library) as.character(facts$lib_paths) else unname(data_dirs),
+    path = target, saved = FALSE, kept = FALSE, problems = character(), fields = character()
   )
+  if (!result$found) {
+    return(result)
+  }
+  result$fields <- vanilla_profile_fields(admin$fields, library, facts, data_dirs)
   if (path_there(target) && !isTRUE(overwrite)) {
     result$kept <- TRUE
     return(result)
@@ -289,11 +290,11 @@ make_vanilla_profile <- function(installer, target, facts, overwrite = FALSE, dr
 # ---- The template models -----------------------------------------------------
 
 # The folder a vanilla RAVE keeps its template brains in, as threeBrain
-# picks it: `<home>/rave_data/others/three_brain` when that older folder is
-# there, else `R/threeBrain/templates` in the account's own R data folder
-# `own_data`
-vanilla_brain_dir <- function(own_data, home = Sys.getenv("HOME")) {
-  older <- file_path(home, "rave_data", "others", "three_brain")
+# picks it: `<home>/rave_data/others/three_brain` (vanilla_rave_data()) when
+# that older folder is there, else `R/threeBrain/templates` in the account's
+# own R data folder `own_data`
+vanilla_brain_dir <- function(own_data, home = account_home()) {
+  older <- file_path(vanilla_rave_data(home), "others", "three_brain")
   if (nzchar(home) && dir.exists(older)) {
     return(older)
   }
@@ -324,7 +325,7 @@ is_helper_name <- function(names) {
 # be read (`ants` has the attribute "problem"), none is listed and the
 # result's attribute "note" says so. Nothing is listed when the account's R
 # data folder is the shared one. Nothing is made.
-vanilla_template_copies <- function(own_data, shared_data, home = Sys.getenv("HOME"),
+vanilla_template_copies <- function(own_data, shared_data, home = account_home(),
                                     ants = offered_template_names()$ants) {
   copies <- data.frame(
     kind = character(), name = character(), from = character(), to = character(),
@@ -372,81 +373,6 @@ vanilla_template_copies <- function(own_data, shared_data, home = Sys.getenv("HO
   copies
 }
 
-# Copies the folder or file `from` to `to`, which must not be there: under a
-# temporary name next to `to` (`.<name>.copy-<pid>`), renamed when the copy is
-# complete, so a copy that is stopped leaves nothing half-made at `to`.
-# `cp -c` copies without taking space when both are on one disk (APFS
-# clones); when that fails, a plain copy is made. A link at `from` is copied
-# as what it links to. The copy is made readable and writable by the group,
-# as the shared folder is, and the folders made for it too. `timeout`
-# (seconds; 0 or Inf for none) stops a copy that takes longer. Returns ""
-# when the copy is in place, else why it is not.
-copy_tree <- function(from, to, timeout = 0, cp = "/bin/cp") {
-  if (path_there(to)) {
-    return(sprintf("%s is there already", to))
-  }
-  parent <- dirname(to)
-  made <- character()
-  folder <- parent
-  while (!dir.exists(folder) && !identical(dirname(folder), folder)) {
-    made <- c(folder, made)
-    folder <- dirname(folder)
-  }
-  dir.create(parent, showWarnings = FALSE, recursive = TRUE)
-  if (!dir.exists(parent)) {
-    return(sprintf("the folder %s cannot be made", parent))
-  }
-  if (length(made)) {
-    suppressWarnings(try(Sys.chmod(made, "0775", use_umask = FALSE), silent = TRUE))
-  }
-
-  limit <- if (is.finite(timeout) && timeout > 0) max(1, floor(timeout)) else 0
-  started <- Sys.time()
-  left <- function() {
-    if (limit == 0) {
-      return(0)
-    }
-    max(1, floor(limit - as.numeric(difftime(Sys.time(), started, units = "secs"))))
-  }
-  temp <- file.path(parent, sprintf(".%s.copy-%d", basename(to), Sys.getpid()))
-  unlink(temp, recursive = TRUE)
-  on.exit(unlink(temp, recursive = TRUE), add = TRUE)
-  run <- function(flags) {
-    status <- tryCatch(
-      suppressWarnings(system2(
-        cp, c(flags, shQuote(from), shQuote(temp)), stdout = FALSE, stderr = FALSE, timeout = left()
-      )),
-      error = function(e) 127L
-    )
-    as.integer(status)
-  }
-  too_long <- "the copy took too long and was stopped"
-  status <- run("-RHc")
-  if (identical(status, 124L)) {
-    return(too_long)
-  }
-  if (!identical(status, 0L)) {
-    unlink(temp, recursive = TRUE)
-    status <- run("-RH")
-    if (identical(status, 124L)) {
-      return(too_long)
-    }
-  }
-  if (!identical(status, 0L) || !path_there(temp)) {
-    return(sprintf("%s could not be copied (cp ended with status %d)", from, status))
-  }
-  suppressWarnings(system2(
-    "/bin/chmod", c("-R", "u+rwX,g+rwX,o+rX", shQuote(temp)), stdout = FALSE, stderr = FALSE
-  ))
-  if (path_there(to)) {
-    return(sprintf("%s is there already", to))
-  }
-  if (!isTRUE(suppressWarnings(file.rename(temp, to)))) {
-    return(sprintf("the copy could not be renamed to %s", to))
-  }
-  ""
-}
-
 # Removes what copies that were stopped left in the shared folder: entries
 # named as copy_tree() names its temporary copies (`.<name>.copy-<pid>`) that
 # are older than `older_than` seconds, in the folders copy_tree() copies to
@@ -477,7 +403,7 @@ remove_stale_copies <- function(shared_data, older_than = 3600, now = Sys.time()
 # is removed from the account's folders. With `dry_run` nothing is copied or
 # removed, and the state is "would copy". `clock` gives the time in seconds.
 copy_vanilla_templates <- function(own_data, shared_data, dry_run = FALSE, start_within = Inf,
-                                   stop_at = Inf, home = Sys.getenv("HOME"), ants = NULL,
+                                   stop_at = Inf, home = account_home(), ants = NULL,
                                    copy = copy_tree, clock = function() as.numeric(Sys.time())) {
   if (is.null(ants)) {
     ants <- offered_template_names()$ants
@@ -513,22 +439,23 @@ copy_vanilla_templates <- function(own_data, shared_data, dry_run = FALSE, start
 
 # ---- Both steps --------------------------------------------------------------
 
-# For an account with a vanilla RAVE: writes its profile `local.dcf`
+# For an account with a vanilla RAVE: writes its profile `target`
 # (make_vanilla_profile()) and copies its template models into the folder
 # every account shares under the installer's root (copy_vanilla_templates()).
 # `installer` is the installer's profile; `facts` what a plain R of the
 # account has (plain_r_facts(), asked when NULL). The profile comes first, so
 # a copy that is stopped does not cost the account its profile; the template
-# models are copied whenever a vanilla RAVE is found, also when a `local.dcf`
+# models are copied whenever a vanilla RAVE is found, also when a profile
 # that is there is kept. Returns list(found, library, searched, path, saved,
 # kept, dry_run, problems, fields, shared_data, copies, notes): `problems`
 # are the profile's once the template models are in place (in a dry run, the
 # brains that would be copied count as installed), `copies` is what
 # copy_vanilla_templates() gives, `notes` what else there is to say.
-vanilla_setup <- function(installer, home = Sys.getenv("HOME"), facts = NULL,
-                          target = file.path(rave_paths(home)$profiles, "local.dcf"),
+vanilla_setup <- function(installer, home = account_home(), facts = NULL,
+                          target = file.path(rave_paths(home)$profiles, vanilla_profile_file()),
                           overwrite = FALSE, dry_run = FALSE, start_within = Inf, stop_at = Inf,
-                          ants = NULL, copy = copy_tree, clock = function() as.numeric(Sys.time())) {
+                          ants = NULL, copy = copy_tree, clock = function() as.numeric(Sys.time()),
+                          with_library = vanilla_takes_library()) {
   user <- profile_user()
   admin <- vanilla_admin(installer, user)
   if (is.null(facts)) {
@@ -536,7 +463,8 @@ vanilla_setup <- function(installer, home = Sys.getenv("HOME"), facts = NULL,
   }
   shared_data <- shared_data_dir(admin$config$paths$share_root)
   result <- make_vanilla_profile(
-    installer, target, facts, overwrite = overwrite, dry_run = dry_run, home = home, user = user
+    installer, target, facts, overwrite = overwrite, dry_run = dry_run, home = home, user = user,
+    with_library = with_library
   )
   copies <- data.frame(
     kind = character(), name = character(), from = character(), to = character(),
@@ -573,18 +501,26 @@ vanilla_status <- function(result) {
   if (isTRUE(result$found) && has) 0L else 1L
 }
 
-# What vanilla_setup() did, as lines for a person
-vanilla_report <- function(result) {
+# What vanilla_setup() did, as lines for a person; `with_library` as it had it
+vanilla_report <- function(result, with_library = vanilla_takes_library()) {
   if (!isTRUE(result$found)) {
     return(c(
-      "No RAVE installed without the RAVE installer was found for this account. R libraries looked at:",
+      if (with_library) {
+        "No RAVE installed without the RAVE installer was found for this account. R libraries looked at:"
+      } else {
+        "No data of a RAVE installed without the RAVE installer was found for this account. Folders looked at:"
+      },
       if (length(result$searched)) paste0("  ", result$searched) else "  (none)",
       "Nothing was written or copied."
     ))
   }
-  lines <- paste("Found RAVE in the R library", result$library)
+  lines <- if (with_library) {
+    paste("Found RAVE in the R library", result$library)
+  } else {
+    "Found the data of a RAVE installed without the RAVE installer"
+  }
   changed <- function() {
-    fields <- result$fields[intersect(vanilla_changed_fields, names(result$fields))]
+    fields <- result$fields[intersect(vanilla_changed_fields(with_library), names(result$fields))]
     paste0("  ", names(fields), ": ", fields)
   }
   blocking <- library_problems(result$problems)
@@ -621,13 +557,13 @@ vanilla_report <- function(result) {
 
 # `rave profile vanilla [--overwrite] [--dry-run] [--json]`: for an account
 # that has a RAVE installed without the RAVE installer, writes the profile
-# `local.dcf` among the account's own (a file that is there is kept, unless
-# --overwrite) and copies the template models the account has into the
-# folder every account shares (vanilla_setup()). --dry-run only says what it
-# would write and copy. With --json: {found, library, searched, path, saved,
-# kept, dry_run, problems, fields, shared_data, copies, notes}, `fields`
-# being the profile's record and `copies` an array of {kind, name, from, to,
-# state}. The exit status is vanilla_status().
+# `local.dcf` (on Windows `user.dcf`) among the account's own (a file that is
+# there is kept, unless --overwrite) and copies the template models the account
+# has into the folder every account shares (vanilla_setup()). --dry-run only
+# says what it would write and copy. With --json: {found, library, searched,
+# path, saved, kept, dry_run, problems, fields, shared_data, copies, notes},
+# `fields` being the profile's record and `copies` an array of {kind, name,
+# from, to, state}. The exit status is vanilla_status().
 cli_profile_vanilla <- function(words, options, ctx) {
   cli_allow(options, c("overwrite", "dry-run", "json"), "profile vanilla")
   if (length(words)) {
@@ -638,7 +574,7 @@ cli_profile_vanilla <- function(words, options, ctx) {
   }
   result <- vanilla_setup(
     Sys.getenv("RAVE_PKG_PROFILE"),
-    target = file.path(ctx$paths$profiles, "local.dcf"),
+    target = file.path(ctx$paths$profiles, vanilla_profile_file()),
     overwrite = flag("overwrite"), dry_run = flag("dry-run")
   )
   if (ctx$json) {

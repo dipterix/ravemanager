@@ -224,6 +224,18 @@ class ProfilePageTests(TestCase):
         self.assertNotIn("placeholder", text)
         self.assertNotIn("When empty", text)
 
+    def test_without_an_application_folder_there_is_no_folder_to_choose(self):
+        # Windows: every profile is in one folder
+        shown = canned("profile-show")
+        shown["folders"]["application"] = {"path": "", "writable": False}
+        self.fake.set("profile-show", out=json.dumps(shown))
+        response = self.client.get("/tools/")
+        self.assertNotContains(response, 'name="to"')
+        self.assertNotContains(response, "Application: every account")
+        # both dialogs, Save As and New profile, say where it goes
+        self.assertContains(response, "It is saved with your other profiles, in <code>"
+                                      f"{shown['folders']['user']['path']}</code>.", count=2)
+
     def test_an_application_profile_shows_four_fields_and_save_points_to_save_as(self):
         shown = application_show()
         shown["folders"]["application"]["writable"] = True

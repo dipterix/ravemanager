@@ -29,7 +29,8 @@ from launcher.admin_views import (
 from launcher.auth import owner_user
 from launcher.dcf import DcfFile, LauncherSettings
 from launcher.forms import (
-    ADMIN_MODES, DEFAULT_PROFILE_HELP, GROUPS_HELP, PASSWORD_HELP, SAME_PORTS, SAVED,
+    ADMIN_MODES, DEFAULT_PROFILE_HELP, GROUPS_HELP, HTTPS_FIELDS, PASSWORD_HELP, SAME_PORTS,
+    SAVED_HTTP, saved_text, setting_names,
     UMASKS_HELP,
 )
 from launcher.models import (
@@ -38,6 +39,7 @@ from launcher.models import (
 from launcher.tls import Identity, tls_dir
 from launcher.permissions import ITEMS
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
+from launcher.tests.fake_broker import needs_https
 from launcher.tests.fakes import canned, make_fake_rave
 from launcher.tests.test_views import FakePoller, RecordingExecutor, table_of
 
@@ -599,7 +601,7 @@ class AdminToolsTests(TestCase):
         names = re.findall(r'<(?:input|select) [^>]*name="([^"]+)"',
                            re.search(r'<form id="launcher_settings_form".*?</form>', text,
                                      re.S).group(0))
-        self.assertEqual(names, [*LauncherSettings.DEFAULTS, "default_profile"])
+        self.assertEqual(names, [*setting_names(), "default_profile"])
         fields = re.findall(r'<div class="launcher-settings-field">.*?</div>', text, re.S)
         self.assertEqual(len(fields), len(names))
         for field in fields:
@@ -637,10 +639,10 @@ class AdminToolsTests(TestCase):
         self.assertFalse(UserSettings.objects.exists())
         response = self.client.post("/admin-tools/settings/", self.settings_values())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"text": SAVED})
+        self.assertEqual(response.json(), {"text": saved_text()})
         values = self.settings_values()
         self.assertEqual(DcfFile(settings_dcf).read(), {
-            **{name: values[name] for name in LauncherSettings.DEFAULTS},
+            **{name: values[name] for name in setting_names()},
             "SecretKey": "k" * 60, "Extra": "kept"})
         self.assertEqual(UserSettings.objects.get(user=self.owner).default_profile, LAB)
         self.assertIn('value="Lab Launcher"', self.page())
@@ -662,12 +664,32 @@ class AdminToolsTests(TestCase):
         self.assertFalse(UserSettings.objects.exists())
         response = self.remote(self.carol).post("/admin-tools/settings/",
                                                 self.settings_values(default_profile=MINE))
-        self.assertEqual(response.json(), {"text": SAVED})
+        self.assertEqual(response.json(), {"text": saved_text()})
         self.assertTrue(settings_dcf.exists())
         self.assertEqual(dict(UserSettings.objects.values_list("user__username",
                                                                "default_profile")),
                          {"carol": MINE})
 
+    def test_without_https_its_fields_are_neither_shown_nor_saved(self):
+        settings_dcf = self.data / "settings.dcf"
+        kept = {"HTTPS": "yes", "HttpsPort": "9443", "CertBroker": "https://cert.myuni.edu"}
+        DcfFile(settings_dcf).write({"Name": "Old Name", **kept})
+        with (mock.patch("launcher.forms.https_supported", return_value=False),
+              mock.patch("launcher.admin_views.https_supported", return_value=False)):
+            text = card(self.page(), "launcher_settings")
+            response = self.client.post("/admin-tools/settings/", self.settings_values(
+                HTTPS="no", HttpsPort="18765", HttpsPrefix="my_lab"))
+        for name in HTTPS_FIELDS:
+            self.assertNotIn(f'name="{name}"', text)
+        self.assertNotIn("HTTPS", text)
+        self.assertIn('name="Port"', text)
+        self.assertEqual((response.status_code, response.json()), (200, {"text": SAVED_HTTP}))
+        saved = DcfFile(settings_dcf).read()
+        self.assertEqual(saved["Name"], "Lab Launcher")
+        self.assertEqual({name: saved.get(name) for name in HTTPS_FIELDS},
+                         {**kept, "HttpsPrefix": None})
+
+    @needs_https
     def test_https_port_must_differ_from_port(self):
         response = self.client.post("/admin-tools/settings/",
                                     self.settings_values(Port="18443", HttpsPort="18443"))
@@ -677,6 +699,7 @@ class AdminToolsTests(TestCase):
                                     self.settings_values(Port="18765", HttpsPort="443"))
         self.assertEqual(response.status_code, 200, response.content)
 
+    @needs_https
     def test_https_prefix_rejects_underscores_and_updates_name(self):
         bad = self.client.post("/admin-tools/settings/",
                                self.settings_values(HttpsPrefix="my_lab"))
@@ -688,6 +711,7 @@ class AdminToolsTests(TestCase):
         dialog = self.client.get("/admin-tools/https/").json()["dialog"]
         self.assertRegex(dialog, r"<code>my-lab-[a-z2-7]{8}\.local\.dipterix\.org</code>")
 
+    @needs_https
     def test_https_auto_shows_as_the_current_value(self):
         # default is no
         text = card(self.page(), "launcher_settings")
@@ -703,6 +727,7 @@ class AdminToolsTests(TestCase):
 
     # ---- HTTPS ----------------------------------------------------------------------------
 
+    @needs_https
     def test_the_https_part_of_the_card(self):
         name = Identity.load(tls_dir(self.data)).name
         text = card(self.page(), "launcher_settings")
@@ -717,7 +742,7 @@ class AdminToolsTests(TestCase):
         # an address that is no longer this Mac's: Update address
         Identity.load(tls_dir(self.data)).save(Address="10.9.9.9", LastError="it failed")
         https = card(self.page(), "launcher_settings")
-        self.assertIn("10.9.9.9 <span class=\"text-warning\">(no longer this Mac's)</span>",
+        self.assertIn("10.9.9.9 <span class=\"text-warning\">(no longer this computer's)</span>",
                       https)
         self.assertIn('data-launcher-https="update-ip"', https)
         self.assertIn("it failed", https)
@@ -738,6 +763,7 @@ class AdminToolsTests(TestCase):
                       f'rel="noopener">https://{name}:8443/</a></dd>', https)
         self.assertIn('<dialog id="launcher_https_dialog"', self.page())
 
+    @needs_https
     def test_the_https_dialog(self):
         response = self.client.get("/admin-tools/https/")
         self.assertEqual(response.status_code, 200)
@@ -747,13 +773,14 @@ class AdminToolsTests(TestCase):
         self.assertIn('data-launcher-https-valid="0"', data["html"])
         options = re.findall(r'<option value="([^"]+)"( selected)?>', data["dialog"])
         self.assertEqual(options, [("192.168.1.20", " selected"), ("10.0.0.3", "")])
-        self.assertIn("A private key is made on this Mac and never leaves it.", data["dialog"])
+        self.assertIn("A private key is made on this computer and never leaves it.", data["dialog"])
         self.assertIn("https://cert.dipterix.org", data["dialog"])
         with mock.patch("launcher.tls.network_addresses", return_value=[]):
             dialog = self.client.get("/admin-tools/https/").json()["dialog"]
         self.assertIn("data-launcher-https-none", dialog)
         self.assertNotIn("<select", dialog)
 
+    @needs_https
     def test_https_request_and_update_ip_make_https_actions(self):
         response = self.client.post("/admin-tools/https/request/", {"address": "10.0.0.3"})
         self.assertEqual(response.status_code, 202, response.content)
@@ -769,6 +796,7 @@ class AdminToolsTests(TestCase):
         name = Identity.load(tls_dir(self.data)).name
         self.assertEqual(response.json()["text"], f"Pointing {name} at 192.168.1.20.")
 
+    @needs_https
     def test_https_requests_take_only_this_macs_network_addresses(self):
         for address in ("8.8.8.8", "10.0.0.4", ""):
             response = self.client.post("/admin-tools/https/request/", {"address": address})

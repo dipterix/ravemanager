@@ -3,7 +3,6 @@
 # read from the record and a table of processes. The tables here are made by
 # hand, as process_command_table() gives them, so no process is started.
 
-skip_on_os("windows")
 
 # A scratch rave_paths() under a HOME whose name has spaces
 jobs_test_paths <- function() {
@@ -872,14 +871,7 @@ test_that("job_view() gives every JSON key, NULL for empty fields", {
 })
 
 # `rave job list` and `rave job show` run through cli_command(), as bin/rave
-# runs them; `script` is a stand-in bin/rave that prints `Usage: test`
-cli_jobs_script <- function() {
-  script <- tempfile("rave-script-")
-  writeLines(c("#!/bin/bash", 'echo "Usage: test"'), script)
-  Sys.chmod(script, "0755")
-  script
-}
-
+# runs them; `script` stands in for it (usage_script())
 cli_jobs_run <- function(args, paths, script = "script") {
   status <- NULL
   messages <- character()
@@ -1053,7 +1045,7 @@ test_that("rave job show prints Name: value lines, and an unknown job is status 
   expect_identical(r$status, 1L)
   expect_identical(r$messages, "rave job show: `../x` is not a job id.\n")
   # No job, or two: the usage
-  script <- cli_jobs_script()
+  script <- usage_script()
   on.exit(unlink(script), add = TRUE)
   for (args in list(c("job", "show"), c("job", "show", jobs$a, jobs$b), c("job", "list", "extra"))) {
     r <- cli_jobs_run(args, paths, script = script)

@@ -7,7 +7,7 @@ folders that stand for the launcher's comments folder and for vanilla RAVE's.
 alice is a person in the enabled group lab, bob one in no group, carol one in
 lab too; their requests are signed in and come from 203.0.113.7. The test
 client's own requests come from 127.0.0.1: the owner. `rave` is the stand-in
-(fake_rave.sh), the action runner keeps what it is given, and no thread
+(fake_rave.py), the action runner keeps what it is given, and no thread
 starts.
 """
 import hashlib
@@ -40,7 +40,8 @@ from launcher.models import (
 from launcher.poller import set_poller, sweep
 from launcher.rave import RaveCommand
 from launcher.tests.fakes import (
-    COMMENT_ID, COMMENT_SESSION, DEMO_KEY, canned, make_comment, make_fake_rave, page_messages,
+    COMMENT_ID, COMMENT_SESSION, DEMO_KEY, canned, link_folder, make_comment, make_fake_rave,
+    page_messages,
 )
 from launcher.tests.test_views import FakePoller, RecordingExecutor
 
@@ -380,13 +381,13 @@ class IndexTests(CommentCase):
                 setattr(broken, field, value)
                 self.assertIsNone(comments.folder_of(broken))
 
-    def test_symlinked_comment_and_session_folders_are_ignored(self):
+    def test_linked_comment_and_session_folders_are_ignored(self):
         outside = self.home / "outside"
         outside.mkdir()
         target = make_comment(outside, session=S_ALICE, ident=C2)
         os.makedirs(self.launcher / S_ALICE, exist_ok=True)
-        os.symlink(target, self.launcher / S_ALICE / C2)
-        os.symlink(outside / S_ALICE, self.launcher / S_BOB)
+        link_folder(target, self.launcher / S_ALICE / C2)
+        link_folder(outside / S_ALICE, self.launcher / S_BOB)
         self.assertEqual(comments.scan()["added"], 0)
         self.assertEqual(Comment.objects.count(), 0)
         fake_row = Comment(source="launcher", relpath=f"{S_ALICE}/{C2}",
@@ -1029,7 +1030,14 @@ class ExportTests(PageCase):
         os.mkdir(lock_dir)
         with open(os.path.join(lock_dir, "pid"), "w") as handle:
             handle.write("1234")
-        os.symlink("/etc/hosts", os.path.join(self.f1, "figures", "hosts.png"))
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "secret.png").write_bytes(b"x")
+        link_folder(outside, os.path.join(self.f1, "linked"))
+        try:
+            os.symlink(outside / "secret.png", os.path.join(self.f1, "figures", "secret.png"))
+        except OSError:
+            pass    # Windows: an account that is no administrator makes no link to a file
         response = self.remote(self.alice).get("/comments/export/", {"ids": str(self.pk(C1))})
         prefix = f"{S_ALICE}/{C1}/"
         self.assertEqual(self.names(response), sorted(prefix + name for name in (
@@ -1452,12 +1460,12 @@ class CopyTests(SessionCommentCase):
         make_comment(self.sessions / "elsewhere", session="comments", ident=C4)
         Session.objects.create(id=S_BOB, user=self.bob, path=str(self.sessions / "elsewhere"))
         # in alice's: a folder that is not a comment's, one without a record,
-        # a symlink to a comment elsewhere
+        # a link to a comment elsewhere
         (self.session_dir / "comments" / "notes").mkdir(parents=True)
         (self.session_dir / "comments" / C2).mkdir()
         (self.session_dir / "comments" / C2 / "screenshot.png").write_bytes(b"x")
         outside = make_comment(self.home / "outside", session="x", ident=C3)
-        os.symlink(outside, self.session_dir / "comments" / C3)
+        link_folder(outside, self.session_dir / "comments" / C3)
         self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 0})
         self.assertEqual(os.listdir(self.launcher), [])
         self.assertEqual(os.listdir(self.vanilla), [])
