@@ -7,10 +7,12 @@ fails fails the build, and nothing downloads:
   smoke     a scratch installation, laid out as the setup will, answers on
             http://127.0.0.1:8799/ within 180 s of `rave start`
   launcher  the page of `rave launcher` answers too
-  changes   neither changed a file of the programs, or of the shared data but where RAVE keeps
+  window    RAVE-launcher.exe shows that page, on a desktop that nobody sees, and ends the
+            launcher when it is closed
+  changes   none of them changed a file of the programs, or of the shared data but where RAVE keeps
             what an account made (template brains, settings)
 
-rave.exe is killed to end both, and must take along everything it started.
+rave.exe is killed to end the first two, and must take along everything it started.
 
 Records CheckedAt in state/check.dcf, and for the setup the characters of the longest path below
 the folder of the programs (LongestProgram): Windows' own programs stop at paths over 259."""
@@ -21,18 +23,21 @@ import re
 import shutil
 import sys
 import time
+from importlib.util import cache_from_source
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("RAVE_BUILD_INSTALLER", ""))
 
+from desktop import try_window, web_view  # noqa: E402
 from dlls import missing_dlls  # noqa: E402
 from helpers import (answer, fail, files_below, long_path, mentioning, remove_tree, say, snapshot, step,  # noqa: E402
                      try_page, write_state, written_forms)
-from postinstall import complete_paths, complete_template, make_folders, set_up_profile  # noqa: E402
+from postinstall import (compile_python, complete_paths, complete_template, make_folders,  # noqa: E402
+                         set_up_profile)
 
 PORT = 8799
 # Where each root goes in the folder of the programs, and in the account's RAVE folder
-PROGRAMS = {"build": "current", "bin": "bin", "r": r"ExternBin\R", "python": r"ExternBin\python",
+PROGRAMS = {"app": "", "build": "current", "bin": "bin", "r": r"ExternBin\R", "python": r"ExternBin\python",
             "pandoc": r"ExternBin\pandoc", "conda": r"ExternBin\conda", "nodejs": r"ExternBin\nodejs"}
 SHARED = r"UserPreferences\shared\data"
 
@@ -65,7 +70,7 @@ def try_command(name, words, address):
 say("== DLLs")
 extra = {"build": ["r/bin/x64"], "r": ["r/bin/x64", "r/Tcl/bin"], "python": ["python"]}
 read, lacking = 0, []
-for root in ("build", "r", "bin", "python", "pandoc", "nodejs"):
+for root in ("app", "build", "r", "bin", "python", "pandoc", "nodejs"):
     found, count = missing_dlls(long_path(roots / root), [roots / folder for folder in extra.get(root, [])])
     read += count
     lacking += [f"{path[4:]} asks for {', '.join(names)}" for path, names in found.items()]
@@ -78,25 +83,29 @@ naming = [file[4:] for file in mentioning(shipped, written_forms(build.dir, os.e
 report(naming, "Files that name the build's folders")
 summary.append(f"paths: {len(naming)} files name the build's folders")
 
-# The scratch installation: links in place of the programs' folders, and an account of its own
+# The scratch installation, with an account of its own: links in place of the large folders of the
+# programs, and copies of those that it changes as the setup will
 smoke = build.dir / "smoke"
 remove_tree(smoke)
 rave, home = smoke / "rave", smoke / "home dir"
 local, roaming, files = home / "AppData" / "Local", home / "AppData" / "Roaming", home / "AppData" / "Local" / "RAVE"
 for folder in (rave / "ExternBin", home / "Documents", files / "UserPreferences" / "shared", roaming, smoke / "temp"):
     folder.mkdir(parents=True)
-for root in ("r", "python", "pandoc"):
+for root in ("r", "pandoc"):
     _winapi.CreateJunction(str(roots / root), str(rave / PROGRAMS[root]))
-shutil.copytree(roots / "bin", rave / "bin")
+for root in ("app", "bin", "python"):
+    shutil.copytree(roots / root, rave / PROGRAMS[root], dirs_exist_ok=True)
 shutil.copytree(long_path(roots / "shared"), long_path(files / SHARED))
-# The build's own folder has the profile template, which the setup completes
 (rave / "current").mkdir()
 for entry in (roots / "build").iterdir():
-    if entry.is_dir():
+    if entry.name == "cli":
+        shutil.copytree(entry, rave / "current" / "cli")
+    elif entry.is_dir():
         _winapi.CreateJunction(str(entry), str(rave / "current" / entry.name))
     else:
         shutil.copy2(entry, rave / "current")
 complete_paths(rave)
+compile_python(rave)
 make_folders(files)
 set_up_profile(complete_template(rave, files, smoke / "temp"), roaming / "RAVE" / "profiles" / "default.dcf")
 kept = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "ProgramData", "ProgramFiles", "OS", "USERNAME",
@@ -111,10 +120,11 @@ account = {**{name: os.environ[name] for name in kept if name in os.environ},
 
 def look():
     """What may not change: the programs, and the shared data that RAVE brings."""
-    found = {}
-    for root in ("build", "bin", "r", "python", "pandoc"):
-        found.update(snapshot(roots / root))
-    return {**found, **snapshot(files / SHARED, skip=[r"R\threeBrain"])}
+    found = snapshot(files / SHARED, skip=[r"R\threeBrain"])
+    for folder in (roots / "build", roots / "r", roots / "pandoc", rave / "bin", rave / "current" / "cli",
+                   rave / "ExternBin" / "python", rave / "ExternBin" / "webview2"):
+        found.update(snapshot(folder))
+    return found
 
 
 before = look()
@@ -124,14 +134,26 @@ if answer(start):
 summary.append(try_command("smoke", ["start", "--no-browser", "--port", str(PORT)], lambda _: start))
 summary.append(try_command("launcher", ["launcher", "--no-browser"],
                            lambda said: (re.findall(r"^URL: (\S+)", said, re.MULTILINE) or [None])[-1]))
+if web_view():
+    say("== RAVE-launcher.exe")
+    problem, seconds = try_window(rave / "RAVE-launcher.exe", account)
+    said = (files / "Logs" / "Launcher" / "launcher.log").read_text(encoding="utf-8", errors="replace")
+    say("The end of its log:", *said.splitlines()[-40:], sep="\n  ")
+    if problem:
+        problems.append("window")
+    summary.append(f"window: {problem or f'shows the launcher after {seconds} s, and ends it'}")
+else:
+    summary.append("window: not tried, as this computer has no Microsoft Edge WebView2")
 after = look()
 changed = sorted(path for path in {**before, **after} if before.get(path) != after.get(path))
 report(changed, "Files that changed while RAVE ran")
 summary.append(f"changes: {len(changed)} files")
 
 
-longest = max((f"{below}\\{file[len(long_path(roots / root)) + 1:]}" for root, below in PROGRAMS.items()
-               for file in files_below(roots / root)), key=len)
+# With the .pyc files that the setup makes
+longest = max((os.path.join(below, os.path.relpath(cache_from_source(file) if file.endswith(".py") else file,
+                                                   long_path(roots / root)))
+               for root, below in PROGRAMS.items() for file in files_below(roots / root)), key=len)
 say(f"The longest path in the programs has {len(longest)} characters: {longest}")
 say("== Summary", *summary, sep="\n")
 if problems:

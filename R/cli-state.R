@@ -206,7 +206,7 @@ missing_additions <- function(path, library, environment = pkg_python_environmen
       missing[[i]] <- !any(grepl("^[^-]+-[^-]+[.]json$", rest))
     }
     normal <- function(x) gsub("[-_.]+", "_", tolower(x))
-    dist_info <- basename(Sys.glob(file.path(environment, "lib", "python*", "site-packages", "*.dist-info")))
+    dist_info <- basename(Sys.glob(file.path(site_packages_glob(environment), "*.dist-info")))
     pip_names <- normal(sub("-.*$", "", sub("[.]dist-info$", "", dist_info)))
     is_pip <- kind == "pip"
     missing[is_pip] <- !nzchar(name[is_pip]) | !(normal(name[is_pip]) %in% pip_names)

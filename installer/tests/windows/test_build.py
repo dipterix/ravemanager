@@ -197,8 +197,8 @@ class PinTests(unittest.TestCase):
             self.assertRegex(pins[name], r"\A[0-9a-f]{64}\Z", name)
         # Every download has a version and a SHA-256
         self.assertEqual({name[:-6] for name in pins if name.endswith("SHA256")},
-                         {"R", "Pandoc", "Node", "SmallPython", "Miniforge", "InnoSetup"})
-        for name in ("R", "Pandoc", "Node", "SmallPython", "Miniforge", "InnoSetup"):
+                         {"R", "Pandoc", "Node", "SmallPython", "Miniforge", "WebView2", "InnoSetup"})
+        for name in ("R", "Pandoc", "Node", "SmallPython", "Miniforge", "WebView2", "InnoSetup"):
             self.assertIn(name + "Version", pins)
 
     def test_what_a_mac_gets_too_has_the_version_that_macos_pins(self):

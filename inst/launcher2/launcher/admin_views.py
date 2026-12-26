@@ -37,7 +37,7 @@ from .auth import visible_jobs
 from .dcf import LauncherSettings
 from .frontend import https_status
 from .forms import (
-    PASSWORD_HELP, SAVED, GroupForm, SettingsForm, UserAddForm, UserEditForm,
+    PASSWORD_HELP, GroupForm, SettingsForm, UserAddForm, UserEditForm, saved_text,
 )
 from .models import GroupSettings, Profile, UserSettings
 from .permissions import Rights
@@ -407,7 +407,7 @@ def settings_save(request):
             form.save()
         except (ValueError, OSError) as error:
             return _error(SETTINGS_FAILED.format(error=error), 400, {})
-        return JsonResponse({"text": SAVED})
+        return JsonResponse({"text": saved_text()})
     return _form_errors(form)
 
 

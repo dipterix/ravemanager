@@ -18,14 +18,15 @@ workflows on GitHub have not run yet. The setup program is not signed (see "Not 
 ## What it is
 
 `RAVE-<BuildId>-R<x.y>-x64.exe`, made with [Inno Setup](https://jrsoftware.org/isinfo.php), about
-1.1 GiB, for 64-bit Windows 10 (version 1903) or later. In about six minutes it installs 4.1 GiB:
+1.0 GiB, for 64-bit Windows 10 (version 1903) or later. In about seven minutes it installs 4.0 GiB:
 
 - R `<x.y.z>`, RAVE's own: another R on the computer, and its packages, stay as they are;
 - RAVE's R packages (228 in build 2026.12.0) as binaries, its pipelines and snippets, one template
   brain (`cvs_avg35_inMNI152`) and pandoc;
 - a small Python that runs the `rave` command and the launcher;
+- `RAVE-launcher.exe`, the launcher in a window of its own, which is in the Start menu;
 - two optional parts, ticked: Python for RAVE (conda with RAVE's environment) and Node.js;
-- `rave` on the account's `PATH`, and a Start menu entry that opens the launcher.
+- `rave` on the account's `PATH`.
 
 These differ from macOS:
 
@@ -36,20 +37,22 @@ These differ from macOS:
 | Behind `rave` | a bash script | the same commands in Python ([installer/cli](../cli)), run by the small Python |
 | Default profile | `rave.dcf` | `default.dcf` |
 | Profile for another RAVE's data | `local.dcf` | `user.dcf` |
-| Window for the launcher | `RAVE.app` | the web browser; a console window ends the launcher |
+| Window for the launcher | `RAVE.app` | `RAVE-launcher.exe` |
 | HTTPS for the launcher | with Caddy | not available |
 
 ## Folders
 
 ```
 %LOCALAPPDATA%\Programs\RAVE\       the programs: a new build replaces them, the uninstaller removes them
+  RAVE-launcher.exe                 the launcher in its window
   bin\rave.exe, rave-script.py      the `rave` command, on the account's PATH
   current\                          the build: library, cli, postinstall.py, BUILD, LOCK, UPDATED, profile.dcf
-  ExternBin\                        R, python (the small one), pandoc, conda, nodejs
+  ExternBin\                        R, python (the small one), pandoc, conda, nodejs, webview2
 
 %LOCALAPPDATA%\RAVE\                the account's files
   data\                             data_dir, raw_dir and bids_dir; the profile can name other folders
   UserPreferences\shared\           pipelines, snippets, template brains, RAVE's settings and caches
+  UserPreferences\RAVE-launcher\    what the window's web view keeps
   comments\  Logs\  launcher2\      as RAVE and the launcher make them
   additions.dcf                     the packages added with `rave install`
 
@@ -79,7 +82,8 @@ folder. After it copied the files, postinstall.py
 2. makes the account's folders that are missing;
 3. makes `default.dcf`, or keeps the one that is there and adds the fields it lacks;
 4. writes the build's record of changes (`UPDATED`), and puts `rave` on the account's `PATH`;
-5. looks for a `rave_data` folder of a RAVE that was installed without this program, makes the
+5. compiles the modules of RAVE's Pythons (see "Compiled Python files");
+6. looks for a `rave_data` folder of a RAVE that was installed without this program, makes the
    profile `user.dcf` for it, and copies its template brains.
 
 Only what RAVE cannot start without fails the install (steps 1 to 3). The rest is said in the log.
@@ -106,6 +110,35 @@ postinstall.py takes the account's folders from `LOCALAPPDATA` and `APPDATA`, an
 the `PATH` from `RAVE_ENVIRONMENT_KEY`. `installer/tests/windows/test_setup.py` does this with small
 files.
 
+## The window
+
+`RAVE-launcher.exe` does for Windows what `RAVE.app` does for macOS. All of it is in
+[RAVE-launcher.cs](app/RAVE-launcher.cs). It runs `rave launcher --no-browser --exit-on-restart` without a
+console window, says "Starting RAVE" until that answers, and then shows the launcher's page. Every other
+address, those of RAVE's sessions among them, opens in the web browser.
+
+**Closing it** ends the launcher. When RAVE sessions run, it asks: shut down RAVE, keep the sessions
+running, or cancel. While RAVE's packages are being installed or updated, it waits for that first. Jobs
+go on. When RAVE-launcher.exe is killed, Windows ends the launcher too, and sessions and jobs go on.
+
+**A launcher that fails.** The window shows the end of its log, and offers to try again, or to start RAVE
+without the launcher (`rave start`, in a console window). The log, with everything the launcher prints
+and the lines of the window's own ("# RAVE-launcher"), is
+`%LOCALAPPDATA%\RAVE\Logs\Launcher\launcher.log`.
+
+**One at a time.** Starting it again brings its window to the front. When the account runs a launcher
+elsewhere, such as `rave launcher` in a terminal, the window shows that one, and leaves it alone when it
+is closed.
+
+**WebView2.** The page is shown by the web view of Microsoft Edge, which is a part of Windows 11 and on
+[nearly every Windows 10](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).
+Without it, the launcher opens in the web browser, and the window says so and ends the launcher when it
+is closed. RAVE brings only the three DLLs that a program needs to use it.
+
+**Trying it.** [desktop.py](desktop.py) starts it on a Windows desktop that nobody sees, reads its windows
+and presses their buttons. Stage check, the tests and the install test use that. Compiled with
+`/define:TRIAL`, as in the tests, it writes the addresses for the web browser into a file.
+
 ## The build
 
 ```
@@ -130,6 +163,7 @@ stages need. `roots\` has the files that ship, a folder per part.
 | pandoc, nodejs | `roots\pandoc`, `roots\nodejs`: from their zip files |
 | python | `roots\python`: python.org's embeddable Python with the packages of [requirements.txt](requirements.txt) |
 | conda | `roots\conda`: Miniforge, and RAVE's environment made by `ravemanager::configure_python()` |
+| app | `roots\app`: `RAVE-launcher.exe`, by the C# compiler that is a part of Windows, and Microsoft's DLLs for the web view |
 | info | `BUILD`, `LOCK` and the profile's template; the front and postinstall.py; `roots\bin\rave.exe` |
 | sign | nothing yet: `--no-sign` is required |
 | check | nothing: tries what ships, see below |
@@ -143,27 +177,32 @@ valid signature.
 **Stage check** starts from the finished files and downloads nothing. Every R package loads, and none
 is missing that a pipeline needs; R, pandoc, Node.js and Python are the pinned ones, and Python
 imports RAVE's packages; every program and DLL finds the DLLs it asks for; no file names the build's
-folders; `rave start` and `rave launcher` answer in a scratch installation without the internet, and
-change none of the files. The setup is made only from files that passed.
+folders; `rave start` and `rave launcher` answer in a scratch installation without the internet,
+`RAVE-launcher.exe` shows the launcher and ends it, and they change none of the files. The setup is made
+only from files that passed.
 
 **`rave.exe`** is the program that conda puts in front of every command of its environments
 (`conda\shell\cli-64.exe`, signed by Anaconda). It runs `rave-script.py`, beside it, with the Python
-that the first line of that file names. So RAVE has no program of its own to compile and sign. The
-programs that pip made in RAVE's environment get the same program, as theirs are not signed.
+that the first line of that file names. So the command needs no program of RAVE's own, which would not be
+signed. The programs that pip made in RAVE's environment get the same program, for the same reason.
 
 **Paths of the build.** conda and pip write the path of their folder into about 470 files. The build
 writes `C:\RAVE-INSTALL-ROOT` in place of it and lists the files (`files-with-paths.txt` in the conda
-folder); postinstall.py puts the real folder in. A compiled Python file that would name the build is
-compiled again. conda unpacks files with paths too long for Windows, so its stage works in a folder
-with a short path and moves the result.
+folder); postinstall.py puts the real folder in. conda unpacks files with paths too long for Windows, so
+its stage works in a folder with a short path and moves the result.
+
+**Compiled Python files** (`.pyc`) are not in the setup program, which is 60 MiB smaller without them:
+each names the folder it was made in. postinstall.py makes the 14,500 files on the computer, with RAVE's
+own Pythons (51 s here). They have to be there after the install, as the launcher's Python runs with
+`-B` and writes none: it would compile Django at every start.
 
 **A virus scanner** holds up each file that it has not seen lately, by about 10 ms, and RAVE has
-109,000. So stage check reads many files at the same time, and stage setup reads them just ahead of
+95,000. So stage check reads many files at the same time, and stage setup reads them just ahead of
 Inno Setup, which takes them one by one (`read_ahead()` in [helpers.py](helpers.py)). Without that,
 stage setup took 22 minutes instead of 6.
 
 **Test builds.** `--quick` makes a larger setup program in less than half the time, and does not ask
-for stage check. After a full build, `--stages info,sign,setup --build-id <next> --no-sign --quick`
+for stage check. After a full build, `--stages app,info,sign,setup --build-id <next> --no-sign --quick`
 makes one with another build id from the same files, to try an update.
 
 ## CI
@@ -208,20 +247,21 @@ helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/window
 | test_steps.py | the helpers, the DLL check, and the steps conda, info and setup on small folders |
 | test_postinstall.py | postinstall.py: paths, profile, `PATH`, records |
 | test_setup.py | the setup program with small files: install, update, refusal, failure, parts, uninstall |
+| test_app.py | stage app, and RAVE-launcher.exe with a stand-in for `rave`, on a desktop that nobody sees |
 | test_ci.py | what the workflows and the install test share with the rest |
 
 All are offline, in scratch folders below `%TEMP%`, and change nothing of the account. Those in
 `windows` need a `%TEMP%` whose path has only plain letters and digits, as a build folder's has: when
 your account's name has a space, set `TEMP` and `TMP` to another folder. Some need a conda (for its
-signed program) and Inno Setup, and are skipped without them; [fixtures.py](../tests/windows/fixtures.py)
-says which variables name them.
+signed program), Inno Setup, or WebView2 and its package from nuget.org, and are skipped without them;
+[fixtures.py](../tests/windows/fixtures.py) says which variables name them.
 
 ## Not in this version
 
 - **A signature.** Without one, Windows warns people who download the setup program, and Smart App
-  Control, which is on in some new Windows 11 installations, may block it or an unsigned program in it
-  without a way to allow it. This needs a certificate first. Stage sign is where it goes: before stage
-  check, which tries what ships.
+  Control, which is on in some new Windows 11 installations, may block it or an unsigned program in it,
+  such as `RAVE-launcher.exe`, without a way to allow it. This needs a certificate first. Stage sign is
+  where it goes: before stage check, which tries what ships.
 - An install for every account of a computer, and RAVE on Windows for ARM.
 - Compilers: `rave install` can only add R packages that have a Windows binary or no compiled code,
   unless [Rtools](https://cran.r-project.org/bin/windows/Rtools/) is installed.

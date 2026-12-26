@@ -32,7 +32,7 @@ test_r_minor <- function() {
 # A folder laid out like /Applications/rave. Its library holds stand-ins for the
 # packages a profile check looks for. It has no links, so it works on Windows.
 new_test_root <- function(packages = c("ravemanager", "rave"), r_minor = test_r_minor()) {
-  root <- file.path(tempfile("rave-profile-"), "apps rave")
+  root <- file.path(temp_path("rave-profile-"), "apps rave")
   build <- file.path(root, paste0("r", test_r_minor()))
   dir.create(file.path(build, "library"), recursive = TRUE)
   for (pkg in packages) {
@@ -70,17 +70,23 @@ python_fields <- function(root) {
   )
 }
 
-# A stand-in for the installer's conda, <root>/ExternBin/conda/condabin/conda.
-# Nothing runs it. Returns its path.
-fake_conda <- function(root) {
-  program <- file.path(root, "ExternBin", "conda", "condabin", "conda")
+# A stand-in for the program of the conda in the folder `conda`, which nothing
+# runs. A conda has it in two places (conda_programs()): the first is
+# condabin/conda, or condabin/conda.bat on Windows. Returns its path.
+fake_conda_program <- function(conda, place = 1L) {
+  program <- conda_programs(conda)[[place]]
   dir.create(dirname(program), recursive = TRUE, showWarnings = FALSE)
-  writeLines(c("#!/bin/sh", "exit 1"), program)
+  writeLines("exit 1", program)
   program
 }
 
+# A stand-in for the installer's conda, <root>/ExternBin/conda
+fake_conda <- function(root) {
+  fake_conda_program(file.path(root, "ExternBin", "conda"))
+}
+
 test_that("read_profile() reads the installer's DCF profile", {
-  root <- file.path(tempfile("rave-profile-"), "apps rave")
+  root <- file.path(temp_path("rave-profile-"), "apps rave")
   path <- write_test_profile(file.path(root, "profiles", "rave.dcf"), design_fields(root))
 
   config <- read_profile(path)
@@ -412,11 +418,6 @@ test_that("merge_profile_fields() adds what the profile lacks and keeps its valu
 })
 
 test_that("pkg_profile_env() points rpymat at the conda that paths/conda names", {
-  # Pkg profiles come only from the macOS installer. On Windows the paths
-  # differ in separators, and on GitHub's Windows runner test-installation.R
-  # has already started rpymat, whose env_path() then keeps the name of that
-  # session's environment (RPYMAT~1) instead of rave-rpymat-conda-env
-  skip_on_os("windows")
   fx <- new_test_root()
   program <- fake_conda(fx$root)
   conda_root <- file.path(fx$root, "ExternBin", "conda")
@@ -439,7 +440,7 @@ test_that("pkg_profile_env() points rpymat at the conda that paths/conda names",
   environment <- file.path(conda_root, "envs", "rave-rpymat-conda-env")
   dir.create(environment, recursive = TRUE)
   found <- with_envvars(env[conda_vars], asNamespace("rpymat")$env_path())
-  expect_identical(found, normalizePath(environment))
+  expect_identical(true_path(found), true_path(environment))
 })
 
 test_that("pkg_profile_env() unsets rpymat's conda when the profile's conda isn't there", {
@@ -463,9 +464,6 @@ test_that("pkg_profile_env() unsets rpymat's conda when the profile's conda isn'
 })
 
 test_that("a personal copy keeps the profile's conda/env_prefix; without one the file name gives it", {
-  # Pkg profiles come only from the macOS installer. On Windows the paths
-  # differ in form only (separators)
-  skip_on_os("windows")
   fx <- new_test_root()
   fake_conda(fx$root)
   fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
@@ -485,23 +483,20 @@ test_that("a personal copy keeps the profile's conda/env_prefix; without one the
 })
 
 test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and sets what `rave` sets", {
-  # Pkg profiles come only from the macOS installer. On Windows the paths
-  # differ in form only: separators, and ";" between PATH entries where this
-  # test joins them with ":"
-  skip_on_os("windows")
   fx <- new_test_root()
+  sep <- .Platform$path.sep
   bin <- file.path(fx$root, "bin")
   dir.create(file.path(fx$root, "ExternBin", "pandoc"), recursive = TRUE)
   fields <- c(design_fields(fx$root, fx$build), python_fields(fx$root))
   path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), fields)
 
   # No bin folder: PATH is left alone
-  env <- with_envvars(c(PATH = "/usr/bin:/bin"), pkg_profile_env(path))
+  env <- with_envvars(c(PATH = paste("/usr/bin", "/bin", sep = sep)), pkg_profile_env(path))
   expect_false("PATH" %in% names(env))
 
   dir.create(bin)
-  env <- with_envvars(c(PATH = paste("/usr/bin", bin, "/bin", sep = ":")), pkg_profile_env(path))
-  expect_identical(env[["PATH"]], paste(bin, "/usr/bin", "/bin", sep = ":"))
+  env <- with_envvars(c(PATH = paste("/usr/bin", path_entry(bin), "/bin", sep = sep)), pkg_profile_env(path))
+  expect_identical(env[["PATH"]], paste(path_entry(bin), "/usr/bin", "/bin", sep = sep))
   # Applied again, PATH stays the same
   again <- with_envvars(c(PATH = env[["PATH"]]), pkg_profile_env(path))
   expect_identical(again[["PATH"]], env[["PATH"]])
@@ -513,16 +508,24 @@ test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and
     "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "RAVE_PROFILE_R_USER_DATA_DIR",
     "R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
   ))
-  library_path <- normalizePath(file.path(fx$build, "library"))
+  library_path <- true_path(file.path(fx$build, "library"))
   expect_identical(unname(env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]), rep(library_path, 3))
   expect_identical(
     env[["R_USER_DATA_DIR"]],
-    file.path(normalizePath(fx$root), "UserPreferences", "shared", "data")
+    file.path(true_path(fx$root), "UserPreferences", "shared", "data")
   )
   expect_identical(
     env[["RSTUDIO_PANDOC"]],
-    file.path(normalizePath(fx$root), "ExternBin", "pandoc")
+    file.path(true_path(fx$root), "ExternBin", "pandoc")
   )
+
+  # paths/bin may name several folders, as on Windows, which has no folder of
+  # links to RAVE's programs: those that are there go first, in that order
+  programs <- file.path(fx$root, c("bin", "ExternBin/none", "ExternBin/pandoc"))
+  fields[["paths/bin"]] <- paste(programs, collapse = sep)
+  env <- with_envvars(c(PATH = paste("/usr/bin", path_entry(programs[[3]]), sep = sep)),
+                      pkg_profile_env(write_test_profile(path, fields)))
+  expect_identical(env[["PATH"]], paste(path_entry(programs[[1]]), path_entry(programs[[3]]), "/usr/bin", sep = sep))
 })
 
 test_that("a pkg profile sets TAR_ASK to false, for now; a profile without build/root leaves it alone", {
@@ -574,17 +577,12 @@ test_that("profile_problems() checks the shape of a pkg profile's conda and bin 
 })
 
 test_that("paths/conda_env, in any profile, has rpymat::env_path() give that folder", {
-  # Pkg profiles come only from the macOS installer; on Windows the paths
-  # differ in separators
-  skip_on_os("windows")
   fx <- new_test_root()
   fake_conda(fx$root)
   conda_vars <- c("R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX")
   # The account's own conda, as rpymat installs it
-  own <- file.path(tempfile("own-"), "miniconda")
-  program <- file.path(own, "condabin", "conda")
-  dir.create(dirname(program), recursive = TRUE)
-  writeLines(c("#!/bin/sh", "exit 1"), program)
+  own <- file.path(temp_path("own-"), "miniconda")
+  program <- fake_conda_program(own)
 
   # rpymat's own environment, rpymat-conda-env, needs no prefix: rpymat
   # (0.1.9) would read <prefix> as <folder>/<name> and look in
@@ -608,15 +606,12 @@ test_that("paths/conda_env, in any profile, has rpymat::env_path() give that fol
   )
   expect_identical(pkg_profile_env(plain)[conda_vars], lab[conda_vars])
 
-  # A conda with bin/conda only: that program
-  other <- file.path(tempfile("other-"), "conda")
-  dir.create(file.path(other, "bin"), recursive = TRUE)
-  writeLines(c("#!/bin/sh", "exit 1"), file.path(other, "bin", "conda"))
+  # A conda with its program in the other place only (bin/conda, or
+  # Scripts/conda.exe): that program
+  other <- file.path(temp_path("other-"), "conda")
+  second <- fake_conda_program(other, 2L)
   fields[["paths/conda_env"]] <- file.path(other, "envs", "rpymat-conda-env")
-  expect_identical(
-    pkg_profile_env(write_test_profile(path, fields))[["R_RPYMAT_CONDA_EXE"]],
-    file.path(other, "bin", "conda")
-  )
+  expect_identical(pkg_profile_env(write_test_profile(path, fields))[["R_RPYMAT_CONDA_EXE"]], second)
 
   # rpymat looks for each environment where the profile names it
   skip_if_not_installed("rpymat")
@@ -626,9 +621,9 @@ test_that("paths/conda_env, in any profile, has rpymat::env_path() give that fol
   }
   # NA unsets a variable
   found <- asNamespace("withr")$with_envvar(env[conda_vars], asNamespace("rpymat")$env_path())
-  expect_identical(found, normalizePath(default_env))
+  expect_identical(true_path(found), true_path(default_env))
   found <- asNamespace("withr")$with_envvar(lab[conda_vars], asNamespace("rpymat")$env_path())
-  expect_identical(found, normalizePath(lab_env))
+  expect_identical(true_path(found), true_path(lab_env))
 })
 
 test_that("profile_problems() takes paths/conda_env, in any profile, only as an environment rpymat can use", {
@@ -660,7 +655,6 @@ test_that("profile_problems() takes paths/conda_env, in any profile, only as an 
 })
 
 test_that("ensure_runtime_dir() makes a missing folder with mode 0775, less the umask", {
-  skip_on_os("windows")
   old_umask <- Sys.umask("002")
   on.exit(Sys.umask(old_umask), add = TRUE)
   path <- file.path(tempfile("runtime-"), "rave cache")
@@ -668,12 +662,12 @@ test_that("ensure_runtime_dir() makes a missing folder with mode 0775, less the 
 
   expect_silent(used <- ensure_runtime_dir(path, fallback = fallback))
   expect_identical(used, path)
-  expect_identical(format(file.info(path)$mode), "775")
+  expect_true(dir.exists(path))
+  expect_mode(path, "775")
   expect_false(dir.exists(fallback))
 })
 
 test_that("ensure_runtime_dir() uses an existing folder as it is, whoever can open it", {
-  skip_on_os("windows")
   # The maintainer's call: the runtime folder needs no privacy checks
   path <- tempfile("runtime-")
   dir.create(path)
@@ -682,17 +676,14 @@ test_that("ensure_runtime_dir() uses an existing folder as it is, whoever can op
 
   expect_silent(used <- ensure_runtime_dir(path, fallback = fallback))
   expect_identical(used, path)
-  expect_identical(format(file.info(path)$mode), "775")
+  expect_mode(path, "775")
   expect_false(dir.exists(fallback))
 })
 
 test_that("ensure_runtime_dir() uses the fallback when the folder cannot be written to", {
-  skip_on_os("windows")
   path <- tempfile("runtime-")
   dir.create(path)
-  Sys.chmod(path, "0555", use_umask = FALSE)
-  on.exit(Sys.chmod(path, "0755", use_umask = FALSE), add = TRUE)
-  skip_if(file.access(path, 2) == 0, "this account can write to a read-only folder")
+  lock_folder(path)
   fallback <- file.path(tempfile("fallback-"), "rave-runtime")
 
   expect_warning(
@@ -703,19 +694,13 @@ test_that("ensure_runtime_dir() uses the fallback when the folder cannot be writ
   expect_identical(used, fallback)
   expect_true(dir.exists(fallback))
   # The folder is left as it was
-  expect_identical(format(file.info(path)$mode), "555")
+  expect_mode(path, "555")
 })
 
 test_that("ensure_runtime_dir() uses the fallback when the folder cannot be created", {
-  skip_on_os("windows")
   parent <- tempfile("read-only-")
   dir.create(parent)
-  Sys.chmod(parent, "0555", use_umask = FALSE)
-  on.exit(Sys.chmod(parent, "0755", use_umask = FALSE), add = TRUE)
-  skip_if(
-    dir.create(file.path(parent, "probe"), showWarnings = FALSE),
-    "this account can write to a read-only folder"
-  )
+  lock_folder(parent)
   path <- file.path(parent, "rave cache")
   fallback <- file.path(tempfile("fallback-"), "rave-runtime")
 
@@ -749,18 +734,17 @@ test_that("profile_r_dirs() gives the folders a profile names for R's own files,
 })
 
 test_that("a profile's paths/r_user_* fields give R its data, config and cache folders", {
-  skip_on_os("windows")
   skip_if_not_installed("withr")
   fx <- new_test_root()
   home <- file.path(dirname(fx$root), "home dir")
   dir.create(home)
-  asNamespace("withr")$local_envvar(
-    HOME = home, R_USER_DATA_DIR = NA, R_USER_CONFIG_DIR = NA, R_USER_CACHE_DIR = NA,
+  asNamespace("withr")$local_envvar(c(
+    home_vars(home), R_USER_DATA_DIR = NA, R_USER_CONFIG_DIR = NA, R_USER_CACHE_DIR = NA,
     RAVE_PROFILE_R_USER_DATA_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA,
     RAVE_PROFILE_R_USER_CACHE_DIR = NA
-  )
+  ))
   fields <- design_fields(fx$root, fx$build)
-  shared <- file.path(normalizePath(fx$root), "UserPreferences", "shared", "data")
+  shared <- file.path(true_path(fx$root), "UserPreferences", "shared", "data")
   profile <- file.path(fx$root, "profiles", "rave.dcf")
 
   # Without the fields: the data folder every account shares, and R's config
@@ -804,7 +788,6 @@ test_that("a profile's paths/r_user_* fields give R its data, config and cache f
 })
 
 test_that("a profile that names no config or cache folder gives back the one another profile gave", {
-  skip_on_os("windows")
   skip_if_not_installed("withr")
   fx <- new_test_root()
   path <- write_test_profile(file.path(fx$root, "profiles", "rave.dcf"), design_fields(fx$root, fx$build))
@@ -827,7 +810,6 @@ test_that("a profile that names no config or cache folder gives back the one ano
 })
 
 test_that("without build/root, set_config_dir and set_cache_dir still give each account a folder, unless the profile names one", {
-  skip_on_os("windows")
   skip_if_not_installed("withr")
   asNamespace("withr")$local_envvar(
     R_USER_CONFIG_DIR = NA, R_USER_CACHE_DIR = NA,
@@ -836,7 +818,7 @@ test_that("without build/root, set_config_dir and set_cache_dir still give each 
   fx <- new_test_root()
   fields <- design_fields(fx$root, fx$build)
   fields <- fields[names(fields) != "build/root"]
-  root <- normalizePath(fx$root)
+  root <- true_path(fx$root)
   env_of <- function(fields) {
     config <- expand_profile_paths(read_profile(write_test_profile(file.path(fx$root, "lab.dcf"), fields)), user = "alice")
     profile_env(config, profile_name = "lab.dcf", set_config_dir = TRUE, set_cache_dir = TRUE, user = "alice")
@@ -844,13 +826,12 @@ test_that("without build/root, set_config_dir and set_cache_dir still give each 
   env <- env_of(fields)
   expect_identical(env[["R_USER_CONFIG_DIR"]], file.path(root, "UserPreferences", "alice", "config"))
   expect_identical(env[["R_USER_CACHE_DIR"]], file.path(root, "UserPreferences", "alice", "cache"))
-  env <- env_of(c(fields, "paths/r_user_config" = "/lab/{user}/config"))
-  expect_identical(env[["R_USER_CONFIG_DIR"]], "/lab/alice/config")
+  env <- env_of(c(fields, "paths/r_user_config" = full("/lab/{user}/config")))
+  expect_identical(env[["R_USER_CONFIG_DIR"]], full("/lab/alice/config"))
   expect_identical(env[["R_USER_CACHE_DIR"]], file.path(root, "UserPreferences", "alice", "cache"))
 })
 
 test_that("account_r_dir() is R's own folder, never one an applied profile gave", {
-  skip_on_os("windows")
   skip_if_not_installed("withr")
   asNamespace("withr")$local_envvar(
     XDG_CACHE_HOME = NA, R_USER_CACHE_DIR = "/my own/cache", RAVE_PROFILE_R_USER_CACHE_DIR = NA
@@ -872,7 +853,7 @@ test_that("account_r_dir() is R's own folder, never one an applied profile gave"
 })
 
 test_that("profile_problems() checks the shape of the paths/r_user_* fields when they are there", {
-  root <- tempfile("rave-r-dirs-")
+  root <- temp_path("rave-r-dirs-")
   dir.create(root)
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   for (key in c("r_user_data", "r_user_config", "r_user_cache")) {
@@ -885,21 +866,21 @@ test_that("profile_problems() checks the shape of the paths/r_user_* fields when
     expect_identical(problems(NULL), character())
     expect_identical(problems(""), character())
     expect_identical(problems("~/Library/Caches/org.R-project.R"), character())
-    expect_identical(problems("/Applications/rave/UserPreferences/shared/users/{user}/config"), character())
-    expect_identical(problems("here/there"), sprintf("%s here/there must start with / or ~/", field))
-    expect_identical(problems("~other/x"), sprintf("%s ~other/x must start with / or ~/", field))
+    expect_identical(problems(full("/Applications/rave/UserPreferences/shared/users/{user}/config")), character())
+    for (relative in c("here/there", "~other/x", if (test_on_windows()) c("/x", "D:x", "\\x"))) {
+      expect_identical(problems(relative), sprintf("%s %s must start with %s or ~/", field, relative, path_start()))
+    }
     expect_match(problems("./x"), paste0("config.paths.", key), fixed = TRUE)
     expect_match(problems(TRUE), paste0("config.paths.", key), fixed = TRUE)
   }
 })
 
 test_that("a folder a profile names that the account has anyway is not noted as the profile's", {
-  skip_on_os("windows")
   skip_if_not_installed("withr")
   fx <- new_test_root()
   fields <- design_fields(fx$root, fx$build)
   profile <- file.path(fx$root, "profiles", "rave.dcf")
-  own <- file.path(normalizePath(fx$root), "own cache")
+  own <- file.path(true_path(fx$root), "own cache")
   dir.create(own)
   # The account's own cache folder (set in ~/.Renviron, say), which the
   # profile names too, written another way
@@ -916,14 +897,13 @@ test_that("a folder a profile names that the account has anyway is not noted as 
   expect_identical(current_r_dir("cache"), own)
 
   # A folder that is not the account's is noted
-  other <- file.path(normalizePath(fx$root), "other cache")
+  other <- file.path(true_path(fx$root), "other cache")
   env <- pkg_profile_env(write_test_profile(profile, c(fields, "paths/r_user_cache" = other)))
   expect_identical(env[["RAVE_PROFILE_R_USER_CACHE_DIR"]], other)
 })
 
 test_that("ensure_profile_r_dirs() makes the folders a profile names, and drops one it cannot use, with a warning", {
-  skip_on_os("windows")
-  base <- tempfile("rave-r-dirs-")
+  base <- temp_path("rave-r-dirs-")
   dir.create(base)
   on.exit(unlink(base, recursive = TRUE), add = TRUE)
   home <- file.path(base, "home")
@@ -951,12 +931,14 @@ test_that("ensure_profile_r_dirs() makes the folders a profile names, and drops 
 })
 
 test_that("same_folder() tells whether two paths name one folder", {
-  skip_on_os("windows")
   base <- tempfile("rave-same-")
   dir.create(file.path(base, "a"), recursive = TRUE)
   on.exit(unlink(base, recursive = TRUE), add = TRUE)
-  file.symlink(file.path(base, "a"), file.path(base, "link"))
+  link_folder(file.path(base, "a"), file.path(base, "link"))
   expect_true(same_folder(file.path(base, "a"), file.path(base, "a/")))
+  if (test_on_windows()) {
+    expect_true(same_folder(file.path(base, "a"), toupper(gsub("/", "\\", file.path(base, "a"), fixed = TRUE))))
+  }
   expect_true(same_folder(file.path(base, "a"), file.path(base, "link")))
   expect_false(same_folder(file.path(base, "a"), file.path(base, "b")))
   expect_true(same_folder(file.path(base, "missing"), file.path(base, "missing")))
@@ -964,10 +946,9 @@ test_that("same_folder() tells whether two paths name one folder", {
 })
 
 test_that("link_shared_ants() links a profile's own data folder to the shared YAEL templates, and nothing else", {
-  skip_on_os("windows")
-  base <- normalizePath(tempfile("rave-ants-"), mustWork = FALSE)
+  base <- tempfile("rave-ants-")
   dir.create(base)
-  base <- normalizePath(base)
+  base <- true_path(base)
   on.exit(unlink(base, recursive = TRUE), add = TRUE)
   shared <- file.path(base, "shared")
   own <- file.path(base, "own")
@@ -976,7 +957,7 @@ test_that("link_shared_ants() links a profile's own data folder to the shared YA
     dir.create(folder)
   }
   linked <- function(folder) {
-    target <- Sys.readlink(file.path(folder, "R", "rpyANTs"))
+    target <- read_folder_link(file.path(folder, "R", "rpyANTs"))
     !is.na(target) && nzchar(target)
   }
   # The shared folder has no YAEL templates yet: no link (and no warning)
@@ -991,7 +972,8 @@ test_that("link_shared_ants() links a profile's own data folder to the shared YA
   expect_false(file.exists(file.path(own, "R")))
 
   expect_true(link_shared_ants(data_dir, shared, own_data = own))
-  expect_identical(normalizePath(file.path(data_dir, "R", "rpyANTs")), file.path(shared, "R", "rpyANTs"))
+  expect_identical(true_path(file.path(data_dir, "R", "rpyANTs")),
+                   file.path(shared, "R", "rpyANTs"))
   # at the next start the link is kept
   expect_false(link_shared_ants(data_dir, shared, own_data = own))
   expect_true(linked(data_dir))
@@ -999,23 +981,26 @@ test_that("link_shared_ants() links a profile's own data folder to the shared YA
   # A link to a folder that is gone is the profile's: kept
   other <- file.path(base, "other data")
   dir.create(file.path(other, "R"), recursive = TRUE)
-  file.symlink(file.path(base, "gone"), file.path(other, "R", "rpyANTs"))
+  dir.create(file.path(base, "gone"))
+  link_folder(file.path(base, "gone"), file.path(other, "R", "rpyANTs"))
+  unlink(file.path(base, "gone"), recursive = TRUE)
+  before <- read_folder_link(file.path(other, "R", "rpyANTs"))
+  expect_true(nzchar(before))
   expect_false(link_shared_ants(other, shared, own_data = own))
-  expect_identical(Sys.readlink(file.path(other, "R", "rpyANTs")), file.path(base, "gone"))
+  expect_identical(read_folder_link(file.path(other, "R", "rpyANTs")), before)
+  expect_false(dir.exists(file.path(other, "R", "rpyANTs", "templates")))
 
   # A link that cannot be made is a warning, not an error
   blocked <- file.path(base, "blocked")
   dir.create(file.path(blocked, "R"), recursive = TRUE)
-  Sys.chmod(file.path(blocked, "R"), "0555")
-  on.exit(Sys.chmod(file.path(blocked, "R"), "0755"), add = TRUE, after = FALSE)
-  skip_if(file.access(file.path(blocked, "R"), 2L) == 0L, "this account can write to a read-only folder")
+  lock_folder(file.path(blocked, "R"))
   expect_warning(made <- link_shared_ants(blocked, shared, own_data = own), "YAEL's templates could not be linked")
   expect_false(made)
 })
 
 test_that("seed_build_profile(link = FALSE) unpacks the build's snippets though a shared folder is there", {
-  skip_on_os("windows")
-  base <- tempfile("rave-seed-")
+  base <- temp_path("rave-seed-")
+  asNamespace("withr")$local_envvar(home_vars(base))
   build <- file.path(base, "r4.6")
   dir.create(file.path(build, "share"), recursive = TRUE)
   on.exit(unlink(base, recursive = TRUE), add = TRUE)
@@ -1031,7 +1016,7 @@ test_that("seed_build_profile(link = FALSE) unpacks the build's snippets though 
   actions <- seed_build_profile(build, snippet_dir, install_snippet = stub, link = FALSE)
   expect_match(actions, "^unpacked ")
   expect_identical(unpacked, file.path(build, "share", "rave-gists.zip"))
-  expect_identical(Sys.readlink(snippet_dir), "")
+  expect_identical(read_folder_link(snippet_dir), "")
   # what the account has is kept at the next start
   expect_identical(seed_build_profile(build, snippet_dir, install_snippet = stub, link = FALSE), character())
   expect_length(unpacked, 1L)

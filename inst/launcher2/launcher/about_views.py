@@ -10,7 +10,7 @@ answers at once.
 Build information: the build (its id, R version and date), when it last
 changed, by whom and how, and its folder, from the Fact `info` (`rave info
 --json`, kept by the poller). For the owner also the logs folder (with Open
-on this Mac, POST /about/open-logs/) and how to uninstall RAVE.
+on this computer, POST /about/open-logs/) and how to uninstall RAVE.
 """
 import os
 import re
@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .auth import allowed_profile
 from .models import Fact, Profile, UserSettings
 from .rave import RaveError, rave_command
-from .system import UNINSTALL_EXAMPLE, open_folder, uninstall_hint
+from .system import open_folder, uninstall_hint
 
 NO_BUILD = "The launcher has not read RAVE's build yet (rave info); it shows here once it has."
 NO_MODULE = "There is no module {ident}."

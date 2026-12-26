@@ -158,16 +158,44 @@ session_stop_command <- function(target, root, paths = rave_paths(),
   if (failed > 0L) 1L else 0L
 }
 
+# The RAVE sessions of build `build_id` that run, as a data.frame of pid, user
+# and uid: the processes of `table` (process_command_table()) whose command
+# line holds "rave-pkg-start:<build_id>" (build_sessions_everywhere()): with
+# `everyone` those of every account, otherwise this account's (`uid`) only. A
+# worker that a session forked keeps the session's command line; it goes with
+# its session (unrecorded_session_pids()).
+running_build_sessions <- function(build_id, everyone, table, uid) {
+  if (!isTRUE(everyone)) {
+    table <- table[!is.na(table$uid) & table$uid == uid, , drop = FALSE]
+  }
+  found <- build_sessions_everywhere(build_id, table)
+  found <- found[found$pid %in% unrecorded_session_pids(found$pid), , drop = FALSE]
+  found$uid <- table$uid[match(found$pid, table$pid)]
+  found
+}
+
+# What pgrep does for `rave update` and `rave install` on macOS, for Windows,
+# which has no such program (running_pids() in installer/cli/rave_cli/system.py):
+# prints the process id of each session of build `build_id` that runs
+# (running_build_sessions()), one per line. Returns the exit status: 1 when
+# this account's user id could not be read. Keep the name and the first two
+# arguments stable, as those of stop_build_sessions().
+list_build_sessions <- function(build_id, everyone = TRUE, table = process_command_table(),
+                                uid = suppressWarnings(as.integer(ps_value(Sys.getpid(), "uid")))) {
+  if (length(uid) != 1L || is.na(uid)) {
+    message("Could not look for RAVE: this account's user id could not be read.")
+    return(1L)
+  }
+  writeLines(as.character(running_build_sessions(build_id, everyone, table, uid)$pid))
+  0L
+}
+
 # `rave update --stop-running` and `rave install ... --stop-running`
-# (bin/rave's check_running()): stops the RAVE sessions of build `build_id`,
-# the processes whose command line holds "rave-pkg-start:<build_id>"
-# (build_sessions_everywhere()): with `everyone` those of every account,
-# otherwise this account's (`uid`) only. A worker that a session forked keeps
-# the session's command line; it goes with its session
-# (unrecorded_session_pids()). The sessions are stopped through one
-# stop_session_processes() call, each with the processes it started. A
-# session of another account is not tried unless this account is root: no
-# one else can signal it, and the stop would only wait for it.
+# (bin/rave's check_running()): stops the RAVE sessions of build `build_id`
+# that run (running_build_sessions()), through one stop_session_processes()
+# call, each with the processes it started. A session of another account is
+# not tried unless this account is root: no one else can signal it, and the
+# stop would only wait for it.
 #
 # Prints "Stopped RAVE (process <pid>)" for each session that ended, and
 # "Could not stop RAVE (process <pid>, account <user>)" on standard error for
@@ -185,17 +213,13 @@ stop_build_sessions <- function(build_id, everyone = TRUE, wait = 10,
     message("Could not stop RAVE: this account's user id could not be read.")
     return(1L)
   }
-  if (!isTRUE(everyone)) {
-    table <- table[!is.na(table$uid) & table$uid == uid, , drop = FALSE]
-  }
-  found <- build_sessions_everywhere(build_id, table)
-  sessions <- unrecorded_session_pids(found$pid)
+  found <- running_build_sessions(build_id, everyone, table, uid)
+  sessions <- found$pid
   if (!length(sessions)) {
     return(0L)
   }
   marker <- paste0(session_marker_prefix, build_id)
-  owner <- table$uid[match(sessions, table$pid)]
-  reachable <- uid == 0L | (!is.na(owner) & owner == uid)
+  reachable <- uid == 0L | (!is.na(found$uid) & found$uid == uid)
   ended <- rep(FALSE, length(sessions))
   if (any(reachable)) {
     ended[reachable] <- stop_session_processes(sessions[reachable], marker, wait)
@@ -207,7 +231,7 @@ stop_build_sessions <- function(build_id, everyone = TRUE, wait = 10,
     if (ended[[i]]) {
       cat("Stopped RAVE (process ", pid, ")\n", sep = "")
     } else {
-      message("Could not stop RAVE (process ", pid, ", account ", found$user[[match(pid, found$pid)]], ")")
+      message("Could not stop RAVE (process ", pid, ", account ", found$user[[i]], ")")
     }
   }
   if (all(ended)) 0L else 1L
@@ -362,8 +386,7 @@ session_json_rows <- function(sessions) {
 # that remain. A job's deletion can use it for the same three folders.
 remove_folders <- function(folders) {
   folders <- unique(folders)
-  unlink(folders, recursive = TRUE)
-  folders[file.exists(folders)]
+  folders[!vapply(folders, remove_folder, NA)]
 }
 
 # `rave session delete <id>`: deletes a stopped (or failed) session: its

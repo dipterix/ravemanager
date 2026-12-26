@@ -14,7 +14,7 @@ local({
   ctx <- build_context()
   facts <- build_state_need(build_state_read(ctx$dir), c(
     "RVersion", "RMinor", "PipelinesCommit", "GistsCommit", "Templates", "PandocVersion", "PythonVersion",
-    "MiniforgeVersion", "NodeVersion"
+    "MiniforgeVersion", "NodeVersion", "WebView2Version"
   ))
   packages <- package_licenses(ctx$library)
   lock <- function(root) as.data.frame(read.dcf(file.path(root, "LOCK")), stringsAsFactors = FALSE)
@@ -36,7 +36,8 @@ local({
     PACKAGE_COUNT = nrow(packages), PACKAGES = lines(packages),
     SMALL_PYTHON_PACKAGES = lines(lock(ctx$roots$python)),
     PYTHON_PACKAGE_COUNT = nrow(python), PYTHON_PACKAGES = lines(python, paste0(" in ", python$Environment)),
-    NODE_LICENSE = text(ctx$roots$nodejs, "LICENSE")
+    NODE_LICENSE = text(ctx$roots$nodejs, "LICENSE"), WEBVIEW2_VERSION = facts[["WebView2Version"]],
+    WEBVIEW2_LICENSE = text(ctx$roots$app, "ExternBin", "webview2", "LICENSE.txt")
   )
   documents <- file.path(ctx$tmp, "documents")
   remove_tree(documents)

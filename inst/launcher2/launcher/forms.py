@@ -17,9 +17,12 @@ from .admin import OctalField, profile_choices
 from .dcf import LauncherSettings
 from .models import GroupPermission, GroupSettings, UserPermission, UserSettings
 from .permissions import GROUP_UMASK, ITEMS, USER_MODE, mode_text
+from .system import https_supported
 
 SAVED = ("Saved. Host, Port, AllowedHosts, Threads, Debug, HTTPS: no, HttpsPort and "
          "HttpsPrefix take effect after a restart.")
+# where the launcher serves no HTTPS
+SAVED_HTTP = "Saved. Host, Port, AllowedHosts, Threads and Debug take effect after a restart."
 SAME_PORTS = "HttpsPort must not be the same as Port."
 
 HELP = {
@@ -54,10 +57,25 @@ HELP = {
 }
 
 YES_NO = ("OpenBrowser", "Debug", "HTTPS")
+# HTTPS's fields: they do nothing where the launcher serves no HTTPS
+HTTPS_FIELDS = ("HTTPS", "HttpsPort", "HttpsPrefix", "CertBroker")
+
+
+def setting_names() -> list[str]:
+    """The fields of settings.dcf that the card shows and saves; the file's
+    other fields stay as they are."""
+    return [name for name in LauncherSettings.DEFAULTS
+            if name not in HTTPS_FIELDS or https_supported()]
+
+
+def saved_text() -> str:
+    """What Save of the card says."""
+    return SAVED if https_supported() else SAVED_HTTP
 
 
 class SettingsForm(forms.Form):
-    """settings.dcf's fields (named as in the file) and `default_profile`.
+    """settings.dcf's fields (setting_names(), named as in the file) and
+    `default_profile`.
 
     The fields start with what the file holds (LauncherSettings.fields), so
     a value the launcher does not use shows, and Save names its problem. A
@@ -71,7 +89,7 @@ class SettingsForm(forms.Form):
         default_profile = own.default_profile if own is not None else ""
         kwargs.setdefault("initial", {**current, "default_profile": default_profile})
         super().__init__(*args, **kwargs)
-        for name in LauncherSettings.DEFAULTS:
+        for name in setting_names():
             if name in YES_NO:
                 text = current[name].lower()
                 choices = [("yes", "yes"), ("no", "no")]
@@ -95,7 +113,7 @@ class SettingsForm(forms.Form):
     def clean(self):
         cleaned = super().clean()
         checker = LauncherSettings(settings.DATA_DIR)
-        for name in LauncherSettings.DEFAULTS:
+        for name in setting_names():
             # a value Django refused already (a null character) is not checked
             if name in cleaned:
                 for text in checker.problems({name: cleaned[name]}):
@@ -107,7 +125,7 @@ class SettingsForm(forms.Form):
 
     def changes(self) -> dict[str, str]:
         """The values of settings.dcf's fields, as update() takes them."""
-        return {name: self.cleaned_data[name] for name in LauncherSettings.DEFAULTS}
+        return {name: self.cleaned_data[name] for name in setting_names()}
 
     def save(self) -> None:
         """Write settings.dcf of settings.DATA_DIR (read now) through

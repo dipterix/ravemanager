@@ -175,7 +175,9 @@ def open_url(session, request) -> str:
 # for one on ::1
 _LOOPBACK_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]+)")
 _LOOPBACK_URL_SLASH = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):[0-9]+/?")
-_LOCAL_HINT = re.compile(r" Other computers on the network can open it on port [0-9]+ of this Mac\.")
+# ("of this Mac": a job made before RAVE ran on Windows)
+_LOCAL_HINT = re.compile(r" Other computers on the network can open it on port [0-9]+ of this "
+                         r"(?:computer|Mac)\.")
 _SESSION_ID = re.compile(r"\b(session-[A-Za-z0-9_+-]+)")
 
 

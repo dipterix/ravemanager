@@ -3,7 +3,6 @@
 # a scratch HOME whose name has a space; the processes a test starts are
 # killed with their group.
 
-skip_on_os("windows")
 
 sc_paths <- function() {
   home <- file.path(cli_test_home(), "home with space")
@@ -52,13 +51,6 @@ sc_run <- function(args, paths, script = "script") {
   list(status = status, out = out, messages = messages)
 }
 
-sc_script <- function() {
-  script <- tempfile("rave-script-")
-  writeLines(c("#!/bin/bash", 'echo "Usage: test"'), script)
-  Sys.chmod(script, "0755")
-  script
-}
-
 sc_ids <- c(
   a = "session-261216-150000-EST-AAAA", b = "session-261216-160000-EST-BBBB",
   c = "session-261216-140000-EST-CCCC", d = "session-261216-143000-EST-DDDD"
@@ -67,7 +59,7 @@ sc_ids <- c(
 # Two profiles with runtime folders of their own, and a third folder that
 # only a record names
 sc_fixture <- function(paths) {
-  base <- tempfile("sc-")
+  base <- temp_path("sc-")
   dir.create(base)
   p1 <- sc_profile(file.path(base, "one"))
   p2 <- sc_profile(file.path(base, "two"))
@@ -130,9 +122,9 @@ test_that("session_list_all() lists the sessions of every listed profile and of 
 
 test_that("a session whose job is starting is listed starting, at the job's host and port", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- sc_paths()
-  base <- tempfile("sc-")
+  base <- temp_path("sc-")
   profile <- sc_profile(base)
   sc_session(paths, profile$sessions, sc_ids[["a"]], c(
     Status = "running", Pid = "1", Host = "127.0.0.1", Port = "1111", URL = "http://127.0.0.1:1111/"
@@ -193,7 +185,7 @@ test_that("a session whose job is starting is listed starting, at the job's host
 
 test_that("session_list_all() reads the records first and one table of processes after", {
   paths <- sc_paths()
-  profile <- sc_profile(tempfile("sc-"))
+  profile <- sc_profile(temp_path("sc-"))
   sc_session(paths, profile$sessions, sc_ids[["a"]], c(Status = "stopped"))
   sc_session(paths, profile$sessions, sc_ids[["b"]], c(Status = "stopped"))
   order <- character()
@@ -233,7 +225,7 @@ test_that("rave session list --all prints id, status and port with tabs; --json 
   dir.create(paths$profiles, recursive = TRUE)
   file.copy(fx$p1$path, file.path(paths$profiles, "one.dcf"))
   file.copy(fx$p2$path, file.path(paths$profiles, "two.dcf"))
-  script <- sc_script()
+  script <- usage_script()
   res <- sc_run(c("session", "list", "--all"), paths, script)
   expect_identical(res$status, 0L)
   expect_identical(res$out, c(
@@ -275,7 +267,7 @@ test_that("rave session list without --all lists the profile's sessions; its pro
   skip_if_not_installed("jsonlite")
   paths <- sc_paths()
   fx <- sc_fixture(paths)
-  script <- sc_script()
+  script <- usage_script()
   res <- sc_run(c("session", "list", paste0("--profile=", fx$p1$path)), paths, script)
   expect_identical(res$status, 0L)
   expect_identical(res$out, c(
@@ -298,9 +290,9 @@ test_that("rave session list without --all lists the profile's sessions; its pro
 
 test_that("rave session delete refuses a running session and deletes a stopped one with its log folder and its job", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- sc_paths()
-  base <- tempfile("sc-")
+  base <- temp_path("sc-")
   profile <- sc_profile(base)
   profiles <- data.frame(path = profile$path)
   port <- free_port()
@@ -343,7 +335,7 @@ test_that("rave session delete refuses a running session and deletes a stopped o
   # Through the command, with the profile among the account's own
   dir.create(paths$profiles, recursive = TRUE)
   file.copy(profile$path, file.path(paths$profiles, "one.dcf"))
-  script <- sc_script()
+  script <- usage_script()
   res <- sc_run(c("session", "delete", sc_ids[["a"]]), paths, script)
   expect_identical(res$status, 1L)
   expect_identical(res$out, character())
@@ -364,12 +356,12 @@ test_that("rave session delete deletes through the command, with the profiles of
   fx <- sc_fixture(paths)
   dir.create(paths$profiles, recursive = TRUE)
   file.copy(fx$p2$path, file.path(paths$profiles, "two.dcf"))
-  res <- sc_run(c("session", "delete", sc_ids[["b"]]), paths, sc_script())
+  res <- sc_run(c("session", "delete", sc_ids[["b"]]), paths, usage_script())
   expect_identical(res$status, 0L)
   expect_identical(res$out, sprintf("Deleted %s.", sc_ids[["b"]]))
   expect_false(dir.exists(file.path(fx$p2$sessions, sc_ids[["b"]])))
   # A session only a record names can be deleted too
-  res <- sc_run(c("session", "delete", sc_ids[["c"]]), paths, sc_script())
+  res <- sc_run(c("session", "delete", sc_ids[["c"]]), paths, usage_script())
   expect_identical(res$out, sprintf("Deleted %s.", sc_ids[["c"]]))
   expect_false(dir.exists(file.path(fx$third, sc_ids[["c"]])))
 })
@@ -380,14 +372,14 @@ test_that("rave session delete --json prints the session and deleted: true; a re
   fx <- sc_fixture(paths)
   dir.create(paths$profiles, recursive = TRUE)
   file.copy(fx$p2$path, file.path(paths$profiles, "two.dcf"))
-  res <- sc_run(c("session", "delete", sc_ids[["b"]], "--json"), paths, sc_script())
+  res <- sc_run(c("session", "delete", sc_ids[["b"]], "--json"), paths, usage_script())
   expect_identical(res[c("status", "messages")], list(status = 0L, messages = character()))
   expect_length(res$out, 1L)
   expect_identical(asNamespace("jsonlite")$fromJSON(res$out, simplifyVector = FALSE),
                    list(session = sc_ids[["b"]], deleted = TRUE))
   expect_false(dir.exists(file.path(fx$p2$sessions, sc_ids[["b"]])))
   # Not deleted: the text on standard error, nothing on standard output
-  res <- sc_run(c("session", "delete", "--json", sc_ids[["b"]]), paths, sc_script())
+  res <- sc_run(c("session", "delete", "--json", sc_ids[["b"]]), paths, usage_script())
   expect_identical(res, list(status = 1L, out = character(),
                              messages = paste("rave session delete: no session", sc_ids[["b"]])))
 })
@@ -432,9 +424,9 @@ test_that("session_delete() removes only the session folder named by its id, the
 
 test_that("a job that is stopping keeps its session from being deleted, and its folders stay", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- sc_paths()
-  profile <- sc_profile(tempfile("sc-"))
+  profile <- sc_profile(temp_path("sc-"))
   folder <- sc_session(paths, profile$sessions, sc_ids[["a"]], c(Status = "stopped"))
   job <- ravemanager:::job_create("rave_session", fields = c(SessionId = sc_ids[["a"]]), paths = paths,
                                   time = as.POSIXct("2026-12-16 14:00:00"))
@@ -452,9 +444,9 @@ test_that("a job that is stopping keeps its session from being deleted, and its 
 
 test_that("a session's status comes from the record read before the table, not from the file read later", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   paths <- sc_paths()
-  profile <- sc_profile(tempfile("sc-"))
+  profile <- sc_profile(temp_path("sc-"))
   port <- free_port()
   id <- sc_ids[["a"]]
   # The session marker and its id on its command line
@@ -498,21 +490,21 @@ test_that("a session's status comes from the record read before the table, not f
 
 test_that("one folder step serves both lists: a linked sessions folder gives the same path and root", {
   paths <- sc_paths()
-  base <- tempfile("sc-")
+  base <- temp_path("sc-")
   profile <- sc_profile(base)
   target <- file.path(base, "elsewhere")
   dir.create(target)
   runtime <- dirname(profile$sessions)
   dir.create(runtime, recursive = TRUE, showWarnings = FALSE)
   unlink(profile$sessions, recursive = TRUE)
-  expect_true(file.symlink(target, profile$sessions))
+  ravemanager:::link_folder(target, profile$sessions)
   sc_session(paths, target, sc_ids[["a"]])
   one <- ravemanager:::session_list_profile(profile$path, paths, sc_table())
   all <- ravemanager:::session_list_all(paths, data.frame(path = profile$path), sc_table())
   expect_identical(one$id, sc_ids[["a"]])
   expect_identical(one$path, all$path)
   expect_identical(one$root, all$root)
-  expect_identical(one$root, normalizePath(target))
+  expect_identical(one$root, true_path(target))
   expect_identical(
     ravemanager:::list_profile_sessions(profile$path, paths, "m", table = sc_table())$path, one$path
   )
@@ -520,18 +512,15 @@ test_that("one folder step serves both lists: a linked sessions folder gives the
 
 test_that("session_delete() keeps the job when a session folder remains, and removes it once both are gone", {
   skip_on_cran()
-  skip_if(Sys.info()[["user"]] == "root", "root can remove in a folder that is not writable")
   paths <- sc_paths()
-  profile <- sc_profile(tempfile("sc-"))
+  profile <- sc_profile(temp_path("sc-"))
   id <- sc_ids[["a"]]
   folder <- sc_session(paths, profile$sessions, id, c(Status = "stopped"))
   job <- ravemanager:::job_create("rave_session", fields = c(SessionId = id), paths = paths,
                                   time = as.POSIXct("2026-12-16 14:00:00"))
   profiles <- data.frame(path = profile$path)
   # The session folder cannot go: its parent cannot be written to
-  Sys.chmod(profile$sessions, "555")
-  restore <- function() Sys.chmod(profile$sessions, "755")
-  on.exit(restore(), add = TRUE)
+  restore <- lock_folder(profile$sessions)
   res <- ravemanager:::session_delete(id, paths, sc_table(), profiles)
   expect_false(res$ok)
   expect_identical(res$text, sprintf("Could not delete %s.", folder))

@@ -6,7 +6,9 @@ programs run with a home folder and an account's folders of their own (account_v
 Some tests need more than Python, and are skipped without it (starter.R names its own R):
   R             RAVE_TEST_RSCRIPT, or Rscript on PATH
   conda's cli-64.exe, which Anaconda signed: RAVE_TEST_WRAPPER, or the one of a conda (%CONDA%)
-  Inno Setup    RAVE_TEST_ISCC, or ISCC.exe where Inno Setup's installer puts it"""
+  Inno Setup    RAVE_TEST_ISCC, or ISCC.exe where Inno Setup's installer puts it
+  WebView2      RAVE_TEST_WEBVIEW2, the package from nuget.org that pins.dcf names; and the WebView2 of
+                Microsoft Edge on this computer, which every Windows 11 has"""
 
 import _winapi
 import atexit
@@ -26,6 +28,7 @@ for folder in (INSTALLER, INSTALLER / "steps"):
 
 import build  # noqa: E402
 import postinstall  # noqa: E402
+from desktop import web_view  # noqa: E402
 
 if not build.PLAIN_FOLDER.fullmatch(str(Path(tempfile.gettempdir()).resolve())):
     sys.exit("These tests build in folders below %TEMP%, so its path may have only the letters A to Z, digits and "
@@ -44,9 +47,12 @@ WRAPPER = _found(os.environ.get("RAVE_TEST_WRAPPER"),
                  os.path.join(os.environ.get("CONDA", ""), "Lib", "site-packages", "conda", "shell", "cli-64.exe"))
 ISCC = _found(os.environ.get("RAVE_TEST_ISCC"),
               os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Inno Setup 6", "ISCC.exe"))
+WEBVIEW2 = _found(os.environ.get("RAVE_TEST_WEBVIEW2"))
 needs_r = unittest.skipUnless(RSCRIPT, "no R (RAVE_TEST_RSCRIPT, or on PATH)")
 needs_wrapper = unittest.skipUnless(WRAPPER, "no conda with cli-64.exe (RAVE_TEST_WRAPPER)")
 needs_inno_setup = unittest.skipUnless(ISCC, "no Inno Setup (RAVE_TEST_ISCC)")
+needs_window = unittest.skipUnless(WEBVIEW2 and WRAPPER and web_view(), "no WebView2 package (RAVE_TEST_WEBVIEW2), no "
+                                   "WebView2 on this computer, or no conda with cli-64.exe (RAVE_TEST_WRAPPER)")
 
 
 def account_variables(home):

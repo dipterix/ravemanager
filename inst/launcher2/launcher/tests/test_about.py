@@ -17,14 +17,16 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import Client, TestCase, override_settings
+from django.utils.html import escape
 
 from launcher import poller as poller_module
 from launcher.about_views import (
-    NO_BUILD, NO_LOGS, NO_MODULE, ONLY_OWNER_HERE, UNINSTALL_EXAMPLE, changed_text, linked,
+    NO_BUILD, NO_LOGS, NO_MODULE, ONLY_OWNER_HERE, changed_text, linked,
 )
 from launcher.auth import owner_user
 from launcher.models import Fact, GroupSettings, Profile, UserSettings
 from launcher.poller import set_poller
+from launcher.system import uninstall_hint
 from launcher.tests.fakes import canned, make_fake_rave
 from launcher.tests.test_views import FakePoller
 
@@ -96,16 +98,26 @@ class AboutTests(TestCase):
         self.assertEqual(builds["Changed"],
                          "Last updated 10 Dec 2026 by someone: <code>rave install py-django</code>")
         self.assertEqual(builds["Folder"], "<code>/Applications/rave/builds/2026.12.1</code>")
-        # the owner on this Mac: Logs with Open, and Uninstall
+        # the owner on this computer: Logs with Open, and Uninstall
         self.assertIn('Logs (<a href="#" data-launcher-open-logs>Open</a>)', text)
         self.assertIn("<code>/Users/someone/Library/Logs/RAVE</code>", text)
-        self.assertIn('<pre class="launcher-command">sudo '
-                      "/Applications/rave/builds/2026.12.1/uninstall.sh</pre>", text)
-        self.assertIn("--dry-run only lists", text)
+        hint = uninstall_hint("/Applications/rave/builds/2026.12.1/uninstall.sh")
+        self.assertEqual(hint["command"], "" if os.name == "nt" else
+                         "sudo /Applications/rave/builds/2026.12.1/uninstall.sh")
+        self.assert_uninstall(text, hint)
         # the nav names the page; the page itself runs no `rave`
         self.assertRegex(text, r'<a href="/about/" class="nav-link active" title="About"'
                                r' aria-current="page">')
         self.assertEqual(self.fake.calls(), [])
+
+    def assert_uninstall(self, text, hint):
+        """The page shows `hint` (uninstall_hint()): no command, no empty box."""
+        self.assertIn(escape(hint["how"]), text)
+        self.assertIn(escape(hint["keeps"]), text)
+        if hint["command"]:
+            self.assertIn(f'<pre class="launcher-command">{escape(hint["command"])}</pre>', text)
+        else:
+            self.assertNotIn("launcher-command", text)
 
     def test_others_see_the_build_but_not_the_logs_or_uninstall(self):
         for client in (self.remote(), self.remote(self.bob)):
@@ -114,12 +126,12 @@ class AboutTests(TestCase):
             self.assertIn('href="/about/"', text)
             self.assertNotIn("Logs", text)
             self.assertNotIn("data-launcher-open-logs", text)
-            self.assertNotIn("uninstall.sh", text)
+            self.assertNotIn("To remove RAVE", text)
         # the owner from another computer: Logs without Open
         text = self.text(self.remote(self.owner).get("/about/"))
         self.assertIn("<code>/Users/someone/Library/Logs/RAVE</code>", text)
         self.assertNotIn("data-launcher-open-logs", text)
-        self.assertIn("uninstall.sh", text)
+        self.assertIn("To remove RAVE", text)
 
     def test_a_build_not_read_yet_says_so_and_shows_how_to_uninstall_any(self):
         Fact.write("info", {})
@@ -128,7 +140,7 @@ class AboutTests(TestCase):
         self.assertNotIn("Build version", text)
         self.assertIn("Not known yet.", text)
         self.assertNotIn("data-launcher-open-logs", text)
-        self.assertIn(UNINSTALL_EXAMPLE.replace("<", "&lt;").replace(">", "&gt;"), text)
+        self.assert_uninstall(text, uninstall_hint())
         # a change without who and how; a path with a space is quoted
         info = canned("info")
         info.update(updated_by="", change="")
@@ -136,7 +148,7 @@ class AboutTests(TestCase):
         Fact.write("info", info)
         text = self.text(self.client.get("/about/"))
         self.assertIn('<dd class="col-sm-9">Last updated 10 Dec 2026</dd>', text)
-        self.assertIn("sudo &#x27;/Applications/rave x/uninstall.sh&#x27;", text)
+        self.assert_uninstall(text, uninstall_hint("/Applications/rave x/uninstall.sh"))
 
     def test_changed_text(self):
         self.assertEqual(changed_text({}), "")
@@ -254,12 +266,12 @@ class AboutTests(TestCase):
         info = canned("info")
         info["paths"]["logs"] = str(logs)
         Fact.write("info", info)
-        with mock.patch("launcher.system.subprocess.Popen") as popen:
+        with mock.patch("launcher.about_views.open_folder") as opened:
             response = self.client.post("/about/open-logs/")
             self.assertEqual((response.status_code, response.json()),
                              (202, {"text": f"Opened {logs}."}))
             self.assertTrue(logs.is_dir())
-            self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", str(logs)])
+            opened.assert_called_once_with(str(logs))
             # others, the owner from another computer, and GET: refused
             for client in (self.remote(), self.remote(self.owner)):
                 response = client.post("/about/open-logs/")
@@ -277,4 +289,4 @@ class AboutTests(TestCase):
             response = self.client.post("/about/open-logs/")
             self.assertEqual(response.status_code, 400)
             self.assertTrue(response.json()["error"].startswith("The logs folder cannot be made: "))
-            self.assertEqual(popen.call_count, 1)
+            self.assertEqual(opened.call_count, 1)

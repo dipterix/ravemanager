@@ -9,7 +9,6 @@
 # every process it started: its runners, and each process whose command line
 # holds one of its session ids.
 
-skip_on_os("windows")
 
 # ---- Helpers -----------------------------------------------------------------
 
@@ -147,16 +146,21 @@ js_session_lives <- function(id) {
   any(grepl(id, table$command, fixed = TRUE) & table$pid != Sys.getpid())
 }
 
-# A browser for a child R: a script that adds its argument to a file, in a
-# folder without spaces (browseURL() puts the browser on a shell command line
-# unquoted)
+# A browser for a child R, which adds each address to a file: `path`, a
+# script for R_BROWSER in a folder without spaces (browseURL() puts the
+# browser on a shell command line unquoted); on Windows, whose R reads no
+# R_BROWSER, `code`, R code that the child runs first
 js_browser_stub <- function() {
   dir <- cli_test_home()
   file <- file.path(dir, "opened.txt")
+  if (test_on_windows()) {
+    code <- "options(browser = function(url) cat(url, '\\n', sep = '', file = %s, append = TRUE)); "
+    return(list(path = NA, file = file, code = sprintf(code, deparse(file))))
+  }
   path <- file.path(dir, "browser")
   writeLines(c("#!/bin/bash", sprintf("printf '%%s\\n' \"$1\" >>%s", shQuote(file))), path)
   Sys.chmod(path, "755", use_umask = FALSE)
-  list(path = path, file = file)
+  list(path = path, file = file, code = "")
 }
 
 # The lines the browser stub `stub` was given
@@ -167,17 +171,17 @@ js_opened <- function(stub) {
 # A scratch HOME named "home with space" and, beside it, a root "apps rave"
 # with a usable profile, the installer's (RAVE_PKG_PROFILE), whose sessions are
 # under the root, BUILD 2026.12.1, and fake_rave() as its bin/rave. Until the
-# calling test ends: HOME is the scratch HOME, R_LIBS gives children this R's
-# libraries, R_BROWSER is a stub (js_browser_stub()) and this R's `browser`
-# option a function that records what it is given, so that no test opens a
-# browser; RAVE_BUILD_DIR, the other profile variables and the FAKE_RAVE_
-# variables are unset but FAKE_RAVE_SESSION_ROOT, the profile's session
-# folder; a runner runs this package's code (child_package_code()). Then
-# every process of the test's jobs and sessions is killed with its group
-# (js_kill()).
+# calling test ends: HOME is the scratch HOME and children get this R's
+# libraries (child_vars()), a runner's browser is a stub (js_browser_stub())
+# and this R's `browser` option a function that records what it is given, so
+# that no test opens a browser; RAVE_BUILD_DIR, the other profile variables
+# and the FAKE_RAVE_ variables are unset but FAKE_RAVE_SESSION_ROOT, the
+# profile's session folder; a runner runs this package's code
+# (child_package_code()). Then every process of the test's jobs and sessions
+# is killed with its group (js_kill()).
 js_fixture <- function(env = parent.frame()) {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   skip_if_not_installed("httpuv")
   base <- cli_test_home()
@@ -192,7 +196,7 @@ js_fixture <- function(env = parent.frame()) {
   stub <- js_browser_stub()
   withr <- asNamespace("withr")
   withr$local_envvar(c(
-    HOME = home, R_LIBS = paste(.libPaths(), collapse = ":"), R_BROWSER = stub$path, RAVE_PKG_PROFILE = profile,
+    child_vars(home), R_BROWSER = stub$path, RAVE_PKG_PROFILE = profile,
     RAVE_PROFILE_PATH = NA, RAVE_PROFILE_STRICT = NA, RAVE_BUILD_DIR = NA, FAKE_RAVE_SESSION_ROOT = sessions,
     FAKE_RAVE_START = NA, FAKE_RAVE_NEW_STATUS = NA, FAKE_RAVE_WARN = NA, FAKE_RAVE_TRACE = NA,
     FAKE_RAVE_SLEEP = NA, FAKE_RAVE_STATUS = NA, FAKE_RAVE_ENV_FILE = NA
@@ -201,7 +205,7 @@ js_fixture <- function(env = parent.frame()) {
   opened$urls <- character()
   withr$local_options(list(
     ravemanager.job_runner_code = paste0(
-      child_package_code(),
+      stub$code, child_package_code(),
       "; ns$job_runner_main(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]], commandArgs(TRUE)[[4]])"
     ),
     browser = function(url) opened$urls <- c(opened$urls, url)
@@ -213,18 +217,19 @@ js_fixture <- function(env = parent.frame()) {
 }
 
 # Checks both browser stubs of `fx` before a test passes --open: a child R
-# with this environment takes R_BROWSER's stub as its browser, and this R's
-# browser is a function. Each stub is tried only once it is known to be the
-# stub. Stops when one does not work.
+# with this environment, or on Windows with the stub's code, takes the stub as
+# its browser, and this R's browser is a function. Each stub is tried only
+# once it is known to be the stub. Stops when one does not work.
 js_check_browser_stubs <- function(fx) {
-  code <- paste(
-    "b <- getOption('browser');",
-    "if (identical(b, Sys.getenv('R_BROWSER')) && identical(b, commandArgs(TRUE)[[1]])) {",
-    "utils::browseURL('http://stub.check/'); cat('stub') } else cat('not the stub:', b)"
+  code <- paste0(
+    fx$stub$code, "b <- getOption('browser'); ",
+    "if (", if (test_on_windows()) "is.function(b)" else {
+      "identical(b, Sys.getenv('R_BROWSER')) && identical(b, commandArgs(TRUE)[[1]])"
+    }, ") { utils::browseURL('http://stub.check/'); cat('stub') } else cat('not the stub:', b)"
   )
   # Rscript adds --args itself: the stub's path is the first argument
   child <- asNamespace("processx")$run(
-    file.path(R.home("bin"), "Rscript"), c("--no-init-file", "-e", code, fx$stub$path),
+    ravemanager:::rscript_program(), c("--no-init-file", "-e", code, if (!test_on_windows()) fx$stub$path),
     error_on_status = FALSE
   )
   if (!identical(child$stdout, "stub")) {
@@ -258,7 +263,7 @@ js_make_job <- function(fx, options = character()) {
   ctx <- js_ctx(fx$paths, fx$profile, fx$root, fx$script)
   options <- c(type = "rave_session", options)
   checked <- ravemanager:::job_check("rave_session", character(), options, ctx)
-  fields <- c(Title = checked$title, Owner = "alice", Profile = normalizePath(checked$profile), Open = "no",
+  fields <- c(Title = checked$title, Owner = "alice", Profile = true_path(checked$profile), Open = "no",
               checked$fields)
   job <- ravemanager:::job_create("rave_session", fields, paths = fx$paths)
   ravemanager:::job_update(
@@ -370,8 +375,8 @@ test_that("choose_session_port() takes a random free port from httpuv for an emp
     "ns$choose_session_port(NA)); cat(class(ports), ports)"
   )
   child <- asNamespace("processx")$run(
-    file.path(R.home("bin"), "Rscript"), c("--no-init-file", "-e", code), error_on_status = FALSE,
-    env = c("current", R_LIBS = paste(.libPaths(), collapse = ":")), timeout = 120
+    ravemanager:::rscript_program(), c("--no-init-file", "-e", code), error_on_status = FALSE,
+    env = c("current", R_LIBS = r_libs_text()), timeout = 120
   )
   expect_identical(child$status, 0L, info = child$stderr)
   words <- strsplit(trimws(child$stdout), " ", fixed = TRUE)[[1]]
@@ -383,7 +388,7 @@ test_that("choose_session_port() takes a random free port from httpuv for an emp
 
 test_that("choose_session_port() names the program that listens on a port", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   port <- free_port()
   pid <- spawn_marked_r(http_server_code(port))
   on.exit(kill_process_group(pid), add = TRUE)
@@ -485,7 +490,7 @@ test_that("--from-comment takes a comment that has settings, records it and its 
   folder <- make_test_comment(comments)
   expect_identical(check("from-comment" = folder)$fields, c(
     Host = "127.0.0.1", Port = "8123", Command = "rave start --host 127.0.0.1 --port 8123 --no-browser",
-    FromComment = normalizePath(folder), CommentModule = "power_explorer"
+    FromComment = true_path(folder), CommentModule = "power_explorer"
   ))
   expect_error(
     check("from-comment" = folder, session = "session-261222-103441-EST-S6BX"),
@@ -603,9 +608,9 @@ test_that("--session uses the profile the session was started with when it is li
     ), paths = paths, time = old)
   }
   # Started by a job with the installer's profile, on every interface
-  job_one <- session_job(ids[["one"]], p$folder_one, normalizePath(p$one), Host = "0.0.0.0", Port = "8123")
+  job_one <- session_job(ids[["one"]], p$folder_one, true_path(p$one), Host = "0.0.0.0", Port = "8123")
   path_one <- js_session(paths, p$folder_one, ids[["one"]], c(
-    Status = "stopped", Pid = "999999", Host = "0.0.0.0", Port = "8123", Profile = normalizePath(p$one),
+    Status = "stopped", Pid = "999999", Host = "0.0.0.0", Port = "8123", Profile = true_path(p$one),
     SessionPath = file.path(p$folder_one, ids[["one"]]), Job = job_one
   ))
   # Its job's profile is not listed any more: the installer's, which keeps
@@ -615,7 +620,7 @@ test_that("--session uses the profile the session was started with when it is li
   # No job: server.dcf names its profile, the account's own
   path_two <- js_session(paths, p$folder_two, ids[["two"]], c(Status = "failed", Profile = p$two))
   # No job, and server.dcf names a profile that keeps its sessions elsewhere
-  js_session(paths, p$folder_two, ids[["other"]], c(Status = "stopped", Profile = normalizePath(p$one)))
+  js_session(paths, p$folder_two, ids[["other"]], c(Status = "stopped", Profile = true_path(p$one)))
 
   chosen <- list()
   testthat::local_mocked_bindings(choose_session_port = function(port, host = "127.0.0.1") {
@@ -636,7 +641,7 @@ test_that("--session uses the profile the session was started with when it is li
       Command = sprintf("rave start --session %s --host 0.0.0.0 --port 9999 --no-browser", ids[["one"]]),
       SessionId = ids[["one"]], SessionPath = resolved(path_one)
     ),
-    profile = normalizePath(p$one), job = job_one, running = NULL
+    profile = true_path(p$one), job = job_one, running = NULL
   ))
   expect_identical(chosen, list(list(port = "8123", host = "0.0.0.0")))
   # --host and --port come first
@@ -786,7 +791,7 @@ test_that("--session of a stopped session restarts the job that owns it: one upd
   made <- Sys.time() - 86400
   path <- file.path(p$folder_one, id)
   job <- ravemanager:::job_create("rave_session", fields = c(
-    Title = "RAVE session", Owner = "bob", Client = "10.0.0.2", Profile = normalizePath(p$one),
+    Title = "RAVE session", Owner = "bob", Client = "10.0.0.2", Profile = true_path(p$one),
     Command = sprintf("rave start --session %s --host 0.0.0.0 --port 8123 --no-browser", id), Open = "yes",
     StartLog = "/jobs/x/start.log", SessionId = id, SessionPath = path, Host = "0.0.0.0", Port = "8123",
     RunnerPid = "101", Pid = "999999", Started = "2026-12-15T14:30:06-05:00", Log = "/logs/console.log",
@@ -795,7 +800,7 @@ test_that("--session of a stopped session restarts the job that owns it: one upd
     StoppedBy = "you"
   ), paths = paths, time = made)
   js_session(paths, p$folder_one, id, c(Status = "stopped", Pid = "999999", Host = "0.0.0.0", Port = "8123",
-                                        Profile = normalizePath(p$one), SessionPath = path, Job = job))
+                                        Profile = true_path(p$one), SessionPath = path, Job = job))
   before <- ravemanager:::job_read(job, paths)
   chosen <- list()
   spawned <- list()
@@ -949,7 +954,7 @@ test_that("--session holds the session's lock from its check to the record that 
 
 test_that("a second --session start waits for the lock of the first, then finds the session starting and is refused", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("processx")
   base <- cli_test_home()
   home <- file.path(base, "home with space")
@@ -962,7 +967,7 @@ test_that("a second --session start waits for the lock of the first, then finds 
   port <- as.character(free_port())
   # A stopped session whose job failed a day ago: it may start again
   job <- ravemanager:::job_create("rave_session", fields = c(
-    Title = "RAVE session", Owner = "bob", Profile = normalizePath(p$one), SessionId = id, SessionPath = path,
+    Title = "RAVE session", Owner = "bob", Profile = true_path(p$one), SessionId = id, SessionPath = path,
     Host = "127.0.0.1", Port = port, Error = "its runner did not start"
   ), paths = paths, time = Sys.time() - 86400)
   js_session(paths, p$folder_one, id, c(Status = "stopped", Host = "127.0.0.1", Port = port, SessionPath = path,
@@ -986,8 +991,8 @@ test_that("a second --session start waits for the lock of the first, then finds 
   # (job_restart()'s update) before it lets the lock go
   ravemanager:::with_file_lock(file.path(paths$jobs, paste0(".session-", id)), {
     child <- asNamespace("processx")$process$new(
-      file.path(R.home("bin"), "Rscript"), c("--no-init-file", "-e", code),
-      env = c("current", HOME = home, R_LIBS = paste(.libPaths(), collapse = ":")), stdout = "|", stderr = "|"
+      ravemanager:::rscript_program(), c("--no-init-file", "-e", code),
+      env = c("current", home_vars(home), R_LIBS = r_libs_text()), stdout = "|", stderr = "|"
     )
     expect_true(js_wait_for(function() file.exists(ready), 60))
     # The second start waits for the lock: 2 s on, it still runs and has
@@ -1001,7 +1006,7 @@ test_that("a second --session start waits for the lock of the first, then finds 
   expect_true(js_wait_for(function() !child$is_alive(), 30))
   expect_identical(child$get_exit_status(), 1L)
   expect_identical(child$read_all_output(), "")
-  err <- strsplit(child$read_all_error(), "\n", fixed = TRUE)[[1]]
+  err <- strsplit(child$read_all_error(), "\r?\n")[[1]]
   expect_identical(err[length(err)], sprintf("%s is starting.", id))
   record <- ravemanager:::job_read(job, paths)
   expect_false(any(c("RunnerPid", "Error") %in% names(record)))
@@ -1045,7 +1050,7 @@ test_that("job_run_session() spawns nothing once a stop was asked before it bega
 
 test_that("--session of a running session prints where it runs and makes no job", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_no_processes()
   skip_if_not_installed("jsonlite")
   paths <- js_paths()
   p <- js_two_profiles(paths)
@@ -1113,7 +1118,7 @@ test_that("a session job runs session new, then start, and ends running with ser
   id <- record[["SessionId"]]
   expect_match(id, ravemanager:::session_id_pattern)
   log_dir <- ravemanager:::session_log_dir(id, fx$paths)
-  profile <- normalizePath(fx$profile)
+  profile <- true_path(fx$profile)
   command <- sprintf("rave start --session %s --host 127.0.0.1 --port %d --no-browser", id, port)
   expect_identical(record[c("Type", "Title", "Profile", "Open", "Host", "Port", "SessionId", "SessionPath", "Log",
                             "URL", "Message", "Command")], c(
@@ -1164,7 +1169,7 @@ test_that("a session made from a comment loads its settings once, before RAVE st
   skip_if_not_installed("jsonlite")
   fx <- js_fixture()
   js_check_browser_stubs(fx)
-  folder <- normalizePath(make_test_comment(file.path(fx$base, "comments folder")))
+  folder <- true_path(make_test_comment(file.path(fx$base, "comments folder")))
   trace <- file.path(fx$base, "trace.txt")
   env_file <- file.path(fx$base, "env.txt")
   asNamespace("withr")$local_envvar(FAKE_RAVE_TRACE = trace, FAKE_RAVE_ENV_FILE = env_file)
@@ -1188,7 +1193,7 @@ test_that("a session made from a comment loads its settings once, before RAVE st
   # RAVE was told who started the session: the job's Owner
   expect_identical(readLines(env_file), "alice")
   # start.log: `session new`, then `comment apply`, each with its footer
-  profile <- normalizePath(fx$profile)
+  profile <- true_path(fx$profile)
   start_log <- readLines(record[["StartLog"]])
   expect_identical(grep("^# command: ", start_log, value = TRUE), paste0(
     "# command: rave --profile=", profile, " ", c("session new", applied)
@@ -1206,7 +1211,7 @@ test_that("a session made from a comment loads its settings once, before RAVE st
 test_that("a comment whose settings cannot be loaded fails the job with what the command said, and nothing starts", {
   skip_if_not_installed("jsonlite")
   fx <- js_fixture()
-  folder <- normalizePath(make_test_comment(file.path(fx$base, "comments folder")))
+  folder <- true_path(make_test_comment(file.path(fx$base, "comments folder")))
   env_file <- file.path(fx$base, "env.txt")
   asNamespace("withr")$local_envvar(FAKE_RAVE_STATUS = "5", FAKE_RAVE_ENV_FILE = env_file)
   job <- js_make_job(fx, c(port = as.character(free_port()), "from-comment" = folder))

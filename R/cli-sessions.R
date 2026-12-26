@@ -5,8 +5,9 @@
 # Processes are looked up and signalled through the helpers in
 # R/system-helpers.R (ps_value(), process_table(), process_command_table(),
 # port_owner(), send_signal()): on macOS /bin/ps, which sees every account's
-# processes, /usr/sbin/lsof and /bin/kill. Ports are tried with base R
-# sockets, never a URL function that could go through a proxy.
+# processes, /usr/sbin/lsof and /bin/kill; on Windows the R package ps, which
+# sees this account's. Ports are tried with base R sockets, never a URL
+# function that could go through a proxy.
 
 # A session id: session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>, where the
 # zone is what %Z gives, letters ("EST") or, in a zone without letters, a
@@ -37,7 +38,7 @@ session_log_dir <- function(id, paths = rave_paths()) {
 # stays), so the deepest existing parent is resolved and the missing parts are
 # added to it one by one. Returns a single string.
 resolve_missing_path <- function(path) {
-  path <- path.expand(path)
+  path <- expand_own_home(path)
   rest <- character()
   while (!file.exists(path)) {
     parent <- dirname(path)
@@ -47,7 +48,7 @@ resolve_missing_path <- function(path) {
     rest <- c(basename(path), rest)
     path <- parent
   }
-  path <- normalizePath(path, mustWork = FALSE)
+  path <- real_path(path)
   for (part in rest) {
     path <- file.path(sub("/+$", "", path), part)
   }
@@ -69,7 +70,7 @@ session_root_for_config <- function(config, user, ensure = FALSE) {
   runtime_root <- config$paths$runtime_root
   is_build_profile <- is.list(config$build) && length(config$build$root) > 0
   if (is_build_profile && ensure) {
-    runtime <- normalizePath(ensure_runtime_dir(runtime_root), mustWork = FALSE)
+    runtime <- real_path(ensure_runtime_dir(runtime_root))
   } else {
     runtime <- resolve_missing_path(runtime_root)
   }
@@ -122,7 +123,7 @@ process_has_marker <- function(pid, marker) {
 # only when the other side replies or closes.
 port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   port <- suppressWarnings(as.integer(port))
-  if (length(port) != 1 || is.na(port)) {
+  if (length(port) != 1 || is.na(port) || port_is_closed(port)) {
     return(FALSE)
   }
   con <- tryCatch(
@@ -153,10 +154,11 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
   length(reply) == 1 && startsWith(reply, "HTTP/")
 }
 
-# TRUE when host:port takes a TCP connection within `timeout` seconds; it need
-# not reply. A RAVE whose R is busy still takes them: the system completes a
-# connection to a listening socket before the program reads it.
-port_accepts <- function(port, host = "127.0.0.1", timeout = 0.3) {
+# TRUE when host:port takes a TCP connection within `timeout` seconds (a whole
+# number: R waits a minute for less than 1); it need not reply. A RAVE whose R
+# is busy still takes them: the system completes a connection to a listening
+# socket before the program reads it.
+port_accepts <- function(port, host = "127.0.0.1", timeout = 1L) {
   port <- suppressWarnings(as.integer(port))
   if (length(port) != 1 || is.na(port) || port < 1L || port > 65535L) {
     return(FALSE)
@@ -196,7 +198,7 @@ read_server_info <- function(session_path) {
 
 # Where a session that listens on `host` is probed (session_status(), and the
 # runner that starts it, job_run_session()): 127.0.0.1 for a session on this
-# Mac only, on every interface ("0.0.0.0", "::"), or with no host recorded;
+# computer only, on every interface ("0.0.0.0", "::"), or with no host recorded;
 # otherwise the address itself, since a session bound to one address of the
 # network (a remote user's, on the RAVE server's address) answers only there
 session_probe_host <- function(host) {
@@ -432,7 +434,9 @@ process_lineage <- function(pid, table) {
 
 # The pids to stop with session `pid`, from `table` (process_table()): the
 # session, its descendants (ppid links), and every process whose process group
-# is led by one of them (pgid == the pid of a member), until no more join.
+# is led by one of them (pgid == the pid of a member; Windows has no groups,
+# and there an orphan ends with the job object `rave start` holds), until no
+# more join.
 # Only processes of the session's account; never `self` (the stopper), its
 # ancestors, or launchd (pid 1) and the kernel. `integer()` when `table` does
 # not have the session, or when the session is the stopper or its ancestor.
@@ -548,8 +552,8 @@ stop_session_processes <- function(pids, marker = session_marker_prefix, wait = 
 # The pids of this account's processes that `rave start` of the installation
 # at `root` started, of any build: their command line holds the session marker
 # prefix and `"<root>/`, the start of the library line `rave start` writes
-# (.libPaths(c("<root>/<build>/library", ...))), with each space of `root`
-# written as ~+~ (R's front end shows the code that way). `root` is the
+# (.libPaths(c("<root>/<build>/library", ...))), as a command line shows it
+# (code_on_command_line(): on macOS each space is ~+~). `root` is the
 # installation root (bin/rave's ROOT_DIR, links resolved): another
 # installation's sessions, the real /Applications/rave's included, never
 # match a test's root, or the other way round. `table` is
@@ -560,10 +564,10 @@ pkg_session_pids <- function(root, table = process_command_table(),
   if (length(root) != 1 || is.na(root) || !nzchar(root) || length(uid) != 1 || is.na(uid)) {
     return(integer())
   }
-  needle <- paste0("\"", gsub(" ", "~+~", root, fixed = TRUE), "/")
-  hit <- !is.na(table$uid) & table$uid == uid &
-    grepl(session_marker_prefix, table$command, fixed = TRUE, useBytes = TRUE) &
-    grepl(needle, table$command, fixed = TRUE, useBytes = TRUE)
+  needle <- path_key(paste0("\"", code_on_command_line(root), "/"))
+  hit <- which(!is.na(table$uid) & table$uid == uid &
+                 grepl(session_marker_prefix, table$command, fixed = TRUE, useBytes = TRUE))
+  hit <- hit[grepl(needle, path_key(table$command[hit]), fixed = TRUE, useBytes = TRUE)]
   as.integer(table$pid[hit])
 }
 

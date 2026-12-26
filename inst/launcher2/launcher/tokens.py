@@ -4,10 +4,15 @@ Outgoing tokens (used by this launcher or `rave remote` to talk to remote
 RAVE launchers) are kept next to db.sqlite3 in `<DATA_DIR>/tokens/` (0700):
 - `.key` (0600): 32 random bytes (64 hex chars), the local encryption key.
 - `<safe_user>.dcf` (0600): one file per user; each remote's token is
-  encrypted with AES-256-CBC (PBKDF2 via the openssl program of
-  system.openssl_program(), key passed via
-  environment variable rather than command-line args) and authenticated
-  with HMAC-SHA256 (Encrypt-then-MAC).
+  encrypted, then authenticated with HMAC-SHA256 (Encrypt-then-MAC), as
+  `<format>:<base64>:<mac hex>`. system.token_format() names the format
+  that is written; both are read:
+  - v1: AES-256-CBC (PBKDF2 via the openssl program of
+    system.openssl_program(), key passed via environment variable rather
+    than command-line args).
+  - v2: a random nonce of 16 bytes, then the token XOR a key stream of
+    HMAC-SHA256 blocks (counter mode). It needs no other program.
+  R/cli-remote.R reads and writes the same files.
 
 Incoming API tokens (used by remote clients to authenticate to THIS
 launcher) are never stored in plaintext: only their SHA-256 hex digest is
@@ -15,6 +20,7 @@ kept in SQLite (ApiToken).
 
 Pure Python: no Django import at module level.
 """
+import base64
 import hashlib
 import hmac
 import os
@@ -24,13 +30,14 @@ import subprocess
 from pathlib import Path
 
 from .dcf import DcfFile
-from .system import openssl_program, replace_file
+from .system import openssl_program, replace_file, token_format
 
 TOKEN_PREFIX = "rave_token_"
 REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SAFE_CHAR_RE = re.compile(r"^[A-Za-z0-9._-]$")
 _MASTER_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 _PBKDF2_ITER = "10000"
+_NONCE_BYTES = 16
 
 
 class TokenError(Exception):
@@ -129,71 +136,94 @@ def ensure_master_key(home) -> str:
     return key_hex
 
 
-def _derive_keys(master_key_hex: str, safe_user: str, remote_name: str) -> tuple[str, bytes]:
-    master = bytes.fromhex(master_key_hex)
-    enc_pass = hmac.new(
-        master, f"enc:{safe_user}:{remote_name}".encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-    mac_key = hmac.new(
-        master, f"mac:{safe_user}:{remote_name}".encode("utf-8"), hashlib.sha256
-    ).digest()
-    return enc_pass, mac_key
+def _derive_key(master_key_hex: str, use: str, safe_user: str, remote_name: str) -> bytes:
+    """The key of one server's token for one `use`: "enc" (v1's password, its
+    hex digits), "stream" (v2's key stream) or "mac" (the check of both)."""
+    return hmac.new(bytes.fromhex(master_key_hex), f"{use}:{safe_user}:{remote_name}".encode("utf-8"),
+                    hashlib.sha256).digest()
 
 
-def encrypt_token(master_key_hex: str, safe_user: str, remote_name: str, plaintext: str) -> str:
-    """Encrypt `plaintext` with AES-256-CBC + HMAC-SHA256 (Encrypt-then-MAC)."""
-    if not plaintext:
-        raise TokenError("Token must not be empty.")
-    enc_pass, mac_key = _derive_keys(master_key_hex, safe_user, remote_name)
+def _openssl_enc(password: str, data: bytes, *words) -> subprocess.CompletedProcess:
+    """`openssl enc` (AES-256-CBC) of `data`: format v1."""
+    program = openssl_program()
+    if not program:
+        raise TokenError("This token was saved in a format that needs the openssl program, "
+                         "which is not used here: save the server again with its token.")
     env = dict(os.environ)
-    env["RAVE_TOKEN_PASS"] = enc_pass
+    env["RAVE_TOKEN_PASS"] = password
     try:
-        done = subprocess.run(
-            [openssl_program(), "enc", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
+        return subprocess.run(
+            [program, "enc", *words, "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
              "-salt", "-pass", "env:RAVE_TOKEN_PASS", "-base64", "-A"],
-            input=plaintext.encode("utf-8"),
+            input=data,
             capture_output=True,
             env=env,
             check=False,
         )
     except OSError as error:
         raise TokenError(f"Could not run openssl: {error}") from error
-    if done.returncode != 0:
-        err = done.stderr.decode("utf-8", "replace").strip()
-        raise TokenError(f"Could not encrypt token: {err or done.returncode}")
-    ct_b64 = done.stdout.decode("ascii").strip()
-    mac_input = f"v1:{safe_user}:{remote_name}:{ct_b64}".encode("utf-8")
-    mac_hex = hmac.new(mac_key, mac_input, hashlib.sha256).hexdigest()
-    return f"v1:{ct_b64}:{mac_hex}"
+
+
+def _key_stream(key: bytes, nonce: bytes, size: int) -> bytes:
+    """`size` bytes of v2's key stream: HMAC-SHA256 of the nonce and the
+    number of the block (4 bytes, the highest first), block after block."""
+    blocks = [hmac.new(key, nonce + block.to_bytes(4, "big"), hashlib.sha256).digest()
+              for block in range((size + 31) // 32)]
+    return b"".join(blocks)[:size]
+
+
+def _xor(data: bytes, stream: bytes) -> bytes:
+    return bytes(one ^ other for one, other in zip(data, stream, strict=True))
+
+
+def _token_mac(master_key_hex: str, form: str, safe_user: str, remote_name: str, body: str) -> str:
+    """The check of an encrypted token: HMAC-SHA256 over its format, the user,
+    the server and the encrypted text, in hex digits."""
+    key = _derive_key(master_key_hex, "mac", safe_user, remote_name)
+    return hmac.new(key, f"{form}:{safe_user}:{remote_name}:{body}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+def encrypt_token(master_key_hex: str, safe_user: str, remote_name: str, plaintext: str) -> str:
+    """Encrypt `plaintext`, then add the HMAC-SHA256 check (Encrypt-then-MAC),
+    in the format system.token_format() names."""
+    if not plaintext:
+        raise TokenError("Token must not be empty.")
+    data = plaintext.encode("utf-8")
+    form = token_format()
+    if form == "v1":
+        enc_pass = _derive_key(master_key_hex, "enc", safe_user, remote_name).hex()
+        done = _openssl_enc(enc_pass, data)
+        if done.returncode != 0:
+            err = done.stderr.decode("utf-8", "replace").strip()
+            raise TokenError(f"Could not encrypt token: {err or done.returncode}")
+        body = done.stdout.decode("ascii").strip()
+    else:
+        nonce = secrets.token_bytes(_NONCE_BYTES)
+        key = _derive_key(master_key_hex, "stream", safe_user, remote_name)
+        body = base64.b64encode(nonce + _xor(data, _key_stream(key, nonce, len(data)))).decode("ascii")
+    return f"{form}:{body}:{_token_mac(master_key_hex, form, safe_user, remote_name, body)}"
 
 
 def decrypt_token(master_key_hex: str, safe_user: str, remote_name: str, encoded: str) -> str:
     """Verify HMAC-SHA256 and decrypt a value produced by encrypt_token()."""
     parts = (encoded or "").strip().split(":")
-    if len(parts) != 3 or parts[0] != "v1" or not parts[1] or not parts[2]:
+    if len(parts) != 3 or parts[0] not in ("v1", "v2") or not parts[1] or not parts[2]:
         raise TokenError("Encrypted token format is invalid.")
-    _, ct_b64, got_mac = parts
-    enc_pass, mac_key = _derive_keys(master_key_hex, safe_user, remote_name)
-    mac_input = f"v1:{safe_user}:{remote_name}:{ct_b64}".encode("utf-8")
-    expected_mac = hmac.new(mac_key, mac_input, hashlib.sha256).hexdigest()
+    form, body, got_mac = parts
+    expected_mac = _token_mac(master_key_hex, form, safe_user, remote_name, body)
     if not hmac.compare_digest(got_mac.lower(), expected_mac):
         raise TokenError("Encrypted token integrity check failed.")
-    env = dict(os.environ)
-    env["RAVE_TOKEN_PASS"] = enc_pass
-    try:
-        done = subprocess.run(
-            [openssl_program(), "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
-             "-salt", "-pass", "env:RAVE_TOKEN_PASS", "-base64", "-A"],
-            input=ct_b64.encode("ascii"),
-            capture_output=True,
-            env=env,
-            check=False,
-        )
-    except OSError as error:
-        raise TokenError(f"Could not run openssl: {error}") from error
-    if done.returncode != 0:
-        raise TokenError("Could not decrypt token.")
-    return done.stdout.decode("utf-8")
+    if form == "v1":
+        enc_pass = _derive_key(master_key_hex, "enc", safe_user, remote_name).hex()
+        done = _openssl_enc(enc_pass, body.encode("ascii"), "-d")
+        if done.returncode != 0:
+            raise TokenError("Could not decrypt token.")
+        return done.stdout.decode("utf-8")
+    raw = base64.b64decode(body)
+    nonce, data = raw[:_NONCE_BYTES], raw[_NONCE_BYTES:]
+    key = _derive_key(master_key_hex, "stream", safe_user, remote_name)
+    return _xor(data, _key_stream(key, nonce, len(data))).decode("utf-8")
 
 
 # ---- Per-user 0600 DCF store for outgoing remote servers -------------------

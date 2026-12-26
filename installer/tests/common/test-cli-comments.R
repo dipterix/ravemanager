@@ -50,7 +50,7 @@ test_that("comment_folder() takes only a comment's folder", {
   skip_if_not_installed("jsonlite")
   root <- comment_root()
   folder <- make_test_comment(root)
-  expect_identical(ravemanager:::comment_folder(folder), normalizePath(folder))
+  expect_identical(ravemanager:::comment_folder(folder), true_path(folder))
   expect_identical(ravemanager:::comment_session_id(folder), "session-261222-103441-EST-S6BX")
   expect_error(ravemanager:::comment_folder(dirname(folder)), "is not a comment's folder.", fixed = TRUE)
   expect_error(ravemanager:::comment_folder(file.path(root, "nope")), "is not a comment's folder.", fixed = TRUE)
@@ -575,17 +575,23 @@ test_that("the Markdown of a report escapes what people typed and shows every pa
   at <- which(lines == "## Pipeline settings")
   expect_identical(lines[at + 2:5], c("~~~~yaml", "project_name: demo", "subject_code: DemoSubject", "~~~~"))
 
-  # a file the record lists outside the comment's folder, a symlink outside it,
-  # or an SVG is not copied
+  # a file the record lists outside the comment's folder, a link to a file or a
+  # folder outside it, or an SVG is not copied (Windows' accounts can only make
+  # links to folders)
   odd <- ravemanager:::comment_folder(make_test_comment(
     root, id = "comment-261222T103500-odd2", settings = NULL, author = "",
     meta = list(files = list(
       screenshot = "../../secret.png",
-      figures = list("/etc/hosts", "figures/gone.png", "figures/link.png", "figures/script.svg")
+      figures = list("/etc/hosts", file.path(root, "secret.png"), "figures/gone.png", "figures/link.png",
+                     "figures/linked/secret.png", "figures/script.svg")
     ))
   ))
   writeBin(tiny_png(), file.path(root, "secret.png"))
-  file.symlink(file.path(root, "secret.png"), file.path(odd, "figures", "link.png"))
+  if (!test_on_windows()) {
+    file.symlink(file.path(root, "secret.png"), file.path(odd, "figures", "link.png"))
+  }
+  ravemanager:::link_folder(root, file.path(odd, "figures", "linked"))
+  expect_true(file.exists(file.path(odd, "figures", "linked", "secret.png")))
   writeLines("<svg><script>alert(1)</script></svg>", file.path(odd, "figures", "script.svg"))
   lines <- ravemanager:::comment_report_section(odd, 1L, output)
   expect_false(any(grepl("![", lines, fixed = TRUE)))
@@ -629,8 +635,8 @@ test_that("comment report writes the Markdown, the pictures and one HTML file", 
   expect_identical(run$err, "")
   expect_identical(run$status, 0L)
   json <- asNamespace("jsonlite")$fromJSON(run$out, simplifyVector = FALSE)
-  expect_identical(json, list(html = file.path(normalizePath(output), "report.html"),
-                              markdown = file.path(normalizePath(output), "report.md"), comments = 2L))
+  expect_identical(json, list(html = file.path(true_path(output), "report.html"),
+                              markdown = file.path(true_path(output), "report.md"), comments = 2L))
   markdown <- readLines(json$markdown)
   expect_identical(markdown[[1]], "---")
   expect_identical(markdown[[2]], "title: \"My \\\\\\\"report\\\\\\\" \\\\<i\\\\>x\\\\<\\\\/i\\\\>\"")

@@ -1,7 +1,8 @@
 """Stage sign of the RAVE installer build for Windows. RAVE has no certificate for Windows
 programs yet, so this only records that nothing was signed. A step that signs belongs before
 stage check, which tries what ships, and before stage setup: it would sign every program and
-DLL without a valid signature, then write roots/build/LOCK again."""
+DLL without a valid signature, RAVE's own RAVE-launcher.exe among them, then write
+roots/build/LOCK again."""
 
 import os
 import sys

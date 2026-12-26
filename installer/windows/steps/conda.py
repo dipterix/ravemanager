@@ -9,11 +9,10 @@ setup postinstall.py puts the real folder in its place:
 2. A program that pip made (Scripts/tqdm.exe) has the path inside, and nobody signed it, so
    Windows' Smart App Control may block it. conda's own wrapper, which Anaconda signed, takes
    its place, with the program's code in <name>-script.py next to it, as in conda's packages.
-3. Every other file that names the build's folders gets the placeholder and a line in
-   PATH_LIST. A compiled file (.pyc) is compiled again instead, as if from the placeholder:
-   Python puts the real path in when it loads it. One whose source is in the list goes, as
-   that source is not complete yet.
-4. After that no file may name the build's folders, in any case of letters."""
+3. The compiled Python files (.pyc, in folders __pycache__) go: each names the folder that it
+   was made in, and postinstall.py makes them again.
+4. Every other file that names the build's folders gets the placeholder, and a line in PATH_LIST.
+5. After that no file may name the build's folders, in any case of letters."""
 
 import base64
 import csv
@@ -23,13 +22,12 @@ import os
 import shutil
 import sys
 import zipfile
-from importlib.util import source_from_cache
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("RAVE_BUILD_INSTALLER", ""))
 
-from helpers import (fail, files_below, folder_size, mentioning, mentions, move, remove_tree, run, say,  # noqa: E402
-                     short_path, signer, step, written_forms)
+from helpers import (fail, files_below, folder_size, long_path, mentioning, mentions, move, remove_tree,  # noqa: E402
+                     say, short_path, signer, step, written_forms)
 from postinstall import PATH_LIST, PLACEHOLDER, replace_path  # noqa: E402
 
 build = step()
@@ -76,36 +74,25 @@ for prefix in prefixes:
         wrapped.append(program.stem)
 say(f"== {len(wrapped)} programs that pip made have conda's wrapper now:", ", ".join(wrapped))
 
-# 3. The placeholder
+# 3. Compiled files
+compiled = [os.path.join(place, "__pycache__") for place, folders, _ in os.walk(long_path(root))
+            if "__pycache__" in folders]
+for folder in compiled:
+    remove_tree(folder)
+say(f"== Removed {len(compiled)} folders of compiled Python files")
+
+# 4. The placeholder
 conda, r = PLACEHOLDER + r"\ExternBin\conda", PLACEHOLDER + r"\ExternBin\R"
 moves = [(root, conda), (short_path(root), conda), (build.roots / "r", r), (short_path(build.roots / "r"), r)]
-wanted = own_folders + written_forms(PLACEHOLDER)
-listed, compiled, left = [], [], []
-for file in mentioning(files_below(root), wanted):
-    if file.endswith(".pyc"):
-        compiled.append(file)
-        continue
-    for old, new in moves:
-        replace_path(file, old, new)
+listed, left = [], []
+for file in mentioning(files_below(root), own_folders + written_forms(PLACEHOLDER)):
+    # A module that a package brings compiled only, without its source, would not survive this
+    if not file.endswith(".pyc"):
+        for old, new in moves:
+            replace_path(file, old, new)
     (left if mentions(file, own_folders) else listed).append(file[4:])
-again = {prefix: [] for prefix in reversed(prefixes)}  # the environment is in a folder of the base
-for file in compiled:
-    os.unlink(file)
-    if source_from_cache(file[4:]) not in listed:
-        next(found for prefix, found in again.items() if prefix in Path(file[4:]).parents).append(file)
-for prefix, found in again.items():
-    if not found:
-        continue  # compileall takes an empty list for all of Python's library
-    sources = build.tmp / "sources.txt"
-    sources.write_text("\n".join(source_from_cache(file[4:]) for file in found), encoding="utf-8")
-    status = run([prefix / "python.exe", "-I", "-X", "utf8", "-m", "compileall", "-q", "-f", "-j", "0", "-s", root,
-                  "-p", conda, "-i", sources])
-    if status:
-        fail(f"Cannot compile Python files in {prefix} (exit status {status}).")
-    say(f"== Compiled again in {prefix.name}: {len(found)} files")
-    left += [file[4:] for file in mentioning(found, own_folders)]
 
-# 4. Nothing names the build
+# 5. Nothing names the build
 if left:
     fail("\n  ".join([f"{len(left)} files still name the build's folders:", *left[:50]]))
 lines = sorted(os.path.relpath(file, root).replace("\\", "/") for file in listed)

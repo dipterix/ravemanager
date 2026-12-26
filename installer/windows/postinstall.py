@@ -12,9 +12,10 @@ After an install, in this order:
      RAVE's programs are changed when those are in another folder now.
   4. The build's record of changes (UPDATED) is written.
   5. The `rave` command goes on the account's PATH.
-  6. An account with a rave_data folder, of a RAVE installed without this program, gets the
+  6. The modules of RAVE's Pythons are compiled (compile_python()).
+  7. An account with a rave_data folder, of a RAVE installed without this program, gets the
      profile user.dcf for it, and its template brains are copied for this RAVE.
-  7. The RAVE that was installed before, which the setup had put aside, is removed.
+  8. The RAVE that was installed before, which the setup had put aside, is removed.
 Only what RAVE cannot start without (1 to 3, and an R that starts) fails the install, with exit
 status 1. The rest says what went wrong. The setup writes what this prints into its log.
 
@@ -95,17 +96,14 @@ def remove_tree(path):
 # ---- 1. The folder RAVE is in ---------------------------------------------------
 
 def replace_path(file, old, new):
-    """Writes the path `new` for `old` in a file, in each form, and keeps the file's times
-    (Python compares them with its .pyc files). Returns how many places it changed."""
+    """Writes the path `new` for `old` in a file, in each form. Returns how many places it changed."""
     data = Path(file).read_bytes()
     count = 0
     for before, after in zip(path_forms(old), path_forms(new)):
         count += data.count(before)
         data = data.replace(before, after)
     if count:
-        times = os.stat(file)
         write_file(file, data)
-        os.utime(file, ns=(times.st_atime_ns, times.st_mtime_ns))
     return count
 
 
@@ -172,7 +170,7 @@ def set_up_profile(template, profile):
         say(f"RAVE's programs were in {old}, so the profile's paths into that folder name {new} now")
 
 
-# ---- 4 and 6. What RAVE's R does ------------------------------------------------
+# ---- 4 and 7. What RAVE's R does ------------------------------------------------
 
 # Arguments: the build's library, the profile's template, the profile, the build
 RECORDS = r"""
@@ -199,19 +197,25 @@ writeLines(ravemanager:::vanilla_report(result))
 """
 
 
-def run_r(root, code, *arguments, option="--vanilla", seconds=120):
-    """Runs R code with RAVE's R; what goes wrong is only said. R, and what it started, is
-    stopped after so many seconds."""
-    rscript = Path(root, "ExternBin", "R", "bin", "x64", "Rscript.exe")
-    child = subprocess.Popen([rscript, option, "-e", code, *map(str, arguments)], stdin=subprocess.DEVNULL)
+def run(words, seconds):
+    """Runs a program; after so many seconds it is stopped, with what it started. Returns its exit
+    status, or the words that say so."""
+    child = subprocess.Popen([str(word) for word in words], stdin=subprocess.DEVNULL)
     try:
-        status = child.wait(seconds)
+        return child.wait(seconds)
     except subprocess.TimeoutExpired:
         taskkill = Path(os.environ["SystemRoot"], "System32", "taskkill.exe")
         subprocess.run([taskkill, "/T", "/F", "/PID", str(child.pid)], stdout=subprocess.DEVNULL)
         child.kill()
         child.wait()
-        status = f"none: stopped after {seconds} s"
+        return f"none: stopped after {seconds} s"
+
+
+def run_r(root, code, *arguments, option="--vanilla", seconds=120):
+    """Runs R code with RAVE's R for so many seconds at most. Whether it ended well; if not, that is
+    only said."""
+    rscript = Path(root, "ExternBin", "R", "bin", "x64", "Rscript.exe")
+    status = run([rscript, option, "-e", code, *arguments], seconds)
     if status:
         say(f"R could not finish this (exit status {status})")
     return status == 0
@@ -247,6 +251,30 @@ def set_on_path(folder, there):
         return True
 
 
+# ---- 6. Compiled Python files ----------------------------------------------------
+
+def compile_python(root, seconds=600):
+    """Makes the .pyc files of RAVE's Pythons, each with that Python. Python makes them itself when
+    it first uses a module, but the launcher's Python runs with -B: it would compile the launcher's
+    packages at every start. The build does not bring them, as each names the folder it was made in."""
+    conda = Path(root, "ExternBin", "conda")
+    environment = conda / "envs" / "rave-rpymat-conda-env"
+    small = Path(root, "ExternBin", "python")
+    for python, folders in ((small, [small / "Lib", Path(root, "current", "cli")]), (conda, [conda / "Lib"]),
+                            (environment, [environment / "Lib"])):
+        if not (python / "python.exe").is_file():
+            continue  # left out
+        started = time.monotonic()
+        # 12 at the same time, however few processors there are: most of the time each waits for the
+        # virus scanner, which looks into every new file. Status 1 says that a file is no valid
+        # Python: some packages bring such ones, for their own tests.
+        status = run([python / "python.exe", "-I", "-m", "compileall", "-qq", "-j", "12", *folders], seconds)
+        if status in (0, 1):
+            say(f"Compiled the modules of {python} ({time.monotonic() - started:.0f} s)")
+        else:
+            say(f"Could not compile the modules of {python} (exit status {status}): Python does it when it uses them")
+
+
 # ---- All of it ------------------------------------------------------------------
 
 def install(root):
@@ -265,6 +293,9 @@ def install(root):
             say(f"Put {root / 'bin'} on the PATH of this account")
     except OSError as error:
         say(f"Could not put {root / 'bin'} on the PATH of this account: {error}")
+
+    say("Compiling the modules of RAVE's Python")
+    compile_python(root)
 
     say("Looking for an earlier RAVE of this account, and copying its template brains")
     if not run_r(root, OWN_RAVE, build / "library", profile, 240, 290, option="--no-init-file", seconds=300):

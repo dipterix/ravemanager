@@ -2,8 +2,11 @@
 # "vanilla" RAVE): R/profile-vanilla.R. Every folder is under a scratch home
 # (cli_test_home()); nothing here reads or writes the real home folder or
 # /Applications/rave.
+#
+# macOS makes `local.dcf`, with the account's R library and R's own folders;
+# Windows makes `user.dcf`, with its data folders only (`with_library`). Both
+# are tested on every system.
 
-skip_on_os("windows")
 
 # A made-up R package in a library: profile_problems() only looks for its
 # DESCRIPTION
@@ -34,6 +37,7 @@ plain <- function(path) gsub("/+", "/", path)
 #   the shared folder, and a runtime folder that keeps its {user_md5} token
 # - home: the account's home folder, with a vanilla RAVE: its R library
 #   (rave and ravemanager), and R's own three folders
+# - target, user_target: local.dcf and user.dcf among the account's profiles
 # - facts: what a plain R of the account has (plain_r_facts())
 vanilla_world <- function(ravemanager = TRUE, rave = TRUE) {
   base <- cli_test_home()
@@ -50,22 +54,32 @@ vanilla_world <- function(ravemanager = TRUE, rave = TRUE) {
   fake_brain(file.path(shared, "R", "threeBrain"), "N27")
 
   home <- file.path(base, "home with space")
-  library <- file.path(home, "Library", "R", "arm64", "4.6", "library")
+  if (test_on_windows()) {
+    local <- file.path(home, "AppData", "Local")
+    roaming <- file.path(home, "AppData", "Roaming")
+    library <- file.path(local, "R", "win-library", "4.6")
+    own <- c(data = file.path(roaming, "R", "data"), config = file.path(roaming, "R", "config"),
+             cache = file.path(local, "R", "cache"))
+    profiles <- file.path(roaming, "RAVE", "profiles")
+  } else {
+    library <- file.path(home, "Library", "R", "arm64", "4.6", "library")
+    own <- c(
+      data = file.path(home, "Library", "Application Support", "org.R-project.R"),
+      config = file.path(home, "Library", "Preferences", "org.R-project.R"),
+      cache = file.path(home, "Library", "Caches", "org.R-project.R")
+    )
+    profiles <- file.path(home, "Library", "Application Support", "RAVE", "profiles")
+  }
   dir.create(library, recursive = TRUE)
   if (rave) fake_package(library, "rave")
   if (ravemanager) fake_package(library, "ravemanager")
-  own <- c(
-    data = file.path(home, "Library", "Application Support", "org.R-project.R"),
-    config = file.path(home, "Library", "Preferences", "org.R-project.R"),
-    cache = file.path(home, "Library", "Caches", "org.R-project.R")
-  )
   for (folder in own) dir.create(folder, recursive = TRUE)
   r_library <- file.path(base, "R own library")
   dir.create(r_library)
   list(
     base = base, root = root, installer = installer, bundle_library = bundle_library, shared = shared,
     home = home, library = library, own = own,
-    target = file.path(home, "Library", "Application Support", "RAVE", "profiles", "local.dcf"),
+    target = file.path(profiles, "local.dcf"), user_target = file.path(profiles, "user.dcf"),
     facts = list(lib_paths = c(bundle_library, library, r_library), data = own[["data"]],
                  config = own[["config"]], cache = own[["cache"]])
   )
@@ -78,18 +92,52 @@ write_settings <- function(world, lines) {
   writeLines(lines, file.path(folder, "settings.yaml"))
 }
 
-changed_fields <- c("paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache",
-                    "paths/data", "paths/raw", "paths/bids")
+data_fields <- c("paths/data", "paths/raw", "paths/bids")
+changed_fields <- c("paths/library", "paths/r_user_data", "paths/r_user_config", "paths/r_user_cache", data_fields)
+
+# RAVE's own data folders in the account's home, where its settings name none
+default_data_dirs <- function(world) {
+  c(data = plain(file.path(world$home, "rave_data", "data_dir")),
+    raw = plain(file.path(world$home, "rave_data", "raw_dir")),
+    bids = plain(file.path(world$home, "rave_data", "bids_dir")))
+}
 
 # A folder this account cannot write in, standing for a disk that is not
 # there (skips for an account that can write it anyway, such as root)
 locked_folder <- function(world, env = parent.frame()) {
   folder <- file.path(world$base, "locked")
   dir.create(folder)
-  Sys.chmod(folder, "0555")
-  testthat::skip_if(file.access(folder, 2L) == 0L, "this account can write a read-only folder")
-  asNamespace("withr")$defer(Sys.chmod(folder, "0755"), envir = env)
+  lock_folder(folder, env = env)
   plain(folder)
+}
+
+# Makes the world's home folder the account's, until the test that calls this
+# ends. On Windows the registry names the account's Documents folder, which no
+# test may read.
+use_home <- function(world, env = parent.frame()) {
+  asNamespace("withr")$local_envvar(home_vars(world$home), .local_envir = env)
+  testthat::local_mocked_bindings(
+    windows_documents = function(home) ravemanager:::file_path(world$home, "Documents"), .env = env
+  )
+}
+
+# The YAEL templates RAVE offers by name
+offered_ants <- c("mni_icbm152_nlin_asym_09a", "mni_icbm152_nlin_asym_09b", "fsaverage")
+
+# make_vanilla_profile(), vanilla_setup() and vanilla_report() for `world`:
+# local.dcf with the account's library, or user.dcf without
+make_profile <- function(world, ..., installer = world$installer, with_library = TRUE) {
+  target <- if (with_library) world$target else world$user_target
+  ravemanager:::make_vanilla_profile(installer, target, world$facts, home = world$home,
+                                     with_library = with_library, ...)
+}
+set_up <- function(world, ..., ants = offered_ants, with_library = TRUE) {
+  target <- if (with_library) world$target else world$user_target
+  ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, target = target,
+                              ants = ants, with_library = with_library, ...)
+}
+report <- function(result, with_library = TRUE) {
+  ravemanager:::vanilla_report(result, with_library = with_library)
 }
 
 # ---- The vanilla library -----------------------------------------------------
@@ -108,7 +156,7 @@ test_that("vanilla_library() is the first library with rave, the bundle's aside"
   expect_identical(ravemanager:::vanilla_library(c(other, world$library), world$bundle_library), other)
   # The bundle's library under another spelling (a link, as /Applications/rave/current is)
   link <- file.path(world$base, "current")
-  file.symlink(world$root, link)
+  ravemanager:::link_folder(world$root, link)
   expect_identical(
     ravemanager:::vanilla_library(c(file.path(link, "library"), world$library), world$bundle_library),
     world$library
@@ -154,34 +202,41 @@ test_that("read_flat_settings() reads the top-level key: value lines of a settin
 
 test_that("vanilla_data_dirs() takes the vanilla RAVE's folders from its settings file", {
   world <- vanilla_world()
-  admin <- c(data = "/admin/data", raw = "/admin/raw", bids = "/admin/bids")
-  defaults <- c(
-    data = plain(file.path(world$home, "rave_data", "data_dir")),
-    raw = plain(file.path(world$home, "rave_data", "raw_dir")),
-    bids = plain(file.path(world$home, "rave_data", "bids_dir"))
-  )
+  admin <- c(data = full("/admin/data"), raw = full("/admin/raw"), bids = full("/admin/bids"))
+  defaults <- default_data_dirs(world)
   # No settings file: RAVE's own defaults in the account's home
   expect_identical(ravemanager:::vanilla_data_dirs(world$own[["config"]], admin, world$home), defaults)
 
   write_settings(world, c(
-    "data_dir: /Volumes/Lab Data/data_dir/",
+    paste("data_dir:", full("/Volumes/Lab Data/data_dir/")),
     "raw_data_dir: ~/my rave/raw_dir",
     "bids_data_dir: relative/bids"
   ))
   dirs <- ravemanager:::vanilla_data_dirs(world$own[["config"]], admin, world$home)
   expect_identical(names(dirs), c("data", "raw", "bids"))
-  expect_identical(dirs[["data"]], "/Volumes/Lab Data/data_dir")
+  expect_identical(dirs[["data"]], full("/Volumes/Lab Data/data_dir"))
   expect_identical(dirs[["raw"]], plain(file.path(world$home, "my rave", "raw_dir")))
   # Not a full path: the default
   expect_identical(dirs[["bids"]], defaults[["bids"]])
 
   # A folder the settings file has from the installer's profile is not the
   # vanilla RAVE's: the default instead. Empty and null values too.
-  write_settings(world, c("data_dir: /admin/data/", "raw_data_dir: ~", "bids_data_dir: /mine/bids"))
+  write_settings(world, c(paste("data_dir:", full("/admin/data/")), "raw_data_dir: ~",
+                          paste("bids_data_dir:", full("/mine/bids"))))
   dirs <- ravemanager:::vanilla_data_dirs(world$own[["config"]], admin, world$home)
   expect_identical(dirs[["data"]], defaults[["data"]])
   expect_identical(dirs[["raw"]], defaults[["raw"]])
-  expect_identical(dirs[["bids"]], "/mine/bids")
+  expect_identical(dirs[["bids"]], full("/mine/bids"))
+
+  skip_if_not_windows()
+  # As R writes them there, and a folder in Documents, R's other "~"
+  dir.create(file.path(world$home, "Documents", "rave_data", "raw_dir"), recursive = TRUE)
+  write_settings(world, c("data_dir: D:\\Lab Data\\data_dir\\", "raw_data_dir: ~/rave_data/raw_dir",
+                          "bids_data_dir: \\\\server\\lab\\bids"))
+  dirs <- ravemanager:::vanilla_data_dirs(world$own[["config"]], admin, world$home)
+  expect_identical(dirs[["data"]], "D:/Lab Data/data_dir")
+  expect_identical(dirs[["raw"]], plain(file.path(world$home, "Documents", "rave_data", "raw_dir")))
+  expect_identical(dirs[["bids"]], "//server/lab/bids")
 })
 
 # ---- local.dcf ---------------------------------------------------------------
@@ -192,7 +247,7 @@ test_that("make_vanilla_profile() writes the admin's profile with the library, R
   write_settings(world, c(sprintf("data_dir: %s/data_dir/", locked), "raw_data_dir: ~/my rave/raw_dir"))
   dir.create(file.path(world$home, "my rave", "raw_dir"), recursive = TRUE)
   dir.create(file.path(world$home, "rave_data", "bids_dir"), recursive = TRUE)
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, home = world$home)
+  result <- make_profile(world)
 
   expect_true(result$found)
   expect_identical(result$library, world$library)
@@ -224,19 +279,19 @@ test_that("make_vanilla_profile() writes the admin's profile with the library, R
 
 test_that("a vanilla profile without problems says so, and passes the profile check", {
   world <- vanilla_world()
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, home = world$home)
+  result <- make_profile(world)
   expect_true(result$saved)
   expect_identical(result$problems, character())
   expect_identical(ravemanager:::validate_profile_file(world$target), character())
   # The profile applies: its variables are the vanilla RAVE's
   env <- ravemanager:::pkg_profile_env(world$target)
-  expect_identical(plain(env[["R_USER_DATA_DIR"]]), plain(normalizePath(world$own[["data"]])))
-  expect_identical(plain(env[["RAVE_LIB_PATH"]]), plain(normalizePath(world$library)))
+  expect_identical(plain(env[["R_USER_DATA_DIR"]]), plain(true_path(world$own[["data"]])))
+  expect_identical(plain(env[["RAVE_LIB_PATH"]]), plain(true_path(world$library)))
 })
 
 test_that("make_vanilla_profile() finds no vanilla RAVE when only the bundle's library has rave", {
   world <- vanilla_world(rave = FALSE)
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, home = world$home)
+  result <- make_profile(world)
   expect_false(result$found)
   expect_identical(result$library, "")
   expect_false(result$saved)
@@ -248,7 +303,7 @@ test_that("make_vanilla_profile() finds no vanilla RAVE when only the bundle's l
 
 test_that("a vanilla library without ravemanager is reported, and no file is made", {
   world <- vanilla_world(ravemanager = FALSE)
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, home = world$home)
+  result <- make_profile(world)
   expect_true(result$found)
   expect_identical(result$library, world$library)
   expect_false(result$saved)
@@ -263,14 +318,13 @@ test_that("a local.dcf that is there is kept, unless overwrite", {
   writeLines(c("# mine", "paths/data: /my/own"), world$target)
   before <- readLines(world$target)
 
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, home = world$home)
+  result <- make_profile(world)
   expect_true(result$found)
   expect_true(result$kept)
   expect_false(result$saved)
   expect_identical(readLines(world$target), before)
 
-  again <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts,
-                                              overwrite = TRUE, home = world$home)
+  again <- make_profile(world, overwrite = TRUE)
   expect_true(again$saved)
   expect_false(again$kept)
   expect_identical(ravemanager:::read_dcf_record(world$target)[["paths/library"]], world$library)
@@ -279,8 +333,7 @@ test_that("a local.dcf that is there is kept, unless overwrite", {
 
 test_that("a dry run writes nothing and says what it would write", {
   world <- vanilla_world()
-  result <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts,
-                                               dry_run = TRUE, home = world$home)
+  result <- make_profile(world, dry_run = TRUE)
   expect_true(result$found)
   expect_false(result$saved)
   expect_false(result$kept)
@@ -291,13 +344,11 @@ test_that("a dry run writes nothing and says what it would write", {
   # With a file there, a dry run says it is kept
   dir.create(dirname(world$target), recursive = TRUE)
   writeLines("paths/data: /my/own", world$target)
-  kept <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts,
-                                             dry_run = TRUE, home = world$home)
+  kept <- make_profile(world, dry_run = TRUE)
   expect_true(kept$kept)
   expect_identical(readLines(world$target), "paths/data: /my/own")
   # ... and with overwrite that it would be written, and it is not
-  would <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts,
-                                              overwrite = TRUE, dry_run = TRUE, home = world$home)
+  would <- make_profile(world, overwrite = TRUE, dry_run = TRUE)
   expect_false(would$kept)
   expect_false(would$saved)
   expect_identical(readLines(world$target), "paths/data: /my/own")
@@ -306,21 +357,66 @@ test_that("a dry run writes nothing and says what it would write", {
 test_that("a template brain that is about to be copied is not a problem", {
   world <- vanilla_world()
   unlink(file.path(world$shared, "R", "threeBrain", "N27"), recursive = TRUE)
-  missing <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts,
-                                                dry_run = TRUE, home = world$home)
+  missing <- make_profile(world, dry_run = TRUE)
   expect_identical(missing$problems, "threeBrain/template_subject N27 is not an installed template brain")
-  pending <- ravemanager:::make_vanilla_profile(world$installer, world$target, world$facts, dry_run = TRUE,
-                                                home = world$home, pending_brains = c("bert", "N27"))
+  pending <- make_profile(world, dry_run = TRUE, pending_brains = c("bert", "N27"))
   expect_identical(pending$problems, character())
 })
 
 test_that("make_vanilla_profile() stops when the installer's profile is not there", {
   world <- vanilla_world()
   expect_error(
-    ravemanager:::make_vanilla_profile(file.path(world$root, "gone.dcf"), world$target, world$facts, home = world$home),
+    make_profile(world, installer = file.path(world$root, "gone.dcf")),
     "The RAVE installer's profile is not there or cannot be read", fixed = TRUE
   )
   expect_false(file.exists(world$target))
+})
+
+# ---- user.dcf ----------------------------------------------------------------
+
+test_that("user.dcf is the installer's profile with the account's data folders, whatever its R library has", {
+  world <- vanilla_world(rave = FALSE)
+  raw <- plain(file.path(world$base, "lab disk", "raw_dir"))
+  dir.create(raw, recursive = TRUE)
+  write_settings(world, paste("raw_data_dir:", raw))
+  result <- make_profile(world, with_library = FALSE)
+  expect_true(result$found)
+  expect_true(result$saved)
+  expect_identical(result$library, "")
+  expect_identical(result$path, world$user_target)
+  expect_identical(result$problems, character())
+
+  admin <- ravemanager:::read_dcf_record(world$installer)
+  written <- ravemanager:::read_dcf_record(world$user_target)
+  expect_identical(result$fields, written)
+  expect_identical(names(written), names(admin))
+  expect_identical(unname(written[data_fields]), unname(replace(default_data_dirs(world), "raw", raw)))
+  # Its library, R's folders and the rest are the installer's, as written
+  rest <- setdiff(names(admin), data_fields)
+  expect_identical(written[rest], admin[rest])
+  expect_identical(ravemanager:::validate_profile_file(world$user_target), character())
+})
+
+test_that("user.dcf is made when one of the data folders is there, and kept from then on", {
+  world <- vanilla_world()
+  none <- make_profile(world, with_library = FALSE)
+  expect_false(none$found)
+  expect_false(none$saved)
+  expect_identical(none$searched, unname(default_data_dirs(world)))
+  expect_false(dir.exists(dirname(world$user_target)))
+
+  dir.create(file.path(world$home, "rave_data", "bids_dir"), recursive = TRUE)
+  expect_true(make_profile(world, with_library = FALSE)$saved)
+  before <- readLines(world$user_target)
+  write_settings(world, paste("data_dir:", plain(file.path(world$base, "elsewhere"))))
+  kept <- make_profile(world, with_library = FALSE)
+  expect_true(kept$kept)
+  expect_false(kept$saved)
+  expect_identical(readLines(world$user_target), before)
+  again <- make_profile(world, with_library = FALSE, overwrite = TRUE)
+  expect_true(again$saved)
+  expect_identical(ravemanager:::read_dcf_record(world$user_target)[["paths/data"]],
+                   plain(file.path(world$base, "elsewhere")))
 })
 
 # ---- The template models -----------------------------------------------------
@@ -360,8 +456,6 @@ vanilla_templates <- function(world) {
   fake_folder(file.path(world$shared, "R", "rpyANTs", "templates", "mni_icbm152_nlin_asym_09b"))
   invisible(brains)
 }
-
-offered_ants <- c("mni_icbm152_nlin_asym_09a", "mni_icbm152_nlin_asym_09b", "fsaverage")
 
 test_that("vanilla_brain_dir() is the older folder in rave_data when it is there", {
   world <- vanilla_world()
@@ -427,7 +521,6 @@ test_that("the older template folder in rave_data is the one copied from", {
 })
 
 test_that("copy_tree() copies a folder or a file under a temporary name, and replaces nothing", {
-  skip_if_not_macos()
   world <- vanilla_world()
   from <- fake_brain(file.path(world$base, "from"), "bert")
   writeLines("pial", file.path(from, "lh.pial"))
@@ -453,9 +546,9 @@ test_that("copy_tree() copies a folder or a file under a temporary name, and rep
 
   # A link to a folder is copied as the folder
   link <- file.path(world$base, "from", "linked")
-  file.symlink(from, link)
+  ravemanager:::link_folder(from, link)
   expect_identical(ravemanager:::copy_tree(link, file.path(dirname(to), "linked")), "")
-  expect_identical(Sys.readlink(file.path(dirname(to), "linked")), "")
+  expect_identical(ravemanager:::read_folder_link(file.path(dirname(to), "linked")), "")
   expect_identical(readLines(file.path(dirname(to), "linked", "mri", "T1.mgz")), "bert")
 
   # Something that cannot be copied leaves nothing behind
@@ -465,13 +558,23 @@ test_that("copy_tree() copies a folder or a file under a temporary name, and rep
 })
 
 test_that("copy_tree() gives up when the time is over, and leaves nothing half-made", {
-  skip_if_not_macos()
   world <- vanilla_world()
   from <- fake_brain(file.path(world$base, "from"), "bert")
   to <- file.path(world$base, "to", "bert")
   slow <- file.path(world$base, "slow-cp")
-  writeLines(c("#!/bin/sh", "mkdir -p \"$3\"", "sleep 30"), slow)
-  Sys.chmod(slow, "0755")
+  if (test_on_windows()) {
+    # No program copies there: the time is looked at before each file
+    copy <- ravemanager:::windows_copy
+    local_mocked_bindings(windows_copy = function(from, to, late) {
+      copy(from, to, function() {
+        Sys.sleep(1.1)
+        late()
+      })
+    })
+  } else {
+    writeLines(c("#!/bin/sh", "mkdir -p \"$3\"", "sleep 30"), slow)
+    Sys.chmod(slow, "0755")
+  }
   started <- Sys.time()
   why <- ravemanager:::copy_tree(from, to, timeout = 1, cp = slow)
   expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 20)
@@ -480,7 +583,6 @@ test_that("copy_tree() gives up when the time is over, and leaves nothing half-m
 })
 
 test_that("copy_vanilla_templates() copies each item once; a second run finds nothing to copy", {
-  skip_if_not_macos()
   world <- vanilla_world()
   vanilla_templates(world)
   copies <- ravemanager:::copy_vanilla_templates(world$own[["data"]], world$shared, home = world$home,
@@ -594,12 +696,12 @@ test_that("half-made copies of an hour ago are removed, newer ones and other fil
 
 test_that("plain_r_facts() asks a plain R of the account, without the folders a profile gave", {
   skip_on_cran()
-  skip_if_not_macos()
+  skip_if_not(test_on_windows() || identical(Sys.info()[["sysname"]], "Darwin"), "R's own folders are elsewhere on Linux")
   world <- vanilla_world()
   given <- file.path(world$base, "profile data")
   dir.create(given)
+  asNamespace("withr")$local_envvar(home_vars(world$home))
   asNamespace("withr")$local_envvar(
-    HOME = world$home,
     # A profile is applied: its library and its R data folder
     RAVE_LIB_PATH = world$bundle_library, R_LIBS = world$bundle_library, R_LIBS_USER = world$bundle_library,
     R_USER_DATA_DIR = given, RAVE_PROFILE_R_USER_DATA_DIR = given,
@@ -610,18 +712,18 @@ test_that("plain_r_facts() asks a plain R of the account, without the folders a 
   facts <- ravemanager:::plain_r_facts()
   expect_identical(names(facts), c("lib_paths", "data", "config", "cache"))
   # R gives its own folders with their links resolved
-  expect_identical(plain(facts$data), plain(normalizePath(world$own[["data"]])))
-  expect_identical(plain(facts$config), plain(normalizePath(world$own[["config"]])))
+  expect_identical(true_path(facts$data), plain(true_path(world$own[["data"]])))
+  expect_identical(true_path(facts$config), plain(true_path(world$own[["config"]])))
   expect_identical(plain(facts$cache), plain(file.path(world$base, "my cache")))
-  expect_false(plain(normalizePath(world$bundle_library)) %in% plain(normalizePath(facts$lib_paths, mustWork = FALSE)))
-  expect_true(plain(normalizePath(.Library)) %in% plain(normalizePath(facts$lib_paths, mustWork = FALSE)))
+  expect_false(true_path(world$bundle_library) %in% true_path(facts$lib_paths, mustWork = FALSE))
+  expect_true(true_path(.Library) %in% true_path(facts$lib_paths, mustWork = FALSE))
 
   # The bundle's library that bin/rave puts in R_LIBS is left out too
   asNamespace("withr")$local_envvar(RAVE_LIB_PATH = NA, R_LIBS_USER = world$library)
   facts <- ravemanager:::plain_r_facts(bundle_library = world$bundle_library)
-  libraries <- plain(normalizePath(facts$lib_paths, mustWork = FALSE))
-  expect_false(plain(normalizePath(world$bundle_library)) %in% libraries)
-  expect_true(plain(normalizePath(world$library)) %in% libraries)
+  libraries <- true_path(facts$lib_paths, mustWork = FALSE)
+  expect_false(true_path(world$bundle_library) %in% libraries)
+  expect_true(true_path(world$library) %in% libraries)
 })
 
 test_that("plain_r_facts() falls back to this R, with a warning, when a plain R cannot be asked", {
@@ -643,20 +745,21 @@ test_that("plain_r_facts() falls back to this R, with a warning, when a plain R 
 
 # ---- Both steps --------------------------------------------------------------
 
-test_that("vanilla_setup() writes local.dcf and copies the template models", {
-  skip_if_not_macos()
+test_that("vanilla_setup() writes the account's profile, local.dcf or on Windows user.dcf, and copies the template models", {
   world <- vanilla_world()
   vanilla_templates(world)
-  asNamespace("withr")$local_envvar(HOME = world$home)
+  dir.create(file.path(world$home, "rave_data", "data_dir"), recursive = TRUE)
+  target <- if (test_on_windows()) world$user_target else world$target
+  use_home(world)
   result <- ravemanager:::vanilla_setup(world$installer, facts = world$facts, ants = offered_ants)
   expect_true(result$found)
   expect_true(result$saved)
   expect_false(result$dry_run)
-  expect_identical(plain(result$path), plain(world$target))
+  expect_identical(plain(result$path), plain(target))
   expect_identical(result$problems, character())
-  expect_identical(plain(result$shared_data), plain(normalizePath(world$shared)))
+  expect_identical(plain(result$shared_data), plain(true_path(world$shared)))
   expect_identical(result$copies$state, rep("copied", 5L))
-  expect_true(file.exists(world$target))
+  expect_true(file.exists(target))
   expect_true(dir.exists(file.path(world$shared, "R", "threeBrain", "bert", "mri")))
 
   # Again: the file is kept, and there is nothing left to copy
@@ -667,12 +770,11 @@ test_that("vanilla_setup() writes local.dcf and copies the template models", {
 })
 
 test_that("vanilla_setup() copies the template models also when local.dcf is kept", {
-  skip_if_not_macos()
   world <- vanilla_world()
   vanilla_templates(world)
   dir.create(dirname(world$target), recursive = TRUE)
   writeLines("paths/data: /my/own", world$target)
-  result <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, ants = offered_ants)
+  result <- set_up(world)
   expect_true(result$kept)
   expect_identical(readLines(world$target), "paths/data: /my/own")
   expect_identical(result$copies$state, rep("copied", 5L))
@@ -682,8 +784,7 @@ test_that("vanilla_setup() does nothing for an account without a vanilla RAVE", 
   world <- vanilla_world(rave = FALSE)
   vanilla_templates(world)
   before <- list.files(world$shared, recursive = TRUE, all.files = TRUE, include.dirs = TRUE)
-  result <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, ants = offered_ants,
-                                        copy = function(...) stop("nothing to copy"))
+  result <- set_up(world, copy = function(...) stop("nothing to copy"))
   expect_false(result$found)
   expect_false(result$saved)
   expect_identical(nrow(result$copies), 0L)
@@ -698,8 +799,7 @@ test_that("a dry run of vanilla_setup() changes nothing, and a brain it would co
   # The admin's template brain is not in the bundle, but the account has it
   unlink(file.path(world$shared, "R", "threeBrain", "N27"), recursive = TRUE)
   before <- list.files(world$base, recursive = TRUE, all.files = TRUE, include.dirs = TRUE)
-  result <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, dry_run = TRUE,
-                                        ants = offered_ants, copy = function(...) stop("a dry run must not copy"))
+  result <- set_up(world, dry_run = TRUE, copy = function(...) stop("a dry run must not copy"))
   expect_true(result$found)
   expect_true(result$dry_run)
   expect_false(result$saved)
@@ -711,11 +811,10 @@ test_that("a dry run of vanilla_setup() changes nothing, and a brain it would co
 })
 
 test_that("the problems of a saved profile are the ones it has once the template models are copied", {
-  skip_if_not_macos()
   world <- vanilla_world()
   vanilla_templates(world)
   unlink(file.path(world$shared, "R", "threeBrain", "N27"), recursive = TRUE)
-  result <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, ants = offered_ants)
+  result <- set_up(world)
   expect_true(result$saved)
   expect_true("N27" %in% result$copies$name)
   expect_identical(result$problems, character())
@@ -724,8 +823,7 @@ test_that("the problems of a saved profile are the ones it has once the template
   other <- vanilla_world()
   vanilla_templates(other)
   unlink(file.path(other$shared, "R", "threeBrain", "N27"), recursive = TRUE)
-  result <- ravemanager:::vanilla_setup(other$installer, home = other$home, facts = other$facts, ants = offered_ants,
-                                        copy = function(from, to, timeout) "the disk is full")
+  result <- set_up(other, copy = function(from, to, timeout) "the disk is full")
   expect_true(result$saved)
   expect_identical(result$problems, "threeBrain/template_subject N27 is not an installed template brain")
 })
@@ -733,12 +831,10 @@ test_that("the problems of a saved profile are the ones it has once the template
 # ---- What is said ------------------------------------------------------------
 
 test_that("vanilla_report() says what was found, written and copied", {
-  skip_if_not_macos()
   world <- vanilla_world()
   vanilla_templates(world)
-  dry <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, dry_run = TRUE,
-                                     ants = offered_ants)
-  lines <- ravemanager:::vanilla_report(dry)
+  dry <- set_up(world, dry_run = TRUE)
+  lines <- report(dry)
   expect_identical(lines[[1]], paste("Found RAVE in the R library", world$library))
   expect_identical(lines[[2]], paste("Would save", plain(world$target)))
   expect_true(paste0("  paths/library: ", world$library) %in% lines)
@@ -754,15 +850,15 @@ test_that("vanilla_report() says what was found, written and copied", {
   expect_true("  electrode prototype SPENCER-126.json: would copy" %in% lines)
   expect_true("  YAEL template mni_icbm152_nlin_asym_09a: would copy" %in% lines)
 
-  done <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, ants = offered_ants)
-  lines <- ravemanager:::vanilla_report(done)
+  done <- set_up(world)
+  lines <- report(done)
   expect_identical(lines[[2]], paste("Saved", plain(world$target)))
   expect_true(paste0("Template models for ", done$shared_data, ":") %in% lines)
   expect_true("  template brain bert: copied" %in% lines)
   expect_false(any(grepl("problems", lines, fixed = TRUE)))
 
-  kept <- ravemanager:::vanilla_setup(world$installer, home = world$home, facts = world$facts, ants = offered_ants)
-  lines <- ravemanager:::vanilla_report(kept)
+  kept <- set_up(world)
+  lines <- report(kept)
   expect_identical(lines[[2]], sprintf(
     "Kept %s, which is there already. To write it anew: rave profile vanilla --overwrite", plain(world$target)
   ))
@@ -772,17 +868,16 @@ test_that("vanilla_report() says what was found, written and copied", {
 
 test_that("vanilla_report() says when there is no vanilla RAVE, and when the library lacks ravemanager", {
   none <- vanilla_world(rave = FALSE)
-  result <- ravemanager:::vanilla_setup(none$installer, home = none$home, facts = none$facts, ants = offered_ants)
-  lines <- ravemanager:::vanilla_report(result)
+  result <- set_up(none)
+  lines <- report(result)
   expect_identical(lines[[1]], "No RAVE installed without the RAVE installer was found for this account. R libraries looked at:")
   expect_identical(lines[2:4], paste0("  ", none$facts$lib_paths))
   expect_identical(lines[[5]], "Nothing was written or copied.")
   expect_identical(length(lines), 5L)
 
   blocked <- vanilla_world(ravemanager = FALSE)
-  result <- ravemanager:::vanilla_setup(blocked$installer, home = blocked$home, facts = blocked$facts,
-                                        ants = offered_ants, copy = function(from, to, timeout) "")
-  lines <- ravemanager:::vanilla_report(result)
+  result <- set_up(blocked, copy = function(from, to, timeout) "")
+  lines <- report(result)
   expect_identical(lines[[1]], paste("Found RAVE in the R library", blocked$library))
   expect_identical(lines[[2]], paste("Not saved:", plain(blocked$target)))
   expect_identical(lines[[3]], sprintf("  paths/library %s has no ravemanager package", blocked$library))
@@ -795,11 +890,11 @@ test_that("vanilla_report() lists the problems of a saved profile, failed copies
   locked <- locked_folder(world)
   write_settings(world, sprintf("data_dir: %s/data_dir", locked))
   unreadable <- structure(character(), problem = "Could not read the list of ANTs templates from rpyANTs: boom")
-  result <- ravemanager:::vanilla_setup(
-    world$installer, home = world$home, facts = world$facts, ants = unreadable,
+  result <- set_up(
+    world, ants = unreadable,
     copy = function(from, to, timeout) if (basename(to) == "bert") "the disk is full" else ""
   )
-  lines <- ravemanager:::vanilla_report(result)
+  lines <- report(result)
   expect_identical(lines[[2]], paste("Saved", plain(world$target)))
   at <- match("The profile has problems that stop a session until they are fixed:", lines)
   expect_false(is.na(at))
@@ -809,16 +904,38 @@ test_that("vanilla_report() lists the problems of a saved profile, failed copies
   expect_true(any(grepl("YAEL templates were left out: Could not read the list of ANTs templates", lines, fixed = TRUE)))
 })
 
+test_that("vanilla_report() names the data folders for user.dcf", {
+  world <- vanilla_world()
+  vanilla_templates(world)
+  dirs <- default_data_dirs(world)
+  lines <- report(set_up(world, with_library = FALSE), with_library = FALSE)
+  expect_identical(lines, c(
+    "No data of a RAVE installed without the RAVE installer was found for this account. Folders looked at:",
+    paste0("  ", unname(dirs)), "Nothing was written or copied."
+  ))
+  dir.create(dirs[["data"]], recursive = TRUE)
+  lines <- report(set_up(world, with_library = FALSE), with_library = FALSE)
+  expect_identical(lines[1:5], c(
+    "Found the data of a RAVE installed without the RAVE installer", paste("Saved", world$user_target),
+    paste0("  ", data_fields, ": ", unname(dirs))
+  ))
+  expect_true("  template brain bert: copied" %in% lines)
+})
+
 # ---- rave profile vanilla ----------------------------------------------------
 
 # cli_command() for `rave profile vanilla ...` in a vanilla world: the
 # installer's profile and the home folder are the world's, and a plain R
-# answers with the world's facts
-run_vanilla <- function(world, ..., env = parent.frame()) {
-  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = world$installer, HOME = world$home, .local_envir = env)
+# answers with the world's facts. `with_library`: as on macOS, else as on
+# Windows
+run_vanilla <- function(world, ..., with_library = TRUE, env = parent.frame()) {
+  use_home(world, env = env)
+  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = world$installer, .local_envir = env)
   testthat::local_mocked_bindings(
     plain_r_facts = function(...) world$facts,
     offered_template_names = function() list(threebrain = character(), ants = offered_ants),
+    vanilla_takes_library = function() with_library,
+    vanilla_profile_file = function() if (with_library) "local.dcf" else "user.dcf",
     .env = env
   )
   args <- c("profile", "vanilla", ...)
@@ -835,7 +952,6 @@ run_vanilla <- function(world, ..., env = parent.frame()) {
 }
 
 test_that("rave profile vanilla writes local.dcf, copies the template models and says so", {
-  skip_if_not_macos()
   world <- vanilla_world()
   vanilla_templates(world)
   res <- run_vanilla(world)
@@ -852,6 +968,23 @@ test_that("rave profile vanilla writes local.dcf, copies the template models and
   res <- run_vanilla(world)
   expect_identical(res$status, 0L)
   expect_match(res$out[[2]], "^Kept ")
+})
+
+test_that("on Windows rave profile vanilla writes user.dcf", {
+  world <- vanilla_world(rave = FALSE)
+  vanilla_templates(world)
+  res <- run_vanilla(world, with_library = FALSE)
+  expect_identical(res$status, 1L)
+  expect_match(res$out[[1]], "^No data of a RAVE installed without the RAVE installer was found")
+  dir.create(file.path(world$home, "rave_data", "raw_dir"), recursive = TRUE)
+  res <- run_vanilla(world, with_library = FALSE)
+  expect_identical(res$status, 0L, info = res$err)
+  expect_identical(res$out[[1]], "Found the data of a RAVE installed without the RAVE installer")
+  expect_identical(res$out[[2]], paste("Saved", plain(world$user_target)))
+  expect_true("  template brain bert: copied" %in% res$out)
+  profiles <- ravemanager:::list_profiles(world$installer, dirname(world$user_target))
+  expect_true("user (User)" %in% profiles$label)
+  expect_false("local (User)" %in% profiles$label)
 })
 
 test_that("rave profile vanilla --dry-run --json lists what it would do, and does nothing", {

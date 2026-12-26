@@ -207,8 +207,8 @@ job_check_add_subject <- function(words, options, ctx) {
 }
 
 # One subject for `rave subject install`: a folder or a .zip file on this
-# computer (a word that starts with / or ~, passed on expanded), a URL, or a
-# sample subject's name, one that `rave subject samples` lists
+# computer (a full path, or a word that starts with ~, passed on expanded), a
+# URL, or a sample subject's name, one that `rave subject samples` lists
 # (sample_subject_names()). A list that cannot be read (ravecore is missing)
 # is not used: `rave subject install` then decides, as add_template leaves it
 # to `rave template add`. The old page's texts, and add_template's for a
@@ -222,7 +222,7 @@ job_check_native_subject <- function(words) {
     stop("Choose a sample subject, or paste a URL, first.", call. = FALSE)
   }
   if (is_full_path(what) || startsWith(what, "~")) {
-    what <- path.expand(what)
+    what <- expand_own_home(what)
     if (!dir.exists(what)) {
       if (!grepl("[.]zip$", what, ignore.case = TRUE)) {
         stop(sprintf("%s is not a .zip file.", what), call. = FALSE)
@@ -233,7 +233,8 @@ job_check_native_subject <- function(words) {
     }
   } else if (!grepl("^https?://[^[:space:]]+$", what, ignore.case = TRUE)) {
     if (grepl("[.]zip$", what, ignore.case = TRUE)) {
-      stop(sprintf("Type the full path of the archive, starting with /: %s", what), call. = FALSE)
+      stop(sprintf("Type the full path of the archive, starting with %s: %s", full_path_start(), what),
+           call. = FALSE)
     }
     if (!plain_name(what)) {
       stop(sprintf(

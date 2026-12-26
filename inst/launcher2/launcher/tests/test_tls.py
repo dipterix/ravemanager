@@ -14,11 +14,12 @@ from unittest import mock
 from django.test import SimpleTestCase, override_settings
 
 from launcher import tls
-from launcher.tests.fake_broker import FakeBroker, TestCA, openssl
+from launcher.tests.fake_broker import FakeBroker, TestCA, needs_https, openssl
 
 DAY = 86400.0
 
 
+@needs_https
 class TlsCase(SimpleTestCase):
     @classmethod
     def setUpClass(cls):
@@ -380,6 +381,7 @@ class AddressTests(SimpleTestCase):
                  for name, addresses in mapping.items()}
         return mock.patch("psutil.net_if_addrs", return_value=items)
 
+    @needs_https
     def test_default_route_address(self):
         route = "   route to: default\ndestination: default\n  interface: en9\n      flags: <UP>"
         with self.fake_route(route), self.interfaces(

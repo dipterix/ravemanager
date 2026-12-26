@@ -20,9 +20,9 @@ td { padding: 0.2em 1em 0.2em 0; vertical-align: top; }
 <h1>RAVE @BUILD_ID@ with R @R_VERSION@</h1>
 
 <h2>Starting RAVE</h2>
-<p>Open RAVE from the Start menu. A window opens, and RAVE's launcher opens in your web browser: there you start and stop RAVE sessions. The launcher runs as long as its window is open. Sessions that it started go on without it.</p>
-<p>In a new Command Prompt or PowerShell window, <code>rave launcher</code> does the same. <code>rave start</code> opens RAVE itself, without the launcher, and <code>rave --help</code> lists the other commands.</p>
-<p>If RAVE does not start, its logs say why: they are in <code>%LOCALAPPDATA%\RAVE\Logs</code>, a folder <code>Session-*</code> for each session and <code>Jobs</code> for each job.</p>
+<p>Open RAVE from the Start menu. Its window shows RAVE's launcher, where you start and stop RAVE sessions. A session opens in your web browser. When you close the window, the launcher ends; while sessions are running, it asks whether to stop them too or to keep them running.</p>
+<p>In a new Command Prompt or PowerShell window, <code>rave launcher</code> opens the launcher in your web browser instead. <code>rave start</code> opens RAVE itself, without the launcher, and <code>rave --help</code> lists the other commands.</p>
+<p>If RAVE does not start, its logs say why. They are in <code>%LOCALAPPDATA%\RAVE\Logs</code>: <code>Launcher\launcher.log</code> for the launcher, a folder <code>Session-*</code> for each session and <code>Jobs</code> for each job.</p>
 
 <h2>Where things are</h2>
 <table>

@@ -4,6 +4,7 @@ an uninstall. The account's PATH is a scratch key of the registry here (RAVE_ENV
 import contextlib
 import hashlib
 import io
+import marshal
 import os
 import stat
 import subprocess
@@ -14,7 +15,8 @@ import winreg
 from pathlib import Path
 from unittest import mock
 
-from fixtures import RSCRIPT, ScratchTestCase, account_variables, link_folder, needs_r, postinstall, write
+from fixtures import (RSCRIPT, ScratchTestCase, account_variables, link_folder, needs_r, postinstall, small_python,
+                      write)
 from postinstall import PATH_LIST, PLACEHOLDER
 
 KEY = rf"Software\RaveTests-{os.getpid()}"
@@ -36,13 +38,11 @@ def printed(function, *arguments):
 
 
 class FileTests(ScratchTestCase):
-    def test_a_path_is_replaced_in_each_way_to_write_it_and_the_file_keeps_its_time(self):
+    def test_a_path_is_replaced_in_each_way_to_write_it(self):
         file = write(self.scratch / "settings.txt", 'json "C:\\\\old\\\\a", unix C:/old/b, plain C:\\old\\c, other C:\\older\n')
-        os.utime(file, ns=(10**18, 10**18 + 100))
         self.assertEqual(postinstall.replace_path(file, "C:\\old", "D:\\new folder"), 4)
         self.assertEqual(file.read_text(), 'json "D:\\\\new folder\\\\a", unix D:/new folder/b, plain D:\\new folder\\c, '
                                            'other D:\\new folderer\n')
-        self.assertEqual(os.stat(file).st_mtime_ns, 10**18 + 100)
         self.assertEqual(postinstall.replace_path(file, "C:\\absent", "D:\\x"), 0)
         self.assertEqual([path.name for path in self.scratch.iterdir()], ["settings.txt"])
 
@@ -182,6 +182,36 @@ class PathTests(unittest.TestCase):
             self.assertEqual(self.path()[0], r"C:\a;C:\b")
 
 
+class CompileTests(ScratchTestCase):
+    def test_each_python_that_is_there_compiles_its_own_modules_in_their_place(self):
+        root = self.scratch / "Programs dir" / "RAVE"
+        small, conda = root / "ExternBin" / "python", root / "ExternBin" / "conda"
+        environment = conda / "envs" / "rave-rpymat-conda-env"
+        for folder in (small, conda):
+            small_python(folder)
+        sources = [write(file, "def where():\n    return __file__\n") for file in (
+            small / "Lib" / "site-packages" / "django" / "a.py", root / "current" / "cli" / "rave_cli" / "b.py",
+            conda / "Lib" / "site-packages" / "conda" / "c.py", environment / "Lib" / "d.py")]
+        # A file for a package's own tests, such as numpy has
+        broken = write(conda / "Lib" / "site-packages" / "conda" / "broken.py", "print 'a'\n")
+
+        def compiled(source):
+            return list((source.parent / "__pycache__").glob(source.stem + ".*.pyc"))
+
+        said = printed(postinstall.compile_python, root)
+        self.assertEqual([len(compiled(source)) for source in (*sources, broken)], [1, 1, 1, 0, 0])
+        for folder in (small, conda):
+            self.assertIn(f"Compiled the modules of {folder} (", said)
+        self.assertNotIn(str(environment), said)
+        for source in sources[:3]:
+            self.assertEqual(marshal.loads(compiled(source)[0].read_bytes()[16:]).co_filename, str(source))
+
+        # One that takes too long is stopped (run()); the installation goes on
+        with mock.patch.object(postinstall, "run", return_value="none: stopped after 600 s"):
+            said = printed(postinstall.compile_python, root)
+        self.assertIn(f"Could not compile the modules of {conda} (exit status none: stopped after 600 s)", said)
+
+
 class WholeTests(ScratchTestCase):
     """install() and uninstall(), with a stand-in for R."""
 
@@ -203,7 +233,9 @@ class WholeTests(ScratchTestCase):
     def test_an_install_completes_the_files_then_asks_r_and_removes_the_old_rave_last(self):
         old = [write(self.root.with_name(name) / "x", "old").parent for name in ("RAVE.old1", "RAVE.old2")]
         other = write(self.root.with_name("RAVEN") / "x", "not RAVE's")
-        said, calls = self.install()
+        with mock.patch.object(postinstall, "compile_python") as compile_python:
+            said, calls = self.install()
+        compile_python.assert_called_once_with(self.root)
         profile = self.home / "AppData" / "Roaming" / "RAVE" / "profiles" / "default.dcf"
         self.assertIn(f"1 files name {self.root} now", said)
         self.assertIn(f"Made the profile {profile}", said)

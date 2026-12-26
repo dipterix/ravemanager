@@ -31,10 +31,13 @@ from launcher.frontend import (
 )
 from launcher.management.commands.runlauncher import serve_options
 from launcher.models import Toast
-from launcher.tests.fake_broker import CaddyStandIn, FakeBroker, TestCA
+from launcher.system import own_ports
+from launcher.tests.fake_broker import CaddyStandIn, FakeBroker, TestCA, needs_https
 
 DAY = 86400.0
 
+
+@needs_https
 class CaCase:
     @classmethod
     def setUpClass(cls):
@@ -66,6 +69,7 @@ class CaCase:
         return name
 
 
+@needs_https
 class CaddyConfigTests(SimpleTestCase):
     def test_listen_follows_host(self):
         self.assertEqual(caddy_listen("0.0.0.0", 8443), ":8443")
@@ -552,13 +556,12 @@ class HttpsRedirectTests(TestCase):
 
 
 class TrustedProxyTests(SimpleTestCase):
-    """A real waitress with runlauncher's serve_options()."""
+    """A real waitress with runlauncher's serve_options() and own_ports()."""
 
     def serve(self, host):
         from waitress.server import create_server
         port = free_port("127.0.0.1")
-        options = serve_options(host, port, 2)
-        server = create_server(echo_app, **options)
+        server = create_server(echo_app, **own_ports(serve_options(host, port, 2)))
 
         def run():
             try:

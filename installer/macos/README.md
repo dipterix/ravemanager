@@ -880,6 +880,9 @@ Both call `vanilla_setup()`.
 
 In `R/profiles.R`, `R/profile-pkg.R` and `R/profile-vanilla.R`. The `rave` command and the
 postinstall call some of them by name, so renaming one means changing those scripts too.
+What differs between macOS and Windows is in `R/system-helpers.R` (for the launcher, in
+`inst/launcher2/launcher/system.py`); this README tells the macOS side, and
+`installer/windows/README.md` and `installer/windows/windows-notes.md` the Windows one.
 
 | Function | Role |
 | --- | --- |
@@ -894,7 +897,7 @@ postinstall call some of them by name, so renaming one means changing those scri
 | `profile_r_dirs()`, `ensure_profile_r_dirs()` | The folders a profile names for R's own files, and making them (one that can't be used is left out, with a warning). |
 | `current_r_dir()`, `account_r_dir()` | R's folder of one kind as it is now, and as the account has it without a profile. |
 | `pkg_profile_env()` | The variables the `rave` command gets from a profile; `rave run` sets them. |
-| `write_env_records()` | Writes those variables for `rave run`, as NUL-terminated records. |
+| `write_env_records()` | Writes those variables for `rave run`, as NUL-terminated records, to standard output or a file. |
 | `check_pkg_python()` | The check behind `rave configure python`. |
 | `merge_profile_fields()` | Adds missing fields at install time. |
 | `ensure_runtime_dir()` | Makes the runtime folder, or picks the fallback. |
@@ -913,7 +916,13 @@ A standalone bash script: `installer/macos/payload/bin/rave` in this repository,
 as `<build>/bin/rave`, and reached from `/usr/local/bin/rave` through
 `/Applications/rave/current/bin/rave`. It ships only in the pkg; Homebrew's
 `inst/shell/rave` doesn't change (decision 5); `inst/shell/launcher.R` gains only
-`--session=<id>` (below). The script:
+`--session=<id>` (below), and hands docopt its words, because on Windows docopt breaks
+the ones with a space when it reads them itself.
+
+Windows has the same command in Python, `installer/cli/` (standard library only; see
+`installer/windows/windows-notes.md`). Both have the same commands, R code and exit statuses,
+and, but for a few words on Windows, the same messages. A change to one belongs in the other;
+`installer/tests/cli/test-rave.R` tests both. What follows is about the script. It:
 
 - finds its build by resolving its own path, links included (a `readlink` loop, without
   `-f`), and reads `BUILD`; `RAVE_BUILD_DIR` names another build instead, so the script
@@ -1936,7 +1945,8 @@ notary variables of Inputs (`build.sh` gives `RAVE_SIGN_KEYCHAIN` its default wh
 not set), `RAVE_BUILD_RETRY_WAIT`, `RAVE_BUILD_XCRUN`, `RAVE_BUILD_SPCTL` and
 `RAVE_BUILD_PRODUCTBUILD`. R steps run as `<CRAN's Rscript> --vanilla steps/<stage>.R`,
 shell steps as `/bin/bash steps/<stage>.sh`, both in `$BUILD`; R steps `source()` the
-helpers.
+helpers. Steps `library` and `assets` are the ones in `installer/common/steps/`, which the
+Windows build runs too: those in `steps/` only `source()` them.
 
 R's temporary folder, the steps' `TMPDIR`, is not in the build folder. R refuses to start
 when that folder's path has a space or a tab (`Fatal error: 'R_TempDir' contains space`),
@@ -2063,7 +2073,9 @@ already there is used again. The log has every downloaded file's SHA-256.
      `ravepipeline::pipeline_install_local(<unpacked archive>, to = "default", set_default = TRUE)`,
      with `RAVE_TESTING=TRUE` so ravepipeline doesn't install the pipelines' R
      dependencies (it would install them from the internet, through `remotes`, which
-     ravepipeline imports; `rave update` relies on that);
+     ravepipeline imports; `rave update` relies on that). A file that cannot be copied stops
+     the stage. ravepipeline copies the folder that holds the archive's too, so the second
+     copy of the pipelines this leaves in `R/raveio` is removed;
    - unpacks each template with `threeBrain::download_template_subject()` from its
      downloaded zip (a `file://` URL), deletes the `<name>_fs.zip` it leaves behind, and
      loads each once with `threeBrain::merge_brain()`, which makes what a first load would
@@ -2211,10 +2223,11 @@ already there is used again. The log has every downloaded file's SHA-256.
      gets `R/zzz.R`). In a real install those copies belong to the account and are
      writable; copies of read-only files would not be, and the start would fail for a
      reason a real install does not have.
-   - (f) Python: the environment's `bin/python`, run isolated (`python -I`) and offline,
-     imports numpy, scipy.optimize, h5py, nibabel, mne, pynwb and ants
-     (`python_check_modules`); `pip check` passes, so no package lacks a dependency; and
-     Jupyter's R kernel is registered inside the environment (`python_env_problems()`);
+   - (f) Python: the environment's `bin/python`, run isolated and offline (`python -I -B`:
+     it writes no `.pyc` files into what ships), imports numpy, scipy.optimize, h5py,
+     nibabel, mne, pynwb and ants (`python_check_modules`); `pip check` passes, so no
+     package lacks a dependency; and Jupyter's R kernel is registered inside the environment
+     (`python_env_problems()`);
    - (g) Node.js: `roots/nodejs/bin/node --version` reports `NodeVersion`
      (`node_version_problem()`);
    - (h) entitlements, only when the roots are signed (state `Signed: true`): every program
@@ -2484,7 +2497,9 @@ on the machine that built it.
 
 ### Build helpers
 
-In `installer/macos/R/helpers.R`:
+In `installer/macos/R/helpers.R`, and, for what the Windows build uses too, in
+`installer/common/R/helpers.R`, which the first one loads. Where the two systems need a way
+of their own, a helper in `common` checks for it (`build_on_windows()`); the steps never ask.
 
 - `cran_r_pkg_url(r_version, mirror = "https://cloud.r-project.org")`: the URL of CRAN's R
   pkg (see R versions).
@@ -2517,7 +2532,9 @@ For the steps:
   `check_loads()`, `smoke_layout()`, `smoke_snapshot()`, `snapshot_changes()`,
   `smoke_start()`, `http_status()`, `stop_process_tree()`, and for gates (f) to (h)
   `python_env_problems()` (with `python_check_modules`), `node_version_problem()` and
-  `entitlement_problems()`;
+  `entitlement_problems()`; gates (b), (c), (d), (f) and (g) are `check_library_loads()`,
+  `check_ravemanager()`, `check_pandoc()`, `check_python_env()` and `check_node()`, each of
+  which returns whether it passed and its line of the summary;
 - stage `buildtools`: `macos_darwin_major()`, `buildtools_repo()`, `buildtools_resolve()`,
   `tar_entries_outside()`, `buildtools_unpack()`, `pkg_signature_check()`;
 - stage `pkg`: `write_pkg_documents()` (the Distribution and the screens, from the state;
@@ -2646,9 +2663,9 @@ Two workflows, both on GitHub's `macos-15` runners (Apple silicon):
   `installer/`, ravemanager's `R/` or `inst/shell/`, `DESCRIPTION`, `.Rbuildignore` or
   these workflows, and when started by hand. The installer workflow also calls it (job
   `unit-tests`), because the pkg ships this checkout's ravemanager. It installs testthat,
-  withr, httpuv, yaml, docopt and rave first, and fails if one is missing, because the
-  tests would skip without them. It runs `installer/tests/starter.R installer` and
-  `launcher` (the runner has no Python with Django, so the launcher target skips launcher
+  withr, httpuv, yaml, docopt and rave first, and fails if one of them or Python 3 is
+  missing, because the tests would skip without them. It runs
+  `installer/tests/starter.R installer` and `launcher` (the runner has no Python with Django, so the launcher target skips launcher
   2's Django tests), then ravemanager's own tests. The starter installs the checkout into
   a temporary library: some tests start R processes of their own (`test-launcher.R` runs
   `inst/shell/launcher.R`, which calls `packageVersion("ravemanager")`, and
@@ -2902,15 +2919,15 @@ In `installer/macos/`:
 | --- | --- |
 | `build.sh` | options, stage runner, hermetic environment, R-minor guard |
 | `pins.dcf` | the pinned pandoc, Python, Miniforge, Node.js and Caddy versions (with the SHA-256 of Miniforge's installer and of Node.js's and Caddy's tarballs), repositories, templates, libraries for compiling and gfortran pkg |
-| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/caddy.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 9 |
+| `steps/r.sh`, `steps/library.R`, `steps/assets.R`, `steps/pandoc.sh`, `steps/python.R`, `steps/nodejs.sh`, `steps/caddy.sh`, `steps/info.R`, `steps/check.R` | stages 1 to 9 (`library.R` and `assets.R` run the ones in `installer/common/steps/`) |
 | `steps/app.sh`, `steps/buildtools.R`, `steps/pkg.sh` | stages 10, 11 and 13 |
 | `steps/sign.R`, `steps/notarize.sh` | stages 12 and 14 |
 | `entitlements/conda.plist`, `entitlements/node.plist` | the entitlements stage `sign` gives the programs under `roots/conda`, and a `node` it signs itself |
 | `ci/lib.sh` | functions the CI scripts share; `ci_require_runner` stops them anywhere but on GitHub's own runners |
 | `ci/setup-signing.sh` | CI jobs `build` (`sign`: the certificates) and `notarize` (`notarize`: the notary key), from the repository's secrets |
 | `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names |
-| `R/helpers.R` | build helpers |
-| `payload/bin/rave` | the pkg's `rave` command |
+| `R/helpers.R` | build helpers; those that the Windows build uses too are in `installer/common/R/helpers.R` |
+| `payload/bin/rave` | the pkg's `rave` command (the same command in Python, for Windows, is `installer/cli/`) |
 | `rave-debug.sh` | for debugging: runs this checkout's `payload/bin/rave` on a vanilla RAVE install (R, `ravemanager::install()`, `configure_python()`), with no build; its values to fill in, and what it keeps in `~/Library/Caches/org.R-project.R/R/ravemanager/debug`, are at its top |
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
@@ -2923,7 +2940,9 @@ In `installer/macos/`:
 
 Outside this folder: ravemanager's `R/profiles.R` and `R/profile-pkg.R` (the profile
 support), with tests in `installer/tests/common/test-profile-dcf.R` and
-`installer/tests/common/test-profile-pkg.R`; the tests of the installer and the launchers,
+`installer/tests/common/test-profile-pkg.R`; `installer/common/`, the steps and helpers of
+the build that the Windows installer (`installer/windows/`) uses too; `installer/cli/`, the
+`rave` command in Python, which Windows has; the tests of the installer and the launchers,
 `installer/tests/` (see "Tests"); RAVE's logo, `installer/rave-logo.icns` (the app's
 icon); and the workflows `.github/workflows/macos-installer.yaml` and
 `.github/workflows/macos-installer-tests.yaml` (see "CI").
@@ -2933,21 +2952,30 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
 - The tests of the installer, the `rave` command and the launchers are in
   `installer/tests/`, which R CMD check never reads (`installer/` is in `.Rbuildignore`):
   `macos/` holds the tests that run only on macOS (this installer's `test-helpers.R`,
-  `test-rave-script.R`, `test-build.R`, `test-scripts.R`, `test-ci.R` and their
-  `helper-fake-root.R` and `swift/`, and `test-rave-cli.R`), `common/` the others (the
-  `rave` command's `test-cli*.R` and `helper-cli.R`, the profiles, `install()` and the
-  launchers). From the repository root:
+  `test-build.R`, `test-scripts.R`, `test-ci.R` and their `helper-fake-root.R` and
+  `swift/`, and `test-rave-cli.R`), `cli/` those of the `rave` command (`test-rave.R`, with
+  `helper-fake-root.R`, which lays out a small installation, and `fake_rscript.py`, a
+  stand-in for Rscript), `windows/` those of the Windows installer, in Python (see
+  `installer/windows/README.md`), `common/` the others (`test-cli*.R` and `helper-cli.R` for
+  the R code behind `rave`, `test-build-helpers.R` for the helpers that both builds share, the
+  profiles, `install()` and the launchers). From the repository root:
   `npm run test:installer` (or `Rscript installer/tests/starter.R installer`) runs
   `common/` except `test-launcher*.R`, in one R with this checkout loaded, then each file
-  of `macos/` in an R of its own (on macOS only); `npm run test:launcher` (or
+  of `cli/` and `macos/` in an R of its own. On macOS `cli/` runs twice, for the script and
+  for the command in Python (`RAVE_TEST_COMMAND`, `bash` or `python`). `macos/` runs on macOS
+  only and `windows/` on Windows only, the others on both (see
+  `installer/windows/windows-notes.md`, "Tests on Windows"). The R tests' stand-ins need
+  Python 3: `RAVE_TEST_PYTHON`, else the `python3` on `PATH`; without it their tests are
+  skipped. `npm run test:launcher` (or
   `Rscript installer/tests/starter.R launcher`) runs `common/test-launcher*.R`, then
   launcher 2's Django tests (`manage.py test launcher` in `inst/launcher2`, with a scratch
   `RAVE_LAUNCHER2_HOME` and no other `RAVE_LAUNCHER2_*` variables) with the Python
   in `RAVE_TEST_PYTHON`, else `/Applications/rave/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python`
   (skipped when neither exists). The starter runs the R tests offline (dead proxy), with
   `NOT_CRAN=true` and without `TEST_INSTALLATION`, after installing this checkout into a
-  temporary library that comes first in `R_LIBS`, for the tests that start R processes of
-  their own; R's library is not touched. It names what failed and ends with status 1.
+  temporary library that comes first in `R_LIBS` and that `RAVE_TEST_LIBRARY` names, for the
+  tests that start R processes of their own; R's library is not touched. It names what
+  failed and ends with status 1.
   One file: `testthat::test_file("installer/tests/macos/<file>")`.
 - ravemanager's own tests (`tests/testthat`, the ones R CMD check runs):
   `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The workflow

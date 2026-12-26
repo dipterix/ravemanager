@@ -20,7 +20,9 @@ the address of the launcher changed; default is true}
 
 \item{rave}{path of the \code{rave} command; the default is the
 environment variable \verb{RAVE_CLI} when it is not empty, otherwise
-\code{/Applications/rave/current/bin/rave}}
+\code{/Applications/rave/current/bin/rave}, or on \verb{Windows}
+\code{bin/rave.exe} in the folder of the 'RAVE' installer (by default
+\verb{Programs/RAVE} in the account's local application data)}
 
 \item{python}{path of the Python executable; the default \code{NULL} is
 the Python of the environment of \pkg{rpymat}}
@@ -28,13 +30,14 @@ the Python of the environment of \pkg{rpymat}}
 \item{home}{folder where the launcher keeps its data; the default is the
 environment variable \verb{RAVE_LAUNCHER2_HOME} when it is not empty,
 otherwise the \code{launcher2} folder in the 'RAVE' folder of the
-account's application support}
+account's application support (on \verb{Windows}, of its local application
+data)}
 
 \item{caddy}{path of the \verb{Caddy} program, which serves the launcher
 over \verb{HTTPS}; the default \code{NULL} is
 \file{/Applications/rave/ExternBin/caddy/caddy} when it exists, otherwise
-the \code{caddy} on the search path; without one, the launcher serves
-\verb{HTTP} only}
+the \code{caddy} on the search path; without one, and for now always on
+\verb{Windows}, the launcher serves \verb{HTTP} only}
 
 \item{restart}{whether to run the launcher again inside this call when it
 exits with status 75 (Restart); when \code{FALSE}, return \code{75L} so a

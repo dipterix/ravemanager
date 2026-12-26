@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from helpers import fail, fetch, read_dcf, remove_tree  # noqa: E402
 
-STAGES = ["r", "library", "assets", "pandoc", "nodejs", "python", "conda", "info", "sign", "check", "setup"]
+STAGES = ["r", "library", "assets", "pandoc", "nodejs", "python", "conda", "app", "info", "sign", "check", "setup"]
 R_RELEASE_URL = "https://cloud.r-project.org/src/base/VERSION-INFO.dcf"
 # Windows' own programs stop at paths over 259 characters. The longest one in a build (a
 # font of jupyterlab, in roots/conda) takes 197 after the build folder.
@@ -182,7 +182,7 @@ class Build:
             # R's "~" is R_USER
             "USERPROFILE": home, "HOME": home, "R_USER": home, "USERNAME": getpass.getuser(),
             "APPDATA": home / "AppData" / "Roaming", "LOCALAPPDATA": home / "AppData" / "Local",
-            # A .pyc file that a run of Python leaves would name the build folder
+            # The setup makes the .pyc files, as they name the folder that they were made in
             "LANGUAGE": "en", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
             "R_LIBS_USER": nothing, "R_LIBS_SITE": nothing, "R_PKG_CACHE_DIR": self.dir / "cache",
             "PKG_USE_BIOCONDUCTOR": "false", "PKG_SYSREQS": "false", "PKG_SYSREQS_DB_UPDATE": "false",
@@ -209,7 +209,8 @@ class Build:
         return {**variables, **{name: os.environ[name] for name in PASSTHROUGH if name in os.environ}}
 
     def make_folders(self):
-        roots = [f"roots/{name}" for name in ("build/library", "shared", "pandoc", "conda", "nodejs", "r", "python", "bin")]
+        roots = [f"roots/{name}" for name in ("build/library", "shared", "pandoc", "conda", "nodejs", "r", "python", "bin",
+                                              "app")]
         for name in ("logs", "state", "cran", "downloads", "cache", "tools-lib", "smoke", "out", "tmp",
                      "home/AppData/Roaming", "home/AppData/Local", *roots):
             (self.dir / name).mkdir(parents=True, exist_ok=True)

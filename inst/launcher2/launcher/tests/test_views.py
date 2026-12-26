@@ -31,6 +31,7 @@ from launcher.models import (
 )
 from launcher.poller import ChangeConfirmer, apply_status, set_poller
 from launcher.tests.fakes import canned, make_fake_rave
+from launcher.views import remote_text
 
 User = get_user_model()
 
@@ -497,7 +498,7 @@ class ViewTests(TestCase):
         before = Toast.objects.create(level="info", text="before", user=self.alice)
         # rave's message for a session on 0.0.0.0, and the poller's own text
         message = (f"{S2} runs at http://127.0.0.1:18002/. Other computers on the network can "
-                   "open it on port 18002 of this Mac.")
+                   "open it on port 18002 of this computer.")
         own = f"{S2} runs at http://127.0.0.1:18002/."
         for text in (message, own):
             Toast.objects.create(level="success", text=text, user=self.alice)
@@ -505,7 +506,7 @@ class ViewTests(TestCase):
                                  HTTP_HOST="testserver:8000").json()
         self.assertEqual([toast["text"] for toast in data["toasts"]], [
             f"{S2} runs at http://testserver:18002/. Other computers on the network can open it"
-            " on port 18002 of this Mac.",
+            " on port 18002 of this computer.",
             f"{S2} runs at http://testserver:18002/."])
         # a URL that is not this Mac's own loopback is left as rave wrote it
         mine = Toast.objects.create(level="success", user=self.alice,
@@ -514,9 +515,17 @@ class ViewTests(TestCase):
                                  HTTP_HOST="testserver:8000").json()
         self.assertEqual([toast["text"] for toast in data["toasts"]],
                          [f"{S2} runs at http://192.168.1.20:18002/."])
-        # on this Mac nothing changes
+        # on this computer nothing changes
         data = self.client.get("/state/", {"after": before.pk}).json()
         self.assertEqual([toast["text"] for toast in data["toasts"]][:2], [message, own])
+
+    def test_the_https_address_replaces_the_network_hint(self):
+        # "of this Mac": what a job made before RAVE ran on Windows says
+        for where in ("computer", "Mac"):
+            text = (f"{S2} runs at http://127.0.0.1:18002/. Other computers on the network can "
+                    f"open it on port 18002 of this {where}.")
+            self.assertEqual(remote_text(text, None, https_base="https://x.example.org"),
+                             f"{S2} runs at https://x.example.org/s/{S2}/.")
 
     def test_a_start_queues_an_action_and_answers_202_without_running_rave(self):
         response = self.client.post("/apps/start/", {"profile": LAB, "host": "127.0.0.1",
@@ -1124,21 +1133,18 @@ class ViewTests(TestCase):
             request_exit.assert_called_once_with(75)
         self.assertEqual(self.client.post("/configuration/restart/").status_code, 404)
 
-    def test_open_folder_runs_open_only_for_the_owner_on_this_mac(self):
+    def test_open_folder_opens_it_only_for_the_owner_on_this_computer(self):
         folder = self.home / "RAVE sessions" / S1
         folder.mkdir(parents=True)
         Session.objects.filter(id=S1).update(path=str(folder))
         Session.objects.filter(id=S2).update(path=str(folder))
         root = User.objects.create_superuser("root", password="pw")
-        with mock.patch("launcher.system.subprocess.Popen") as popen:
+        with mock.patch("launcher.views.open_folder") as opened:
             response = self.client.post("/apps/reveal/", {"session": S1})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {"text": f"Opened {folder}."})
-            self.assertEqual(popen.call_count, 1)
-            self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", str(folder)])
-            popen.return_value.wait.assert_not_called()
-            popen.return_value.communicate.assert_not_called()
-            # not on this Mac: a person, or a superuser signed in from
+            opened.assert_called_once_with(str(folder))
+            # not on this computer: a person, or a superuser signed in from
             # elsewhere, whatever the headers say
             for client in (self.remote(), self.remote(root)):
                 response = client.post("/apps/reveal/", {"session": S2},
@@ -1152,7 +1158,7 @@ class ViewTests(TestCase):
             self.assertEqual(response.json(), {"error": "No session session-x."})
             response = self.client.post("/apps/reveal/", {"session": S3})
             self.assertEqual(response.status_code, 404)
-            self.assertEqual(popen.call_count, 1)
+            self.assertEqual(opened.call_count, 1)
 
     def test_pages_load_nothing_from_outside_the_launcher(self):
         Session.objects.all().delete()

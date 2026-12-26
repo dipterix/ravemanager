@@ -1,13 +1,34 @@
-# start_launcher2() with stand-ins: a bash "python" and a bash "rave", both
-# files in scratch folders. Nothing here runs the real Python, rave or network.
+# start_launcher2() with stand-ins, files in scratch folders: a `rave` that
+# does nothing, and a bash "python" that notes how it was run. Windows runs no
+# bash: there a real Python (test_python()) runs a stand-in manage.py that
+# notes the same. Nothing here runs the real launcher, rave or network.
+
+# What the stand-in manage.py of Windows does, as the bash "python" does it
+launcher2_manage_code <- c(
+  "import os, sys",
+  "def value(name):",
+  "    return os.environ.get(name, '')",
+  "with open(value('FAKE_PY_TRACE'), 'a', encoding='utf-8', newline='\\n') as trace:",
+  "    print('python:', sys.orig_argv[0].replace('\\\\', '/'), file=trace)",
+  "    print('args:', *sys.orig_argv[1:], file=trace)",
+  "    for key, name in {'home': 'HOME', 'rave': 'RAVE', 'caddy': 'CADDY', 'assets': 'ASSETS', 'zone': 'TIME_ZONE',",
+  "                      'comments': 'COMMENTS', 'vanilla': 'VANILLA_COMMENTS'}.items():",
+  "        print(key + ':', value('RAVE_LAUNCHER2_' + name), file=trace)",
+  "    print('nobytecode:', value('PYTHONDONTWRITEBYTECODE'), file=trace)",
+  "    print('#end', file=trace)",
+  "with open(value('FAKE_PY_STATUSES'), encoding='utf-8') as file:",
+  "    status, *rest = file.read().split()",
+  "with open(value('FAKE_PY_STATUSES'), 'w', encoding='utf-8') as file:",
+  "    file.write(' '.join(rest))",
+  "sys.exit(int(status))"
+)
 
 launcher2_fixture <- function(env = parent.frame()) {
-  skip_on_os("windows")
   home <- cli_test_home()
   tools_dir <- file.path(home, "tools")
   dir.create(tools_dir)
-  python <- file.path(tools_dir, "python")
-  writeLines(c(
+  python <- if (test_on_windows()) test_python() else file.path(tools_dir, "python")
+  if (!test_on_windows()) writeLines(c(
     "#!/bin/bash",
     "if [ \"$1 $2 $3 $4\" = \"-B -E -s -c\" ]; then",
     "  echo \"$FAKE_PY_MISSING\"",
@@ -31,11 +52,10 @@ launcher2_fixture <- function(env = parent.frame()) {
     "mv \"$FAKE_PY_STATUSES.tmp\" \"$FAKE_PY_STATUSES\"",
     "exit \"${status:-0}\""
   ), python)
-  rave <- file.path(tools_dir, "rave")
-  writeLines(c("#!/bin/bash", "exit 0"), rave)
-  Sys.chmod(c(python, rave), "0755")
+  if (!test_on_windows()) Sys.chmod(python, "0755")
+  rave <- echo_program("rave", "rave", tools_dir)
   manage <- file.path(tools_dir, "manage.py")
-  writeLines("# stand-in", manage)
+  writeLines(if (test_on_windows()) launcher2_manage_code else "# stand-in", manage)
   assets <- file.path(home, c("bootstrap", "fontawesome", "shidashi"))
   names(assets) <- basename(assets)
   for (d in assets) dir.create(d)
@@ -64,6 +84,12 @@ launcher2_fixture <- function(env = parent.frame()) {
     launcher2_assets = function() assets,
     .env = env
   )
+  if (test_on_windows()) {
+    # The Python that runs the tests need not have Django
+    testthat::local_mocked_bindings(launcher2_missing_modules = function(python, modules) {
+      strsplit(Sys.getenv("FAKE_PY_MISSING"), " ", fixed = TRUE)[[1]]
+    }, .env = env)
+  }
   list(home = home, python = python, rave = rave, manage = manage, assets = assets,
        trace = trace,
        statuses = function(x) writeLines(as.character(x), statuses),
@@ -134,15 +160,28 @@ test_that("start_launcher2(restart = FALSE) returns invisible 75L instead of loo
 test_that("pkg_start_launcher() sets record env vars and removes launcher.dcf only when Pid matches", {
   fx <- launcher2_fixture()
   fx$statuses(0)
-  writeLines(c(
-    "#!/bin/bash",
-    "if [ \"$1 $2 $3 $4\" = \"-B -E -s -c\" ]; then exit 0; fi",
-    "mkdir -p \"$(dirname \"$RAVE_LAUNCHER2_RECORD\")\"",
-    "printf 'Pid: %s\\nPort: 18765\\nURL: http://127.0.0.1:18765/\\nBuild: %s\\n' \"$RAVE_LAUNCHER2_OWNER_PID\" \"$RAVE_LAUNCHER2_BUILD\" > \"$RAVE_LAUNCHER2_RECORD\"",
-    "echo \"$DJANGO_SETTINGS_MODULE\" > \"$FAKE_PY_TRACE\"",
-    "exit 0"
-  ), fx$python)
-  Sys.chmod(fx$python, "0755")
+  if (test_on_windows()) {
+    writeLines(c(
+      "import os",
+      "record = os.environ['RAVE_LAUNCHER2_RECORD']",
+      "os.makedirs(os.path.dirname(record), exist_ok=True)",
+      "with open(record, 'w') as file:",
+      "    print('Pid:', os.environ['RAVE_LAUNCHER2_OWNER_PID'], file=file)",
+      "    print('Port: 18765\\nURL: http://127.0.0.1:18765/\\nBuild:', os.environ['RAVE_LAUNCHER2_BUILD'], file=file)",
+      "with open(os.environ['FAKE_PY_TRACE'], 'w') as file:",
+      "    print(os.environ['DJANGO_SETTINGS_MODULE'], file=file)"
+    ), fx$manage)
+  } else {
+    writeLines(c(
+      "#!/bin/bash",
+      "if [ \"$1 $2 $3 $4\" = \"-B -E -s -c\" ]; then exit 0; fi",
+      "mkdir -p \"$(dirname \"$RAVE_LAUNCHER2_RECORD\")\"",
+      "printf 'Pid: %s\\nPort: 18765\\nURL: http://127.0.0.1:18765/\\nBuild: %s\\n' \"$RAVE_LAUNCHER2_OWNER_PID\" \"$RAVE_LAUNCHER2_BUILD\" > \"$RAVE_LAUNCHER2_RECORD\"",
+      "echo \"$DJANGO_SETTINGS_MODULE\" > \"$FAKE_PY_TRACE\"",
+      "exit 0"
+    ), fx$python)
+    Sys.chmod(fx$python, "0755")
+  }
   record <- file.path(fx$home, "Library", "Logs", "RAVE", "Launcher", "launcher.dcf")
   res <- testthat::with_mocked_bindings(
     ravemanager:::pkg_start_launcher(
@@ -168,34 +207,32 @@ test_that("pkg_start_launcher() sets record env vars and removes launcher.dcf on
 test_that("start_launcher2() passes on absolute paths: ~ expanded, relative ones from the working folder, links kept", {
   fx <- launcher2_fixture()
   fx$statuses(c(0, 0))
-  # "~" is a scratch home whose name has a space; its tools folder is a link
+  # "~" is a scratch home whose name has a space; its two folders are links
   # to the fixture's
   user_home <- file.path(fx$home, "home with space")
   dir.create(user_home)
-  expect_true(file.symlink(dirname(fx$rave), file.path(user_home, "tools")))
-  old_home <- Sys.getenv("HOME", unset = NA)
-  old_wd <- getwd()
-  on.exit({
-    if (is.na(old_home)) Sys.unsetenv("HOME") else Sys.setenv(HOME = old_home)
-    setwd(old_wd)
-  }, add = TRUE)
-  Sys.setenv(HOME = user_home)
-  start_launcher2(rave = "~/tools/rave", python = "~/tools/python", home = "~/launcher data")
+  ravemanager:::link_folder(dirname(fx$rave), file.path(user_home, "tools"))
+  ravemanager:::link_folder(dirname(fx$python), file.path(user_home, "env"))
+  rave <- basename(fx$rave)
+  python <- basename(fx$python)
+  asNamespace("withr")$local_envvar(home_vars(user_home))
+  asNamespace("withr")$local_dir(getwd())
+  start_launcher2(rave = file.path("~/tools", rave), python = file.path("~/env", python), home = "~/launcher data")
   r <- fx$runs()[[1]]
   # a link stays as given: /Applications/rave/current is one, and so is the
   # python of a virtual environment
-  expect_identical(unname(r[["python"]]), file.path(user_home, "tools", "python"))
-  expect_identical(unname(r[["rave"]]), file.path(user_home, "tools", "rave"))
+  expect_identical(unname(r[["python"]]), file.path(user_home, "env", python))
+  expect_identical(unname(r[["rave"]]), file.path(user_home, "tools", rave))
   expect_identical(unname(r[["home"]]), file.path(user_home, "launcher data"))
   expect_true(dir.exists(file.path(user_home, "launcher data")))
   # relative paths: rave runs `rave` in its data folder, so they would not
   # be found there
   setwd(user_home)
   wd <- getwd()
-  start_launcher2(rave = "tools/rave", python = "tools/python", home = "data here")
+  start_launcher2(rave = file.path("tools", rave), python = file.path("env", python), home = "data here")
   r <- fx$runs()[[2]]
-  expect_identical(unname(r[["python"]]), file.path(wd, "tools", "python"))
-  expect_identical(unname(r[["rave"]]), file.path(wd, "tools", "rave"))
+  expect_identical(unname(r[["python"]]), file.path(wd, "env", python))
+  expect_identical(unname(r[["rave"]]), file.path(wd, "tools", rave))
   expect_identical(unname(r[["home"]]), file.path(wd, "data here"))
   expect_true(dir.exists(file.path(wd, "data here")))
 })
@@ -252,10 +289,10 @@ test_that("start_launcher2() gives the launcher R's time zone and both comment f
   Sys.setenv(RAVE_LAUNCHER2_COMMENTS = "/somewhere/comments", RAVE_LAUNCHER2_VANILLA_COMMENTS = "~/elsewhere")
   start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
   runs <- fx$runs()
-  home <- Sys.getenv("HOME")
+  home <- ravemanager:::account_home()
   expect_identical(unname(runs[[1]][["zone"]]), launcher2_time_zone())
   expect_identical(unname(runs[[1]][["comments"]]), file.path(rave_paths(home)$support, "comments"))
-  expect_identical(unname(runs[[1]][["vanilla"]]), file.path(home, "rave_data", "comment_dir"))
+  expect_identical(unname(runs[[1]][["vanilla"]]), file.path(ravemanager:::vanilla_rave_data(home), "comment_dir"))
   expect_identical(unname(runs[[2]][["comments"]]), "/somewhere/comments")
   expect_identical(unname(runs[[2]][["vanilla"]]), "~/elsewhere")
 })
@@ -285,6 +322,13 @@ test_that("launcher2_time_zone() is R's zone; launcher2_comment_dirs() leaves th
     launcher2_comment_dirs(home = home),
     c(launcher = file.path(rave_paths(home)$support, "comments"), vanilla = "/named")
   )
+})
+
+test_that("launcher2_missing_modules() gives the modules a Python does not import", {
+  python <- test_python()
+  expect_identical(ravemanager:::launcher2_missing_modules(python, c("json", "no_such_module", "os", "nor_this_one")),
+                   c("no_such_module", "nor_this_one"))
+  expect_identical(ravemanager:::launcher2_missing_modules(python, c("json", "os")), character())
 })
 
 test_that("start_launcher2() names the Python packages that do not import", {

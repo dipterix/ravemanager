@@ -9,7 +9,7 @@ Caddy installed, a thread requests a certificate meanwhile
 (frontend.first_start()); without Caddy, HTTPS stays auto until a start
 that has it.
 The browser opens the URL (OpenBrowser yes and no --no-browser): the HTTPS
-one when Caddy runs and the name resolves to this Mac, else the HTTP one.
+one when Caddy runs and the name resolves to this computer, else the HTTP one.
 After a Restart (--restarted: start_launcher2() gives it to each run after
 exit status 75) it opens only when that URL is not the last run's, which
 the lock file still holds, as the page that asked for the restart
@@ -38,7 +38,9 @@ from launcher.dcf import DcfFile, LauncherSettings, free_port
 from launcher.frontend import first_start, get_frontend
 from launcher.models import Action
 from launcher.poller import get_poller
-from launcher.system import catch_stop, https_supported, lock_file, owner_username
+from launcher.system import (
+    catch_stop, https_supported, lock_file, own_ports, owner_username,
+)
 from launcher.tls import load_identity, resolves_to
 
 # Replaced by the tests.
@@ -232,11 +234,12 @@ class Command(BaseCommand):
                                  daemon=True).start()
             from launcher2.wsgi import application
             try:
-                serve(application, **serve_options(config.host, port, config.threads))
+                serve(application, **own_ports(
+                    serve_options(config.host, port, config.threads)))
             except OSError:
                 self.stderr.write(
                     f"Port {port} of {config.host} is in use, or that address is not this "
-                    f"Mac's. Change Host or Port in {config.path} (an empty Port picks a "
+                    f"computer's. Change Host or Port in {config.path} (an empty Port picks a "
                     "free one), then start the launcher again.")
                 self.stderr.flush()
                 sys.exit(1)

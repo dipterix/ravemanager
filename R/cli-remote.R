@@ -2,13 +2,12 @@
 # `/api/v1/...` REST endpoints, backed by encrypted 0600 per-user DCF token
 # files in `<launcher2_home>/tokens/` (matching inst/launcher2/launcher/tokens.py).
 #
-# Base R + jsonlite + openssl (openssl_program(), R/system-helpers.R) +
-# /usr/bin/curl. Internal.
+# Base R + jsonlite + openssl + curl. openssl is the program
+# (openssl_program(), R/system-helpers.R), or the R package of that name where
+# there is no such program, as on Windows; curl is a program (curl_program()).
+# Internal.
 
 remote_name_pattern <- "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-remote_curl_bin <- function() {
-  if (file.exists("/usr/bin/curl")) "/usr/bin/curl" else unname(Sys.which("curl"))
-}
 
 # Filesystem-safe stem matching launcher/tokens.py safe_username() byte-for-byte
 remote_safe_username <- function(username) {
@@ -57,11 +56,18 @@ remote_raw_to_hex <- function(x) {
   paste0(sprintf("%02x", as.integer(x)), collapse = "")
 }
 
-# SHA-256 of raw vector using openssl dgst -sha256 -binary (no secrets on CLI)
-remote_sha256_raw <- function(data_raw) {
-  openssl <- openssl_program()
-  if (!nzchar(openssl)) {
+# The R package openssl
+remote_openssl_package <- function() {
+  tryCatch(asNamespace("openssl"), error = function(e) {
     stop("openssl is not available.", call. = FALSE)
+  })
+}
+
+# SHA-256 of raw vector using openssl dgst -sha256 -binary (no secrets on CLI),
+# or the R package openssl when there is no openssl program
+remote_sha256_raw <- function(data_raw, openssl = openssl_program()) {
+  if (!nzchar(openssl)) {
+    return(as.raw(unclass(remote_openssl_package()$sha256(data_raw))))
   }
   in_file <- tempfile("rave-sha-in-")
   out_file <- tempfile("rave-sha-out-")
@@ -144,12 +150,13 @@ remote_ensure_master_key <- function(home = launcher2_home()) {
   key_path <- file.path(dir_path, ".key")
   if (!file.exists(key_path)) {
     openssl <- openssl_program()
-    if (!nzchar(openssl)) {
-      stop("openssl is not available.", call. = FALSE)
+    raw_hex <- if (nzchar(openssl)) {
+      trimws(paste(suppressWarnings(system2(
+        openssl, c("rand", "-hex", "32"), stdout = TRUE, stderr = FALSE
+      )), collapse = ""))
+    } else {
+      remote_raw_to_hex(remote_openssl_package()$rand_bytes(32L))
     }
-    raw_hex <- trimws(paste(suppressWarnings(system2(
-      openssl, c("rand", "-hex", "32"), stdout = TRUE, stderr = FALSE
-    )), collapse = ""))
     if (!grepl("^[0-9a-f]{64}$", tolower(raw_hex))) {
       stop("Could not generate token master key.", call. = FALSE)
     }
@@ -162,27 +169,97 @@ remote_ensure_master_key <- function(home = launcher2_home()) {
   key_hex
 }
 
-remote_derive_keys <- function(master_key_hex, safe_user, remote_name) {
-  master_raw <- remote_hex_to_raw(master_key_hex)
-  enc_pass <- remote_raw_to_hex(remote_hmac_sha256_raw(
-    master_raw, charToRaw(enc2utf8(sprintf("enc:%s:%s", safe_user, remote_name)))
-  ))
-  mac_key <- remote_hmac_sha256_raw(
-    master_raw, charToRaw(enc2utf8(sprintf("mac:%s:%s", safe_user, remote_name)))
+# A token is saved as `<format>:<base64>:<check>`, as launcher/tokens.py reads
+# and writes it: encrypted, then authenticated with HMAC-SHA256 of
+# "<format>:<user>:<server>:<base64>". The formats (remote_token_format() is
+# the one that is written; both are read):
+# - v1: AES-256-CBC with a PBKDF2 password, by the openssl program
+#   (remote_aes_encrypt());
+# - v2: a random nonce of 16 bytes, then the token XOR a key stream of
+#   HMAC-SHA256 blocks (remote_key_stream()), which needs no program.
+
+# The key of one server's token for one `use`: "enc" (v1's password, its hex
+# digits), "stream" (v2) or "mac" (the check)
+remote_derive_key <- function(master_key_hex, use, safe_user, remote_name) {
+  remote_hmac_sha256_raw(
+    remote_hex_to_raw(master_key_hex),
+    charToRaw(enc2utf8(sprintf("%s:%s:%s", use, safe_user, remote_name)))
   )
-  list(enc_pass = enc_pass, mac_key = mac_key)
 }
 
-remote_encrypt_token <- function(master_key_hex, safe_user, remote_name, plaintext) {
+# The check of a saved token
+remote_token_check <- function(master_key_hex, format, safe_user, remote_name, body) {
+  key <- remote_derive_key(master_key_hex, "mac", safe_user, remote_name)
+  text <- sprintf("%s:%s:%s:%s", format, safe_user, remote_name, body)
+  remote_raw_to_hex(remote_hmac_sha256_raw(key, charToRaw(enc2utf8(text))))
+}
+
+# The first `n` bytes of v2's key stream: the blocks HMAC-SHA256(key, nonce +
+# <number of the block, from 0, as 4 bytes, the highest first>)
+remote_key_stream <- function(key, nonce, n) {
+  blocks <- lapply(seq_len(ceiling(n / 32)) - 1L, function(i) {
+    remote_hmac_sha256_raw(key, c(nonce, writeBin(i, raw(), size = 4L, endian = "big")))
+  })
+  unlist(blocks)[seq_len(n)]
+}
+
+# The token `plaintext` of the server `remote_name` as it is saved. `nonce` is
+# v2's; a test gives its own.
+remote_encrypt_token <- function(master_key_hex, safe_user, remote_name, plaintext,
+                                 format = remote_token_format(), nonce = NULL) {
   plaintext <- as.character(plaintext %||% "")
   if (!nzchar(plaintext)) {
     stop("Token must not be empty.", call. = FALSE)
   }
+  if (identical(format, "v2")) {
+    openssl <- remote_openssl_package()
+    if (is.null(nonce)) {
+      nonce <- as.raw(openssl$rand_bytes(16L))
+    }
+    token <- charToRaw(enc2utf8(plaintext))
+    key <- remote_derive_key(master_key_hex, "stream", safe_user, remote_name)
+    body <- openssl$base64_encode(c(nonce, xor(token, remote_key_stream(key, nonce, length(token)))))
+  } else {
+    key <- remote_derive_key(master_key_hex, "enc", safe_user, remote_name)
+    body <- remote_aes_encrypt(remote_raw_to_hex(key), plaintext)
+  }
+  sprintf("%s:%s:%s", format, body, remote_token_check(master_key_hex, format, safe_user, remote_name, body))
+}
+
+# The token saved as `encoded` (remote_encrypt_token()); stops when it was
+# changed, or saved for another user or server
+remote_decrypt_token <- function(master_key_hex, safe_user, remote_name, encoded) {
+  parts <- strsplit(trimws(as.character(encoded %||% "")), ":", fixed = TRUE)[[1]]
+  if (length(parts) != 3L || !parts[[1]] %in% c("v1", "v2") || !nzchar(parts[[2]]) || !nzchar(parts[[3]])) {
+    stop("Encrypted token format is invalid.", call. = FALSE)
+  }
+  format <- parts[[1]]
+  body <- parts[[2]]
+  expected <- remote_token_check(master_key_hex, format, safe_user, remote_name, body)
+  if (!remote_constant_time_equal(tolower(parts[[3]]), expected)) {
+    stop("Encrypted token integrity check failed.", call. = FALSE)
+  }
+  if (identical(format, "v1")) {
+    key <- remote_derive_key(master_key_hex, "enc", safe_user, remote_name)
+    return(remote_aes_decrypt(remote_raw_to_hex(key), body))
+  }
+  bytes <- remote_openssl_package()$base64_decode(body)
+  if (length(bytes) <= 16L) {
+    stop("Could not decrypt token.", call. = FALSE)
+  }
+  token <- bytes[-(1:16)]
+  key <- remote_derive_key(master_key_hex, "stream", safe_user, remote_name)
+  rawToChar(xor(token, remote_key_stream(key, bytes[1:16], length(token))))
+}
+
+# AES-256-CBC of `plaintext` with the password `password`, as one line of
+# base64, by the openssl program. The password goes through an environment
+# variable, never the command line.
+remote_aes_encrypt <- function(password, plaintext) {
   openssl <- openssl_program()
   if (!nzchar(openssl)) {
     stop("openssl is not available.", call. = FALSE)
   }
-  keys <- remote_derive_keys(master_key_hex, safe_user, remote_name)
   in_file <- tempfile("rave-tok-in-")
   out_file <- tempfile("rave-tok-out-")
   on.exit(unlink(c(in_file, out_file)), add = TRUE)
@@ -194,7 +271,7 @@ remote_encrypt_token <- function(master_key_hex, safe_user, remote_name, plainte
   on.exit({
     if (is.na(old_pass)) Sys.unsetenv("RAVE_TOKEN_PASS") else Sys.setenv(RAVE_TOKEN_PASS = old_pass)
   }, add = TRUE)
-  Sys.setenv(RAVE_TOKEN_PASS = keys$enc_pass)
+  Sys.setenv(RAVE_TOKEN_PASS = password)
 
   status <- suppressWarnings(system2(
     openssl,
@@ -206,25 +283,11 @@ remote_encrypt_token <- function(master_key_hex, safe_user, remote_name, plainte
   if (!identical(as.integer(status), 0L)) {
     stop("Could not encrypt token.", call. = FALSE)
   }
-  ct_b64 <- trimws(paste(readLines(out_file, warn = FALSE), collapse = ""))
-  mac_input <- charToRaw(enc2utf8(sprintf("v1:%s:%s:%s", safe_user, remote_name, ct_b64)))
-  mac_hex <- remote_raw_to_hex(remote_hmac_sha256_raw(keys$mac_key, mac_input))
-  sprintf("v1:%s:%s", ct_b64, mac_hex)
+  trimws(paste(readLines(out_file, warn = FALSE), collapse = ""))
 }
 
-remote_decrypt_token <- function(master_key_hex, safe_user, remote_name, encoded) {
-  parts <- strsplit(trimws(as.character(encoded %||% "")), ":", fixed = TRUE)[[1]]
-  if (length(parts) != 3L || !identical(parts[[1]], "v1") || !nzchar(parts[[2]]) || !nzchar(parts[[3]])) {
-    stop("Encrypted token format is invalid.", call. = FALSE)
-  }
-  ct_b64 <- parts[[2]]
-  got_mac <- tolower(parts[[3]])
-  keys <- remote_derive_keys(master_key_hex, safe_user, remote_name)
-  mac_input <- charToRaw(enc2utf8(sprintf("v1:%s:%s:%s", safe_user, remote_name, ct_b64)))
-  expected_mac <- remote_raw_to_hex(remote_hmac_sha256_raw(keys$mac_key, mac_input))
-  if (!remote_constant_time_equal(got_mac, expected_mac)) {
-    stop("Encrypted token integrity check failed.", call. = FALSE)
-  }
+# What remote_aes_encrypt() made `base64` from
+remote_aes_decrypt <- function(password, base64) {
   openssl <- openssl_program()
   if (!nzchar(openssl)) {
     stop("openssl is not available.", call. = FALSE)
@@ -234,13 +297,13 @@ remote_decrypt_token <- function(master_key_hex, safe_user, remote_name, encoded
   on.exit(unlink(c(in_file, out_file)), add = TRUE)
   file.create(in_file, out_file)
   Sys.chmod(c(in_file, out_file), "0600", use_umask = FALSE)
-  writeBin(charToRaw(ct_b64), in_file)
+  writeBin(charToRaw(base64), in_file)
 
   old_pass <- Sys.getenv("RAVE_TOKEN_PASS", unset = NA_character_)
   on.exit({
     if (is.na(old_pass)) Sys.unsetenv("RAVE_TOKEN_PASS") else Sys.setenv(RAVE_TOKEN_PASS = old_pass)
   }, add = TRUE)
-  Sys.setenv(RAVE_TOKEN_PASS = keys$enc_pass)
+  Sys.setenv(RAVE_TOKEN_PASS = password)
 
   status <- suppressWarnings(system2(
     openssl,
@@ -425,7 +488,7 @@ remote_store_delete <- function(username, name, home = launcher2_home()) {
   TRUE
 }
 
-# ---- HTTP client (via /usr/bin/curl -K <0600 temp file>) --------------------
+# ---- HTTP client (via curl -K <0600 temp file>) -----------------------------
 
 remote_validate_url <- function(url, insecure = FALSE) {
   url <- sub("/+$", "", trimws(as.character(url %||% "")))
@@ -451,7 +514,7 @@ remote_curl_escape <- function(text) {
 # written to `out_file`; `body` (a list) goes as JSON. Gives the HTTP status
 # (NA when curl gives none); stops when curl cannot reach the server.
 remote_curl <- function(target, method, path, body, timeout, accept, out_file) {
-  curl <- remote_curl_bin()
+  curl <- curl_program()
   if (!nzchar(curl)) {
     stop("curl is not available.", call. = FALSE)
   }
@@ -489,7 +552,7 @@ remote_curl <- function(target, method, path, body, timeout, accept, out_file) {
 
   code_out <- suppressWarnings(system2(
     curl,
-    c("-sS", "-K", cfg, "-o", out_file, "-w", "%{http_code}"),
+    c("-sS", "-K", shQuote(cfg), "-o", shQuote(out_file), "-w", "%{http_code}"),
     stdout = TRUE, stderr = err_file
   ))
   status <- attr(code_out, "status")
@@ -549,7 +612,7 @@ remote_download <- function(target, path, output, timeout = 1800) {
   if (dir.exists(output)) {
     stop(sprintf("%s is a folder: --output names the file to write.", output), call. = FALSE)
   }
-  folder <- dirname(normalizePath(output, mustWork = FALSE))
+  folder <- dirname(real_path(output))
   if (!dir.exists(folder)) {
     stop(sprintf("There is no folder %s to write %s in.", folder, basename(output)), call. = FALSE)
   }

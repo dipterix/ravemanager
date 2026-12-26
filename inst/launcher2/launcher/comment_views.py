@@ -66,6 +66,7 @@ from .models import Action, CommentArchive
 from .net import normal_address
 from .rave import RaveError, rave_command
 from .remote_views import remote_rows
+from .system import is_link
 from .views import CANNOT_START, _error, _https_base, _local, remote_host
 
 PER_PAGE = 25
@@ -667,11 +668,12 @@ def _zip_folder(archive_file, folder, prefix: str) -> int:
     added = 0
     for where, folders, names in os.walk(folder):
         folders[:] = sorted(name for name in folders
-                            if not name.startswith(".") and not name.endswith(SKIPPED_ENDINGS))
+                            if not name.startswith(".") and not name.endswith(SKIPPED_ENDINGS)
+                            and not is_link(os.path.join(where, name)))
         for name in sorted(names):
             path = os.path.join(where, name)
             if (name.startswith(".") or name.endswith(SKIPPED_ENDINGS)
-                    or os.path.islink(path) or not os.path.isfile(path)):
+                    or is_link(path) or not os.path.isfile(path)):
                 continue
             inside = os.path.relpath(path, folder).replace(os.sep, "/")
             try:

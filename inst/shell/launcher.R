@@ -19,7 +19,9 @@ Options:
 ", Sys.getenv("RAVE_HOST", unset = "127.0.0.1"))
 
 version <- sprintf("RAVE 2.0 (manager=v%s)", as.character(packageVersion("ravemanager")))
-opts <- docopt::docopt(doc, version = version)
+# docopt gets the words themselves: without `args` it puts quotes around one with
+# a space, which it does not remove again on Windows
+opts <- docopt::docopt(doc, args = commandArgs(TRUE), version = version)
 
 if (isTRUE(opts$start)) {
   port <- suppressWarnings(as.integer(opts$port))

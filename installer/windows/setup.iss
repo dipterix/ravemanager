@@ -38,7 +38,7 @@ AppVerName=RAVE {#BuildId}
 AppPublisher=RAVE
 AppPublisherURL=https://rave.wiki
 UninstallDisplayName=RAVE
-UninstallDisplayIcon={app}\current\rave-logo.ico
+UninstallDisplayIcon={app}\RAVE-launcher.exe
 VersionInfoVersion={#BuildId}
 ; For one account, without an administrator
 PrivilegesRequired=lowest
@@ -58,9 +58,6 @@ RedirectionGuard=no
 ChangesEnvironment=yes
 SetupMutex={#Id}.setup
 SetupLogging=yes
-; Python compares its .pyc files with the times of their sources
-TimeStampsInUTC=yes
-TimeStampRounding=0
 Compression={#Compression}
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
@@ -78,7 +75,7 @@ SelectComponentsLabel2=RAVE uses Python for some of its pipelines, and Node.js f
 ; Below what PrepareToInstall() says
 CannotContinue=Then click Back to try again, or Cancel to leave this program.
 FinishedHeadingLabel=RAVE is installed
-FinishedLabel=Open RAVE from the Start menu. It opens RAVE's launcher in your web browser, where you start and stop RAVE.%n%nIn a new Command Prompt or PowerShell window, the command rave does the same and more: rave --help lists what it can do.
+FinishedLabel=Open RAVE from the Start menu. In its window, RAVE's launcher, you start and stop RAVE.%n%nIn a new Command Prompt or PowerShell window, the command rave does the same and more: rave --help lists what it can do.
 ConfirmUninstall=Remove RAVE from your account?%n%nThis removes RAVE's programs, with the packages that were added to them, its pipelines, template brains, settings and caches.%n%nIt keeps your subject data, comments and logs (AppData\Local\RAVE) and your profiles (AppData\Roaming\RAVE).
 
 [Types]
@@ -91,12 +88,12 @@ Name: "nodejs"; Description: "Node.js {#NodeVersion}"; Types: chosen
 
 ; BUILD comes last: a folder without it is a RAVE that is not complete
 [Files]
+Source: "{#Roots}\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Roots}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Roots}\python\*"; DestDir: "{app}\ExternBin\python"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Roots}\r\*"; DestDir: "{app}\ExternBin\R"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Roots}\pandoc\*"; DestDir: "{app}\ExternBin\pandoc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Roots}\build\*"; Excludes: "\BUILD"; DestDir: "{app}\current"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Icon}"; DestDir: "{app}\current"; DestName: "rave-logo.ico"; Flags: ignoreversion
 Source: "{#Documents}\license.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Documents}\readme.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Roots}\shared\*"; DestDir: "{#LocalAppData}\RAVE\UserPreferences\shared\data"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -105,10 +102,10 @@ Source: "{#Roots}\conda\*"; DestDir: "{app}\ExternBin\conda"; Components: python
 Source: "{#Roots}\build\BUILD"; DestDir: "{app}\current"; Flags: ignoreversion solidbreak
 
 [Icons]
-Name: "{#Menu}\RAVE"; Filename: "{app}\bin\rave.exe"; Parameters: "launcher"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\current\rave-logo.ico"; Comment: "Opens RAVE's launcher in your web browser. Closing its window ends the launcher."
+Name: "{#Menu}\RAVE"; Filename: "{app}\RAVE-launcher.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "Opens RAVE's launcher, where you start and stop RAVE"
 
 [Run]
-Filename: "{app}\bin\rave.exe"; Parameters: "launcher"; WorkingDir: "{%USERPROFILE}"; Description: "Open RAVE"; Flags: postinstall nowait skipifsilent; Check: IsSetUp
+Filename: "{app}\RAVE-launcher.exe"; WorkingDir: "{%USERPROFILE}"; Description: "Open RAVE"; Flags: postinstall nowait skipifsilent; Check: IsSetUp
 Filename: "{app}\readme.html"; Description: "Read about RAVE's folders, updates and removal"; Flags: postinstall shellexec nowait skipifsilent unchecked; Check: IsSetUp
 
 [UninstallRun]
@@ -168,7 +165,8 @@ begin
   { A virus scanner may look into a file for a moment }
   for Attempt := 1 to 3 do
   begin
-    Result := InUse(Root + '\bin\rave.exe') or InUse(Root + '\ExternBin\python\python.exe') or
+    Result := InUse(Root + '\RAVE-launcher.exe') or InUse(Root + '\bin\rave.exe') or
+      InUse(Root + '\ExternBin\python\python.exe') or
       InUse(Root + '\ExternBin\R\bin\x64\R.dll') or InUse(Root + '\ExternBin\conda\python.exe') or
       InUse(Root + '\ExternBin\conda\envs\rave-rpymat-conda-env\python.exe') or
       InUse(Root + '\ExternBin\nodejs\node.exe');

@@ -66,12 +66,20 @@ jobs:
           python-version: "3.14"
 
       # The tests skip what they do not find here, so its absence fails this step instead. The
-      # runner has conda (%CONDA%), whose signed program becomes rave.exe, and Inno Setup. The
-      # Python gets the launcher's packages, for its Django tests.
+      # runner has conda (%CONDA%), whose signed program becomes rave.exe, Inno Setup, and the
+      # WebView2 of Microsoft Edge, which the launcher's window shows its page with. Its package
+      # is the one of pins.dcf. The Python gets the launcher's packages, for its Django tests.
       - name: What the tests need
         run: |
           set -euo pipefail
           ls -l "$CONDA/Lib/site-packages/conda/shell/cli-64.exe" "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          reg.exe query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv
+          pin() { sed -n "s/^$1:[[:space:]]*//p" installer/windows/pins.dcf | tr -d '\r'; }
+          version=$(pin WebView2Version)
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/webview2.nupkg" \
+            "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
+          echo "$(pin WebView2SHA256) *$RUNNER_TEMP/webview2.nupkg" | sha256sum -c
+          echo "RAVE_TEST_WEBVIEW2=$RUNNER_TEMP\\webview2.nupkg" >> "$GITHUB_ENV"
           Rscript -e '
             packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "jsonlite", "openssl", "pak", "processx", "ps", "rave")
             install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))

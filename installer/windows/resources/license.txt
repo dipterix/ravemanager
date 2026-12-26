@@ -39,6 +39,13 @@ Python (python.org's embeddable package, unchanged) and the packages of the laun
 rave.exe is the program that conda starts its commands with, signed by Anaconda (BSD-3-Clause; source: https://github.com/conda/conda).
 
 
+THE WINDOW OF THE LAUNCHER
+
+RAVE-launcher.exe comes with ravemanager, under the same license; its source is in the folder installer/windows/app there. It shows the launcher with Microsoft Edge WebView2 @WEBVIEW2_VERSION@: three DLLs of Microsoft's package Microsoft.Web.WebView2 (https://www.nuget.org/packages/Microsoft.Web.WebView2), unchanged, under this license:
+
+@WEBVIEW2_LICENSE@
+
+
 PYTHON FOR RAVE (OPTIONAL)
 
 Miniforge @MINIFORGE_VERSION@: conda and its own Python, under the BSD-3-Clause license. Source: https://github.com/conda-forge/miniforge, release @MINIFORGE_VERSION@. Python @PYTHON_VERSION@ is under the Python Software Foundation License; source: https://www.python.org.

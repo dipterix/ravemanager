@@ -99,6 +99,7 @@ jobs:
           path: |
             ${{ runner.temp }}/rave-installer/cran/*.exe
             ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.nupkg
             ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
             ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
             ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
@@ -132,6 +133,7 @@ jobs:
           path: |
             ${{ runner.temp }}/rave-installer/cran/*.exe
             ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.nupkg
             ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
             ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
             ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
@@ -163,7 +165,7 @@ jobs:
         run: |
           set -euo pipefail
           python installer/windows/build.py --r-version "$R_VERSION" --build-id "$NEXT_ID" --build-dir "$BUILD_DIR" \
-            --stages info,sign,setup --no-sign --quick
+            --stages app,info,sign,setup --no-sign --quick
           setup=$(sed -n 's/^Setup:[[:space:]]*//p' "$BUILD_DIR/state/setup.dcf")
           mv "$BUILD_DIR/out/$setup" "$RUNNER_TEMP/artifacts/next/"
           echo "next_setup=$setup" >> "$GITHUB_OUTPUT"

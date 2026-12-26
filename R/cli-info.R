@@ -53,7 +53,7 @@ python_packages <- function(environment) {
     return(NULL)
   }
   conda <- list.files(file.path(environment, "conda-meta"), pattern = "^.+-[^-]+-[^-]+[.]json$")
-  dist <- Sys.glob(file.path(environment, "lib", "python*", "site-packages", "*-*.dist-info"))
+  dist <- Sys.glob(file.path(site_packages_glob(environment), "*-*.dist-info"))
   installer <- vapply(dist, function(folder) {
     file <- file.path(folder, "INSTALLER")
     line <- if (file.exists(file)) suppressWarnings(readLines(file, n = 1L, warn = FALSE)) else character()
@@ -99,11 +99,11 @@ installed_brains <- function(path) {
   )
 }
 
-# The IP addresses of this Mac a session or the RAVE server can listen on:
+# The IP addresses of this computer a session or the RAVE server can listen on:
 # 127.0.0.1 first, then the others `read()` finds, without 0.0.0.0 (every
 # address rather than one), each once. Only 127.0.0.1 when they cannot be
 # read.
-mac_addresses <- function(read = function() asNamespace("dipsaus")$get_ip(FALSE)$available) {
+mac_addresses <- function(read = own_addresses) {
   found <- tryCatch(as.character(read()), error = function(e) character())
   found <- found[!is.na(found) & nzchar(found) & found != "0.0.0.0"]
   unique(c("127.0.0.1", found))
@@ -239,7 +239,7 @@ build_versions <- function(build_root) {
 # installer put in it; UPDATED: when, by whom and how it last changed), the
 # age, the Python of the profile in use (`<python> --version`), the paths
 # (paths$profile is the profile in use, paths$installer_profile the
-# installer's, RAVE_PKG_PROFILE as bin/rave sets it), this Mac's addresses
+# installer's, RAVE_PKG_PROFILE as bin/rave sets it), this computer's addresses
 # and the build's sessions in every account. A value that is not known is
 # "". Launcher 2 (inst/launcher2/launcher/context.py) reads account, admin,
 # build, python, age_days and updated by name: keep those keys and their
@@ -262,7 +262,7 @@ cli_topic_info <- function(words, options, ctx) {
   paths <- list(
     root = ctx$root, build = ctx$build, library = file.path(ctx$build, "library"),
     profile = profile, installer_profile = Sys.getenv("RAVE_PKG_PROFILE"), logs = ctx$paths$logs,
-    jobs = ctx$paths$jobs, uninstall = file.path(ctx$build, "uninstall.sh")
+    jobs = ctx$paths$jobs, uninstall = uninstall_program(ctx$root, ctx$build)
   )
   addresses <- mac_addresses()
   sessions <- build_sessions_everywhere(build_id)
@@ -316,14 +316,12 @@ cli_package_list <- function(words, options, ctx) {
   python <- command_option(options, "python") == "true"
   if (python) {
     target <- targets[["python"]]
-    shared <- nzchar(target) && startsWith(target, file.path(ctx$root, "ExternBin", "conda", ""))
+    shared <- nzchar(target) &&
+      startsWith(path_key(target), path_key(file.path(ctx$root, "ExternBin", "conda", "")))
     packages <- python_packages(target)
   } else {
     target <- targets[["library"]]
-    shared <- identical(
-      normalizePath(target, winslash = "/", mustWork = FALSE),
-      normalizePath(file.path(ctx$build, "library"), winslash = "/", mustWork = FALSE)
-    )
+    shared <- identical(file_key(target), file_key(file.path(ctx$build, "library")))
     packages <- library_packages(target)
   }
   locked <- ""
@@ -376,7 +374,7 @@ cli_package_missing <- function(words, options, ctx) {
   }
   targets <- profile_targets(cli_profile_path(ctx))
   missing <- missing_additions(
-    file.path(ctx$root, "profiles", "additions.dcf"), targets[["library"]], targets[["python"]]
+    additions_file(ctx$root, ctx$paths), targets[["library"]], targets[["python"]]
   )
   python <- isTRUE(attr(missing, "python"))
   waits <- missing$kind %in% c("py", "pip") & !python
@@ -499,7 +497,7 @@ cli_snippets_status <- function(words, options, ctx) {
   shared <- shared_snippet_dir(ctx$build)
   link <- read_folder_link(own)
   is_link <- !identical(unname(link), "") && !is.na(link)
-  own_exists <- dir.exists(own)
+  own_exists <- dir.exists(own) && !is_dead_link(own)
   shared_exists <- dir.exists(shared)
   offered <- own_exists && !is_link && shared_exists
   if (ctx$json) {

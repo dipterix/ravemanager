@@ -5,8 +5,12 @@
 #   Rscript installer/tests/starter.R launcher     (npm run test:launcher)
 #
 # installer: the tests in common/ except the launcher ones, in one R with this
-#   checkout's ravemanager loaded (as testthat::test_local() does), then, on
-#   macOS only, each file in macos/ in an R of its own.
+#   checkout's ravemanager loaded (as testthat::test_local() does). Then, each
+#   file in an R of its own, cli/, the tests of the `rave` command, on macOS for
+#   the bash script and again for the front in Python, which Windows has; and
+#   macos/, on macOS only. On Windows then windows/, the tests of its build and
+#   setup program, with the Python named in RAVE_TEST_PYTHON, else the one on
+#   PATH (fixtures.py says what else some of them need).
 # launcher: the launcher tests in common/ (test-launcher*.R) the same way,
 #   then launcher 2's Django tests (inst/launcher2, in a scratch
 #   RAVE_LAUNCHER2_HOME) with the Python named in RAVE_TEST_PYTHON, else
@@ -15,8 +19,9 @@
 # The R tests run offline (every download goes to the dead proxy
 # http://127.0.0.1:9), with NOT_CRAN=true and without TEST_INSTALLATION, and
 # with this checkout installed into a temporary library that comes first in
-# R_LIBS, for the tests that start an R of their own. Every part runs, then
-# the starter names what failed and ends with status 1 if anything did.
+# R_LIBS and that RAVE_TEST_LIBRARY names, for the tests that start an R of
+# their own. Every part runs, then the starter names what failed and ends with
+# status 1 if anything did.
 
 args <- commandArgs(trailingOnly = TRUE)
 target <- if (length(args)) args[[1]] else ""
@@ -82,7 +87,7 @@ if (!identical(as.integer(status), 0L)) {
 
 r_libs <- paste(c(lib, Sys.getenv("R_LIBS")[nzchar(Sys.getenv("R_LIBS"))]), collapse = .Platform$path.sep)
 r_set <- c(stats::setNames(rep(dead_proxy, length(proxy_vars)), proxy_vars),
-           NOT_CRAN = "true", R_LIBS = r_libs)
+           NOT_CRAN = "true", R_LIBS = r_libs, RAVE_TEST_LIBRARY = lib)
 r_unset <- "TEST_INSTALLATION"
 
 # ---- the tests in common/ ---------------------------------------------------
@@ -100,19 +105,50 @@ if (!run(rscript, c("-e", shQuote(common_code), shQuote(root), shQuote(common_di
   failed <- c(failed, "common/")
 }
 
-# ---- installer: the files in macos/, one R each ---------------------------
-if (target == "installer") {
-  if (identical(Sys.info()[["sysname"]], "Darwin")) {
-    for (file in list.files(file.path(tests_dir, "macos"), pattern = "^test-.*[.]R$", full.names = TRUE)) {
-      say(sprintf("macos/%s", basename(file)))
-      if (!run(rscript, c("-e", shQuote("testthat::test_file(commandArgs(TRUE)[[1]], stop_on_failure = TRUE)"),
-                          shQuote(file)),
-               set = r_set, unset = r_unset)) {
-        failed <- c(failed, sprintf("macos/%s", basename(file)))
-      }
+# ---- installer: the files in cli/ and macos/, one R each -------------------
+# Runs the test files of `folder`, with the variables in `set` set as well;
+# `note` says in the output what is special about this run
+run_files <- function(folder, set = character(), note = "") {
+  for (file in list.files(file.path(tests_dir, folder), pattern = "^test-.*[.]R$", full.names = TRUE)) {
+    part <- paste0(folder, "/", basename(file), note)
+    say(part)
+    if (!run(rscript, c("-e", shQuote("testthat::test_file(commandArgs(TRUE)[[1]], stop_on_failure = TRUE)"),
+                        shQuote(file)),
+             set = c(r_set, set), unset = r_unset)) {
+      failed <<- c(failed, part)
     }
+  }
+}
+
+if (target == "installer") {
+  on_macos <- identical(Sys.info()[["sysname"]], "Darwin")
+  if (on_macos) {
+    run_files("cli", c(RAVE_TEST_COMMAND = "bash"), " (the bash script)")
+  }
+  if (on_macos || .Platform$OS.type == "windows") {
+    run_files("cli", c(RAVE_TEST_COMMAND = "python"), " (the front in Python)")
+  } else {
+    say("Skipped cli/ (neither macOS nor Windows)")
+  }
+  if (on_macos) {
+    run_files("macos")
   } else {
     say("Skipped macos/ (not macOS)")
+  }
+  python <- Sys.getenv("RAVE_TEST_PYTHON")
+  if (!nzchar(python)) {
+    python <- "python"
+  }
+  if (.Platform$OS.type != "windows") {
+    say("Skipped windows/ (not Windows)")
+  } else if (!nzchar(Sys.which(python))) {
+    say("Skipped windows/ (no Python: set RAVE_TEST_PYTHON)")
+  } else {
+    say("windows/")
+    if (!run(python, c("-B", "-m", "unittest", "discover", "-b", "-s", "installer/tests/windows"),
+             set = c(r_set, RAVE_TEST_RSCRIPT = paste0(rscript, ".exe")), unset = r_unset)) {
+      failed <- c(failed, "windows/")
+    }
   }
 }
 

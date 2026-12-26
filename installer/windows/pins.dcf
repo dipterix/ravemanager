@@ -9,6 +9,8 @@ SmallPythonSHA256: 52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5
 PythonVersion: 3.11
 MiniforgeVersion: 26.9.4-2
 MiniforgeSHA256: 9d83983669bc5d3b5dd4c631454bf953c3caf4ac78b9c9ada9971e5b021d83c3
+WebView2Version: 1.0.4443.33
+WebView2SHA256: a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b
 InnoSetupVersion: 6.7.1
 InnoSetupSHA256: 4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0
 PipelinesRepo: rave-ieeg/rave-pipelines

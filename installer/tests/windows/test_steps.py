@@ -1,14 +1,13 @@
 """The steps of the Windows build and what they share (installer/windows/helpers.py, dlls.py), on
 small stand-in folders. Not here, as they download: the steps r, library, assets, pandoc, nodejs
-and python, conda.R, and Inno Setup in setup.py. check.py tries the finished build itself."""
+and python, conda.R, and Inno Setup in setup.py. Step app is in test_app.py. check.py tries the
+finished build itself."""
 
 import base64
 import hashlib
 import io
 import json
-import marshal
 import os
-import stat
 import subprocess
 import sys
 import time
@@ -27,7 +26,7 @@ from postinstall import PATH_LIST, PLACEHOLDER
 ENVIRONMENT = "envs/rave-rpymat-conda-env"
 STATE = {"RVersion": "4.6.2", "RMinor": "4.6", "RavemanagerCommit": "abc-dirty", "PipelinesCommit": "def",
          "GistsCommit": "012", "PandocVersion": "3.7", "PythonVersion": "3.11.9", "MiniforgeVersion": "26.1-2",
-         "NodeVersion": "26.1.0", "Templates": "N27", "SmallPythonVersion": "3.14.0"}
+         "NodeVersion": "26.1.0", "Templates": "N27", "SmallPythonVersion": "3.14.0", "WebView2Version": "1.0.1"}
 
 
 class HelperTests(ScratchTestCase):
@@ -207,7 +206,7 @@ class CondaTests(StepTestCase):
         self.site = self.environment / "Lib" / "site-packages"
 
     def compiled(self, source):
-        """Compiles a module with the build's path inside, as pip does. Returns the .pyc."""
+        """Compiles a module, as pip does. Returns the .pyc, which names the source."""
         subprocess.run([self.environment / "python.exe", "-m", "py_compile", source], check=True)
         return next((source.parent / "__pycache__").glob(source.stem + ".*.pyc"))
 
@@ -229,8 +228,8 @@ class CondaTests(StepTestCase):
         for file, text in settings.items():
             write(self.conda / file, text)
         write(self.conda / "etc" / "other.txt", "home=C:\\elsewhere\n")
-        code = self.compiled(write(self.site / "demo" / "code.py", "def where():\n    return __file__\n"))
-        names = self.compiled(write(self.site / "demo" / "names.py", f"HOME = {str(self.conda)!r}\n"))
+        for name, code in (("code", "def where():\n    return __file__\n"), ("names", f"HOME = {str(self.conda)!r}\n")):
+            self.compiled(write(self.site / "demo" / f"{name}.py", code))
         self.program_of_pip(self.environment / "Scripts" / "demo.exe", python,
                             "import sys\nfrom demo.code import where\nprint(where(), sys.argv[1:])\n")
         self.program_of_pip(self.environment / "Scripts" / "other.exe", "C:\\elsewhere\\python.exe", "pass")
@@ -249,11 +248,9 @@ class CondaTests(StepTestCase):
         self.assertFalse((conda / "Uninstall-Miniforge3.exe").exists())
         self.assertEqual(json.loads((conda / ENVIRONMENT / "kernel.json").read_text())["argv"],
                          [PLACEHOLDER.replace("\\", "/") + "/ExternBin/R/bin/R"])
-        # A compiled file names the placeholder, or goes when its source is not complete yet
+        # The setup makes the compiled files
         moved = conda / ENVIRONMENT
-        self.assertEqual(marshal.loads((moved / code.relative_to(self.environment)).read_bytes()[16:]).co_filename,
-                         rf"{PLACEHOLDER}\ExternBin\conda\envs\rave-rpymat-conda-env\Lib\site-packages\demo\code.py")
-        self.assertFalse((moved / names.relative_to(self.environment)).exists())
+        self.assertEqual(list(conda.rglob("__pycache__")), [])
         # The program is conda's wrapper, and its package knows both of its files
         program = (moved / "Scripts" / "demo.exe").read_bytes()
         self.assertEqual(program, Path(WRAPPER).read_bytes())
@@ -277,10 +274,13 @@ class CondaTests(StepTestCase):
     def test_a_file_that_still_names_the_build_ends_the_step(self):
         (self.conda / "wide.bin").write_bytes(str(self.conda).encode("utf-16-le"))
         write(self.conda / "loud.txt", str(self.conda).upper())
+        # A module without its source, which putting another path in would damage
+        os.rename(self.compiled(write(self.site / "demo" / "code.py", "x = 1\n")), self.site / "alone.pyc")
         done = self.run_step("conda.py")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("2 files still name the build's folders:", done.stderr)
-        self.assertIn("wide.bin", done.stderr)
+        self.assertIn("3 files still name the build's folders:", done.stderr)
+        for name in ("wide.bin", "loud.txt", "alone.pyc"):
+            self.assertIn(name, done.stderr)
         self.assertFalse((self.roots / "conda" / PATH_LIST).exists())
 
     def test_nothing_happens_when_the_folder_of_an_earlier_run_was_kept(self):
@@ -322,7 +322,7 @@ class InfoTests(StepTestCase):
     def test_the_command_is_condas_signed_wrapper_with_the_front_beside_the_build(self):
         done = self.run_step("info.py")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("python.exe: run stage python first.", done.stderr)
+        self.assertIn("cli-64.exe: run stage conda first.", done.stderr)
         small_python(self.roots / "python")
         shell = self.roots / "conda" / "Lib" / "site-packages" / "conda" / "shell"
         shell.mkdir(parents=True)
@@ -335,8 +335,7 @@ class InfoTests(StepTestCase):
         self.assertEqual(helpers.read_dcf(self.dir / "state" / "info.dcf"), {"RaveSigner": "Anaconda, Inc."})
         front = self.roots / "build" / "cli" / "rave_cli"
         sources = {path.name for path in (INSTALLER.parent / "cli" / "rave_cli").glob("*.py")}
-        self.assertEqual({path.name for path in front.glob("*.py")}, sources)
-        self.assertEqual(len(list((front / "__pycache__").iterdir())), len(sources))
+        self.assertEqual({path.name for path in front.iterdir()}, sources)
 
         # The setup puts the folder in, and `rave` runs from there
         root = self.scratch / "Programs dir" / "RAVE"
@@ -376,13 +375,14 @@ class SetupStepTests(StepTestCase):
             write(self.roots / place / "LOCK",
                   f"Environment: {place}\nPackage: {package}\nVersion: 6\nRepository: PyPI\nLicense: BSD <3>\n")
         write(self.roots / "nodejs" / "LICENSE", "Node.js is © its authors & others\n")
+        write(self.roots / "app" / "ExternBin" / "webview2" / "LICENSE.txt", "Copyright (C) Microsoft\n")
         done = self.run_step("setup.R")
         self.assertEqual(done.returncode, 0, done.stderr)
         documents = self.dir / "tmp" / "documents"
         text = (documents / "license.txt").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("\ufeff"))
         for line in ("demo 3.4: GPL (>= 2) (CRAN)", "Django 6: BSD <3> (PyPI)", "numpy 6 in conda: BSD <3> (PyPI)",
-                     "Node.js is © its authors & others"):
+                     "Node.js is © its authors & others", "Copyright (C) Microsoft"):
             self.assertIn(f"\n{line}\n", text)
         page = (documents / "readme.html").read_text(encoding="utf-8")
         self.assertIn("RAVE-2026.12.0-R4.6-x64.exe /VERYSILENT", page)

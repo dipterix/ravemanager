@@ -59,7 +59,7 @@ from django.utils import timezone
 from .auth import owner_user
 from .models import Comment, CommentCopy, Fact, Session
 from .rave import RaveError, rave_command
-from .system import replace_file
+from .system import is_link, replace_file
 
 EVERY = 60.0
 # how long one `rave comment settings` (a session's new comments) may take
@@ -105,7 +105,7 @@ def comment_dirs() -> dict:
 
 def folder_of(row):
     """The folder of a Comment row: <root of its source>/<session id>/<comment
-    id>, each name checked again and never following a symlink outside its
+    id>, each name checked again and never following a link outside its
     root; None when one is not such a name."""
     root = comment_dirs().get(row.source)
     if (root is None or not SESSION_NAME.fullmatch(row.session_id or "")
@@ -114,7 +114,7 @@ def folder_of(row):
     session_dir = root / row.session_id
     folder = session_dir / row.comment_id
     try:
-        if session_dir.is_symlink() or folder.is_symlink():
+        if is_link(session_dir) or is_link(folder):
             return None
         if not folder.resolve().is_relative_to(root.resolve()):
             return None
@@ -287,7 +287,7 @@ _scan_lock = threading.Lock()
 def _listing(root):
     """The comment folders under `root`: ({relpath: (session, comment id,
     folder)}, the names of the session folders that could not be listed);
-    None when `root` itself cannot be listed. Symlinks are never followed."""
+    None when `root` itself cannot be listed. Links are never followed."""
     sessions = []
     try:
         with os.scandir(root) as it:
@@ -295,7 +295,7 @@ def _listing(root):
                 if not SESSION_NAME.fullmatch(entry.name):
                     continue
                 try:
-                    if entry.is_dir(follow_symlinks=False):
+                    if entry.is_dir(follow_symlinks=False) and not is_link(entry.path):
                         sessions.append(entry)
                 except OSError:
                     continue
@@ -313,7 +313,7 @@ def _listing(root):
             if not COMMENT_ID.fullmatch(entry.name):
                 continue
             try:
-                if entry.is_dir(follow_symlinks=False):
+                if entry.is_dir(follow_symlinks=False) and not is_link(entry.path):
                     found[f"{session.name}/{entry.name}"] = (
                         session.name, entry.name, Path(entry.path))
             except OSError:
@@ -438,7 +438,7 @@ def _listed_sessions(session_ids=None) -> dict:
 def _session_comments(folder) -> dict:
     """{comment id: folder} of the comments shidashi saved in a session's
     folder, <session folder>/comments/<comment id>, each with its meta.json;
-    {} when there are none. Symlinks are never followed."""
+    {} when there are none. Links are never followed."""
     found = {}
     try:
         with os.scandir(Path(folder) / "comments") as it:
@@ -449,7 +449,7 @@ def _session_comments(folder) -> dict:
         if not COMMENT_ID.fullmatch(entry.name):
             continue
         try:
-            if (entry.is_dir(follow_symlinks=False)
+            if (entry.is_dir(follow_symlinks=False) and not is_link(entry.path)
                     and os.path.isfile(os.path.join(entry.path, "meta.json"))):
                 found[entry.name] = Path(entry.path)
         except OSError:
@@ -470,8 +470,8 @@ def _digest(path) -> str:
 
 
 def _no_links(folder, names) -> list:
-    """shutil.copytree()'s ignore: the symlinks among `names`."""
-    return [name for name in names if os.path.islink(os.path.join(folder, name))]
+    """shutil.copytree()'s ignore: the links among `names`."""
+    return [name for name in names if is_link(os.path.join(folder, name))]
 
 
 def _copy_new(source: Path, target: Path) -> None:
@@ -510,13 +510,14 @@ def _copy_over(source: Path, target: Path) -> None:
     `target`, meta.json last; the files only the copy has (replies.json,
     pipeline-settings.rds, a file the session no longer has) stay."""
     record = None
-    for top, _dirs, files in os.walk(source):
+    for top, folders, files in os.walk(source):
         here = Path(top)
+        folders[:] = [name for name in folders if not is_link(here / name)]
         there = target / here.relative_to(source)
         there.mkdir(exist_ok=True)
         for name in files:
             path = here / name
-            if path.is_symlink():
+            if is_link(path):
                 continue
             if here == source and name == "meta.json":
                 record = path
@@ -575,7 +576,7 @@ def copy_from_sessions(session_ids=None) -> dict:
                     if relpath not in records:
                         CommentCopy.objects.create(relpath=relpath, digest=digest)
                     continue
-                if target.is_symlink() or not target.is_dir():
+                if is_link(target) or not target.is_dir():
                     continue
                 _copy_over(source, target)
                 summary["updated"] += 1

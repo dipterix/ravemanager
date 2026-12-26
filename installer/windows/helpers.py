@@ -217,6 +217,27 @@ def compile_setup(build, compiler, **trial):
     return program
 
 
+def compile_window(build, folder, *options):
+    """Makes RAVE-launcher.exe from installer/windows/app in `folder`, which has WebView2's DLLs in
+    ExternBin/webview2 already; returns its path. The compiler, which can have more `options`, is a
+    part of Windows."""
+    source, webview2 = build.installer / "app", Path(folder, "ExternBin", "webview2")
+    icon, program = build.checkout / "installer" / "rave-logo.ico", Path(folder, "RAVE-launcher.exe")
+    version = build.tmp / "window-version.cs"
+    version.write_text("".join(f'[assembly: System.Reflection.Assembly{name}("{build.id}")]\n'
+                               for name in ("Version", "FileVersion")), encoding="utf-8")
+    compiler = Path(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+    status = run([compiler, "/nologo", "/warn:4", "/warnaserror", "/optimize", "/target:winexe", "/platform:x64",
+                  f"/win32icon:{icon}", f"/resource:{icon},rave-logo.ico",
+                  f"/win32manifest:{source / 'RAVE-launcher.manifest'}",
+                  *(f"/reference:{dll}" for dll in sorted(webview2.glob("Microsoft.*.dll"))), *options,
+                  f"/out:{program}", source / "RAVE-launcher.cs", version])
+    if status or not program.is_file():
+        fail(f"Cannot compile RAVE-launcher.cs (exit status {status}).")
+    shutil.copy2(source / "RAVE-launcher.exe.config", folder)
+    return program
+
+
 def short_path(path):
     """The path with Windows' short names (C:\\RAVE-I~1), which some programs use."""
     buffer = ctypes.create_unicode_buffer(1024)

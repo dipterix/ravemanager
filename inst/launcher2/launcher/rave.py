@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 
 from .system import run_with_time_limit
 
@@ -36,6 +37,14 @@ class RaveCommand:
     def __init__(self, path, cwd=None):
         self.path = path
         self.cwd = cwd
+
+    def program(self):
+        """The words that start `rave`: its path, after this Python when it is
+        a Python script (the tests' stand-in, a checkout's front): Windows
+        starts only programs (.exe)."""
+        if self.path.lower().endswith(".py"):
+            return [sys.executable, self.path]
+        return [self.path]
 
     def environment(self):
         """os.environ without the profile variables (Django passes --profile
@@ -70,7 +79,7 @@ class RaveCommand:
         cwd = self.cwd if self.cwd and os.path.isdir(self.cwd) else None
         try:
             return run_with_time_limit(
-                [self.path, *words], timeout, stdin=subprocess.DEVNULL, capture_output=True,
+                [*self.program(), *words], timeout, stdin=subprocess.DEVNULL, capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 env=self.environment(), cwd=cwd)
         except subprocess.TimeoutExpired:

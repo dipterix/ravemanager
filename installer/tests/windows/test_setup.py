@@ -55,12 +55,14 @@ class SetupTests(unittest.TestCase):
             cls.build = step()
         roots = cls.build.roots
         small_python(roots / "python")
-        # A program that runs in place of rave.exe, and fails with the options of Rscript.exe
+        # Programs that run in place of rave.exe and of the window, and one that fails with the options of Rscript.exe
         small_python(roots / "bin").rename(roots / "bin" / "rave.exe")
+        small_python(roots / "app").rename(roots / "app" / "RAVE-launcher.exe")
         small_python(roots / "r" / "bin" / "x64").rename(roots / "r" / "bin" / "x64" / "Rscript.exe")
         for file, text in {
             "bin/rave-script.py": f"#!{PLACEHOLDER}\\ExternBin\\python\\python.exe\n", "build/profile.dcf": PROFILE,
             "build/library/ravemanager/DESCRIPTION": "Package: ravemanager\n", "pandoc/pandoc.exe": "pandoc",
+            "build/cli/rave_cli/__init__.py": "x = 1\n", "app/ExternBin/webview2/WebView2Loader.dll": "a DLL",
             "nodejs/node.exe": "node", "conda/etc/a.txt": PLACEHOLDER + r"\ExternBin\conda", f"conda/{PATH_LIST}": "etc/a.txt\n",
             "shared/R/threeBrain/N27.txt": "a template brain", "../tmp/documents/license.txt": "license",
             "../tmp/documents/readme.html": "readme"}.items():
@@ -123,16 +125,17 @@ class SetupTests(unittest.TestCase):
 
     def test_an_install_has_every_part_and_sets_rave_up(self):
         self.install("first")
-        for file in ("bin/rave.exe", "current/BUILD", "current/library/ravemanager/DESCRIPTION", "current/rave-logo.ico",
+        for file in ("RAVE-launcher.exe", "bin/rave.exe", "current/BUILD", "current/library/ravemanager/DESCRIPTION",
                      "ExternBin/R/bin/x64/Rscript.exe", "ExternBin/python/python.exe", "ExternBin/pandoc/pandoc.exe",
-                     "ExternBin/nodejs/node.exe", "license.txt", "readme.html"):
+                     "ExternBin/webview2/WebView2Loader.dll", "ExternBin/nodejs/node.exe", "license.txt", "readme.html"):
             self.assertTrue((self.app / file).is_file(), file)
+        self.assertEqual(len(list((self.app / "current" / "cli" / "rave_cli" / "__pycache__").glob("*.pyc"))), 1)
         self.assertEqual((self.app / "ExternBin" / "conda" / "etc" / "a.txt").read_text(), rf"{self.app}\ExternBin\conda")
         self.assertIn(f"#!{self.app}", (self.app / "bin" / "rave-script.py").read_text())
         self.assertIn("/AppData/Local/RAVE/data/data_dir", self.profile.read_text())
         self.assertTrue((self.files / "UserPreferences" / "shared" / "data" / "R" / "threeBrain" / "N27.txt").is_file())
         self.assertTrue((self.files / "data" / "raw_dir").is_dir())
-        self.assertTrue((self.account / "menu" / "RAVE.lnk").is_file())
+        self.assertIn(r"\RAVE\RAVE-launcher.exe".encode("utf-16-le"), (self.account / "menu" / "RAVE.lnk").read_bytes())
         self.assertEqual(registry(PATH_KEY, "Path"), rf"{self.app}\bin")
         self.assertEqual([registry(UNINSTALL, name) for name in ("DisplayName", "DisplayVersion")], ["RAVE", "2026.12.0"])
         self.assertIn("R could not finish this", self.said())
@@ -156,14 +159,15 @@ class SetupTests(unittest.TestCase):
     def test_nothing_changes_while_a_program_of_rave_runs(self):
         self.install("first")
         before = self.programs_now()
-        words = [str(self.app / "bin" / "rave.exe"), "-c", "import time; print('runs', flush=True); time.sleep(120)"]
-        with subprocess.Popen(words, stdout=subprocess.PIPE) as running:
-            running.stdout.readline()
-            self.install("update", status=7)
-            self.assertIn("PrepareToInstall failed: RAVE is running.", self.said())
-            self.uninstall(status=1)
-            self.assertIn("RAVE is running.", self.said())
-            running.kill()
+        for program in ("bin/rave.exe", "RAVE-launcher.exe"):
+            words = [str(self.app / program), "-c", "import time; print('runs', flush=True); time.sleep(120)"]
+            with subprocess.Popen(words, stdout=subprocess.PIPE) as running:
+                running.stdout.readline()
+                self.install("update", status=7)
+                self.assertIn("PrepareToInstall failed: RAVE is running.", self.said())
+                self.uninstall(status=1)
+                self.assertIn("RAVE is running.", self.said())
+                running.kill()
         self.assertEqual(self.programs_now(), before)
         self.install("update")
 

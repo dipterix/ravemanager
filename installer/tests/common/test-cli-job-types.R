@@ -3,7 +3,6 @@
 # Configuration page's refusals, word for word. No job is made and no process
 # is started.
 
-skip_on_os("windows")
 
 # A context as cli_command() makes it, under a scratch HOME whose name has
 # spaces
@@ -93,16 +92,25 @@ test_that("update, update_snippets and use_shared_snippets take no words", {
 
 test_that("install and update pass --stop-running and --ignore-running on to rave, and no other type takes them", {
   expect_identical(check("update", `stop-running` = "true"), checked(c("update", "--stop-running"), "Update RAVE"))
-  expect_identical(
-    check("update", `ignore-running` = "true"),
-    checked(c("update", "--ignore-running"), "Update RAVE")
-  )
-  # Both, in bin/rave's order however they were given; the title names the
-  # packages alone
-  expect_identical(
-    check("install", c("r-foo", "py-numpy"), `ignore-running` = "true", `stop-running` = "true"),
-    checked(c("install", "r-foo", "py-numpy", "--stop-running", "--ignore-running"), "Install r-foo py-numpy")
-  )
+  if (test_on_windows()) {
+    expect_error(check("update", `ignore-running` = "true"), "--ignore-running is not available on Windows",
+                 fixed = TRUE)
+    expect_identical(
+      check("install", c("r-foo", "py-numpy"), `stop-running` = "true"),
+      checked(c("install", "r-foo", "py-numpy", "--stop-running"), "Install r-foo py-numpy")
+    )
+  } else {
+    expect_identical(
+      check("update", `ignore-running` = "true"),
+      checked(c("update", "--ignore-running"), "Update RAVE")
+    )
+    # Both, in bin/rave's order however they were given; the title names the
+    # packages alone
+    expect_identical(
+      check("install", c("r-foo", "py-numpy"), `ignore-running` = "true", `stop-running` = "true"),
+      checked(c("install", "r-foo", "py-numpy", "--stop-running", "--ignore-running"), "Install r-foo py-numpy")
+    )
+  }
   for (option in c("stop-running", "ignore-running")) {
     expect_error(
       do.call(check, c(list("update"), stats::setNames(list("no"), option))),
@@ -222,7 +230,7 @@ test_that("add_subject --method=native takes a sample subject, a URL, a folder t
                                            c(Method = "native")))
   }
   # A path from the home folder is passed on expanded
-  asNamespace("withr")$local_envvar(HOME = home)
+  asNamespace("withr")$local_envvar(home_vars(home))
   expect_identical(native("~/sub jects/yael demo.ZIP")$words, c("subject", "install", archive))
   expect_identical(native("~/sub jects/subject folder")$title, paste("Add subject", folder))
 
@@ -232,13 +240,14 @@ test_that("add_subject --method=native takes a sample subject, a URL, a folder t
     expect_error(native(none), "Choose a sample subject, or paste a URL, first.", fixed = TRUE)
   }
   expect_error(native(text), paste(text, "is not a .zip file."), fixed = TRUE)
-  expect_error(native("/nowhere/subject"), "/nowhere/subject is not a .zip file.", fixed = TRUE)
-  expect_error(native("/nowhere/subject.zip"), "/nowhere/subject.zip is not there.", fixed = TRUE)
+  nowhere <- full("/nowhere/subject")
+  expect_error(native(nowhere), paste(nowhere, "is not a .zip file."), fixed = TRUE)
+  expect_error(native(paste0(nowhere, ".zip")), paste0(nowhere, ".zip is not there."), fixed = TRUE)
   expect_error(native("~/gone.zip"), paste(file.path(home, "gone.zip"), "is not there."), fixed = TRUE)
-  expect_error(native("yael demo.zip"), "Type the full path of the archive, starting with /: yael demo.zip",
-               fixed = TRUE)
-  expect_error(native("sub/yael.Zip"), "Type the full path of the archive, starting with /: sub/yael.Zip",
-               fixed = TRUE)
+  for (what in c("yael demo.zip", "sub/yael.Zip")) {
+    expect_error(native(what),
+                 sprintf("Type the full path of the archive, starting with %s: %s", path_start(), what), fixed = TRUE)
+  }
   for (what in c("yael demo", "-yael", "ftp://example.org/s", "http://", "https://a b", "_x")) {
     expect_error(
       native(what),

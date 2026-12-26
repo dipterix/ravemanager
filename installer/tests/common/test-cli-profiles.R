@@ -1,8 +1,7 @@
-skip_on_os("windows")
 
 test_that("list_profiles() lists the application's profiles, the installer's first as default, then the account's own", {
-  root <- tempfile("pkgroot-")
-  personal <- tempfile("personal-")
+  root <- temp_path("pkgroot-")
+  personal <- temp_path("personal-")
   on.exit(unlink(c(root, personal), recursive = TRUE))
   installer <- make_test_profile(root, "rave.dcf")
   # An administrator's profile next to the installer's, and .dcf files there
@@ -33,7 +32,7 @@ test_that("list_profiles() lists the application's profiles, the installer's fir
                                       "mine (User)", "other (User)"))
 
   # no installer profile, no personal folder
-  none <- ravemanager:::list_profiles("", tempfile("none-"))
+  none <- ravemanager:::list_profiles("", temp_path("none-"))
   expect_identical(nrow(none), 0L)
   expect_identical(names(none), c("name", "path", "kind", "writable", "label"))
   expect_identical(none$label, character())
@@ -45,9 +44,38 @@ test_that("list_profiles() lists the application's profiles, the installer's fir
   expect_identical(ravemanager:::application_profile_dir(""), "")
 })
 
+test_that("an installer's profile among the account's own is listed once, and the other profiles there are the account's", {
+  # A RAVE installed for one account: its profile, default.dcf, lies with the
+  # account's profiles
+  folder <- temp_path("personal-")
+  on.exit(unlink(folder, recursive = TRUE))
+  installer <- make_test_profile(folder, "default.dcf")
+  user <- make_test_profile(folder, "user.dcf")
+  expect_identical(ravemanager:::application_profile_dir(installer, folder), "")
+  expect_identical(ravemanager:::application_profile_dir(installer, file.path(folder, ".")), "")
+  profiles <- ravemanager:::list_profiles(installer, folder)
+  expect_identical(profiles$label, c("default (Application)", "user (User)"))
+  expect_identical(profiles$path, c(installer, user))
+
+  # So there is no folder for more of the application's
+  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = installer)
+  expect_identical(ravemanager:::profile_folders(folder), list(
+    user = list(path = folder, writable = TRUE), application = list(path = "", writable = FALSE)
+  ))
+  target <- function(...) ravemanager:::profile_copy_target(..., profiles = profiles, personal_dir = folder)
+  expect_identical(
+    target("lab", to = "application")$problem,
+    "This RAVE is installed for your account only, so every new profile is yours: leave out --to=application."
+  )
+  expect_identical(target("lab"), list(path = file.path(folder, "lab.dcf"), replaces = FALSE))
+  # A copy cannot take the installer's name by mistake
+  expect_identical(target("default")$problem,
+                   "default (Application) exists already. Choose another name, or overwrite it.")
+})
+
 test_that("profile_label() gives a listed profile's label, and a file not listed its name with (not listed)", {
-  root <- file.path(tempfile("pkgroot-"), "apps rave")
-  personal <- file.path(tempfile("personal-"), "home with space")
+  root <- file.path(temp_path("pkgroot-"), "apps rave")
+  personal <- file.path(temp_path("personal-"), "home with space")
   on.exit(unlink(dirname(c(root, personal)), recursive = TRUE))
   installer <- make_test_profile(root, "rave.dcf")
   dir.create(personal, recursive = TRUE)
@@ -58,19 +86,19 @@ test_that("profile_label() gives a listed profile's label, and a file not listed
   expect_identical(ravemanager:::profile_label(file.path(personal, "mine.dcf"), profiles), "mine (User)")
   # Another spelling of a listed file: through a link, or with ./ in it
   link <- file.path(dirname(personal), "link")
-  file.symlink(personal, link)
+  ravemanager:::link_folder(personal, link)
   expect_identical(ravemanager:::profile_label(file.path(link, ".", "mine.dcf"), profiles), "mine (User)")
   # Not listed: its file name without .dcf (any case)
   expect_identical(ravemanager:::profile_label(file.path(root, "gone.dcf"), profiles), "gone (not listed)")
   expect_identical(ravemanager:::profile_label("/x/Lab Profile.DCF", profiles), "Lab Profile (not listed)")
   expect_identical(ravemanager:::profile_label("/x/lab.yaml", profiles[0, ]), "lab.yaml (not listed)")
   # By default the profiles of this account and of RAVE_PKG_PROFILE's folder
-  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = installer, HOME = dirname(personal))
+  asNamespace("withr")$local_envvar(c(RAVE_PKG_PROFILE = installer, home_vars(dirname(personal))))
   expect_identical(ravemanager:::profile_label(installer), "default (Application)")
 })
 
 test_that("is_profile_file() takes a .dcf file of one record of <section>/<key> fields", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   expect_true(ravemanager:::is_profile_file(profile))
@@ -86,11 +114,11 @@ test_that("is_profile_file() takes a .dcf file of one record of <section>/<key> 
 })
 
 test_that("save_profile_fields() changes only editable fields", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   source <- make_test_profile(root)
   before <- ravemanager:::read_state_dcf(source)
-  target_dir <- tempfile("personal-")
+  target_dir <- temp_path("personal-")
   on.exit(unlink(target_dir, recursive = TRUE), add = TRUE)
   target <- file.path(target_dir, "alice.dcf")
   ravemanager:::save_profile_fields(
@@ -114,7 +142,7 @@ test_that("save_profile_fields() changes only editable fields", {
 })
 
 test_that("save_profile_fields() takes the conda environment of RAVE's Python, not conda", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   source <- make_test_profile(root)
   before <- ravemanager:::read_state_dcf(source)
@@ -131,7 +159,7 @@ test_that("save_profile_fields() takes the conda environment of RAVE's Python, n
 })
 
 test_that("save_profile_fields() refuses build/root and the runtime folder", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   source <- make_test_profile(root)
   before <- ravemanager:::read_state_dcf(source)
@@ -158,18 +186,14 @@ test_that("save_profile_fields() refuses build/root and the runtime folder", {
 
 test_that("validate_profile_file() names an unwritable data folder", {
   skip_on_cran()
-  skip_if(identical(Sys.info()[["user"]], "root"), "root can write anywhere")
-  root <- tempfile("pkgroot-")
-  on.exit({
-    Sys.chmod(file.path(root, "data"), "755")
-    unlink(root, recursive = TRUE)
-  })
+  root <- temp_path("pkgroot-")
+  on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   dir.create(file.path(root, "data"))
   dir.create(file.path(root, "raw"))
   dir.create(file.path(root, "bids"))
   expect_identical(ravemanager:::validate_profile_file(profile, user = "alice"), character())
-  Sys.chmod(file.path(root, "data"), "555")
+  lock_folder(file.path(root, "data"))
   problems <- ravemanager:::validate_profile_file(profile, user = "alice")
   expect_length(problems, 1)
   expect_match(problems, "paths/data", fixed = TRUE)
@@ -179,7 +203,7 @@ test_that("validate_profile_file() names an unwritable data folder", {
 })
 
 test_that("validate_profile_file() reports missing folders and an uninstalled template", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(
     root, extra = list(
@@ -191,13 +215,13 @@ test_that("validate_profile_file() reports missing folders and an uninstalled te
   expect_match(paste(problems, collapse = "\n"), "paths/data", fixed = TRUE)
   expect_match(paste(problems, collapse = "\n"), "N27", fixed = TRUE)
   # folders that can be made are fine
-  ok <- make_test_profile(tempfile("pkgroot2-"))
+  ok <- make_test_profile(temp_path("pkgroot2-"))
   on.exit(unlink(dirname(ok), recursive = TRUE), add = TRUE)
   expect_identical(ravemanager:::validate_profile_file(ok, user = "alice"), character())
 })
 
 test_that("installed_template_subjects() lists the template brains: the folders that hold mri or surf", {
-  root <- tempfile("pkgroot-")
+  root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(root)
   expect_identical(ravemanager:::installed_template_subjects(profile), character())
@@ -234,17 +258,16 @@ profile_world <- function(env = parent.frame()) {
   dir.create(paths$profiles, recursive = TRUE)
   mine <- file.path(paths$profiles, "mine.dcf")
   ravemanager:::save_profile_fields(lab, c("paths/raw" = file.path(root, "raw-mine")), mine)
-  asNamespace("withr")$local_envvar(RAVE_PKG_PROFILE = installer, HOME = home, .local_envir = env)
-  list(root = root, installer = installer, lab = lab, paths = paths, mine = file.path(paths$profiles, "mine.dcf"))
+  asNamespace("withr")$local_envvar(c(RAVE_PKG_PROFILE = installer, home_vars(home)), .local_envir = env)
+  list(root = root, installer = installer, lab = lab, home = home, paths = paths,
+       mine = file.path(paths$profiles, "mine.dcf"))
 }
 
 # A folder this account cannot write to: a data folder with it is a problem
 read_only_folder <- function(world, env = parent.frame()) {
   folder <- file.path(world$root, "read-only")
   dir.create(folder)
-  Sys.chmod(folder, "0555")
-  testthat::skip_if(file.access(folder, 2L) == 0L, "this account can write a read-only folder")
-  asNamespace("withr")$defer(Sys.chmod(folder, "0755"), envir = env)
+  lock_folder(folder, env)
   folder
 }
 
@@ -375,7 +398,7 @@ test_that("profile show lists the comments folder, which nobody can change", {
     list(field = fields[["paths/comments"]], problems = unlist(json$problems))
   }
   # an installer's profile made before the field: its default
-  default <- "~/Library/Application Support/RAVE/comments"
+  default <- ravemanager:::profile_default_comments()
   expect_identical(
     shown("lab")$field,
     list(field = "paths/comments", value = default, description = "Path to comments folder", editable = FALSE,
@@ -413,7 +436,7 @@ test_that("profile show lists the comments folder, which nobody can change", {
   expect_identical(shown("lab")$problems, sprintf("paths/comments %s cannot be written to", plain))
   record[["paths/comments"]] <- "comments"
   ravemanager:::write_state_dcf(world$lab, record)
-  expect_identical(shown("lab")$problems, "paths/comments comments must start with / or ~/")
+  expect_identical(shown("lab")$problems, sprintf("paths/comments comments must start with %s or ~/", path_start()))
 })
 
 test_that("the account's own profiles can change R's folders; show says what an empty one means", {
@@ -440,7 +463,7 @@ test_that("the account's own profiles can change R's folders; show says what an 
   # What an empty field means: the data folder every account shares under
   # the profile's root, and R's own config and cache folders
   defaults <- c(
-    file.path(normalizePath(file.path(world$root, "share")), "UserPreferences", "shared", "data"),
+    file.path(normalizePath(file.path(world$root, "share"), winslash = "/"), "UserPreferences", "shared", "data"),
     file.path(world$root, "my own config"),
     ravemanager:::account_r_dir("cache")
   )
@@ -505,12 +528,12 @@ test_that("the account's own profiles can change R's folders; show says what an 
   expect_identical(run$status, 0L)
   expect_identical(shown(world$mine)[["paths/r_user_config"]]$value, "")
   expect_identical(ravemanager:::pkg_profile_env(world$mine)[["R_USER_CACHE_DIR"]],
-                   gsub("/+", "/", file.path(Sys.getenv("HOME"), "my cache")))
+                   gsub("/+", "/", file.path(world$home, "my cache")))
 
   # Problems: the shape, and a folder that cannot be made or written to
   bad <- run_profile(world, "check", "mine", "paths/r_user_data=here/there")
   expect_identical(bad$status, 1L)
-  expect_identical(bad$out, "paths/r_user_data here/there must start with / or ~/")
+  expect_identical(bad$out, sprintf("paths/r_user_data here/there must start with %s or ~/", path_start()))
   blocker <- read_only_folder(world)
   plain <- gsub("/+", "/", blocker)
   bad <- run_profile(world, "check", "mine", paste0("paths/r_user_cache=", file.path(blocker, "{user}", "cache")))
@@ -579,7 +602,7 @@ test_that("profile set saves either kind of profile in place, keeping the file's
   saved <- ravemanager:::read_state_dcf(world$lab)
   expect_identical(saved[["paths/data"]], new_data)
   expect_identical(saved[setdiff(names(others), "paths/data")], others[setdiff(names(others), "paths/data")])
-  expect_identical(format(file.mode(world$lab)), "664")
+  expect_mode(world$lab, "664")
   expect_identical(list.files(world$paths$profiles), "mine.dcf")
   # the installer's, by its name "default"
   run <- run_profile(world, "set", "default", paste0("paths/raw=", new_data))
@@ -614,7 +637,7 @@ test_that("profile set --as saves a copy, among the account's own or with --to=a
   shared <- file.path(world$root, "shared.dcf")
   expect_identical(run$out, paste("Saved", shared))
   expect_identical(ravemanager:::read_state_dcf(shared), ravemanager:::read_state_dcf(world$mine))
-  expect_identical(format(file.mode(shared)), "664")
+  expect_mode(shared, "664")
   # a name taken in that folder (case ignored): refused without --overwrite
   taken <- run_profile(world, "set", "mine", "paths/data=/x", "--as=LAB2")
   expect_identical(taken$status, 1L)
@@ -693,8 +716,7 @@ test_that("profile set refuses a field the kind may not change, a copy it may no
   expect_identical(run_profile(world, "set", "mine", "paths/raw=/x")$status, 1L)
   over <- run_profile(world, "set", "lab", "--as=mine", "--overwrite")
   expect_match(over$err, sprintf("This account cannot write mine (User), %s.", world$mine), fixed = TRUE)
-  Sys.chmod(world$root, "0555")
-  asNamespace("withr")$defer(Sys.chmod(world$root, "0755"))
+  lock_folder(world$root)
   shut <- run_profile(world, "set", "lab", "--as=new", "--to=application")
   expect_match(shut$err, sprintf("This account cannot write to %s.", world$root), fixed = TRUE)
 })
@@ -721,9 +743,10 @@ test_that("profile import takes the name from the file or --name, with the old n
   file.create(file.path(personal, "x.dcf"))
   expect_identical(target("x", overwrite = TRUE)$problem,
                    sprintf("%s is there and is not a RAVE profile. Choose another name.", file.path(personal, "x.dcf")))
-  expect_identical(ravemanager:::profile_copy_target("y", "application", profiles = profiles, personal_dir = personal,
-                                                     application_dir = "")$problem,
-                   "There is no folder of application profiles: the installer's profile is not there.")
+  asNamespace("withr")$with_envvar(c(RAVE_PKG_PROFILE = file.path(world$root, "gone.dcf")), expect_identical(
+    ravemanager:::profile_copy_target("y", "application", profiles = profiles, personal_dir = personal)$problem,
+    "There is no folder of application profiles: the installer's profile is not there."
+  ))
   # a folder of the account's own that is not there yet is made when written
   folders <- ravemanager:::profile_folders(file.path(personal, "not", "yet"), "")
   expect_identical(folders, list(user = list(path = file.path(personal, "not", "yet"), writable = TRUE),
@@ -755,7 +778,7 @@ test_that("profile import takes the name from the file or --name, with the old n
   expect_identical(run_profile(world, "import", other, "--name=default", "--to=application")$status, 1L)
   shared <- run_profile(world, "import", other, "--name=shared", "--to=application")
   expect_identical(shared$out, paste("Saved", file.path(world$root, "shared.dcf")))
-  expect_identical(format(file.mode(file.path(world$root, "shared.dcf"))), "664")
+  expect_mode(file.path(world$root, "shared.dcf"), "664")
   # not a profile, a file that is gone, problems
   writeLines("x", file.path(world$root, "notes.txt"))
   expect_identical(run_profile(world, "import", file.path(world$root, "notes.txt"))$status, 1L)

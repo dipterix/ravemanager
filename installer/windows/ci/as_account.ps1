@@ -22,7 +22,7 @@ New-NetFirewallRule -DisplayName 'RAVE test: no network' -Direction Outbound -Ac
 $folder = Join-Path $env:PUBLIC 'rave-test'
 New-Item -ItemType Directory $folder | Out-Null
 $here = $PSScriptRoot
-Copy-Item $Setup, "$here\test_install.py", "$here\..\helpers.py", "$here\..\postinstall.py" $folder
+Copy-Item $Setup, "$here\test_install.py", "$here\..\desktop.py", "$here\..\helpers.py", "$here\..\postinstall.py" $folder
 $program = Join-Path $folder (Split-Path -Leaf $Setup)
 $output = Join-Path $folder 'output.txt'
 $errors = Join-Path $folder 'errors.txt'

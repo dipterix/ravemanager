@@ -1,5 +1,6 @@
 """Tests of launcher.rave with the fake rave (no Django)."""
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -27,6 +28,11 @@ class RaveCommandTests(unittest.TestCase):
         with open(os.path.join(self.fake.dir, "status.out"), encoding="utf-8") as f:
             self.assertEqual(text, f.read())
         self.assertEqual(self.fake.calls(), [["status", "--json"]])
+
+    def test_a_python_script_is_run_by_this_python_and_a_program_as_it_is(self):
+        self.assertEqual(RaveCommand("/a b/rave.py").program(), [sys.executable, "/a b/rave.py"])
+        for path in ("/Applications/rave/current/bin/rave", "C:\\RAVE\\bin\\rave.exe"):
+            self.assertEqual(RaveCommand(path).program(), [path])
 
     def test_words_with_spaces_reach_rave_as_one_argument(self):
         words = ["--profile=/a b/c d.dcf", "job", "start"]
@@ -74,9 +80,9 @@ class RaveCommandTests(unittest.TestCase):
                          {"path": "/p.dcf", "problems": []})
 
     def test_a_rave_that_runs_past_its_time_is_stopped(self):
-        slow = os.path.join(self.tmp, "slow rave")
+        slow = os.path.join(self.tmp, "slow rave.py")
         with open(slow, "w", encoding="utf-8") as handle:
-            handle.write("#!/bin/bash\n# as bin/rave hands over to R\nexec sleep 30\n")
+            handle.write("import time\ntime.sleep(30)\n")
         os.chmod(slow, 0o755)
         with self.assertRaises(RaveError) as caught:
             RaveCommand(slow).json_result(["comment", "settings", "--json"], timeout=0.5)

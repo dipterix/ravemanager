@@ -33,11 +33,12 @@ import winreg
 from ctypes import wintypes
 from pathlib import Path
 
-# helpers.py is in installer/windows, or beside this file (as_account.ps1)
+# These two are in installer/windows, or beside this file (as_account.ps1)
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here.parent)]
 
-from helpers import read_dcf, snapshot, try_page  # noqa: E402
+from desktop import Desktop, try_window, web_view  # noqa: E402
+from helpers import answer, read_dcf, snapshot, try_page  # noqa: E402
 
 RAVE_ID = "org.rave-ieeg.rave"
 PORT = 8799
@@ -106,6 +107,8 @@ class Rave:
     """The RAVE that the setup programs with one id install for this account. A call runs `rave`."""
 
     def __init__(self, given_id):
+        # On a computer in use, nobody is to see the windows
+        self.trial = given_id != RAVE_ID
         self.record = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{given_id}_is1"
         self.path_key = os.environ.get("RAVE_ENVIRONMENT_KEY", "Environment")
         self.files = Path(os.environ["LOCALAPPDATA"], "RAVE")
@@ -226,6 +229,26 @@ def check_job(rave):
     check("rave job delete removes it", job not in jobs() and not (rave.files / "Logs" / "Jobs" / job).exists())
 
 
+def check_window(rave):
+    """RAVE-launcher.exe shows the launcher in a window. Closing that ends the launcher, and the
+    session too when the account says so."""
+    heading("The window of the launcher")
+    program, variables = rave.root / "RAVE-launcher.exe", {**os.environ, **OFFLINE}
+    version = web_view()
+    check(f"this computer has Microsoft Edge WebView2 {version}", version)
+    problem, seconds = try_window(program, variables, hidden=rave.trial)
+    check(f"it shows the launcher (after {seconds} s), which ends with it", not problem, problem)
+    rave("job", "start", "--type=rave_session", f"--port={PORT}", "--wait")
+    with Desktop(hidden=rave.trial) as desktop:
+        window = desktop.start(program, variables)
+        check("it opens again", window.wait(window.page, 200), window.said())
+        window.close()
+        check("it asks about the session", window.wait(lambda: window.shows("A RAVE session is running."), 60), window.said())
+        window.press("Shut down RAVE")
+        check("it stops the session and ends", window.status(180) == 0 and not answer(f"http://127.0.0.1:{PORT}/"),
+              window.said())
+
+
 def install(rave, program):
     heading("Install")
     if rave.record.endswith(f"\\{RAVE_ID}_is1"):
@@ -234,8 +257,13 @@ def install(rave, program):
         check("this account has no internet", done.returncode)
     rave.set_up(program)
     check("`rave` is on the PATH, once", rave.on_path() == 1)
-    check("RAVE is in the Start menu", rave.shortcut.is_file())
+    check("RAVE is in the Start menu, with its window",
+          rave.shortcut.is_file() and "RAVE-launcher.exe".encode("utf-16-le") in rave.shortcut.read_bytes())
     rave.check_build(program)
+    packages = [rave.root / "current" / "cli" / "rave_cli", *(python / "Lib" / "site-packages" / name for python, name in (
+        (rave.root / "ExternBin" / "python", "django"), (rave.root / "ExternBin" / "conda", "conda"),
+        (rave.environment, "numpy")))]
+    check("the modules of RAVE's Pythons are compiled", all(any(package.glob("__pycache__/*.pyc")) for package in packages))
     changes = (rave.root / "current" / "UPDATED").read_text(encoding="utf-8")
     check("the record of changes starts with this install", f"Change: RAVE installer {rave.fact('BuildId')}" in changes)
     profile = read_dcf(rave.profiles / "default.dcf")
@@ -263,6 +291,7 @@ def install(rave, program):
     check("the account's snippets are the shared ones", len(snippets) == 1 and
           os.path.samefile(snippets[0], shared / "data" / "R" / "raveio" / "rave-gists-main"), snippets)
     check_job(rave)
+    check_window(rave)
     rave.remove()
 
 

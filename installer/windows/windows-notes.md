@@ -50,7 +50,9 @@ The items call these "Open decisions"; the numbers are the same.
    `installer/cli/`, standard library only) does what the bash script does, run by a small
    Python that ships with RAVE. It calls R only for the commands that need R, so a later
    client-only release can use it without R. macOS keeps its bash script for now.
-6. RAVE.app's counterpart (item 20): a Start-menu shortcut to `rave launcher`.
+6. RAVE.app's counterpart (item 20): `RAVE-launcher.exe`, the launcher in a window of its own, with a
+   Start-menu shortcut to it. (Until 2026-12-26: a shortcut to `rave launcher`, whose console window
+   ended the launcher.)
 7. R: RAVE's own copy inside RAVE's folder. The PC's own R, its library and its RAVE settings
    are not touched.
 8. Profiles: `default.dcf` is the default one, and `user.dcf` uses the account's existing
@@ -171,7 +173,7 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
   its Python. So there is no program of our own to build and sign.
 - **What a `rave` command runs:** `rave.exe`, then Python (the front), then `Rscript.exe` (R
   itself). Ctrl+C or killing `rave.exe` ends `rave start`, `rave run` and `rave launcher` with
-  everything they started, and so does closing the launcher's console window. Jobs, and the
+  everything they started, and so does closing the console window they run in. Jobs, and the
   sessions that jobs and the launcher start, go on.
 - **docopt**, which reads the options of `rave start`, breaks words with a space on Windows when
   it takes them from the command line itself. `launcher.R` hands them to it.
@@ -205,9 +207,12 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
   JupyterLab), so that folder may have 60. With an account name of more than 23 letters the
   programs go to ProgramData.
 - **Files that hold their folder.** conda and pip write it into 474 files, some of them in its short
-  form (`JANEDO~1`), and Python into the name of the source in each `.pyc` file. The build puts
-  `C:\RAVE-INSTALL-ROOT` there, and compiles those `.pyc` files again. (`python -m compileall -i`
-  with an empty list compiles the whole library of the Python that runs it.)
+  form (`JANEDO~1`). The build puts `C:\RAVE-INSTALL-ROOT` there.
+- **`.pyc` files** hold the folder they were made in too, as the name of their source. Otherwise they
+  depend on the version of Python only, not on Windows or the computer. The build leaves them out, which
+  makes the setup program 60 MiB smaller, and the setup makes them where RAVE is installed. That took
+  78 s for the 14,500 files with 4 at the same time, as the virus scanner holds up each new file, and
+  51 s with 12.
 - **`%TEMP%` is a short name** for an account whose name has more than 8 letters or a space
   (`C:\Users\RUNNER~1\...` on GitHub's runner), while R and conda write the long one. The build gives
   its steps the long name, or the paths above would not be found.
@@ -219,9 +224,10 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
 - **DLLs that are missing** show only when a program needs them, so stage check reads which DLLs each
   program and DLL asks for (`dlls.py`): none is missing.
 - **The virus scanner** holds up the first read of each file by about 10 ms, that is 18 minutes for
-  RAVE's 109,000. Many files read at the same time wait together, which takes a twelfth of that. It
-  remembers which files it has seen, but about 100,000 at most: reading all of them before Inno Setup
-  runs did not help much, reading them just ahead of it did (`read_ahead()`: 6 minutes instead of 22).
+  the 109,000 that RAVE had then. Many files read at the same time wait together, which takes a
+  twelfth of that. It remembers which files it has seen, but about 100,000 at most: reading all of
+  them before Inno Setup runs did not help much, reading them just ahead of it did (`read_ahead()`:
+  6 minutes instead of 22).
 - **ProgramData:** any account can make a folder `C:\ProgramData\RAVE` and then owns it, with a say
   in what is below it. So the programs get a folder of their own there, which the setup makes new
   and closes to others before it copies anything. It stays open to the account by name, not to its
@@ -230,6 +236,11 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
   RAVE. The setup opens RAVE's programs for writing, which Windows refuses while they run.
 - **Inno Setup** takes nothing back when something fails after the files are copied. setup.iss puts
   the RAVE that was there before back itself, after a failure or Cancel at any point.
+- **The window** (item 20). The C# compiler that is a part of Windows knows C# 5 only. The web view's
+  own programs end a moment after the window, and hold their folder until then: RAVE-launcher.exe
+  waits for them. To stop the launcher in order it joins the launcher's console and sends Ctrl+C there;
+  a program that was started with Ctrl+C turned off hands that on, so it turns it on first. Windows
+  gives a program small windows of its own, so RAVE's window is looked up by its title.
 - **ravepipeline again:** `pipeline_install_local(set_default = TRUE)` also copies the folder that
   holds the archive's, a second copy of every pipeline (`R/raveio/rave-pipelines-<commit>`), which
   the macOS pkg has shipped, too. The build removes it. To be fixed in ravepipeline.
@@ -612,13 +623,15 @@ Done with the Windows sides (2026-12-26):
 
 ### macOS by nature (needs a Windows counterpart)
 
-20. RAVE.app [no counterpart]
+20. RAVE.app [RAVE-launcher.exe]
     - Now: a Swift window app: starts `rave launcher --no-browser --exit-on-restart`, shows the
       page, starts it again on exit status 75, stops it on quit (SIGTERM to its process group),
       and reads its record (`~/Library/Logs/RAVE/Launcher/launcher.dcf`); `rave-app.sh` starts
       RAVE without the launcher.
-    - Windows (proposal, Open decisions 6): a Start-menu shortcut that runs `rave launcher`,
-      with the page in the default browser; a tray app later if wanted.
+    - Windows: a program of our own does the same (`installer/windows/app/RAVE-launcher.cs`;
+      [README.md](README.md), "The window"). It is one C# file for the .NET Framework that is a
+      part of Windows, so the build needs no compiler and RAVE brings no runtime. It shows the page
+      with WebView2, and it asks Windows for running sessions, where RAVE.app reads records.
     - Where: `installer/macos/app/Launcher.swift`, `RAVE.swift`, `rave-app.sh`.
 
 21. The pkg [no counterpart]
@@ -664,8 +677,7 @@ All answered: see "The questions this file asked", with the same numbers.
   which runs the launcher and the `rave` front.
 - A conda Python environment with RAVE's Python packages, and Node.js: both optional, both
   ticked. pandoc. No Caddy while HTTPS is skipped on Windows.
-- `rave.exe` on the account's PATH (item 15) and a Start-menu shortcut to `rave launcher`
-  (item 20).
+- `rave.exe` on the account's PATH (item 15), and `RAVE-launcher.exe` in the Start menu (item 20).
 - The folders and the profiles in "Folders".
 - An uninstaller, which the About page names (item 9).
 

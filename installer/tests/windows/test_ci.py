@@ -4,6 +4,7 @@ and at what they share with the rest."""
 
 import os
 import re
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +31,13 @@ class CiTests(ScratchTestCase):
             self.assertFails(done, "it runs on GitHub's own runners only")
         for words in ([], ["install"], ["replace", "a.exe"], ["install", "a.exe", "--nope"], ["other", "a.exe"]):
             self.assertFails(self.run_program([sys.executable, "-B", script, *words]), "python test_install.py install")
+
+    def test_the_account_gets_every_file_of_the_test(self):
+        script = (INSTALLER / "ci" / "as_account.ps1").read_text(encoding="utf-8")
+        for file in re.findall(r'"\$here\\([^"$]+)"', script):
+            shutil.copy(INSTALLER / "ci" / file, self.scratch)
+        done = self.run_program([sys.executable, "-B", self.scratch / "test_install.py"])
+        self.assertFails(done, "python test_install.py install")
 
     def test_an_account_has_its_own_variables(self):
         variables = test_install.own_environment()

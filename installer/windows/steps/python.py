@@ -4,8 +4,7 @@ runs the front (rave.exe), the launcher and what the setup does after copying.
 It is python.org's embeddable package for x64 at the pinned version, plus the wheels of
 requirements.txt in Lib/site-packages, each checked by its SHA-256. The ._pth file next to
 python.exe names the only folders it takes modules from, so another Python on the computer,
-or its variables, change nothing. The packages come compiled (.pyc), as the setup's checks
-want no file to change when RAVE runs. Records SmallPythonVersion and SmallPythonSHA256 in
+or its variables, change nothing. Records SmallPythonVersion and SmallPythonSHA256 in
 state/python.dcf."""
 
 import json
@@ -15,9 +14,8 @@ import sys
 
 sys.path.insert(0, os.environ.get("RAVE_BUILD_INSTALLER", ""))
 
-from helpers import (download, fail, fetch, folder_size, output_of, pin, run, say, sha256, signer, step,  # noqa: E402
-                     unzip, write_state)
-from postinstall import PLACEHOLDER  # noqa: E402
+from helpers import (download, fail, fetch, folder_size, output_of, pin, say, sha256, signer, step, unzip,  # noqa: E402
+                     write_state)
 
 build = step()
 version = pin(build, "SmallPythonVersion")
@@ -61,10 +59,6 @@ if len(paths) != 1:
 paths[0].write_text(f"{paths[0].stem}.zip\n.\nLib\\site-packages\n", encoding="utf-8")
 
 python = root / "python.exe"
-# A .pyc names its source: where it will be, not where it was built
-status = run([python, "-I", "-m", "compileall", "-q", "-s", root, "-p", PLACEHOLDER + r"\ExternBin\python", site])
-if status:
-    fail(f"Cannot compile the packages (exit status {status}).")
 reported = output_of([python, "--version"])
 say(reported + ", signed by:", signer(python) or "nobody")
 if reported != f"Python {version}":
