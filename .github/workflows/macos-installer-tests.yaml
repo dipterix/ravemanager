@@ -57,10 +57,12 @@ jobs:
         with:
           r-version: release
 
-      # rave and docopt make the fake RAVE library of test-rave-script.R; the
-      # tests skip without them, so their absence fails this step instead
+      # rave and docopt make the fake RAVE library of installer/tests/cli, and
+      # the runner's own Python 3 runs the tests' stand-ins; the tests skip
+      # without them, so their absence fails this step instead
       - name: Packages for the tests
         run: |
+          python3 --version
           Rscript -e '
             packages <- c("testthat", "withr", "httpuv", "yaml", "docopt", "rave")
             install.packages(packages, repos = c(rave = "https://rave-ieeg.r-universe.dev", CRAN = "https://cloud.r-project.org"))

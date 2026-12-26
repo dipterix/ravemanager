@@ -1,0 +1,230 @@
+# RAVE Windows installer
+
+This folder holds the RAVE installer for Windows: a setup program that installs RAVE for one
+account, without an administrator and without the internet. This README is the reference for
+what it installs, how the build works, and how both are tested. When you change something
+described here, update this README in the same change.
+
+Two other files have the rest:
+
+- [installer/macos/README.md](../macos/README.md) is the reference for what both systems share:
+  the profile and its fields, the `rave` command, jobs, the launcher.
+- [windows-notes.md](windows-notes.md) lists what had to change in the code for Windows, the
+  helper behind each difference, and what was found out by trying.
+
+Status (2026-12-26): the build, the setup program and the tests work on a Windows 11 PC. The
+workflows on GitHub have not run yet. The setup program is not signed (see "Not in this version").
+
+## What it is
+
+`RAVE-<BuildId>-R<x.y>-x64.exe`, made with [Inno Setup](https://jrsoftware.org/isinfo.php), about
+1.1 GiB, for 64-bit Windows 10 (version 1903) or later. In about six minutes it installs 4.1 GiB:
+
+- R `<x.y.z>`, RAVE's own: another R on the computer, and its packages, stay as they are;
+- RAVE's R packages (228 in build 2026.12.0) as binaries, its pipelines and snippets, one template
+  brain (`cvs_avg35_inMNI152`) and pandoc;
+- a small Python that runs the `rave` command and the launcher;
+- two optional parts, ticked: Python for RAVE (conda with RAVE's environment) and Node.js;
+- `rave` on the account's `PATH`, and a Start menu entry that opens the launcher.
+
+These differ from macOS:
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Installs for | every account, by an administrator | one account, by itself |
+| R | CRAN's, for the whole Mac | RAVE's own copy, inside RAVE's folder |
+| Behind `rave` | a bash script | the same commands in Python ([installer/cli](../cli)), run by the small Python |
+| Default profile | `rave.dcf` | `default.dcf` |
+| Profile for another RAVE's data | `local.dcf` | `user.dcf` |
+| Window for the launcher | `RAVE.app` | the web browser; a console window ends the launcher |
+| HTTPS for the launcher | with Caddy | not available |
+
+## Folders
+
+```
+%LOCALAPPDATA%\Programs\RAVE\       the programs: a new build replaces them, the uninstaller removes them
+  bin\rave.exe, rave-script.py      the `rave` command, on the account's PATH
+  current\                          the build: library, cli, postinstall.py, BUILD, LOCK, UPDATED, profile.dcf
+  ExternBin\                        R, python (the small one), pandoc, conda, nodejs
+
+%LOCALAPPDATA%\RAVE\                the account's files
+  data\                             data_dir, raw_dir and bids_dir; the profile can name other folders
+  UserPreferences\shared\           pipelines, snippets, template brains, RAVE's settings and caches
+  comments\  Logs\  launcher2\      as RAVE and the launcher make them
+  additions.dcf                     the packages added with `rave install`
+
+%APPDATA%\RAVE\profiles\            default.dcf, user.dcf, and the account's other profiles
+%TEMP%\tmp-rave-cache-<user_md5>\   RAVE's cache while it runs
+```
+
+Programs and files are in separate folders, so that removing the programs cannot reach subject
+data. Everything but the profiles stays on the computer (`AppData\Local`).
+
+**Another folder for the programs.** conda cannot work in a folder with a letter outside ASCII, and
+Windows' own programs stop at paths of 259 characters. When the account's folder has such a letter
+or is too long for the longest path in RAVE (198 characters in build 2026.12.0), the programs go to
+`C:\ProgramData\RAVE-<user_md5>` instead, which only the account itself, administrators and Windows
+can open. `rave_install_roots()` in [R/system-helpers.R](../../R/system-helpers.R) knows both places.
+
+## The setup program
+
+[setup.iss](setup.iss) is its script. [postinstall.py](postinstall.py), run by the small Python, does
+what is left after the files are copied; its header lists the steps.
+
+**Install.** The wizard shows what it will install, the licenses, the two optional parts, and the
+folder. After it copied the files, postinstall.py
+
+1. puts the folder into the files that have to name it (the build cannot know it, see "Paths of the
+   build");
+2. makes the account's folders that are missing;
+3. makes `default.dcf`, or keeps the one that is there and adds the fields it lacks;
+4. writes the build's record of changes (`UPDATED`), and puts `rave` on the account's `PATH`;
+5. looks for a `rave_data` folder of a RAVE that was installed without this program, makes the
+   profile `user.dcf` for it, and copies its template brains.
+
+Only what RAVE cannot start without fails the install (steps 1 to 3). The rest is said in the log.
+
+**Update.** The setup refuses while a program of RAVE runs. Then it renames the folder of the
+programs to `RAVE.old1`, installs the new build in its place, and removes the old folder at the end.
+When anything fails before that, or the account cancels, the old programs come back. Data, comments,
+logs and profiles are never touched. Packages that the account added with `rave install` are gone:
+`rave package missing` names them. An optional part that is unticked now is removed.
+
+**Uninstall** (Settings > Apps > RAVE) refuses while RAVE runs. It removes the programs, the `PATH`
+entry, the Start menu entry, `UserPreferences` and the cache. It keeps subject data, comments, logs,
+the launcher's data and the profiles, and says so first.
+
+**Silent.** `RAVE-....exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, in the account that will use
+RAVE. `/LOG=<file>` names the log, `/COMPONENTS=python,nodejs` the optional parts (`/COMPONENTS=`
+for none). Exit status: 0 when RAVE is installed; 7 when the setup refused (RAVE runs, or the folder
+is not RAVE's); 4 when RAVE could not be set up after the files were copied; 5 when copying failed.
+After 4 and 5, the RAVE that was there before is back.
+
+**A trial on a computer in use.** The setup can be compiled with an id and folders of its own (the
+`/D` values at the top of setup.iss), so that a trial neither finds nor changes the account's RAVE.
+postinstall.py takes the account's folders from `LOCALAPPDATA` and `APPDATA`, and the registry key of
+the `PATH` from `RAVE_ENVIRONMENT_KEY`. `installer/tests/windows/test_setup.py` does this with small
+files.
+
+## The build
+
+```
+python installer/windows/build.py --no-sign                    every stage, for the pinned R
+python installer/windows/build.py --stages conda,info,sign,check --no-sign
+python installer/windows/build.py --help
+```
+
+It needs Windows x64, any Python 3.9 or newer, git, the internet, and about 15 GB. It leaves nothing
+on the computer outside its build folder (`%TEMP%\rave-installer\<BuildId>`, `--build-dir`). A full
+build takes about 40 minutes on a PC with 16 processors.
+
+[build.py](build.py) runs the stages in order. Each has a step in R, in Python, or both
+([steps](steps)), a log in `logs\<stage>.log`, and a file in `state\` with the facts that later
+stages need. `roots\` has the files that ship, a folder per part.
+
+| Stage | What it makes |
+| --- | --- |
+| r | `roots\r`: CRAN's R, unpacked by its own installer. The build uses this R, too |
+| library | `roots\build\library`: RAVE's packages, ready-made ones only, and this checkout's ravemanager |
+| assets | `roots\shared`: pipelines, snippets, the template brain; `roots\build\share`: package data |
+| pandoc, nodejs | `roots\pandoc`, `roots\nodejs`: from their zip files |
+| python | `roots\python`: python.org's embeddable Python with the packages of [requirements.txt](requirements.txt) |
+| conda | `roots\conda`: Miniforge, and RAVE's environment made by `ravemanager::configure_python()` |
+| info | `BUILD`, `LOCK` and the profile's template; the front and postinstall.py; `roots\bin\rave.exe` |
+| sign | nothing yet: `--no-sign` is required |
+| check | nothing: tries what ships, see below |
+| setup | `out\RAVE-<BuildId>-R<x.y>-x64.exe` |
+
+The stages library and assets, most of the checks and the helpers of the R steps are the same code
+as on macOS ([installer/common](../common)). [pins.dcf](pins.dcf) has the version and SHA-256 of
+every download that is not an R package. The installer of an R version that is not pinned must have a
+valid signature.
+
+**Stage check** starts from the finished files and downloads nothing. Every R package loads, and none
+is missing that a pipeline needs; R, pandoc, Node.js and Python are the pinned ones, and Python
+imports RAVE's packages; every program and DLL finds the DLLs it asks for; no file names the build's
+folders; `rave start` and `rave launcher` answer in a scratch installation without the internet, and
+change none of the files. The setup is made only from files that passed.
+
+**`rave.exe`** is the program that conda puts in front of every command of its environments
+(`conda\shell\cli-64.exe`, signed by Anaconda). It runs `rave-script.py`, beside it, with the Python
+that the first line of that file names. So RAVE has no program of its own to compile and sign. The
+programs that pip made in RAVE's environment get the same program, as theirs are not signed.
+
+**Paths of the build.** conda and pip write the path of their folder into about 470 files. The build
+writes `C:\RAVE-INSTALL-ROOT` in place of it and lists the files (`files-with-paths.txt` in the conda
+folder); postinstall.py puts the real folder in. A compiled Python file that would name the build is
+compiled again. conda unpacks files with paths too long for Windows, so its stage works in a folder
+with a short path and moves the result.
+
+**A virus scanner** holds up each file that it has not seen lately, by about 10 ms, and RAVE has
+109,000. So stage check reads many files at the same time, and stage setup reads them just ahead of
+Inno Setup, which takes them one by one (`read_ahead()` in [helpers.py](helpers.py)). Without that,
+stage setup took 22 minutes instead of 6.
+
+**Test builds.** `--quick` makes a larger setup program in less than half the time, and does not ask
+for stage check. After a full build, `--stages info,sign,setup --build-id <next> --no-sign --quick`
+makes one with another build id from the same files, to try an update.
+
+## CI
+
+[windows-installer.yaml](../../.github/workflows/windows-installer.yaml) is started by hand (Actions >
+windows-installer > Run workflow) with the R version and the build id. GitHub offers this once the
+file is on `main`; from then on it can build any branch.
+
+| Job | What it does |
+| --- | --- |
+| build | every stage; then build B+1 with `--quick`, for test-replace |
+| unit-tests | the workflow below |
+| test-install | [as_account.ps1](ci/as_account.ps1) makes a new account that is no administrator and has no network, with a space and an "ë" in its name. In it, [test_install.py](ci/test_install.py) installs RAVE silently, runs every part of it, and removes it |
+| test-replace | test_install.py, in an account with R and another RAVE: installs build B, changes it, adds packages, installs build B+1 over it, then without the optional parts, and removes it. The other RAVE must stay as it was |
+| remove-setup-next, purge-cache | remove build B+1 and the older build caches |
+| release | with input release: a draft GitHub release, when every test passed |
+
+The build job keeps a cache for each R version, as on macOS: the downloads, the R library and the
+conda folder. The stages use what is still right and update RAVE's packages. Input rebuild starts from
+nothing.
+
+[windows-installer-tests.yaml](../../.github/workflows/windows-installer-tests.yaml) runs the offline
+tests with each push to `main` or to a pull request that changes the installer, ravemanager or the
+launcher.
+
+test_install.py also runs on a computer in use, with a trial setup (`--id=`); its header says how.
+
+## Tests
+
+```
+Rscript installer/tests/starter.R installer
+Rscript installer/tests/starter.R launcher        (RAVE_TEST_PYTHON: a Python with the launcher's packages)
+python -B -m unittest discover -s installer/tests/windows
+```
+
+The starter runs all of them on Windows: `installer/tests/common` (ravemanager and the build's R
+helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/windows`:
+
+| File | What it tests |
+| --- | --- |
+| test_build.py | build.py: options, the order of stages, the environment of a step, logs, pins |
+| test_steps.py | the helpers, the DLL check, and the steps conda, info and setup on small folders |
+| test_postinstall.py | postinstall.py: paths, profile, `PATH`, records |
+| test_setup.py | the setup program with small files: install, update, refusal, failure, parts, uninstall |
+| test_ci.py | what the workflows and the install test share with the rest |
+
+All are offline, in scratch folders below `%TEMP%`, and change nothing of the account. Those in
+`windows` need a `%TEMP%` whose path has only plain letters and digits, as a build folder's has: when
+your account's name has a space, set `TEMP` and `TMP` to another folder. Some need a conda (for its
+signed program) and Inno Setup, and are skipped without them; [fixtures.py](../tests/windows/fixtures.py)
+says which variables name them.
+
+## Not in this version
+
+- **A signature.** Without one, Windows warns people who download the setup program, and Smart App
+  Control, which is on in some new Windows 11 installations, may block it or an unsigned program in it
+  without a way to allow it. This needs a certificate first. Stage sign is where it goes: before stage
+  check, which tries what ships.
+- An install for every account of a computer, and RAVE on Windows for ARM.
+- Compilers: `rave install` can only add R packages that have a Windows binary or no compiled code,
+  unless [Rtools](https://cran.r-project.org/bin/windows/Rtools/) is installed.
+- A firewall rule. When a session or launcher should answer other computers, Windows asks, and an
+  administrator has to allow it.
+- HTTPS for the launcher.

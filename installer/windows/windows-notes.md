@@ -1,9 +1,11 @@
 # Windows installer: the macOS-only parts of launcher 2
 
-Notes for building and testing the RAVE installer for Windows. Written on 2026-12-25 on macOS by
-reading the code at commit 9128e94; nothing was run on Windows. Items marked [verify] need a
-Windows run to confirm. Later on 2026-12-25 every macOS-only part was put behind one helper per
-part (see "Helpers" below); the line numbers in the items are still those of 9128e94.
+Notes for building and testing the RAVE installer for Windows. The items were written on
+2026-12-25 on macOS by reading the code at commit 9128e94. Later that day every macOS-only part
+was put behind one helper per part (see "Helpers"); the line numbers in the items are still those
+of 9128e94. Then the open questions were tried on Windows 11 (see "Results on Windows"). Where an
+item's Fix and a result differ, the result counts. What came out of it, the installer, is described
+in [README.md](README.md).
 
 Scope: launcher 2 (`inst/launcher2/`) and what it cannot run without: the R function that starts
 it (`R/launcher2.R`), the `rave` command (`installer/macos/payload/bin/rave`), the R code behind
@@ -32,53 +34,233 @@ fails; [folder] files go to a wrong place; [text] wording only; [verify] needs a
 - Windows keeps a `rave` command: `rave.exe`, typed in cmd or PowerShell, with the same commands
   and output as on macOS (item 15).
 
-## Open decisions (proposals only)
+## Decisions (2026-12-25)
 
-1. On hold while HTTPS is skipped on Windows. HTTPS key and certificate request (item 5):
-   Python's standard library cannot make them.
-   Proposal: the `cryptography` package, one more launcher package in the installer's Python.
-   Other ways: the openssl program inside the installer's conda environment; our own key math
-   in builtin Python (about 200 lines of security code to own).
-2. Logs, job folders and caches (item 11): they grow large, and roaming profiles copy
-   `%APPDATA%` at every sign-in. Windows, and `tools::R_user_dir()`'s own cache, keep such files
-   in `%LOCALAPPDATA%`. Use `%LOCALAPPDATA%` for them?
-3. Per-user install root (item 13): `AppData\Local\RAVE`, or Windows' usual
-   `AppData\Local\Programs\RAVE`.
-4. Token store (item 6): a builtin format v2.
-5. What runs behind `rave.exe` (item 15): route (1), Git for Windows in the installer runs the
-   same bash script, or route (2), the script's work moves into R with a tiny front per system.
+The items call these "Open decisions"; the numbers are the same.
+
+1. HTTPS key and certificate request (item 5): on hold while HTTPS is skipped on Windows.
+   Python's standard library cannot make them. Ways, for later: the `cryptography` package; the
+   openssl program of the conda environment; our own key math in builtin Python.
+2. Logs, job folders and caches (item 11): everything is local except the profiles (see
+   "Folders").
+3. Install root (item 13): `%LOCALAPPDATA%\Programs\RAVE`. One account first, without an
+   administrator; an install for all accounts comes later. x64 only.
+4. Token store (item 6): format v2, with builtin Python and the R package openssl.
+5. What runs behind `rave.exe` (item 15): neither route. A Python program ("the front",
+   `installer/cli/`, standard library only) does what the bash script does, run by a small
+   Python that ships with RAVE. It calls R only for the commands that need R, so a later
+   client-only release can use it without R. macOS keeps its bash script for now.
 6. RAVE.app's counterpart (item 20): a Start-menu shortcut to `rave launcher`.
+7. R: RAVE's own copy inside RAVE's folder. The PC's own R, its library and its RAVE settings
+   are not touched.
+8. Profiles: `default.dcf` is the default one, and `user.dcf` uses the account's existing
+   `rave_data`, when there is one. macOS keeps its names, `rave.dcf` and `local.dcf`.
 
-## Helpers (2026-12-25)
+## Folders
+
+```
+%APPDATA%\RAVE\profiles\             default.dcf, user.dcf, the account's other profiles
+
+%LOCALAPPDATA%\Programs\RAVE\        programs: replaced by a new build, removed by the uninstaller
+  bin\rave.exe, rave-script.py       on the account's PATH
+  current\                           the build: library, front, BUILD, LOCK, UPDATED, profile.dcf
+  ExternBin\                         R, python (small), conda, nodejs, pandoc
+
+%LOCALAPPDATA%\RAVE\                 the account's files
+  data\                              data_dir, raw_dir, bids_dir (can be moved in the profile)
+  UserPreferences\shared\            pipelines, template brains, snippets, RAVE's settings
+  comments\  Logs\  Logs\Jobs\  launcher2\
+  additions.dcf                      packages added with `rave install`
+
+%LOCALAPPDATA%\Temp\tmp-rave-cache-{user_md5}\     runtime cache
+```
+
+- `current` is a real folder, not a link as on macOS.
+- `default.dcf` is never overwritten: a new build only adds the fields it lacks.
+- `user.dcf` is a copy of `default.dcf` with only the three data folders changed. It is made at
+  install when the account has a `rave_data` folder, and by `rave profile vanilla`. The library
+  stays RAVE's own, because the account's packages are built for the PC's own R, which is often
+  another version.
+- The install folder may hold a space. With a non-ASCII letter in its path, or a longest path
+  over 259 characters, the programs go to `C:\ProgramData\RAVE-<user_md5>` instead, closed to
+  other accounts.
+
+## Results on Windows (2026-12-25 and 2026-12-26)
+
+Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
+
+**The questions this file asked**
+
+1. `Rscript.exe` (item 17): `bin\x64\Rscript.exe` runs R in its own process; only
+   `bin\Rscript.exe` goes through cmd.exe. RAVE uses `file.path(R.home("bin"), "Rscript.exe")`,
+   which is the x64 one.
+2. Detached job runners (item 17) outlive the R that started them, but keep that R's output pipe
+   open, so `rave job new` would look stuck until the job ends.
+   `processx::conn_disable_inheritance()` before the start closes it.
+3. Ctrl+Break (item 3) never reached the launcher's Python. Closing the launcher's standard input
+   does the job: it is a pipe already, and Python stops in about a second.
+4. `msvcrt.locking()` far past the end of the file (item 2) works: a second launcher sees the
+   lock and can read the record.
+5. tzdata (item 4) comes with django, but R's zone name makes the registry table unnecessary.
+6. openssl.exe is in the conda environment, but the small Python and the client-only release have
+   none: format v2 needs no program (item 6).
+7. Replacing an open file (item 19): with two readers at 20 reads a second 1% of the renames
+   failed at first, and all worked within 18 ms; with four readers that never pause, within one
+   second. `replace_file()` tries for up to 3 seconds.
+8. Folder links (item 18): `Sys.junction()` works without an administrator, `file.symlink()` does
+   not. `Sys.readlink()` gives "" for a junction; `normalizePath()` gives its target. On an
+   existing link `Sys.junction()` makes a new link inside the old target and returns TRUE. So:
+   make a link under a temporary name, `unlink()` the old one, rename.
+9. curl.exe comes with Windows 10 and later (item 6).
+
+**Trials for the installer**
+
+| Trial | Result |
+|---|---|
+| Small Python: python.org's embeddable 3.14 (x64) with django, waitress, whitenoise, psutil, tzdata | 48 MB, 4,500 files, starts in 0.1 to 0.3 s (R: 0.9 s), runs all launcher tests. It ignores `PYTHONPATH` and does not put a script's folder on `sys.path`, so `manage.py` adds its own |
+| Conda environment moved to another folder (63,700 files, 2.5 GB) | Its old path is in about 260 text files and in 15 programs made by pip. Rewriting takes under a second. Works in a folder with a space. With a non-ASCII letter only `conda install` fails |
+| Trial setup with conda, R, 251 R packages and the small Python | 895 MiB, compiled in 2.5 minutes, installed in 6 minutes, removed in 1 minute with nothing left; every file arrived with its size and time |
+| Folder links in the install folder | The uninstaller removes a link and keeps the files it points to. Programs that the setup runs can follow the account's links only with `RedirectionGuard=no` |
+| Replacing ps while another R has it loaded | `install.packages()` only warns and puts the old package back, so an update would silently keep it. pak moves the old package aside and puts the new one in its place; the R that has the old one loaded goes on with it |
+
+**Found on the way** (not in the items)
+
+- **Shared ports.** On Windows waitress lets a second server listen on the same port, so a port
+  in use was not noticed, and the other program could take the launcher's requests. The launcher
+  binds its own sockets now (`own_ports()` in `system.py`).
+- **Junctions are links too.** Any account can make one, and Python's `is_symlink()` says no to
+  them, so the comment folders' "never follow links" rule missed them. `is_link()` knows both.
+- **Consoles.** A program started without a console opens a window of its own: every start needs
+  the "hidden" flag. processx's plain start gives a program an invisible console, which the
+  programs it starts share. A detached start gives it none, so each program it starts opens a
+  window: job runners are not started detached.
+- **R's `~`** is Documents or the user folder, depending on where R was started. Windows code
+  uses `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`, never `HOME` or `~`.
+- **Paths** come with `\` or `/`, in any case, and some with a `\` at the end (existing RAVE
+  settings have such folders). RAVE stores and shows them with `/` (`real_path()`) and compares
+  them in lower case (`path_key()`).
+- **Process groups:** a Windows job object does the same. When the program that holds it is
+  killed, everything it started ends too.
+- **Process lists:** `ps::ps()` takes 2.2 s. The package's single calls take under 0.2 s for all
+  processes, except parent ids (about 1 s). Command lines can only be read for the account's own
+  processes.
+- **Closed ports:** connecting to a port where nothing listens takes 2 s (on macOS no time), so
+  every stopped session made the lists that much slower. `port_is_closed()` asks `netstat` first
+  (0.3 s for all ports). On the way: R counts the time limits of its connections in whole seconds,
+  so the 0.3 s that `port_accepts()` asked for meant R's default of 60 s, on macOS too. It is 1 s
+  now.
+- **Dead links:** a junction whose folder is gone looks like nothing at all to R
+  (`is_dead_link()` finds it). Deleting a folder that has junctions in it keeps the folders they
+  point to.
+- **R on Windows** has no binary standard output, so `write_env_records()` can write to a file. It
+  reads no `R_BROWSER`, and `system2(env = )` does nothing for programs. A temporary folder whose
+  path has a space gets its short name (such as `JANEDO~1`); a non-ASCII letter stays as it is.
+- **Long paths:** a path over 259 characters cannot be imported by Python (one of RAVE's modules
+  failed that way in a deep trial folder) or packed by Inno Setup. The build checks the longest
+  path and works in a short folder.
+- **Smart App Control.** Windows 11 can block an unsigned program or DLL that Microsoft's cloud
+  does not know, and offers no way to allow it. It let the unsigned trial setup run, but blocked
+  a program made by pip, and a DLL that R had just built from source. Signing the setup and every
+  unsigned program and DLL in it avoids this; packages added later with `rave install` or
+  `rave update` stay a risk.
+- **`rave.exe`** is conda's own wrapper, the program behind every command of a conda environment
+  (`conda\shell\cli-64.exe`, 54 KB, signed by Anaconda). It runs `rave-script.py`, next to it,
+  with the Python named in that file's first line, which must be a full path, so the setup
+  writes it. Arguments arrive unchanged (quotes, `&`, `%`, `^`, line breaks, Unicode), exit
+  statuses and standard input pass through, Ctrl+C waits for the clean-up, and killing it ends
+  its Python. So there is no program of our own to build and sign.
+- **What a `rave` command runs:** `rave.exe`, then Python (the front), then `Rscript.exe` (R
+  itself). Ctrl+C or killing `rave.exe` ends `rave start`, `rave run` and `rave launcher` with
+  everything they started, and so does closing the launcher's console window. Jobs, and the
+  sessions that jobs and the launcher start, go on.
+- **docopt**, which reads the options of `rave start`, breaks words with a space on Windows when
+  it takes them from the command line itself. `launcher.R` hands them to it.
+- **New sessions** take 31 s on Windows, and 6 s without a bug in the package ravepipeline
+  (0.2.0.18): `pipeline_find()` copies all of a pipeline's files once for each file
+  (`for (f in fs) file.copy(fs, ...)`; it should be `f`). To be fixed there.
+- **Updates while the launcher is open.** The launcher's R keeps ps and processx loaded, and each
+  look at the sessions and jobs loads ravemanager, jsonlite and ps for a moment. With pak
+  (`pak_install()`), `rave update` and `rave install` replace such packages, so the launcher
+  neither stops nor pauses. Tried with the launcher's page open and another R that had two of the
+  outdated packages loaded: all were replaced.
+- **pak and ready-made packages.** pak takes a newer source over a ready-made package and compiles
+  it, which fails without Rtools; CRAN's ready-made ones come days after the source.
+  `pak_install()` gives pak ready-made packages only, and sources just for a package that has
+  nothing else. pak also looks for new versions once a day only, so an update makes it look.
+- **ravemanager itself** is replaced by `install.packages()`, in the first step of an update. This
+  worked in 13 rounds with up to twelve `rave status` calls running all the time. When a file of
+  the package is held open, R puts the old package back whole, and the update stops with an error.
+- **Stopping an update:** `rave job stop --force` ends every process of it, and the next update
+  works.
+- **Long account names:** in the account's folders the longest path is a session's, in the Temp
+  folder: 239 characters with an account name of 8 letters. With a name of more than 28 letters
+  it passes 259, and those files would be missing.
+
+**The build and the setup program** (steps 6 and 7)
+
+- **conda in a short folder.** conda unpacks its packages into paths of up to 190 characters below
+  its own folder, and failed on JupyterLab (261 characters) in the build folder. The build makes
+  the environment in `%TEMP%\c` and moves it.
+- **The longest path** in the installed programs has 198 characters below RAVE's folder (a file of
+  JupyterLab), so that folder may have 60. With an account name of more than 23 letters the
+  programs go to ProgramData.
+- **Files that hold their folder.** conda and pip write it into 474 files, some of them in its short
+  form (`JANEDO~1`), and Python into the name of the source in each `.pyc` file. The build puts
+  `C:\RAVE-INSTALL-ROOT` there, and compiles those `.pyc` files again. (`python -m compileall -i`
+  with an empty list compiles the whole library of the Python that runs it.)
+- **`%TEMP%` is a short name** for an account whose name has more than 8 letters or a space
+  (`C:\Users\RUNNER~1\...` on GitHub's runner), while R and conda write the long one. The build gives
+  its steps the long name, or the paths above would not be found.
+- **numpy** crashes (0xC06D007F) when the environment's `Library\bin` is not on `PATH`: MKL looks
+  for its DLLs there. RAVE's profile has that folder in `paths/bin`; a program that starts RAVE's
+  Python by itself has to add it.
+- **numpy and scipy** were replaced by pip's while it installed antspyx, as on macOS before.
+  `configure_python()` keeps conda's on both systems now.
+- **DLLs that are missing** show only when a program needs them, so stage check reads which DLLs each
+  program and DLL asks for (`dlls.py`): none is missing.
+- **The virus scanner** holds up the first read of each file by about 10 ms, that is 18 minutes for
+  RAVE's 109,000. Many files read at the same time wait together, which takes a twelfth of that. It
+  remembers which files it has seen, but about 100,000 at most: reading all of them before Inno Setup
+  runs did not help much, reading them just ahead of it did (`read_ahead()`: 6 minutes instead of 22).
+- **ProgramData:** any account can make a folder `C:\ProgramData\RAVE` and then owns it, with a say
+  in what is below it. So the programs get a folder of their own there, which the setup makes new
+  and closes to others before it copies anything. It stays open to the account by name, not to its
+  owner: what a setup makes after "Run as administrator" belongs to the administrators.
+- **Renaming a folder** works while a program in it runs, so that alone would not protect a running
+  RAVE. The setup opens RAVE's programs for writing, which Windows refuses while they run.
+- **Inno Setup** takes nothing back when something fails after the files are copied. setup.iss puts
+  the RAVE that was there before back itself, after a failure or Cancel at any point.
+- **ravepipeline again:** `pipeline_install_local(set_default = TRUE)` also copies the folder that
+  holds the archive's, a second copy of every pipeline (`R/raveio/rave-pipelines-<commit>`), which
+  the macOS pkg has shipped, too. The build removes it. To be fixed in ravepipeline.
+
+## Helpers
 
 Each macOS-only part is behind one helper that checks the system inside. Python:
 `inst/launcher2/launcher/system.py`; R: `R/system-helpers.R`. The macOS side of each is the code
-as it was. Each Windows side is marked `# FIXME: To be implemented on windows`, then
-`# Proposed: <the way>`, and stops with "not on Windows yet: <helper>()" (Python raises
-`NotOnWindowsYet`). Search for that FIXME to find every place to work on. Four answer on Windows
-already: `https_supported()` (False), `can_replace_loaded_packages()` (False),
-`launcher2_default_caddy()` ("": no Caddy) and `uninstall_hint()` (a placeholder line).
+as it was. The Windows sides were written on 2026-12-26, all but HTTPS, which is still marked
+`# FIXME: To be implemented on windows` (`launcher2_default_caddy()`).
 
 | Item | Python, `system.py` | R, `system-helpers.R` |
 |---|---|---|
 | 1 Owner's name | `owner_username()` | |
-| 2 One launcher per account | `lock_file()` | |
-| 3 Stopping the launcher | `catch_stop()` | `stop_launcher()` |
+| 2 One launcher per account | `lock_file()`, `own_ports()` | |
+| 3 Stopping the launcher | `catch_stop()` | `stop_launcher()`, `stop_launcher_env()` |
 | 4 Time zone | `local_time_zone()` | (R passes `RAVE_LAUNCHER2_TIME_ZONE`) |
 | 5 HTTPS | `https_supported()` | `launcher2_default_caddy()` |
-| 6 Saved servers | `openssl_program()` | `openssl_program()` |
+| 6 Saved servers | `openssl_program()`, `token_format()` | `openssl_program()`, `remote_token_format()`, `curl_program()` |
 | 7 Open folder, Open logs | `open_folder()` | |
 | 8 Calling `rave` | `run_with_time_limit()` | |
-| 9 Wording | `uninstall_hint()` | |
-| 11 RAVE's folders | `support_dir()` | `rave_paths()`, `profile_default_comments()` |
-| 12 Comment folders | (reads what R passes) | (R passes both folders) |
-| 13 Program paths | | `conda_env_python()`, `launcher2_default_rave()`, `launcher2_default_caddy()` |
-| 14 Full path or not | | `is_full_path()` |
-| 16 Processes | | `ps_value()`, `ps_lines()`, `process_table()`, `process_command_table()`, `port_owner()`, `send_signal()` |
-| 17 Starting R | | `rscript_program()` |
-| 18 Profile tools | | `read_folder_link()`, `link_folder()`, `copy_tree()`, `run_plain_r()` |
-| 19 State files | `replace_file()` | `replace_file()` |
-| --ignore-running | `can_replace_loaded_packages()` | `can_replace_loaded_packages()` |
+| 9 Wording | `uninstall_hint()` | `uninstall_program()` |
+| 11 RAVE's folders | `support_dir()` | `account_home()`, `rave_paths()`, `profile_default_comments()`, `shared_files_root()`, `additions_file()`, `account_temp_dir()`, `vanilla_rave_data()`, `vanilla_profile_file()`, `vanilla_takes_library()` |
+| 12 Comment folders | `is_link()`; reads what R passes | (R passes both folders) |
+| 13 Program paths | | `conda_env_python()`, `site_packages_glob()`, `conda_programs()`, `rave_install_roots()`, `launcher2_default_rave()`, `search_path_entry()`, `own_addresses()` |
+| 14 Full path or not | | `is_full_path()`, `is_path_text()`, `real_path()`, `path_key()` |
+| 16 Processes | | `ps_value()`, `ps_lines()`, `process_table()`, `process_command_table()`, `port_owner()`, `port_is_closed()`, `send_signal()`, `session_process_pid()` |
+| 17 Starting R | | `rscript_program()`, `keep_output_private()` |
+| 18 Profile tools | | `read_folder_link()`, `is_dead_link()`, `link_folder()`, `copy_tree()`, `run_plain_r()` |
+| 19 State files | `replace_file()` | `replace_file()`, `remove_folder()` |
+| Replacing packages in use | `can_replace_loaded_packages()` | `can_replace_loaded_packages()`, `update_package_type()`, `pak_install()` |
 
 Done on macOS with the helpers, nothing more needed there:
 - 4: `start_launcher2()` passes R's zone (`Sys.timezone()`, which maps Windows zone names itself)
@@ -89,25 +271,46 @@ Done on macOS with the helpers, nothing more needed there:
   `rave_paths()$support`; `RAVE_LAUNCHER2_VANILLA_COMMENTS`: `~/rave_data/comment_dir` in R's
   home, ravepipeline's default); a folder already named in those variables is kept.
 
-No helper: 10 (the tests' bash stand-in for `rave`; a Python stand-in comes with the Windows
-work), 15 (below), 20 and 21 (RAVE.app and the pkg). `tls.py` keeps `/usr/bin/openssl` and
+Item 15, the front, has helpers of its own, in `installer/cli/rave_cli/system.py`: the folders
+and programs of an installation, handing over to R (`exec` on macOS; on Windows a job object that
+ends R with the front), starting batch files such as `npm.cmd`, finding running RAVEs, keeping the
+computer awake, and UTF-8 output.
+
+The builds share their steps `library` and `assets` and most helpers (`installer/common/`), with the
+system check in the helpers (`build_on_windows()`).
+
+No helper: 20 and 21 (RAVE.app and the pkg). `tls.py` keeps `/usr/bin/openssl` and
 `/sbin/route`: it runs only where `https_supported()` is true.
 
-Left for the Windows work (the helpers do not cover these; macOS is not affected):
-- Wording (item 9): a session started on 0.0.0.0 gets the job message "... Other computers on
-  the network can open it on port <n> of this Mac." (`R/cli-job-session.R:562`). The launcher
-  shows that message in its notices, and removes exactly that sentence when it shows the HTTPS
-  address instead (`_LOCAL_HINT`, `views.py:178`; tests at `tests/test_views.py:500,508`).
-  Change the R text and the pattern together; until then Windows users read "this Mac" there.
-- HTTPS settings (item 5): Admin Tools hides its HTTPS card where `https_supported()` is false,
-  but the Launcher settings card still shows HTTPS, HttpsPort, HttpsPrefix and CertBroker
-  (`forms.py:41-52`), which do nothing on Windows; the HttpsPort help also says "on macOS".
-  Hide those fields with `https_supported()`.
-- Help page (items 11 and 13): `?start_launcher2` names only the macOS defaults: `rave` at
-  `/Applications/rave/current/bin/rave`, Caddy at `/Applications/rave/ExternBin/caddy/caddy`,
-  the data folder in the account's Application Support (`R/launcher2.R:20-48`). Add the
-  Windows defaults when the Windows sides of `launcher2_default_rave()` and `rave_paths()` are
-  written; the help page is made by roxygen from those comments.
+Done with the Windows sides (2026-12-26):
+- 6: format v2 for the saved servers' tokens, with HMAC-SHA256 only, the same bytes from R
+  (`R/cli-remote.R`) and Python (`tokens.py`). macOS keeps v1.
+- 9: a session's job message says "this computer" on every system. The Launcher settings hide
+  the HTTPS fields where `https_supported()` is false. `?start_launcher2` names the Windows
+  defaults.
+- 10: Python stand-ins for `rave` in both test suites (`fake_rave.py`).
+- 15: the front, `installer/cli/`: the bash script's commands, R code and exit statuses, and the
+  same messages but for a few words. Tried in a trial installation with the real `rave.exe`:
+  sessions, jobs, the launcher and `rave remote`.
+- 18: `rave profile vanilla` writes `user.dcf`.
+
+## Tests on Windows
+
+- `Rscript installer/tests/starter.R installer` runs `installer/tests/common/` without the few
+  tests that are about macOS alone, then `installer/tests/cli/`, and
+  `Rscript installer/tests/starter.R launcher` the launchers' tests. Target `installer` also runs
+  `installer/tests/windows/`, the tests of the build and the setup program, in Python (see
+  [README.md](README.md), "Tests"). The R tests need a Python for their stand-ins:
+  `RAVE_TEST_PYTHON`, else the one on `PATH`. Launcher 2's Django tests run only with
+  `RAVE_TEST_PYTHON`, a Python that has the launcher's packages.
+- The tests' home, `%LOCALAPPDATA%` and `%APPDATA%` are scratch folders (`setup-home.R`,
+  `home_vars()`), so the account's RAVE is neither read nor changed. A test of the default home
+  replaces `windows_documents()`, because the registry names the real Documents folder.
+- `chmod` does nothing on Windows: `lock_folder()` closes a folder with `icacls`.
+- `installer/tests/cli/` tests both `rave`s with the same tests. `RAVE_TEST_COMMAND` names the
+  one to test: `python` (the front) or `bash` (the script, on macOS only).
+- The tests' dead proxy is a small server on Windows, which closes every connection at once: a
+  closed port takes 2 s to fail, and pak tries it dozens of times.
 
 ## Components
 
@@ -349,6 +552,7 @@ Left for the Windows work (the helpers do not cover these; macOS is not affected
           SetThreadExecutionState, or skipped; the admin check stays "can write the library".
     - Where: `installer/macos/payload/bin/rave:24-27,161-197,297-390,482-610,618-650`;
       caffeinate at 786, 848, 1025, 1035, 1054; `1158-1200` (`run_logged()`).
+    - Done (2026-12-26): neither route; see Decisions 5.
 
 ### R code behind `rave`
 
@@ -435,6 +639,8 @@ in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and i
 
 ## To verify on Windows
 
+All answered: see "The questions this file asked", with the same numbers.
+
 1. `Rscript.exe` runs R as a separate `Rterm.exe` child (item 17): watch
    `Rscript -e "Sys.sleep(30)"` in Task Manager, or with `ps::ps()`.
 2. Detached job runners (processx, `cleanup = FALSE`) keep running after the R that started them
@@ -453,25 +659,27 @@ in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and i
 
 ## What the Windows installer must provide
 
-- R for Windows (x64) and the R library of RAVE's packages (Windows binaries).
-- A conda Python environment with RAVE's Python packages plus the launcher's (django, waitress,
-  whitenoise, psutil; tzdata; the `cryptography` package if Open decisions 1 chooses it).
-- Node.js for Windows, if it stays. No Caddy while HTTPS is skipped on Windows.
-- The `rave` front on PATH (item 15) and a Start-menu shortcut to `rave launcher` (item 20).
-- The install root (`C:\Program Files\RAVE` or `AppData\Local`) and the data folders
-  (`%APPDATA%`).
-- A firewall rule when the launcher listens on 0.0.0.0: otherwise Windows Defender
-  Firewall asks at the first start, and only an administrator can allow it.
+- RAVE's own R for Windows (x64) and the R library of RAVE's packages (Windows binaries).
+- The small Python with the launcher's packages (django, waitress, whitenoise, psutil, tzdata),
+  which runs the launcher and the `rave` front.
+- A conda Python environment with RAVE's Python packages, and Node.js: both optional, both
+  ticked. pandoc. No Caddy while HTTPS is skipped on Windows.
+- `rave.exe` on the account's PATH (item 15) and a Start-menu shortcut to `rave launcher`
+  (item 20).
+- The folders and the profiles in "Folders".
 - An uninstaller, which the About page names (item 9).
 
-## Suggested order of work
+Not in the first version: a firewall rule for a launcher or session that listens on 0.0.0.0. Only
+an administrator can add one. Windows Defender Firewall asks at the first start, and only an
+administrator can allow it.
 
-1. Minimum to see the launcher page on Windows: items 1, 2, 13 (the Python path) and 14 (the R
-   starter's path test). With no Windows `rave` yet, the pages show `rave` errors.
-2. The launcher's other system parts, macOS unchanged: 3, 4, 7, 9, and the Python stand-in for
-   the tests (10), so the Django tests run on Windows.
-3. One folder rule for R and Python (11, 12), then the full-path test everywhere (14).
-4. Process control in R (16, 17), file writes (19), profile tools (18).
-5. The Windows `rave` (15) and the launcher's calls to it (8).
-6. Saved servers (6), after Open decisions 4. HTTPS (5) is skipped on Windows for now.
-7. The installer (20, 21).
+## Order of work
+
+1. The trials above. Done.
+2. The launcher in Python (items 1 to 10, 12). Done.
+3. ravemanager in R (items 11, 13, 14, 16 to 19). Done.
+4. The `rave` front in Python and `rave.exe` (item 15). Done.
+5. Jobs, sessions and updates with that front. Done.
+6. The build: `installer/windows/build.py`. Done.
+7. The setup program (items 20 and 21). Done.
+8. CI, and `installer/windows/README.md`. Written; the workflows have not run on GitHub yet.

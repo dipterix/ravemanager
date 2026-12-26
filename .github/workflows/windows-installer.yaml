@@ -1,0 +1,375 @@
+# Builds the RAVE installer for Windows (x64): a setup program that installs RAVE for one
+# account, with an R of its own. Tests it on fresh runners while the unit tests run
+# (windows-installer-tests.yaml), and can put it on a draft GitHub release when every test
+# passed. The setup program is not signed: RAVE has no certificate for Windows yet. The build job
+# starts from a cache of its R version and saves a new one, as macos-installer.yaml does; input
+# rebuild starts from nothing. installer/windows/README.md ("CI") describes the jobs.
+# Start it from the Actions tab: windows-installer, Run workflow.
+name: windows-installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      r_version:
+        description: "The R that RAVE brings: release, or a full version such as 4.6.2"
+        required: true
+        default: release
+        type: string
+      build_id:
+        description: "The build id, which is the installer's version: YYYY.MM.N, for example 2026.12.0"
+        required: true
+        type: string
+      release:
+        description: "Put the setup program on a draft GitHub release when every test passes"
+        required: true
+        default: false
+        type: boolean
+      rebuild:
+        description: "Ignore the build cache: download and install everything again (the result becomes the newest cache)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build
+    runs-on: windows-2025
+    timeout-minutes: 350
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+    outputs:
+      r_version: ${{ steps.inputs.outputs.r_version }}
+      next_id: ${{ steps.inputs.outputs.next_id }}
+      setup: ${{ steps.keep.outputs.setup }}
+      next_setup: ${{ steps.next.outputs.next_setup }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Inputs
+        id: inputs
+        env:
+          R_VERSION_INPUT: ${{ inputs.r_version }}
+        run: |
+          set -euo pipefail
+          if ! [[ $BUILD_ID =~ ^[0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)$ ]]; then
+            echo "::error::build_id must be YYYY.MM.N, for example 2026.12.0 (got: $BUILD_ID)"
+            exit 1
+          fi
+          r_version=$R_VERSION_INPUT
+          if [ "$r_version" = release ]; then
+            r_version=$(curl --fail --silent --show-error --location --retry 3 \
+              https://cloud.r-project.org/src/base/VERSION-INFO.dcf |
+              sed -n 's/^Release:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+          fi
+          if ! [[ $r_version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::r_version must be release or a full version such as 4.6.2 (got: $r_version)"
+            exit 1
+          fi
+          next_id="${BUILD_ID%.*}.$(( ${BUILD_ID##*.} + 1 ))"
+          {
+            echo "r_version=$r_version"
+            echo "next_id=$next_id"
+          } >> "$GITHUB_OUTPUT"
+          echo "BUILD_DIR=$RUNNER_TEMP\\rave-installer" >> "$GITHUB_ENV"
+          echo "R_VERSION=$r_version" >> "$GITHUB_ENV"
+          echo "Build $BUILD_ID for R $r_version (next build: $next_id)"
+          python --version
+          df -h
+
+      # The newest entry of this R version (installer/windows/README.md, "CI"). The stages use
+      # what it holds again and update RAVE's packages. The paths must be the same as in the save
+      # step.
+      - name: Restore the build cache
+        if: ${{ !inputs.rebuild }}
+        uses: actions/cache/restore@v6
+        with:
+          key: windows-installer-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: windows-installer-${{ steps.inputs.outputs.r_version }}-
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
+            ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
+            ${{ runner.temp }}/rave-installer/downloads/wheels
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/conda.dcf
+
+      - name: Build
+        run: |
+          python installer/windows/build.py --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+            --no-sign
+
+      # The build's logs, also when it fails; before build B+1 writes its own over them
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # A new entry of the build cache, when the build passed (an entry cannot change, so each run
+      # saves its own). Also after a rebuild.
+      - name: Save the build cache
+        uses: actions/cache/save@v6
+        with:
+          key: windows-installer-${{ steps.inputs.outputs.r_version }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
+            ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
+            ${{ runner.temp }}/rave-installer/downloads/wheels
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/conda.dcf
+
+      - name: Keep build ${{ inputs.build_id }}
+        id: keep
+        run: |
+          set -euo pipefail
+          setup=$(sed -n 's/^Setup:[[:space:]]*//p' "$BUILD_DIR/state/setup.dcf")
+          mkdir -p "$RUNNER_TEMP/artifacts/setup" "$RUNNER_TEMP/artifacts/facts" "$RUNNER_TEMP/artifacts/next"
+          mv "$BUILD_DIR/out/$setup" "$RUNNER_TEMP/artifacts/setup/"
+          (cd "$RUNNER_TEMP/artifacts/setup" && sha256sum "$setup" > "$setup.sha256")
+          cp "$BUILD_DIR/roots/build/BUILD" "$BUILD_DIR/roots/build/LOCK" "$BUILD_DIR"/state/*.dcf \
+            "$RUNNER_TEMP/artifacts/facts/"
+          cat "$RUNNER_TEMP/artifacts/setup/$setup.sha256" "$BUILD_DIR/roots/build/BUILD"
+          echo "setup=$setup" >> "$GITHUB_OUTPUT"
+
+      # Build B+1 from the same files, compressed less, for test-replace
+      - name: Build ${{ steps.inputs.outputs.next_id }} (for test-replace)
+        id: next
+        env:
+          NEXT_ID: ${{ steps.inputs.outputs.next_id }}
+        run: |
+          set -euo pipefail
+          python installer/windows/build.py --r-version "$R_VERSION" --build-id "$NEXT_ID" --build-dir "$BUILD_DIR" \
+            --stages info,sign,setup --no-sign --quick
+          setup=$(sed -n 's/^Setup:[[:space:]]*//p' "$BUILD_DIR/state/setup.dcf")
+          mv "$BUILD_DIR/out/$setup" "$RUNNER_TEMP/artifacts/next/"
+          echo "next_setup=$setup" >> "$GITHUB_OUTPUT"
+          df -h
+
+      # The logs once more, with B+1's, when B+1 fails
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.next.outcome == 'failure'
+        with:
+          name: build-logs-next
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: ${{ runner.temp }}/artifacts/setup/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      # B+1, for test-replace only: job remove-setup-next deletes it once that passed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup-next
+          path: ${{ runner.temp }}/artifacts/next/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: facts
+          path: ${{ runner.temp }}/artifacts/facts/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The installer's and ravemanager's own tests, beside the build. The run id keeps a push's tests
+  # from cancelling them (the tests workflow's concurrency group).
+  unit-tests:
+    uses: ./.github/workflows/windows-installer-tests.yaml
+    with:
+      caller_run: ${{ github.run_id }}
+
+  test-install:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup
+          path: ${{ runner.temp }}/setup
+      - name: Install offline as an account that is no administrator, use RAVE, uninstall
+        shell: powershell
+        env:
+          SETUP: ${{ runner.temp }}/setup/${{ needs.build.outputs.setup }}
+        run: |
+          & installer\windows\ci\as_account.ps1 $env:SETUP
+          exit $LASTEXITCODE
+
+  test-replace:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.build.outputs.r_version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup
+          path: ${{ runner.temp }}/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup-next
+          path: ${{ runner.temp }}/next
+      - name: Build ${{ needs.build.outputs.next_id }} replaces build ${{ inputs.build_id }}, beside another RAVE
+        env:
+          SETUP: ${{ runner.temp }}/setup/${{ needs.build.outputs.setup }}
+          NEXT_SETUP: ${{ runner.temp }}/next/${{ needs.build.outputs.next_setup }}
+        run: python -B installer/windows/ci/test_install.py replace "$SETUP" "$NEXT_SETUP"
+
+  # Build B+1 (artifact setup-next) exists only for test-replace. Once that passed, it is removed
+  # from the run, so the run offers build B only; when test-replace fails, it stays (3 days) to
+  # look into. This job may change the run's artifacts (actions: write), and runs nothing from the
+  # checkout.
+  remove-setup-next:
+    needs: test-replace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove artifact setup-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=setup-next" \
+            --jq '.artifacts[0].id // empty') || id=""
+          if [ -z "$id" ]; then
+            echo "::warning::This run has no artifact setup-next to remove."
+            exit 0
+          fi
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
+            echo "Removed artifact setup-next ($id): build B+1 was only for test-replace."
+          else
+            echo "::warning::Could not remove artifact setup-next ($id); it expires 3 days after the build."
+          fi
+
+  # One build cache per R version: the older entries of this R version and branch go once this
+  # run's is saved, since no run restores them again. This job may change the repository's caches
+  # (actions: write), and runs nothing from the checkout. A failure only warns: GitHub drops the
+  # least recently used entries past the repository's limit.
+  purge-cache:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the older build caches of this R version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: windows-installer-${{ needs.build.outputs.r_version }}-
+          KEY: windows-installer-${{ needs.build.outputs.r_version }}-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! entries=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$PREFIX" \
+            -f ref="$GITHUB_REF" -f per_page=100 --paginate --jq '.actions_caches[] | "\(.id) \(.key)"'); then
+            echo "::warning::Could not list the build caches $PREFIX*; the older ones stay until GitHub drops them."
+            exit 0
+          fi
+          if ! printf '%s\n' "$entries" | awk -v key="$KEY" '$2 == key { found = 1 } END { exit !found }'; then
+            echo "::warning::This run's build cache $KEY is not listed; the older ones of this R version stay."
+            exit 0
+          fi
+          printf '%s\n' "$entries" | while read -r id key; do
+            case "$key" in
+              "$KEY" | "") continue ;;
+              "$PREFIX"*) ;;
+              *) continue ;;
+            esac
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null; then
+              echo "Removed build cache $key ($id): this run saved a newer one."
+            else
+              echo "::warning::Could not remove build cache $key ($id); GitHub drops it once unused."
+            fi
+          done
+
+  release:
+    needs: [build, unit-tests, test-install, test-replace]
+    if: inputs.release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: facts
+          path: facts
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          R_VERSION: ${{ needs.build.outputs.r_version }}
+          SETUP: ${{ needs.build.outputs.setup }}
+        run: |
+          set -euo pipefail
+          tag="windows-installer-$BUILD_ID"
+          lock="${SETUP%.exe}-LOCK.dcf"
+          cp facts/LOCK "dist/$lock"
+          (cd dist && sha256sum -c "$SETUP.sha256")
+          {
+            echo "RAVE installer for Windows (x64), build $BUILD_ID: installs RAVE, with R $R_VERSION of its own, for one account."
+            echo "Not signed: Windows warns before it runs, and Smart App Control may block it."
+            echo "installer/windows/README.md in this repository describes it."
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            cat "dist/$SETUP.sha256"
+            echo '```'
+            echo
+            echo "BUILD:"
+            echo
+            echo '```'
+            cat facts/BUILD
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "RAVE installer $BUILD_ID for Windows (R $R_VERSION, x64)" --notes-file notes.md \
+            "dist/$SETUP" "dist/$SETUP.sha256" "dist/$lock"
+          echo "Draft release $tag: publish it on the Releases page when ready."

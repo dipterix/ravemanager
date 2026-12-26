@@ -1,0 +1,55 @@
+This installer brings together software from several projects. Each part keeps its own license, listed below with where its source is.
+
+
+RAVEMANAGER @RAVEMANAGER_VERSION@ (installs and sets up RAVE, and the rave command)
+
+@RAVEMANAGER_LICENSE@
+
+Source: https://github.com/dipterix/ravemanager
+
+
+R @R_VERSION@
+
+CRAN's R for Windows, unchanged. R is distributed under the GNU General Public License, version 2 or 3; a few files (listed in its file COPYRIGHTS) are under the GNU Lesser General Public License, version 2.1. Source: https://cran.r-project.org/src/base/R-4/R-@R_VERSION@.tar.gz, and how CRAN builds it at https://cran.r-project.org/bin/windows/base/.
+
+
+R PACKAGES
+
+RAVE's library has these @PACKAGE_COUNT@ packages, each under the license that its DESCRIPTION file states. Sources: CRAN (https://cran.r-project.org, with its archive for earlier versions) and RAVE's R-universe (https://rave-ieeg.r-universe.dev, built from GitHub).
+
+@PACKAGES@
+
+
+RAVE'S PIPELINES, SNIPPETS AND TEMPLATE BRAINS
+
+Pipelines: https://github.com/rave-ieeg/rave-pipelines at commit @PIPELINES_COMMIT@. Snippets: https://github.com/rave-ieeg/rave-gists at commit @GISTS_COMMIT@. Each under the license that its repository states. The template brains (@TEMPLATES@) are the ones that the R package threeBrain downloads, under the terms of each template.
+
+
+PANDOC @PANDOC_VERSION@
+
+GNU General Public License, version 2 or later. Source: https://github.com/jgm/pandoc, release @PANDOC_VERSION@.
+
+
+PYTHON FOR THE RAVE COMMAND AND THE LAUNCHER
+
+Python (python.org's embeddable package, unchanged) and the packages of the launcher, from PyPI (https://pypi.org):
+
+@SMALL_PYTHON_PACKAGES@
+
+rave.exe is the program that conda starts its commands with, signed by Anaconda (BSD-3-Clause; source: https://github.com/conda/conda).
+
+
+PYTHON FOR RAVE (OPTIONAL)
+
+Miniforge @MINIFORGE_VERSION@: conda and its own Python, under the BSD-3-Clause license. Source: https://github.com/conda-forge/miniforge, release @MINIFORGE_VERSION@. Python @PYTHON_VERSION@ is under the Python Software Foundation License; source: https://www.python.org.
+
+conda's base and RAVE's environment have these @PYTHON_PACKAGE_COUNT@ packages, each under the license that it states. Sources: conda-forge, whose recipes are at https://github.com/conda-forge (one repository <name>-feedstock per package, which names the package's own source), and PyPI (https://pypi.org).
+
+@PYTHON_PACKAGES@
+
+
+NODE.JS @NODE_VERSION@ (OPTIONAL)
+
+The Node.js project's release for Windows, unchanged. Node.js is under the MIT License; the code it includes keeps its own licenses, all in its LICENSE file, below. Source: https://nodejs.org/dist/v@NODE_VERSION@/.
+
+@NODE_LICENSE@
