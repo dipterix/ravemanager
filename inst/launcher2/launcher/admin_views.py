@@ -33,7 +33,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from . import tls
 from .actions import get_runner, new_action
-from .auth import owner_username, visible_jobs
+from .auth import visible_jobs
 from .dcf import LauncherSettings
 from .frontend import https_status
 from .forms import (
@@ -43,6 +43,7 @@ from .models import GroupSettings, Profile, UserSettings
 from .permissions import Rights
 from .profile_views import profile_context
 from .remote_views import remote_rows, token_rows
+from .system import https_supported, owner_username
 from .views import (
     admin_job_rows, ended_targets, jobs_and_sessions, profile_cell, stop_targets, submit_all,
 )
@@ -57,10 +58,11 @@ NO_GROUP = "There is no group {pk}."
 YOURSELF = "You cannot deactivate or delete your own account."
 THE_OWNER = "The owner's account is always active, and stays."
 VALUE_TEXT = "The value must be 0 or 1."
-NOT_AN_ADDRESS = "{address} is not one of this Mac's network IPv4 addresses."
+NOT_AN_ADDRESS = "{address} is not one of this computer's network IPv4 addresses."
 HTTPS_REQUESTING = ("Requesting a certificate for {name} from {broker}; this takes up to two "
                     "minutes.")
 HTTPS_UPDATING = "Pointing {name} at {address}."
+HTTPS_OFF = "HTTPS is not available on this system."
 
 
 def _error(text: str, status: int = 400, errors=None) -> JsonResponse:
@@ -184,7 +186,7 @@ def admin_tools_page(request):
             job_rows=admin_job_rows(list(visible_jobs(request.user)), request.user),
             form=SettingsForm(user=request.user),
             settings_path=LauncherSettings(settings.DATA_DIR).path,
-            https=https_status(),
+            https=https_status() if https_supported() else None,
         )
     return render(request, "launcher/admin_tools.html", context)
 
@@ -416,6 +418,8 @@ def settings_save(request):
 def https_view(request):
     """HTTPS's part of the card (html), the body of its dialog (dialog), and
     whether there is a certificate that can be served (valid)."""
+    if not https_supported():
+        return _error(HTTPS_OFF, 404)
     status = https_status()
     return JsonResponse({
         "html": render_to_string("launcher/_https_status.html", {"https": status}),
@@ -437,7 +441,9 @@ def _https_action(request, verb: str, text: str) -> JsonResponse:
 @owner_json
 def https_request(request):
     """Request of the HTTPS dialog: a new key and certificate for the
-    address (one of this Mac's network IPv4 addresses)."""
+    address (one of this computer's network IPv4 addresses)."""
+    if not https_supported():
+        return _error(HTTPS_OFF, 404)
     status = https_status()
     return _https_action(request, "request",
                          HTTPS_REQUESTING.format(name=status["name"], broker=status["broker"]))
@@ -447,6 +453,8 @@ def https_request(request):
 @owner_json
 def https_update_ip(request):
     """Update address of the HTTPS dialog: point the name at the address."""
+    if not https_supported():
+        return _error(HTTPS_OFF, 404)
     name = tls.load_identity(settings.DATA_DIR).name
     address = request.POST.get("address", "").strip()
     return _https_action(request, "update-ip", HTTPS_UPDATING.format(name=name, address=address))

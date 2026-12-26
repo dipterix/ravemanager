@@ -2,7 +2,8 @@
 
 Notes for building and testing the RAVE installer for Windows. Written on 2026-12-25 on macOS by
 reading the code at commit 9128e94; nothing was run on Windows. Items marked [verify] need a
-Windows run to confirm.
+Windows run to confirm. Later on 2026-12-25 every macOS-only part was put behind one helper per
+part (see "Helpers" below); the line numbers in the items are still those of 9128e94.
 
 Scope: launcher 2 (`inst/launcher2/`) and what it cannot run without: the R function that starts
 it (`R/launcher2.R`), the `rave` command (`installer/macos/payload/bin/rave`), the R code behind
@@ -24,10 +25,17 @@ fails; [folder] files go to a wrong place; [text] wording only; [verify] needs a
 - Programs: `C:\Program Files\RAVE` (x64) when an administrator installs, `AppData\Local`
   otherwise.
 - Goal: a RAVE installer for Windows (.exe).
+- HTTPS (Caddy) is skipped on Windows in the near term: hosting RAVE on a Windows server is not
+  a goal (item 5).
+- One helper per macOS-only part, with the system check inside, so callers never ask which
+  system they run on; on Windows only the helpers need work (see "Helpers").
+- Windows keeps a `rave` command: `rave.exe`, typed in cmd or PowerShell, with the same commands
+  and output as on macOS (item 15).
 
 ## Open decisions (proposals only)
 
-1. HTTPS key and certificate request (item 5): Python's standard library cannot make them.
+1. On hold while HTTPS is skipped on Windows. HTTPS key and certificate request (item 5):
+   Python's standard library cannot make them.
    Proposal: the `cryptography` package, one more launcher package in the installer's Python.
    Other ways: the openssl program inside the installer's conda environment; our own key math
    in builtin Python (about 200 lines of security code to own).
@@ -37,8 +45,69 @@ fails; [folder] files go to a wrong place; [text] wording only; [verify] needs a
 3. Per-user install root (item 13): `AppData\Local\RAVE`, or Windows' usual
    `AppData\Local\Programs\RAVE`.
 4. Token store (item 6): a builtin format v2.
-5. The `rave` command (item 15): move the script's logic into R and keep a tiny front per system.
+5. What runs behind `rave.exe` (item 15): route (1), Git for Windows in the installer runs the
+   same bash script, or route (2), the script's work moves into R with a tiny front per system.
 6. RAVE.app's counterpart (item 20): a Start-menu shortcut to `rave launcher`.
+
+## Helpers (2026-12-25)
+
+Each macOS-only part is behind one helper that checks the system inside. Python:
+`inst/launcher2/launcher/system.py`; R: `R/system-helpers.R`. The macOS side of each is the code
+as it was. Each Windows side is marked `# FIXME: To be implemented on windows`, then
+`# Proposed: <the way>`, and stops with "not on Windows yet: <helper>()" (Python raises
+`NotOnWindowsYet`). Search for that FIXME to find every place to work on. Four answer on Windows
+already: `https_supported()` (False), `can_replace_loaded_packages()` (False),
+`launcher2_default_caddy()` ("": no Caddy) and `uninstall_hint()` (a placeholder line).
+
+| Item | Python, `system.py` | R, `system-helpers.R` |
+|---|---|---|
+| 1 Owner's name | `owner_username()` | |
+| 2 One launcher per account | `lock_file()` | |
+| 3 Stopping the launcher | `catch_stop()` | `stop_launcher()` |
+| 4 Time zone | `local_time_zone()` | (R passes `RAVE_LAUNCHER2_TIME_ZONE`) |
+| 5 HTTPS | `https_supported()` | `launcher2_default_caddy()` |
+| 6 Saved servers | `openssl_program()` | `openssl_program()` |
+| 7 Open folder, Open logs | `open_folder()` | |
+| 8 Calling `rave` | `run_with_time_limit()` | |
+| 9 Wording | `uninstall_hint()` | |
+| 11 RAVE's folders | `support_dir()` | `rave_paths()`, `profile_default_comments()` |
+| 12 Comment folders | (reads what R passes) | (R passes both folders) |
+| 13 Program paths | | `conda_env_python()`, `launcher2_default_rave()`, `launcher2_default_caddy()` |
+| 14 Full path or not | | `is_full_path()` |
+| 16 Processes | | `ps_value()`, `ps_lines()`, `process_table()`, `process_command_table()`, `port_owner()`, `send_signal()` |
+| 17 Starting R | | `rscript_program()` |
+| 18 Profile tools | | `read_folder_link()`, `link_folder()`, `copy_tree()`, `run_plain_r()` |
+| 19 State files | `replace_file()` | `replace_file()` |
+| --ignore-running | `can_replace_loaded_packages()` | `can_replace_loaded_packages()` |
+
+Done on macOS with the helpers, nothing more needed there:
+- 4: `start_launcher2()` passes R's zone (`Sys.timezone()`, which maps Windows zone names itself)
+  as `RAVE_LAUNCHER2_TIME_ZONE`; the launcher takes it first, then `/etc/localtime`, then UTC.
+- 9: the pages' own text says "this computer" and "Open folder" on every system (one message
+  from R is left, see below).
+- 12: `start_launcher2()` passes both comment folders (`RAVE_LAUNCHER2_COMMENTS`: `comments` in
+  `rave_paths()$support`; `RAVE_LAUNCHER2_VANILLA_COMMENTS`: `~/rave_data/comment_dir` in R's
+  home, ravepipeline's default); a folder already named in those variables is kept.
+
+No helper: 10 (the tests' bash stand-in for `rave`; a Python stand-in comes with the Windows
+work), 15 (below), 20 and 21 (RAVE.app and the pkg). `tls.py` keeps `/usr/bin/openssl` and
+`/sbin/route`: it runs only where `https_supported()` is true.
+
+Left for the Windows work (the helpers do not cover these; macOS is not affected):
+- Wording (item 9): a session started on 0.0.0.0 gets the job message "... Other computers on
+  the network can open it on port <n> of this Mac." (`R/cli-job-session.R:562`). The launcher
+  shows that message in its notices, and removes exactly that sentence when it shows the HTTPS
+  address instead (`_LOCAL_HINT`, `views.py:178`; tests at `tests/test_views.py:500,508`).
+  Change the R text and the pattern together; until then Windows users read "this Mac" there.
+- HTTPS settings (item 5): Admin Tools hides its HTTPS card where `https_supported()` is false,
+  but the Launcher settings card still shows HTTPS, HttpsPort, HttpsPrefix and CertBroker
+  (`forms.py:41-52`), which do nothing on Windows; the HttpsPort help also says "on macOS".
+  Hide those fields with `https_supported()`.
+- Help page (items 11 and 13): `?start_launcher2` names only the macOS defaults: `rave` at
+  `/Applications/rave/current/bin/rave`, Caddy at `/Applications/rave/ExternBin/caddy/caddy`,
+  the data folder in the account's Application Support (`R/launcher2.R:20-48`). Add the
+  Windows defaults when the Windows sides of `launcher2_default_rave()` and `rave_paths()` are
+  written; the help page is made by roxygen from those comments.
 
 ## Components
 
@@ -121,6 +190,11 @@ fails; [folder] files go to a wrong place; [text] wording only; [verify] needs a
      `Library\bin`. [verify]
    - Where: `tls.py:41-42` (OPENSSL, ROUTE), `239-262` (`make_key()`, `make_csr()`), `357-377`
      (`default_route_address()`); `frontend.py:535-562` (`first_start()`).
+   - Decision (2026-12-25): skipped on Windows in the near term. `https_supported()` is False
+     there: R gives the launcher no Caddy, the launcher skips the certificate broker lookup at
+     its first start, the poller skips its HTTPS chores, the start message says HTTPS is not
+     available, and Admin Tools hides its HTTPS card and dialog (its HTTPS actions answer 404).
+     The fixes above wait until HTTPS comes back to Windows.
 
 6. Saved remote servers [off]
    - Now: each person's remote servers are in `<launcher data>/tokens/<user>.dcf`. Each token
@@ -257,12 +331,22 @@ fails; [folder] files go to a wrong place; [text] wording only; [verify] needs a
       at the end it hands over to R (`exec Rscript -e <R code>`). R is CRAN's macOS R
       (`/Library/Frameworks/R.framework/Resources/bin/Rscript`).
     - Windows: no bash and none of those tools; nothing runs.
-    - Fix (proposal, Open decisions 5): move what the script decides into R (ravemanager), so
-      each system keeps a tiny front: macOS a short bash script, Windows a small `rave.exe` (the
-      launcher may also call Rscript directly). Not a second full script for Windows to keep in
-      step, and not Git for Windows (users would need it, and the macOS tools would remain).
-      Windows parts: `Rscript.exe` of the installer's R; "keep awake" with
-      SetThreadExecutionState, or skipped; the admin check stays "can write the library".
+    - Decision (2026-12-25): Windows keeps the command as `rave.exe`, typed in cmd or
+      PowerShell, with the same commands and output as on macOS. What runs behind it is a later
+      plan (Open decisions 5), one of two routes:
+      (1) Git for Windows inside the installer runs this same script. The script still needs
+          Windows branches: where R is; finding running RAVEs (Git bash has no pgrep, and its ps
+          does not show Windows programs' command lines [verify]), so R does that; keeping the
+          PC awake; the admin check; switching off Git bash's rewriting of arguments that look
+          like /paths (MSYS_NO_PATHCONV). The chain becomes rave.exe -> bash -> Rscript -> R,
+          which the launcher must stop as a whole tree. The installer carries Git for Windows.
+          Less work up front.
+      (2) The script's own work moves into R (ravemanager), where most commands already go;
+          each system's front then only starts Rscript with the arguments (macOS a few lines of
+          bash, Windows a small `rave.exe`). One implementation, tested on macOS; the Windows
+          differences stay in the R helpers. Cost: porting most of the script's 1,276 lines to R
+          once. Windows parts: `Rscript.exe` of the installer's R; "keep awake" with
+          SetThreadExecutionState, or skipped; the admin check stays "can write the library".
     - Where: `installer/macos/payload/bin/rave:24-27,161-197,297-390,482-610,618-650`;
       caffeinate at 786, 848, 1025, 1035, 1054; `1158-1200` (`run_logged()`).
 
@@ -360,7 +444,8 @@ in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and i
 4. `msvcrt.locking()` on a byte past the end of the file: a second launcher sees the lock and can
    still read the record (item 2).
 5. The installer's Python has tzdata: `python -c "import tzdata"` (item 4).
-6. The conda environment has `Library\bin\openssl.exe` (item 5, if that way is chosen).
+6. The conda environment has `Library\bin\openssl.exe`: both `openssl_program()` helpers propose
+   it for the saved servers (item 6), and HTTPS might use it later (item 5).
 7. How often a rename over an open file fails while the poller runs (item 19).
 8. `file.symlink()` without administrator rights, and `Sys.junction()` for the snippet folder
    (item 18).
@@ -371,11 +456,11 @@ in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and i
 - R for Windows (x64) and the R library of RAVE's packages (Windows binaries).
 - A conda Python environment with RAVE's Python packages plus the launcher's (django, waitress,
   whitenoise, psutil; tzdata; the `cryptography` package if Open decisions 1 chooses it).
-- Caddy for Windows (`caddy.exe`) and Node.js for Windows, if those components stay.
+- Node.js for Windows, if it stays. No Caddy while HTTPS is skipped on Windows.
 - The `rave` front on PATH (item 15) and a Start-menu shortcut to `rave launcher` (item 20).
 - The install root (`C:\Program Files\RAVE` or `AppData\Local`) and the data folders
   (`%APPDATA%`).
-- A firewall rule when the launcher or Caddy listen on 0.0.0.0: otherwise Windows Defender
+- A firewall rule when the launcher listens on 0.0.0.0: otherwise Windows Defender
   Firewall asks at the first start, and only an administrator can allow it.
 - An uninstaller, which the About page names (item 9).
 
@@ -388,5 +473,5 @@ in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and i
 3. One folder rule for R and Python (11, 12), then the full-path test everywhere (14).
 4. Process control in R (16, 17), file writes (19), profile tools (18).
 5. The Windows `rave` (15) and the launcher's calls to it (8).
-6. HTTPS and saved servers (5, 6), after Open decisions 1 and 4.
+6. Saved servers (6), after Open decisions 4. HTTPS (5) is skipped on Windows for now.
 7. The installer (20, 21).

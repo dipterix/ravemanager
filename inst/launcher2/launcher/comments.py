@@ -59,6 +59,7 @@ from django.utils import timezone
 from .auth import owner_user
 from .models import Comment, CommentCopy, Fact, Session
 from .rave import RaveError, rave_command
+from .system import replace_file
 
 EVERY = 60.0
 # how long one `rave comment settings` (a session's new comments) may take
@@ -483,7 +484,7 @@ def _copy_new(source: Path, target: Path) -> None:
         shutil.rmtree(temp)
     try:
         shutil.copytree(source, temp, ignore=_no_links)
-        os.rename(temp, target)
+        replace_file(temp, target)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
@@ -495,7 +496,7 @@ def _replace_file(source: Path, target: Path) -> None:
     temp = target.parent / (".tmp-" + target.name)
     try:
         shutil.copy2(source, temp)
-        os.replace(temp, target)
+        replace_file(temp, target)
     except BaseException:
         try:
             os.unlink(temp)

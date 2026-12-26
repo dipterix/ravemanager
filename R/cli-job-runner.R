@@ -33,7 +33,7 @@ job_spawn_runner <- function(job, root, script, paths = rave_paths()) {
   lib <- dirname(getNamespaceInfo("ravemanager", "path"))
   processx <- asNamespace("processx")
   runner <- processx$process$new(
-    file.path(R.home("bin"), "Rscript"),
+    rscript_program(),
     c("--no-init-file", "-e", code, "job-runner", job, root, script, lib),
     stdin = NULL, stdout = file.path(dir, "runner.log"), stderr = "2>&1",
     cleanup = FALSE, cleanup_tree = FALSE

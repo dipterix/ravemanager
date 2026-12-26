@@ -490,7 +490,7 @@ comment_save_settings <- function(folder, session_path,
   temp <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".rds")
   on.exit(unlink(temp), add = TRUE)
   saveRDS(settings, temp)
-  if (!file.rename(temp, file.path(folder, comment_settings_rds))) {
+  if (!replace_file(temp, file.path(folder, comment_settings_rds))) {
     stop(sprintf("The settings of %s cannot be saved in its folder.", id), call. = FALSE)
   }
   yaml <- file.path(folder, "pipeline-settings.yaml")
@@ -499,7 +499,7 @@ comment_save_settings <- function(folder, session_path,
     temp_yaml <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".yaml")
     on.exit(unlink(temp_yaml), add = TRUE)
     if (file.copy(module_yaml, temp_yaml)) {
-      file.rename(temp_yaml, yaml)
+      replace_file(temp_yaml, yaml)
     }
   }
   saved$pipeline <- name
@@ -651,7 +651,7 @@ comment_subject <- function(meta, saved = if (is.list(meta$pipeline_settings)) m
 # `folder`
 comment_listed_files <- function(folder, meta, key) {
   files <- if (is.list(meta$files)) as.character(unlist(meta$files[[key]])) else character()
-  files <- files[!is.na(files) & nzchar(files) & !startsWith(files, "/") &
+  files <- files[!is.na(files) & nzchar(files) & !is_full_path(files) &
                    !grepl("\\", files, fixed = TRUE) & !grepl("(^|/)[.][.](/|$)", files)]
   if (!length(files)) {
     return(character())

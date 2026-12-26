@@ -134,7 +134,7 @@ if (target == "launcher") {
              set = c(RAVE_LAUNCHER2_HOME = launcher_home),
              unset = c(proxy_vars, "RAVE_LAUNCHER2_ASSETS", "RAVE_LAUNCHER2_CADDY",
                        "RAVE_LAUNCHER2_COMMENTS", "RAVE_LAUNCHER2_RAVE",
-                       "RAVE_LAUNCHER2_VANILLA_COMMENTS"))) {
+                       "RAVE_LAUNCHER2_TIME_ZONE", "RAVE_LAUNCHER2_VANILLA_COMMENTS"))) {
       failed <- c(failed, "launcher 2's Django tests")
     }
     setwd(old_wd)

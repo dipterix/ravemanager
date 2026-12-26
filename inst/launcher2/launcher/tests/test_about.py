@@ -254,7 +254,7 @@ class AboutTests(TestCase):
         info = canned("info")
         info["paths"]["logs"] = str(logs)
         Fact.write("info", info)
-        with mock.patch("launcher.about_views.subprocess.Popen") as popen:
+        with mock.patch("launcher.system.subprocess.Popen") as popen:
             response = self.client.post("/about/open-logs/")
             self.assertEqual((response.status_code, response.json()),
                              (202, {"text": f"Opened {logs}."}))

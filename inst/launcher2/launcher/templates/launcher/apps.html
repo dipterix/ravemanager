@@ -42,7 +42,7 @@
       <div class="mb-3" data-launcher-new>
         <label class="form-label" for="launcher_start_server">Server</label>
         <select id="launcher_start_server" name="server" class="form-select" data-launcher-start-server>
-          <option value=""{% if not can_start_local %} disabled{% endif %}>This Mac (local)</option>
+          <option value=""{% if not can_start_local %} disabled{% endif %}>This computer (local)</option>
           {% for srv in remote_servers %}<option value="{{ srv.name }}">{{ srv.name }} ({{ srv.url }})</option>{% endfor %}
         </select>
         <p class="small text-muted launcher-field-help mb-0">Choose where to launch this RAVE session.</p>
@@ -88,7 +88,7 @@
         {% if https_active %}
         <div class="form-label">Host</div>
         <div class="launcher-start-host">HTTPS via launcher ({{ https_origin }}/s/&hellip;/)</div>
-        <p class="small text-muted launcher-field-help mb-0">The session listens only on this Mac (127.0.0.1) and is served over HTTPS by the launcher.</p>
+        <p class="small text-muted launcher-field-help mb-0">The session listens only on this computer (127.0.0.1) and is served over HTTPS by the launcher.</p>
         {% elif is_owner %}
         <label class="form-label" for="launcher_start_host">Host</label>
         <select id="launcher_start_host" name="host" class="form-select">
@@ -191,7 +191,7 @@
           <p class="small text-muted launcher-field-help mb-0">The name of a sample subject RAVE offers (the Profile page lists them), or a URL that starts with http:// or https://.</p>
         </div>
         <div data-launcher-job-method-fields="archive" hidden>
-          <label class="form-label" for="launcher_job_subject_archive">Archive on this Mac</label>
+          <label class="form-label" for="launcher_job_subject_archive">Archive on this computer</label>
           <input id="launcher_job_subject_archive" name="what" type="text" class="form-control" placeholder="/full/path/to/subject.zip" autocomplete="off" spellcheck="false" disabled>
           <p class="small text-muted launcher-field-help mb-0">The full path of a .zip file, or of a folder, on the computer RAVE runs on.</p>
         </div>

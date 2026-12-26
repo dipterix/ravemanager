@@ -4,7 +4,8 @@ Outgoing tokens (used by this launcher or `rave remote` to talk to remote
 RAVE launchers) are kept next to db.sqlite3 in `<DATA_DIR>/tokens/` (0700):
 - `.key` (0600): 32 random bytes (64 hex chars), the local encryption key.
 - `<safe_user>.dcf` (0600): one file per user; each remote's token is
-  encrypted with AES-256-CBC (PBKDF2 via /usr/bin/openssl, key passed via
+  encrypted with AES-256-CBC (PBKDF2 via the openssl program of
+  system.openssl_program(), key passed via
   environment variable rather than command-line args) and authenticated
   with HMAC-SHA256 (Encrypt-then-MAC).
 
@@ -23,8 +24,8 @@ import subprocess
 from pathlib import Path
 
 from .dcf import DcfFile
+from .system import openssl_program, replace_file
 
-OPENSSL = "/usr/bin/openssl"
 TOKEN_PREFIX = "rave_token_"
 REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SAFE_CHAR_RE = re.compile(r"^[A-Za-z0-9._-]$")
@@ -90,7 +91,7 @@ def _write_0600(path: Path, text: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -148,7 +149,7 @@ def encrypt_token(master_key_hex: str, safe_user: str, remote_name: str, plainte
     env["RAVE_TOKEN_PASS"] = enc_pass
     try:
         done = subprocess.run(
-            [OPENSSL, "enc", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
+            [openssl_program(), "enc", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
              "-salt", "-pass", "env:RAVE_TOKEN_PASS", "-base64", "-A"],
             input=plaintext.encode("utf-8"),
             capture_output=True,
@@ -181,7 +182,7 @@ def decrypt_token(master_key_hex: str, safe_user: str, remote_name: str, encoded
     env["RAVE_TOKEN_PASS"] = enc_pass
     try:
         done = subprocess.run(
-            [OPENSSL, "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
+            [openssl_program(), "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", _PBKDF2_ITER,
              "-salt", "-pass", "env:RAVE_TOKEN_PASS", "-base64", "-A"],
             input=ct_b64.encode("ascii"),
             capture_output=True,

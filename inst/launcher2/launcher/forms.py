@@ -24,12 +24,12 @@ SAME_PORTS = "HttpsPort must not be the same as Port."
 
 HELP = {
     "Name": "The title of the pages.",
-    "Host": ("Where the launcher listens: 127.0.0.1 for this Mac only, 0.0.0.0 for other "
+    "Host": ("Where the launcher listens: 127.0.0.1 for this computer only, 0.0.0.0 for other "
              "computers too."),
     "Port": "Empty: a free port, picked at the next start and kept here.",
     "AllowedHosts": ("More host names people reach the launcher at, separated by commas, or *. "
-                     "127.0.0.1, localhost, this Mac's addresses and its host name are always "
-                     "allowed; this Mac's addresses are read when the launcher starts, so "
+                     "127.0.0.1, localhost, this computer's addresses and its host name are always "
+                     "allowed; this computer's addresses are read when the launcher starts, so "
                      "restart it after a network change."),
     "Threads": "How many requests the launcher answers at the same time, from 1 to 64.",
     "SessionMaxDays": ("RAVE sessions older than this many days are stopped at the sweep "
@@ -49,8 +49,8 @@ HELP = {
                     "certificate and restart."),
     "CertBroker": ("Where certificates are requested (first launch checks "
                    "https://cert.rave.wiki/health with a 10 s timeout and falls back to "
-                   "https://cert.dipterix.org). The private key never leaves this Mac; "
-                   "the name and this Mac's address become public in DNS."),
+                   "https://cert.dipterix.org). The private key never leaves this computer; "
+                   "the name and this computer's address become public in DNS."),
 }
 
 YES_NO = ("OpenBrowser", "Debug", "HTTPS")

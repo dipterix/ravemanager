@@ -6,7 +6,6 @@ account, unless its session signed in as someone else (Switch user, in the
 status bar). Everyone else signs in through Django's login.
 """
 import os
-import pwd
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
@@ -15,11 +14,7 @@ from django.db.models import Q
 
 from .models import Comment, GroupSettings, Job, Profile, Session, UserSettings
 from .net import local_addresses, normal_address
-
-
-def owner_username() -> str:
-    """The name of the macOS account that runs the launcher."""
-    return pwd.getpwuid(os.getuid()).pw_name
+from .system import owner_username
 
 
 # the flags the owner always has: unticked in the admin, they are set again

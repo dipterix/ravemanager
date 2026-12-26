@@ -256,7 +256,7 @@ cli_topic_info <- function(words, options, ctx) {
   age <- age_in_days(build_last_change(record))
   targets <- tryCatch(profile_targets(cli_profile_path(ctx)), error = function(e) NULL)
   python <- python_version_text(
-    if (length(targets) && nzchar(targets[["python"]])) file.path(targets[["python"]], "bin", "python") else ""
+    if (length(targets) && nzchar(targets[["python"]])) conda_env_python(targets[["python"]]) else ""
   )
   profile <- tryCatch(cli_profile_path(ctx), error = function(e) "")
   paths <- list(
@@ -497,7 +497,7 @@ cli_snippets_status <- function(words, options, ctx) {
   }
   own <- cli_snippet_dir(ctx)
   shared <- shared_snippet_dir(ctx$build)
-  link <- Sys.readlink(own)
+  link <- read_folder_link(own)
   is_link <- !identical(unname(link), "") && !is.na(link)
   own_exists <- dir.exists(own)
   shared_exists <- dir.exists(shared)

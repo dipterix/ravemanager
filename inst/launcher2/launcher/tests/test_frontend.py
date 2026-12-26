@@ -248,7 +248,7 @@ class HttpsWorkTests(CaCase, TestCase):
         name = tls.Identity.load(self.folder).name
         self.assertEqual(self.launcher().https, "yes")
         self.assertTrue(self.front.running())
-        self.assertEqual(text, f"HTTPS works: https://{name}:18443/ {name} and this Mac's "
+        self.assertEqual(text, f"HTTPS works: https://{name}:18443/ {name} and this computer's "
                                "address 192.168.1.20 are now in public DNS.")
         self.assertEqual(self.toasts(), [("success", text)])
         [toast] = Toast.objects.all()
@@ -377,7 +377,7 @@ class HttpsWorkTests(CaCase, TestCase):
         # no private address now: the status bar says so
         self.local.return_value = frozenset({"127.0.0.1"})
         self.mocks["default_route_address"].return_value = None
-        self.assertIn("is no longer this Mac's address", upkeep())
+        self.assertIn("is no longer this computer's address", upkeep())
 
     def test_upkeep_starts_a_caddy_that_stopped(self):
         self.write_settings("HTTPS: yes\n")

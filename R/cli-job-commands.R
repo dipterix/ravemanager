@@ -608,7 +608,7 @@ job_remove_folders <- function(job, record, paths, session_folder = TRUE) {
   if (identical(state_field(record, "Type"), "rave_session") && grepl(session_id_pattern, session)) {
     path <- state_field(record, "SessionPath")
     if (session_folder && nzchar(path)) {
-      if (!startsWith(path, "/") || !identical(basename(path), session)) {
+      if (!is_full_path(path) || !identical(basename(path), session)) {
         return(path)
       }
       folders <- path

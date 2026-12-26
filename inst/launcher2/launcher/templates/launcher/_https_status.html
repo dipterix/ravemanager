@@ -5,7 +5,7 @@
     <dt>Name</dt>
     <dd>{% if https.running and https.url %}<a href="{{ https.url }}" target="_blank" rel="noopener">{{ https.url }}</a>{% else %}<code>{{ https.name }}</code>{% endif %}</dd>
     <dt>Address</dt>
-    <dd>{% if https.address %}{{ https.address }}{% if not https.address_is_mine %} <span class="text-warning">(no longer this Mac's)</span>{% endif %}{% else %}none yet{% endif %}</dd>
+    <dd>{% if https.address %}{{ https.address }}{% if not https.address_is_mine %} <span class="text-warning">(no longer this computer's)</span>{% endif %}{% else %}none yet{% endif %}</dd>
     <dt>Certificate</dt>
     <dd>{% if https.valid_until %}valid until {{ https.valid_until|date:"Y-m-d H:i" }}{% else %}{{ https.problem }}{% endif %}</dd>
     <dt>Now</dt>
@@ -18,7 +18,7 @@
   <div class="launcher-https-buttons">
     <button type="button" class="btn btn-sm btn-outline-primary" data-launcher-https="request" title="A new key and certificate for this launcher's name">{% if https.valid_until %}Request again{% else %}Request a certificate{% endif %}</button>
     {% if https.address and not https.address_is_mine %}
-    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-https="update-ip" title="Point the name at one of this Mac's addresses">Update address</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-launcher-https="update-ip" title="Point the name at one of this computer's addresses">Update address</button>
     {% endif %}
   </div>
 </div>

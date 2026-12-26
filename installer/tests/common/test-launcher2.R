@@ -20,6 +20,9 @@ launcher2_fixture <- function(env = parent.frame()) {
     "  echo \"rave: $RAVE_LAUNCHER2_RAVE\"",
     "  echo \"caddy: $RAVE_LAUNCHER2_CADDY\"",
     "  echo \"assets: $RAVE_LAUNCHER2_ASSETS\"",
+    "  echo \"zone: $RAVE_LAUNCHER2_TIME_ZONE\"",
+    "  echo \"comments: $RAVE_LAUNCHER2_COMMENTS\"",
+    "  echo \"vanilla: $RAVE_LAUNCHER2_VANILLA_COMMENTS\"",
     "  echo \"nobytecode: $PYTHONDONTWRITEBYTECODE\"",
     "  echo \"#end\"",
     "} >> \"$FAKE_PY_TRACE\"",
@@ -146,8 +149,8 @@ test_that("pkg_start_launcher() sets record env vars and removes launcher.dcf on
       launch_browser = FALSE, rave = fx$rave, python = fx$python,
       home = file.path(fx$home, "d"), caddy = "", restart = FALSE, build_id = "2026.12.3"
     ),
-    rave_paths = function() list(logs = file.path(fx$home, "Library", "Logs", "RAVE"),
-                                 support = file.path(fx$home, "support")),
+    rave_paths = function(home = Sys.getenv("HOME")) list(logs = file.path(fx$home, "Library", "Logs", "RAVE"),
+                                                         support = file.path(fx$home, "support")),
     .package = "ravemanager"
   )
   expect_identical(res, 0L)
@@ -227,6 +230,63 @@ test_that("start_launcher2() gives the launcher Caddy: the one given, else the i
   expect_identical(Sys.getenv("RAVE_LAUNCHER2_CADDY", unset = NA), NA_character_)
 })
 
+test_that("start_launcher2() gives the launcher R's time zone and both comment folders, named ones kept", {
+  fx <- launcher2_fixture()
+  vars <- c("RAVE_LAUNCHER2_COMMENTS", "RAVE_LAUNCHER2_VANILLA_COMMENTS")
+  old <- Sys.getenv(vars, unset = NA)
+  on.exit({
+    for (v in vars) {
+      if (is.na(old[[v]])) {
+        Sys.unsetenv(v)
+      } else {
+        value <- list(old[[v]])
+        names(value) <- v
+        do.call(Sys.setenv, value)
+      }
+    }
+  }, add = TRUE)
+  Sys.unsetenv(vars)
+  fx$statuses(c(0, 0))
+  data_home <- file.path(fx$home, "d")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
+  Sys.setenv(RAVE_LAUNCHER2_COMMENTS = "/somewhere/comments", RAVE_LAUNCHER2_VANILLA_COMMENTS = "~/elsewhere")
+  start_launcher2(launch_browser = FALSE, rave = fx$rave, python = fx$python, home = data_home)
+  runs <- fx$runs()
+  home <- Sys.getenv("HOME")
+  expect_identical(unname(runs[[1]][["zone"]]), launcher2_time_zone())
+  expect_identical(unname(runs[[1]][["comments"]]), file.path(rave_paths(home)$support, "comments"))
+  expect_identical(unname(runs[[1]][["vanilla"]]), file.path(home, "rave_data", "comment_dir"))
+  expect_identical(unname(runs[[2]][["comments"]]), "/somewhere/comments")
+  expect_identical(unname(runs[[2]][["vanilla"]]), "~/elsewhere")
+})
+
+test_that("launcher2_time_zone() is R's zone; launcher2_comment_dirs() leaves the defaults to the launcher without a home", {
+  zone <- Sys.timezone()
+  expect_identical(launcher2_time_zone(), if (is.na(zone)) "" else zone)
+  vars <- c("RAVE_LAUNCHER2_COMMENTS", "RAVE_LAUNCHER2_VANILLA_COMMENTS")
+  old <- Sys.getenv(vars, unset = NA)
+  on.exit({
+    for (v in vars) {
+      if (is.na(old[[v]])) {
+        Sys.unsetenv(v)
+      } else {
+        value <- list(old[[v]])
+        names(value) <- v
+        do.call(Sys.setenv, value)
+      }
+    }
+  }, add = TRUE)
+  Sys.unsetenv(vars)
+  expect_identical(launcher2_comment_dirs(home = ""), c(launcher = "", vanilla = ""))
+  Sys.setenv(RAVE_LAUNCHER2_VANILLA_COMMENTS = "/named")
+  expect_identical(launcher2_comment_dirs(home = ""), c(launcher = "", vanilla = "/named"))
+  home <- cli_test_home()
+  expect_identical(
+    launcher2_comment_dirs(home = home),
+    c(launcher = file.path(rave_paths(home)$support, "comments"), vanilla = "/named")
+  )
+})
+
 test_that("start_launcher2() names the Python packages that do not import", {
   fx <- launcher2_fixture()
   fx$statuses(0)
@@ -266,7 +326,8 @@ test_that("start_launcher2() stops with the exit status of a launcher that faile
 
 test_that("start_launcher2() puts the environment back", {
   fx <- launcher2_fixture()
-  vars <- c("RAVE_LAUNCHER2_HOME", "RAVE_LAUNCHER2_ASSETS", "RAVE_LAUNCHER2_RAVE", "PYTHONDONTWRITEBYTECODE")
+  vars <- c("RAVE_LAUNCHER2_HOME", "RAVE_LAUNCHER2_ASSETS", "RAVE_LAUNCHER2_RAVE", "PYTHONDONTWRITEBYTECODE",
+            "RAVE_LAUNCHER2_TIME_ZONE", "RAVE_LAUNCHER2_COMMENTS", "RAVE_LAUNCHER2_VANILLA_COMMENTS")
   old <- Sys.getenv(vars, unset = NA)
   on.exit({
     for (v in vars) {
@@ -280,7 +341,7 @@ test_that("start_launcher2() puts the environment back", {
     }
   }, add = TRUE)
   Sys.unsetenv(vars)
-  unset <- rep(NA_character_, 4)
+  unset <- rep(NA_character_, length(vars))
   names(unset) <- vars
   fx$statuses(0)
   start_launcher2(rave = fx$rave, python = fx$python, home = file.path(fx$home, "d"))

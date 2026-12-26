@@ -35,7 +35,7 @@ this_r_facts <- function() {
 # in R_LIBS), and each R_USER_*_DIR a profile gave (profile_gave_r_dir()).
 # What the account set itself, also in ~/.Renviron, stays. When that R
 # cannot be asked, this R answers (this_r_facts()), with a warning.
-plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout = 60,
+plain_r_facts <- function(rscript = rscript_program(), timeout = 60,
                           bundle_library = "") {
   given <- c(Sys.getenv("RAVE_LIB_PATH"), bundle_library)
   given <- given[is.character(given) & !is.na(given) & nzchar(given)]
@@ -58,14 +58,7 @@ plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout
     "writeLines(c(\"RAVE_PLAIN_LIBS\", .libPaths(), \"RAVE_PLAIN_DIRS\", dirs, \"RAVE_PLAIN_END\"))",
     sep = "\n"
   )
-  args <- c(
-    if (length(unset)) as.vector(rbind("-u", unset)),
-    shQuote(rscript), "--no-init-file", "-e", shQuote(code)
-  )
-  out <- tryCatch(
-    suppressWarnings(system2("/usr/bin/env", args, stdout = TRUE, stderr = FALSE, timeout = timeout)),
-    error = function(e) character()
-  )
+  out <- run_plain_r(rscript, c("--no-init-file", "-e", code), unset = unset, timeout = timeout)
   at <- match(c("RAVE_PLAIN_LIBS", "RAVE_PLAIN_DIRS", "RAVE_PLAIN_END"), out)
   if (!anyNA(at) && at[[2]] > at[[1]] && at[[3]] == at[[2]] + 4L) {
     dirs <- out[at[[2]] + 1:3]
@@ -87,7 +80,7 @@ plain_r_facts <- function(rscript = file.path(R.home("bin"), "Rscript"), timeout
 # Whether something is at each path: a file, a folder, or a link (also one
 # whose target is gone)
 path_there <- function(path) {
-  target <- Sys.readlink(path)
+  target <- read_folder_link(path)
   file.exists(path) | (!is.na(target) & nzchar(target))
 }
 
@@ -156,7 +149,7 @@ vanilla_data_dirs <- function(config_dir, admin_dirs = character(), home = Sys.g
       return(default)
     }
     value <- expand_home(value, home)
-    if (!startsWith(value, "/")) {
+    if (!is_full_path(value)) {
       return(default)
     }
     value <- sub("(.)/+$", "\\1", file_path(value))
@@ -370,81 +363,6 @@ vanilla_template_copies <- function(own_data, shared_data, home = Sys.getenv("HO
   rownames(copies) <- NULL
   attr(copies, "note") <- note
   copies
-}
-
-# Copies the folder or file `from` to `to`, which must not be there: under a
-# temporary name next to `to` (`.<name>.copy-<pid>`), renamed when the copy is
-# complete, so a copy that is stopped leaves nothing half-made at `to`.
-# `cp -c` copies without taking space when both are on one disk (APFS
-# clones); when that fails, a plain copy is made. A link at `from` is copied
-# as what it links to. The copy is made readable and writable by the group,
-# as the shared folder is, and the folders made for it too. `timeout`
-# (seconds; 0 or Inf for none) stops a copy that takes longer. Returns ""
-# when the copy is in place, else why it is not.
-copy_tree <- function(from, to, timeout = 0, cp = "/bin/cp") {
-  if (path_there(to)) {
-    return(sprintf("%s is there already", to))
-  }
-  parent <- dirname(to)
-  made <- character()
-  folder <- parent
-  while (!dir.exists(folder) && !identical(dirname(folder), folder)) {
-    made <- c(folder, made)
-    folder <- dirname(folder)
-  }
-  dir.create(parent, showWarnings = FALSE, recursive = TRUE)
-  if (!dir.exists(parent)) {
-    return(sprintf("the folder %s cannot be made", parent))
-  }
-  if (length(made)) {
-    suppressWarnings(try(Sys.chmod(made, "0775", use_umask = FALSE), silent = TRUE))
-  }
-
-  limit <- if (is.finite(timeout) && timeout > 0) max(1, floor(timeout)) else 0
-  started <- Sys.time()
-  left <- function() {
-    if (limit == 0) {
-      return(0)
-    }
-    max(1, floor(limit - as.numeric(difftime(Sys.time(), started, units = "secs"))))
-  }
-  temp <- file.path(parent, sprintf(".%s.copy-%d", basename(to), Sys.getpid()))
-  unlink(temp, recursive = TRUE)
-  on.exit(unlink(temp, recursive = TRUE), add = TRUE)
-  run <- function(flags) {
-    status <- tryCatch(
-      suppressWarnings(system2(
-        cp, c(flags, shQuote(from), shQuote(temp)), stdout = FALSE, stderr = FALSE, timeout = left()
-      )),
-      error = function(e) 127L
-    )
-    as.integer(status)
-  }
-  too_long <- "the copy took too long and was stopped"
-  status <- run("-RHc")
-  if (identical(status, 124L)) {
-    return(too_long)
-  }
-  if (!identical(status, 0L)) {
-    unlink(temp, recursive = TRUE)
-    status <- run("-RH")
-    if (identical(status, 124L)) {
-      return(too_long)
-    }
-  }
-  if (!identical(status, 0L) || !path_there(temp)) {
-    return(sprintf("%s could not be copied (cp ended with status %d)", from, status))
-  }
-  suppressWarnings(system2(
-    "/bin/chmod", c("-R", "u+rwX,g+rwX,o+rX", shQuote(temp)), stdout = FALSE, stderr = FALSE
-  ))
-  if (path_there(to)) {
-    return(sprintf("%s is there already", to))
-  }
-  if (!isTRUE(suppressWarnings(file.rename(temp, to)))) {
-    return(sprintf("the copy could not be renamed to %s", to))
-  }
-  ""
 }
 
 # Removes what copies that were stopped left in the shared folder: entries

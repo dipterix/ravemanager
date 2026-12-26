@@ -178,7 +178,7 @@ class ViewTests(TestCase):
         self.assertInHTML('<span class="badge text-bg-secondary">stopped</span>', sessions)
         # the row buttons: S1 runs (Stop, Open in browser), S2 and S3 do not
         for title in ("Stop", "Start", "Open in browser", "Open in browser (once it runs)",
-                      "Show log", "Open folder in Finder", "Delete", "Delete (stop it first)"):
+                      "Show log", "Open folder", "Delete", "Delete (stop it first)"):
             self.assertIn(f'title="{title}"', sessions)
         self.assertIn('data-launcher-confirm="Delete?"', sessions)
         stop = re.search(r'<button[^>]*data-launcher-action="stop"[^>]*>', sessions).group(0)
@@ -210,7 +210,7 @@ class ViewTests(TestCase):
                           f'<i class="fas fa-user" aria-hidden="true"></i> {owner_username()} '
                           '(admin)</button>', text)
         self.assertContains(response, '<dialog id="launcher_switch"')
-        self.assertContains(response, f"On this Mac, {owner_username()} needs no password.")
+        self.assertContains(response, f"On this computer, {owner_username()} needs no password.")
         self.assertContains(response, "RAVE 2026.12.1")
         self.assertContains(response, "R 4.6.2")
         self.assertContains(response, "launcher-age-dot launcher-age-green")
@@ -284,7 +284,7 @@ class ViewTests(TestCase):
         self.assertNotContains(response, 'href="/settings/"')
         self.assertNotContains(response, 'href="/admin-tools/"')
         self.assertNotContains(response, 'href="/admin/"')
-        self.assertNotContains(response, "Open folder in Finder")
+        self.assertNotContains(response, 'title="Open folder"')
         self.assertNotContains(response, f'<option value="{LAB}"')
         self.assertContains(response, "lab (Application)")
         # the state has their rows only
@@ -552,7 +552,7 @@ class ViewTests(TestCase):
             from launcher.views import start_hosts
 
             self.assertEqual(start_hosts(), [
-                ("127.0.0.1", "localhost (this Mac only)"),
+                ("127.0.0.1", "localhost (this computer only)"),
                 ("0.0.0.0", "All network interfaces (0.0.0.0)"),
                 ("192.168.1.20", "192.168.1.20"),
             ])
@@ -1130,7 +1130,7 @@ class ViewTests(TestCase):
         Session.objects.filter(id=S1).update(path=str(folder))
         Session.objects.filter(id=S2).update(path=str(folder))
         root = User.objects.create_superuser("root", password="pw")
-        with mock.patch("launcher.views.subprocess.Popen") as popen:
+        with mock.patch("launcher.system.subprocess.Popen") as popen:
             response = self.client.post("/apps/reveal/", {"session": S1})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {"text": f"Opened {folder}."})
@@ -1145,7 +1145,7 @@ class ViewTests(TestCase):
                                        HTTP_HOST="127.0.0.1", HTTP_X_FORWARDED_FOR="127.0.0.1",
                                        HTTP_X_REAL_IP="127.0.0.1", HTTP_FORWARDED="for=127.0.0.1")
                 self.assertEqual(response.status_code, 403)
-                self.assertEqual(response.json(), {"error": "Open folder works only on this Mac."})
+                self.assertEqual(response.json(), {"error": "Open folder works only on this computer."})
             # a session that is not there, or has no folder
             response = self.client.post("/apps/reveal/", {"session": "session-x"})
             self.assertEqual(response.status_code, 404)

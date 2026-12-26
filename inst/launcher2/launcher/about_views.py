@@ -14,8 +14,6 @@ on this Mac, POST /about/open-logs/) and how to uninstall RAVE.
 """
 import os
 import re
-import shlex
-import subprocess
 from datetime import datetime
 
 from django.http import JsonResponse
@@ -26,12 +24,12 @@ from django.views.decorators.http import require_GET, require_POST
 from .auth import allowed_profile
 from .models import Fact, Profile, UserSettings
 from .rave import RaveError, rave_command
+from .system import UNINSTALL_EXAMPLE, open_folder, uninstall_hint
 
 NO_BUILD = "The launcher has not read RAVE's build yet (rave info); it shows here once it has."
 NO_MODULE = "There is no module {ident}."
-ONLY_OWNER_HERE = "Open works only for the owner, on this Mac."
+ONLY_OWNER_HERE = "Open works only for the owner, on this computer."
 NO_LOGS = "The logs folder is not known yet (rave info)."
-UNINSTALL_EXAMPLE = "sudo /Applications/rave/r<x.y>/uninstall.sh"
 
 # a module id is a folder name: a word `rave module show` takes
 MODULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -146,7 +144,7 @@ def about_page(request):
         },
         "logs": _text(paths.get("logs")),
         "can_open_logs": request.user.is_superuser and _local(request),
-        "uninstall": f"sudo {shlex.quote(uninstall)}" if uninstall else UNINSTALL_EXAMPLE,
+        "uninstall": uninstall_hint(uninstall),
         "no_build": NO_BUILD,
     }
     return render(request, "launcher/about.html", context)
@@ -202,8 +200,8 @@ def module(request, ident):
 
 @require_POST
 def open_logs(request):
-    """Open of Logs: the logs folder in Finder (made when it is missing), for
-    the owner on this Mac. `open` runs on its own; it is not waited for."""
+    """Open of Logs: the logs folder in the system's file browser (made when it
+    is missing), for the owner on this computer; not waited for (open_folder())."""
     if not (request.user.is_superuser and _local(request)):
         return _error(ONLY_OWNER_HERE, 403)
     info = Fact.read("info")
@@ -215,6 +213,5 @@ def open_logs(request):
         os.makedirs(logs, exist_ok=True)
     except OSError as error:
         return _error(f"The logs folder cannot be made: {error}", 400)
-    subprocess.Popen(["/usr/bin/open", logs], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open_folder(logs)
     return JsonResponse({"text": f"Opened {logs}."}, status=202)

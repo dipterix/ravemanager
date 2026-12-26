@@ -513,7 +513,7 @@ cli_profile_list <- function(words, options, ctx) {
 # next lines, indented by four spaces, its description and, for a field with
 # a default (profile_field_defaults()), "When empty: <what empty means>"),
 # then the problems. An installer's profile without paths/comments shows that
-# field with its default (profile_default_comments). In the JSON each field
+# field with its default (profile_default_comments()). In the JSON each field
 # is {field, value, description, editable, default}, `default` being "" for
 # a field without one; it also has `templates`, the template brains
 # installed with RAVE (what threeBrain/template_subject may name), and
@@ -533,7 +533,7 @@ cli_profile_show <- function(words, options, ctx) {
   # never editable
   if ("build/root" %in% names(record) && nzchar(record[["build/root"]]) &&
       (!"paths/comments" %in% names(fields) || !nzchar(fields[["paths/comments"]]))) {
-    fields[["paths/comments"]] <- profile_default_comments
+    fields[["paths/comments"]] <- profile_default_comments()
   }
   described <- function(field) {
     if (field %in% names(profile_field_descriptions)) profile_field_descriptions[[field]] else ""

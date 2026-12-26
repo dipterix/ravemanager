@@ -2,12 +2,10 @@
 # `/api/v1/...` REST endpoints, backed by encrypted 0600 per-user DCF token
 # files in `<launcher2_home>/tokens/` (matching inst/launcher2/launcher/tokens.py).
 #
-# Base R + jsonlite + /usr/bin/openssl + /usr/bin/curl. Internal.
+# Base R + jsonlite + openssl (openssl_program(), R/system-helpers.R) +
+# /usr/bin/curl. Internal.
 
 remote_name_pattern <- "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-remote_openssl_bin <- function() {
-  if (file.exists("/usr/bin/openssl")) "/usr/bin/openssl" else unname(Sys.which("openssl"))
-}
 remote_curl_bin <- function() {
   if (file.exists("/usr/bin/curl")) "/usr/bin/curl" else unname(Sys.which("curl"))
 }
@@ -59,9 +57,9 @@ remote_raw_to_hex <- function(x) {
   paste0(sprintf("%02x", as.integer(x)), collapse = "")
 }
 
-# SHA-256 of raw vector using /usr/bin/openssl dgst -sha256 -binary (no secrets on CLI)
+# SHA-256 of raw vector using openssl dgst -sha256 -binary (no secrets on CLI)
 remote_sha256_raw <- function(data_raw) {
-  openssl <- remote_openssl_bin()
+  openssl <- openssl_program()
   if (!nzchar(openssl)) {
     stop("openssl is not available.", call. = FALSE)
   }
@@ -133,7 +131,7 @@ remote_write_0600 <- function(path, text) {
     writeBin(charToRaw(enc2utf8(text)), con)
   }, finally = close(con))
   Sys.chmod(tmp, "0600", use_umask = FALSE)
-  if (!file.rename(tmp, path)) {
+  if (!replace_file(tmp, path)) {
     stop(sprintf("Could not replace %s.", path), call. = FALSE)
   }
   Sys.chmod(path, "0600", use_umask = FALSE)
@@ -145,7 +143,7 @@ remote_ensure_master_key <- function(home = launcher2_home()) {
   dir_path <- remote_ensure_tokens_dir(home)
   key_path <- file.path(dir_path, ".key")
   if (!file.exists(key_path)) {
-    openssl <- remote_openssl_bin()
+    openssl <- openssl_program()
     if (!nzchar(openssl)) {
       stop("openssl is not available.", call. = FALSE)
     }
@@ -180,7 +178,7 @@ remote_encrypt_token <- function(master_key_hex, safe_user, remote_name, plainte
   if (!nzchar(plaintext)) {
     stop("Token must not be empty.", call. = FALSE)
   }
-  openssl <- remote_openssl_bin()
+  openssl <- openssl_program()
   if (!nzchar(openssl)) {
     stop("openssl is not available.", call. = FALSE)
   }
@@ -227,7 +225,7 @@ remote_decrypt_token <- function(master_key_hex, safe_user, remote_name, encoded
   if (!remote_constant_time_equal(got_mac, expected_mac)) {
     stop("Encrypted token integrity check failed.", call. = FALSE)
   }
-  openssl <- remote_openssl_bin()
+  openssl <- openssl_program()
   if (!nzchar(openssl)) {
     stop("openssl is not available.", call. = FALSE)
   }
@@ -564,7 +562,7 @@ remote_download <- function(target, path, output, timeout = 1800) {
   if (!file.exists(part)) {
     file.create(part)
   }
-  if (!file.rename(part, output)) {
+  if (!replace_file(part, output)) {
     if (!file.copy(part, output, overwrite = TRUE)) {
       stop(sprintf("Could not write %s.", output), call. = FALSE)
     }

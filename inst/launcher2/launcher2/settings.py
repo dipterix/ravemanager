@@ -2,19 +2,20 @@
 
 Everything an account changes is in <data folder>/settings.dcf (see
 launcher/dcf.py), read here once per start; the data folder is
-RAVE_LAUNCHER2_HOME, else ~/Library/Application Support/RAVE/launcher2.
+RAVE_LAUNCHER2_HOME, else launcher2 in the account's RAVE folder
+(launcher/system.py support_dir(); macOS: ~/Library/Application Support/RAVE).
 Nothing is ever written inside the R package.
 """
 import os
 import secrets
 import sys
-import zoneinfo
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
 from launcher.dcf import LauncherSettings, asset_dirs, data_dir, default_data_dir
 from launcher.net import host_names, local_addresses
+from launcher.system import https_supported, local_time_zone, support_dir
 from launcher.tls import Identity, tls_dir
 
 _under_test = sys.argv[1:2] == ["test"]
@@ -23,17 +24,6 @@ _under_test = sys.argv[1:2] == ["test"]
 def _same_folder(one, other) -> bool:
     # macOS volumes ignore case by default
     return os.path.realpath(one).casefold() == os.path.realpath(other).casefold()
-
-
-def _time_zone() -> str:
-    """The zone /etc/localtime links to (macOS: .../zoneinfo/<zone>), else UTC."""
-    path = os.path.realpath("/etc/localtime")
-    name = path.rsplit("zoneinfo/", 1)[1] if "zoneinfo/" in path else ""
-    try:
-        zoneinfo.ZoneInfo(name)
-    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
-        return "UTC"
-    return name
 
 
 DATA_DIR = data_dir()
@@ -56,7 +46,9 @@ def _https_name() -> list[str]:
     identity is made now when it is missing (no network), so the name is
     allowed before the first certificate arrives. Only this launcher's own
     name: another name under local.dipterix.org can be pointed at this Mac
-    by whoever holds it."""
+    by whoever holds it. None where the launcher serves no HTTPS."""
+    if not https_supported():
+        return []
     try:
         return [Identity.load(tls_dir(DATA_DIR), prefix=LAUNCHER.https_prefix,
                               broker=LAUNCHER.cert_broker).name]
@@ -96,7 +88,7 @@ def _comment_dirs() -> dict:
                 "vanilla": DATA_DIR / "test-comments" / "vanilla"}
     folders = {
         "launcher": (os.environ.get("RAVE_LAUNCHER2_COMMENTS", ""),
-                     default_data_dir().parent / "comments"),
+                     support_dir() / "comments"),
         "vanilla": (os.environ.get("RAVE_LAUNCHER2_VANILLA_COMMENTS", ""),
                     Path.home() / "rave_data" / "comment_dir"),
     }
@@ -180,7 +172,7 @@ SESSION_COOKIE_NAME = f"rave_launcher2_{LAUNCHER.port or 0}_session"
 CSRF_COOKIE_NAME = f"rave_launcher2_{LAUNCHER.port or 0}_csrf"
 
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = _time_zone()
+TIME_ZONE = local_time_zone()
 USE_I18N = True
 USE_TZ = True
 

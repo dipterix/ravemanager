@@ -1247,7 +1247,7 @@ test_that("0.0.0.0 adds the sentence for other computers", {
   url <- sprintf("http://127.0.0.1:%d/", port)
   expect_identical(record[c("Host", "URL", "Message", "Warnings")], c(
     Host = "0.0.0.0", URL = url,
-    Message = sprintf("%s runs at %s. Other computers on the network can open it on port %d of this Mac.",
+    Message = sprintf("%s runs at %s. Other computers on the network can open it on port %d of this computer.",
                       id, url, port),
     Warnings = "Package foo is old"
   ))
@@ -1388,6 +1388,6 @@ test_that("--session restarts a stopped session under its job, with its last hos
     Status = "running", Pid = again[["Pid"]], Host = "0.0.0.0", Port = as.character(port), Job = job
   ))
   expect_identical(again[["Message"]], sprintf(
-    "%s runs at %s. Other computers on the network can open it on port %d of this Mac.", id, url, port
+    "%s runs at %s. Other computers on the network can open it on port %d of this computer.", id, url, port
   ))
 })

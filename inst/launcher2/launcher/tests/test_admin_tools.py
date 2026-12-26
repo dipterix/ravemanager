@@ -717,7 +717,7 @@ class AdminToolsTests(TestCase):
         # an address that is no longer this Mac's: Update address
         Identity.load(tls_dir(self.data)).save(Address="10.9.9.9", LastError="it failed")
         https = card(self.page(), "launcher_settings")
-        self.assertIn("10.9.9.9 <span class=\"text-warning\">(no longer this Mac's)</span>",
+        self.assertIn("10.9.9.9 <span class=\"text-warning\">(no longer this computer's)</span>",
                       https)
         self.assertIn('data-launcher-https="update-ip"', https)
         self.assertIn("it failed", https)
@@ -747,7 +747,7 @@ class AdminToolsTests(TestCase):
         self.assertIn('data-launcher-https-valid="0"', data["html"])
         options = re.findall(r'<option value="([^"]+)"( selected)?>', data["dialog"])
         self.assertEqual(options, [("192.168.1.20", " selected"), ("10.0.0.3", "")])
-        self.assertIn("A private key is made on this Mac and never leaves it.", data["dialog"])
+        self.assertIn("A private key is made on this computer and never leaves it.", data["dialog"])
         self.assertIn("https://cert.dipterix.org", data["dialog"])
         with mock.patch("launcher.tls.network_addresses", return_value=[]):
             dialog = self.client.get("/admin-tools/https/").json()["dialog"]
