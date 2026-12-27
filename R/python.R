@@ -493,7 +493,29 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
 #' @export
 remove_conda <- function(ask = TRUE) {
   rpymat <- asNamespace("rpymat")
-  rpymat$remove_conda(ask = ask)
+  if (interactive()) {
+    rpymat$remove_conda(ask = ask)
+    return(invisible())
+  }
+  env_name <- NA
+  ask <- FALSE
+  if (rpymat$conda_is_user_defined()) {
+    envpath <- rpymat$env_path(env_name = env_name)
+    if (!dir.exists(envpath)) {
+      return(invisible())
+    }
+    system2(
+      conda_bin(),
+      args = c(sprintf("remove --prefix %s --all --yes", shQuote(envpath)))
+    )
+  } else {
+    root <- normalizePath(rpymat$install_root(), mustWork = FALSE)
+    if (!dir.exists(root)) {
+      return(invisible())
+    }
+    unlink(root, recursive = TRUE, force = TRUE)
+  }
+  return(invisible())
 }
 
 #' @rdname configure-python
