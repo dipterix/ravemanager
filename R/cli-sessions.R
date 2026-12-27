@@ -16,6 +16,22 @@
 # tests check that they agree).
 session_id_pattern <- "^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$"
 
+# A new session id for a session made at `time`, as ravedash::new_session()
+# makes one: session-<yymmdd>-<HHMMSS>-<zone>-<4 of A-Z and 0-9>, the zone
+# being what %Z gives. A zone that gives no such id (none, or one with a "-"
+# or a character that a file name cannot have, which ravedash refuses) is
+# replaced by the time in UTC. The runner of a session job makes the id, so
+# that `rave start --new-session --session <id>` makes the session and opens
+# it in one R.
+session_new_id <- function(time = Sys.time(), zone = format(time, "%Z")) {
+  letters4 <- paste(sample(c(LETTERS, 0:9), 4, replace = TRUE), collapse = "")
+  id <- sprintf("session-%s-%s-%s", format(time, "%y%m%d-%H%M%S"), zone, letters4)
+  if (!grepl(session_id_pattern, id) || grepl("[/\\\\:*?\"<>|[:cntrl:]]", zone)) {
+    id <- sprintf("session-%s-UTC-%s", format(time, "%y%m%d-%H%M%S", tz = "UTC"), letters4)
+  }
+  id
+}
+
 # The session marker without its build id. `rave start` of installer/macos
 # (payload/bin/rave) puts `# rave-pkg-start:<BuildId>` in the code it gives R,
 # so R's command line has it; with this prefix, a session of any build of the
@@ -136,9 +152,19 @@ port_connection <- function(port, host, timeout, open, blocking) {
 # in the later package's queue (httpuv's randomPort() leaves one, see
 # session_random_port()) wakes R many times a second: such a read would end
 # only when the other side replies or closes.
-port_answers <- function(port, host = "127.0.0.1", timeout = 2) {
+#
+# `pid`, when given, is the process that should listen there (the session a
+# runner waits for). On Windows only that process is asked whether it listens
+# (process_listens()), not netstat (port_is_closed()), which takes about 0.3 s
+# there: asked every 0.25 s, it made a runner see its session up to 0.9 s
+# late. When the process cannot be asked, netstat is.
+port_answers <- function(port, host = "127.0.0.1", timeout = 2, pid = NULL) {
   port <- suppressWarnings(as.integer(port))
-  if (length(port) != 1 || is.na(port) || port_is_closed(port)) {
+  if (length(port) != 1 || is.na(port)) {
+    return(FALSE)
+  }
+  listens <- if (length(pid) && on_windows()) process_listens(pid, port) else NA
+  if (isFALSE(listens) || (is.na(listens) && port_is_closed(port))) {
     return(FALSE)
   }
   con <- port_connection(port, host, timeout, open = "r+", blocking = FALSE)
@@ -646,8 +672,9 @@ session_warning_text <- function(path) {
 }
 
 # The id `rave session new` wrote to `path`, the file RAVE_SESSION_ID_FILE
-# named (its last line that is an id), or NA. The id is not read from the
-# command's log, which can hold other lines.
+# named (its last line that is an id), or NA: the runner of a session made
+# from a comment runs it. The id is not read from the command's log, which
+# can hold other lines.
 new_session_id <- function(path) {
   # A missing file (the command failed early) is no id, and no warning
   lines <- tryCatch(suppressWarnings(readLines(path, warn = FALSE)), error = function(e) character())

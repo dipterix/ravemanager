@@ -311,6 +311,41 @@ test_that("session_url_for(), session_warning_text() and new_session_id() keep t
   expect_identical(ravemanager:::new_session_id(id_file), NA_character_)
 })
 
+test_that("session_new_id() makes the ids that ravemanager and ravedash take, in UTC for a zone that cannot be in one", {
+  time <- as.POSIXct("2026-12-27 03:13:50", tz = "UTC")
+  new_id <- ravemanager:::session_new_id
+  ids <- c(new_id(time), new_id(time, "EST"), new_id(time, "-03"), new_id(time, "+0545"))
+  expect_match(ids, "^session-261227-031350-(UTC|EST|-03|\\+0545)-[A-Z0-9]{4}$")
+  expect_identical(sub("-[A-Z0-9]{4}$", "", ids), paste0("session-261227-031350-", c("UTC", "EST", "-03", "+0545")))
+  expect_true(all(grepl(ravemanager:::session_id_pattern, ids)))
+  for (zone in c("", "GMT-3", "Etc/GMT", "a:b")) {
+    expect_match(new_id(time, zone), "^session-261227-031350-UTC-[A-Z0-9]{4}$", info = zone)
+  }
+  # In local time by default, the zone being what %Z gives there
+  now <- Sys.time()
+  local <- new_id(now)
+  expect_true(grepl(ravemanager:::session_id_pattern, local))
+  expect_true(startsWith(local, paste0("session-", format(now, "%y%m%d-%H%M%S-%Z-"))) ||
+                startsWith(local, paste0("session-", format(now, "%y%m%d-%H%M%S", tz = "UTC"), "-UTC-")))
+
+  # ravedash's own check of an id given to new_session(), in a child R (no
+  # ravedash in this one), with a session folder that has none of them
+  skip_if_not_installed("ravedash")
+  skip_if_not_installed("processx")
+  code <- sprintf(paste(
+    ".libPaths(%s); ns <- asNamespace('ravedash');",
+    "if (!exists('assert_session_id', ns)) cat('old') else {",
+    "for (id in %s) ns$assert_session_id(id, app_root = %s); cat('ok') }"
+  ), paste(deparse(.libPaths()), collapse = ""), paste(deparse(c(ids, local)), collapse = ""),
+  deparse(file.path(cli_test_home(), "no sessions")))
+  child <- asNamespace("processx")$run(ravemanager:::rscript_program(), c("--no-init-file", "-e", code),
+                                       error_on_status = FALSE)
+  if (identical(child$stdout, "old")) {
+    skip("this ravedash cannot be given a session id")
+  }
+  expect_identical(child$stdout, "ok", info = child$stderr)
+})
+
 test_that("choose_session_port() takes 1024-65535 and refuses a port in use, with the old texts", {
   choose <- ravemanager:::choose_session_port
   bad <- "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
@@ -325,8 +360,11 @@ test_that("choose_session_port() takes 1024-65535 and refuses a port in use, wit
       random[[length(random) + 1L]] <<- host
       40123L
     },
+    # netstat does not know (always so on macOS): the next test has a port it
+    # knows to be closed
+    port_is_closed = function(port) FALSE,
     port_owner = function(port) owner,
-    port_answers = function(port, host = "127.0.0.1", timeout = 2) {
+    port_answers = function(port, host = "127.0.0.1", timeout = 2, pid = NULL) {
       asked[[length(asked) + 1L]] <<- list(port = port, host = host, timeout = timeout)
       answers
     }
@@ -363,6 +401,21 @@ test_that("choose_session_port() takes 1024-65535 and refuses a port in use, wit
     fixed = TRUE
   )
   expect_length(random, 7L)
+})
+
+test_that("on Windows choose_session_port() takes a port that netstat shows closed without searching every process", {
+  closed <- TRUE
+  testthat::local_mocked_bindings(
+    port_is_closed = function(port) closed,
+    port_owner = function(port) stop("every process was searched"),
+    port_answers = function(port, host = "127.0.0.1", timeout = 2, pid = NULL) stop("the port was asked")
+  )
+  expect_identical(ravemanager:::choose_session_port("8123", "127.0.0.1"), 8123L)
+  # A port that is still not valid is refused all the same
+  expect_error(ravemanager:::choose_session_port("80"), "from 1024 to 65535", fixed = TRUE)
+  # Not closed, or not known: the search as before
+  closed <- FALSE
+  expect_error(ravemanager:::choose_session_port("8123"), "every process was searched", fixed = TRUE)
 })
 
 test_that("choose_session_port() takes a random free port from httpuv for an empty port, in a child R", {
@@ -1102,7 +1155,7 @@ test_that("--session of a running session prints where it runs and makes no job"
   expect_identical(ravemanager:::job_list_ids(paths), job)
 })
 
-test_that("a session job runs session new, then start, and ends running with server.dcf, the URL and the success line", {
+test_that("a session job makes the id and runs start --new-session alone, and ends running with server.dcf, the URL and the success line", {
   fx <- js_fixture()
   js_check_browser_stubs(fx)
   port <- free_port()
@@ -1143,12 +1196,14 @@ test_that("a session job runs session new, then start, and ends running with ser
     RVersion = paste(R.version$major, R.version$minor, sep = "."), Updated = "", Profile = profile,
     Command = command, SessionPath = record[["SessionPath"]], Job = job
   ))
-  # The logs: session new's, with its footer, and the session's
-  start_log <- readLines(record[["StartLog"]])
-  expect_identical(start_log[[1]], paste0("# command: rave --profile=", profile, " session new"))
-  expect_match(start_log[[length(start_log)]], "^# finished \\S+, exit status 0, [0-9]+ s$")
-  expect_identical(readLines(record[["Log"]])[[1]],
-                   paste0("# command: rave --profile=", profile, " ", sub("^rave ", "", command)))
+  # The logs: no `rave session new` ran (it would write start.log), and the
+  # session's `rave start` made the session (--new-session), which the
+  # command for a later start leaves out
+  expect_false(file.exists(record[["StartLog"]]))
+  expect_identical(readLines(record[["Log"]])[[1]], paste0(
+    "# command: rave --profile=", profile, " start --new-session --session ", id,
+    " --host 127.0.0.1 --port ", port, " --no-browser"
+  ))
   expect_identical(readLines(file.path(log_dir, "warnings.txt")), character())
   expect_false(file.exists(file.path(ravemanager:::job_dir(job, fx$paths), "session-id")))
 
@@ -1199,6 +1254,11 @@ test_that("a session made from a comment loads its settings once, before RAVE st
     "# command: rave --profile=", profile, " ", c("session new", applied)
   ))
   expect_identical(sum(grepl("^# finished \\S+, exit status 0, [0-9]+ s$", start_log)), 2L)
+  # `session new` made the session, so `rave start` only opens it
+  expect_identical(readLines(record[["Log"]])[[1]], paste0(
+    "# command: rave --profile=", profile, " start --session ", id, " --host 127.0.0.1 --port ", port,
+    " --no-browser"
+  ))
 
   # started again, the job has its session: the settings are not loaded twice
   ravemanager:::stop_session_processes(as.integer(record[["Pid"]]), marker = id)
@@ -1331,7 +1391,7 @@ test_that("a stop asked while the runner waits stops the session's processes, re
   asNamespace("withr")$local_envvar(FAKE_RAVE_START = "silent")
   job <- js_make_job(fx, c(port = as.character(free_port())))
   checks <- 0L
-  testthat::local_mocked_bindings(port_answers = function(port, host = "127.0.0.1", timeout = 2) {
+  testthat::local_mocked_bindings(port_answers = function(port, host = "127.0.0.1", timeout = 2, pid = NULL) {
     checks <<- checks + 1L
     if (checks == 2L) {
       ravemanager:::job_update(job, c(StopRequested = ravemanager:::iso_time(), StoppedBy = "you"), fx$paths)
@@ -1350,10 +1410,29 @@ test_that("a stop asked while the runner waits stops the session's processes, re
   expect_identical(as.character(ravemanager:::job_status(record, paths = fx$paths)), "stopped")
 })
 
-test_that("a session job whose session new fails is failed with its exit status, and nothing starts", {
+test_that("a new session that its rave start cannot make fails the job with that exit status; the job names the session", {
   fx <- js_fixture()
+  asNamespace("withr")$local_envvar(FAKE_RAVE_NEW_STATUS = "4")
+  # A runner of its own, as for the other exit statuses (a port is given:
+  # an empty one would call httpuv's randomPort() in this R)
+  r <- js_start(fx, c(paste0("--port=", free_port()), "--wait"))
+  job <- r$out[[1]]
+  expect_identical(r$out, c(job, paste(job, "failed: its process ended (exit status 4)")))
+  record <- ravemanager:::job_read(job, fx$paths)
+  id <- record[["SessionId"]]
+  expect_match(id, ravemanager:::session_id_pattern)
+  expect_identical(record[["SessionPath"]], file.path(fx$sessions, id))
+  expect_false(file.exists(record[["StartLog"]]))
+  expect_identical(js_server(fx$paths, id)[c("Status", "ExitStatus", "Job")],
+                   c(Status = "failed", ExitStatus = "4", Job = job))
+})
+
+test_that("a session made from a comment whose session new fails is failed with its exit status, and nothing starts", {
+  skip_if_not_installed("jsonlite")
+  fx <- js_fixture()
+  folder <- true_path(make_test_comment(file.path(fx$base, "comments folder")))
   asNamespace("withr")$local_envvar(FAKE_RAVE_NEW_STATUS = "1")
-  job <- js_make_job(fx, c(port = as.character(free_port())))
+  job <- js_make_job(fx, c(port = as.character(free_port()), "from-comment" = folder))
   expect_false(js_run(fx, job))
   record <- ravemanager:::job_read(job, fx$paths)
   expect_identical(record[["Error"]], "rave session new ended with exit status 1 and no session id")

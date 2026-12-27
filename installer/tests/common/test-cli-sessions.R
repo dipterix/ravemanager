@@ -133,6 +133,41 @@ test_that("port_answers() needs an HTTP reply; port_owner() names the listener",
   expect_false(ravemanager:::port_answers(silent, timeout = 1))
 })
 
+test_that("process_listens() asks one process for its port; on Windows port_answers() asks the session's process, not netstat", {
+  skip_on_cran()
+  skip_if_no_processes()
+  port <- free_port()
+  pid <- spawn_marked_r(http_server_code(port), marker = "rave-pkg-start:T1")
+  on.exit(kill_process_group(pid), add = TRUE)
+  for (i in 1:100) {
+    if (ravemanager:::port_answers(port, timeout = 1)) break
+    Sys.sleep(0.1)
+  }
+  expect_true(ravemanager:::process_listens(pid, port))
+  expect_false(ravemanager:::process_listens(Sys.getpid(), port))
+  # no such process, or no pid: not known
+  expect_identical(ravemanager:::process_listens(999999L, port), NA)
+  expect_identical(ravemanager:::process_listens(NA, port), NA)
+
+  netstat <- 0L
+  testthat::local_mocked_bindings(port_is_closed = function(port) {
+    netstat <<- netstat + 1L
+    FALSE
+  })
+  as_windows({
+    expect_true(ravemanager:::port_answers(port, timeout = 2, pid = pid))
+    # a process that does not listen there: no answer, though the port has one
+    expect_false(ravemanager:::port_answers(port, timeout = 2, pid = Sys.getpid()))
+  })
+  expect_identical(netstat, 0L)
+  # a process that cannot be asked: netstat, as without one
+  as_windows(expect_true(ravemanager:::port_answers(port, timeout = 2, pid = 999999L)))
+  expect_identical(netstat, 1L)
+  # macOS asks no process: port_is_closed() is FALSE there at once
+  as_macos(expect_true(ravemanager:::port_answers(port, timeout = 2, pid = Sys.getpid())))
+  expect_identical(netstat, 2L)
+})
+
 test_that("session_status() ignores a live pid without the session marker", {
   skip_on_cran()
   skip_if_no_processes()

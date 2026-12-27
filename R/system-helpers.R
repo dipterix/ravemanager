@@ -700,6 +700,24 @@ port_owner <- function(port) {
   c(pid = pid[[1]], command = if (length(command)) command[[1]] else "")
 }
 
+# Whether process `pid` listens on TCP `port`: TRUE or FALSE, or NA when that
+# cannot be told (no such process, or its connections cannot be read). Only
+# that process is asked, which takes a few milliseconds: port_owner() goes
+# through every process on Windows, and netstat (port_is_closed()) takes
+# about 0.3 s there.
+process_listens <- function(pid, port) {
+  pid <- suppressWarnings(as.integer(pid))
+  port <- suppressWarnings(as.integer(port))
+  if (length(pid) != 1L || is.na(pid) || length(port) != 1L || is.na(port)) {
+    return(NA)
+  }
+  tryCatch({
+    ps <- asNamespace("ps")
+    open <- ps$ps_connections(ps$ps_handle(pid))
+    any(open$state %in% "CONN_LISTEN" & open$lport %in% port)
+  }, error = function(e) NA)
+}
+
 # Whether nothing listens on `port` of this computer, FALSE also when that is
 # not known. macOS refuses a connection to such a port at once, so it is not
 # asked; Windows tries it three times, which takes two seconds, and netstat

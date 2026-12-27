@@ -1,4 +1,8 @@
-run_launcher <- function(args, env = character()) {
+# Runs launcher.R with `args`, rave::start_rave() replaced by a function that
+# prints what it is given. With `new_session`, ravedash::new_session() is
+# replaced too: it prints `made: <session_id>`, or with FAKE_NEW_SESSION_FAILS
+# set it stops as ravedash does for an id that a session has already.
+run_launcher <- function(args, env = character(), new_session = FALSE) {
   skip_on_cran()
   skip_if_not_installed("docopt")
   skip_if_not_installed("rave")
@@ -11,6 +15,12 @@ run_launcher <- function(args, env = character()) {
       "  cat('host:', args$host, '\\n')",
       "  cat('session:', if (is.null(args$session)) '<none>' else args$session, '\\n')",
       "  cat('new:', format(args$new), '\\n'); invisible() }, ns = 'rave')",
+      if (new_session) paste(
+        "assignInNamespace('new_session', function(update = FALSE, app_root = NULL, session_id = NULL) {",
+        "  if (nzchar(Sys.getenv('FAKE_NEW_SESSION_FAILS'))) stop('Session [', session_id, '] already exists')",
+        "  cat('made:', session_id, '\\n'); invisible(list(session_id = session_id)) }, ns = 'ravedash')",
+        sep = "\n"
+      ),
       "source(%s)",
       sep = "\n"
     ),
@@ -82,9 +92,32 @@ test_that("--session rejects an invalid id", {
   }
 })
 
-test_that("--session and --new-session conflict", {
-  res <- run_launcher(c("start", "--new-session", "--session=session-261214-153102-EST-AB12"))
+test_that("--new-session with --session makes the session with that id, then opens it", {
+  skip_if_not_installed("ravedash")
+  said <- function(res) {
+    lines <- trimws(strsplit(res$output, "\n", fixed = TRUE)[[1]])
+    lines[grepl("^(made|host|session|new):", lines)]
+  }
+  id <- "session-261214-153102-EST-AB12"
+  res <- run_launcher(c("start", "--new-session", paste0("--session=", id)), new_session = TRUE)
+  expect_identical(res$status, 0L)
+  expect_identical(said(res), c(paste("made:", id), "host: 127.0.0.1", paste("session:", id), "new: FALSE"))
+
+  # Without --session, --new-session is RAVE's own new session, as before
+  res <- run_launcher(c("start", "--new-session"), new_session = TRUE)
+  expect_identical(res$status, 0L)
+  expect_identical(said(res), c("host: 127.0.0.1", "session: <none>", "new: TRUE"))
+
+  # An id that is not one is refused before anything is made
+  res <- run_launcher(c("start", "--new-session", "--session=../x"), new_session = TRUE)
   expect_false(res$status == 0L)
-  expect_match(res$output, "--session and --new-session can't be used together.", fixed = TRUE)
-  expect_false(grepl("host:", res$output, fixed = TRUE))
+  expect_match(res$output, "Invalid session id", fixed = TRUE)
+  expect_identical(said(res), character())
+
+  # A session that cannot be made is not opened
+  res <- run_launcher(c("start", "--new-session", paste0("--session=", id)),
+                      env = c(FAKE_NEW_SESSION_FAILS = "yes"), new_session = TRUE)
+  expect_false(res$status == 0L)
+  expect_match(res$output, sprintf("Session [%s] already exists", id), fixed = TRUE)
+  expect_identical(said(res), character())
 })

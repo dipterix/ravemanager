@@ -380,10 +380,14 @@ http_server_code <- function(port) {
 #   like a RAVE session; with FAKE_RAVE_START=exit it exits 3, =silent runs
 #   the marked R without listening (for 5 minutes, should its test not stop
 #   it), =nomarker runs the server without the marker line. On Windows, which
-#   has no exec, that R is its child. First it adds $FAKE_RAVE_WARN, when set,
-#   as a line to the file RAVE_WARNING_FILE names, as bin/rave adds the
-#   warnings of `rave start` there, and writes RAVE_SESSION_OWNER, as it got
-#   it, to the file $FAKE_RAVE_ENV_FILE names, when set;
+#   has no exec, that R is its child. First, with --new-session (anywhere
+#   after `start`), it exits ${FAKE_RAVE_NEW_STATUS} when that is set and not
+#   0, and with FAKE_RAVE_SESSION_ROOT set, it prints `Session [<id>] already
+#   exists` and exits 1 when $FAKE_RAVE_SESSION_ROOT/<id> is there, else
+#   makes that folder; then it adds $FAKE_RAVE_WARN, when set, as a line to
+#   the file RAVE_WARNING_FILE names, as bin/rave adds the warnings of `rave
+#   start` there, and writes RAVE_SESSION_OWNER, as it got it, to the file
+#   $FAKE_RAVE_ENV_FILE names, when set;
 # - any other words: appends them to $FAKE_RAVE_TRACE when set, prints `ran
 #   <words>`, sleeps ${FAKE_RAVE_SLEEP:-0} s and exits ${FAKE_RAVE_STATUS:-0}.
 fake_rave <- function(dir) {
@@ -448,14 +452,25 @@ fake_rave <- function(dir) {
     "  shift",
     "  session=\"\"",
     "  port=\"\"",
+    "  new=\"\"",
     "  while [ $# -gt 0 ]; do",
     "    case \"$1\" in",
+    "      --new-session) new=1 ;;",
     "      --session) session=\"${2:-}\"; shift ;;",
     "      --port) port=\"${2:-}\"; shift ;;",
     "      --host) shift ;;",
     "    esac",
     "    [ $# -eq 0 ] || shift",
     "  done",
+    "  # --new-session makes the session's folder, as ravedash::new_session(session_id = ) does,",
+    "  # and fails for a session that is there already",
+    "  if [ -n \"$new\" ]; then",
+    "    [ \"${FAKE_RAVE_NEW_STATUS:-0}\" = 0 ] || exit \"$FAKE_RAVE_NEW_STATUS\"",
+    "    if [ -n \"${FAKE_RAVE_SESSION_ROOT:-}\" ]; then",
+    "      [ ! -e \"$FAKE_RAVE_SESSION_ROOT/$session\" ] || { echo \"Session [$session] already exists\"; exit 1; }",
+    "      mkdir -p \"$FAKE_RAVE_SESSION_ROOT/$session\"",
+    "    fi",
+    "  fi",
     "  if [ -n \"${FAKE_RAVE_WARN:-}\" ] && [ -n \"${RAVE_WARNING_FILE:-}\" ]; then",
     "    printf '%s\\n' \"$FAKE_RAVE_WARN\" >>\"$RAVE_WARNING_FILE\"",
     "  fi",

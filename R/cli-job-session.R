@@ -24,7 +24,9 @@ session_random_port <- function(host = "127.0.0.1") {
 # free port at `host` (session_random_port()). Any other value must be a
 # whole number from 1024 to 65535 that no program listens on (port_owner())
 # and that gives no HTTP answer within 1 s at `host` (port_answers() at
-# session_probe_host()). Stops with the old start dialog's texts.
+# session_probe_host()). On Windows, when netstat shows that nothing listens
+# on it (port_is_closed()), it is taken without either: port_owner() goes
+# through every process there. Stops with the old start dialog's texts.
 choose_session_port <- function(port, host = "127.0.0.1") {
   value <- suppressWarnings(as.numeric(port))
   given <- is.character(port) && length(port) == 1L && !is.na(port) && nzchar(trimws(port))
@@ -35,6 +37,9 @@ choose_session_port <- function(port, host = "127.0.0.1") {
     stop("The port must be a number from 1024 to 65535, or empty (or 0) for a random free one.", call. = FALSE)
   }
   port <- as.integer(value)
+  if (port_is_closed(port)) {
+    return(port)
+  }
   owner <- port_owner(port)
   if (!is.null(owner)) {
     stop(sprintf(
@@ -108,7 +113,8 @@ session_start_lock <- function(id, paths = rave_paths()) {
 #   from 1024 to 65535, else a random one; then choose_session_port().
 # - Command: "rave start [--session <id>] --host <h> --port <n>
 #   --no-browser". For a new session the runner writes it again with
-#   --session <id> once `rave session new` has given the id.
+#   --session <id> once it has the id: one it makes, or for a session made
+#   from a comment the one `rave session new` gave.
 session_job_check <- function(words, options, ctx) {
   if (length(words)) {
     stop("rave job start: --type=rave_session takes no arguments.", call. = FALSE)
@@ -325,13 +331,19 @@ write_session_record <- function(paths, id, fields) {
 # folder whose BUILD and UPDATED give server.dcf's Build, RVersion and
 # Updated. Returns TRUE once the session runs, FALSE otherwise. The steps (the
 # old launcher's session_task_step()):
-# 1. without SessionId (a new session): `rave --log <job>/start.log
-#    --profile=<p> session new`, with RAVE_SESSION_ID_FILE=<job>/session-id,
-#    waited for; the id is the file's (new_session_id()). An exit status
-#    other than 0, or no id, fails the job: "rave session new ended with exit
-#    status <n> and no session id". Else the job gets SessionId, SessionPath
-#    (<session_root_for_profile(p)>/<id>) and Command (with --session <id>).
-#    With FromComment (a session made from a comment), `rave --log
+# 1. without SessionId (a new session): the runner makes the id
+#    (session_new_id(), drawn again while <session root>/<id> is there), and
+#    `rave start --new-session` makes the session in step 3, so that R starts
+#    once. A session made from a comment (FromComment) needs its folder before
+#    RAVE starts, for the comment's settings: `rave --log <job>/start.log
+#    --profile=<p> session new` makes it, with
+#    RAVE_SESSION_ID_FILE=<job>/session-id, waited for; the id is the file's
+#    (new_session_id()). An exit status other than 0, or no id, fails the job:
+#    "rave session new ended with exit status <n> and no session id". Then
+#    the job gets SessionId, SessionPath (<session_root_for_profile(p)>/<id>)
+#    and Command (with --session <id>, without --new-session: the command
+#    that starts the session again).
+#    With FromComment, `rave --log
 #    <job>/start.log --profile=<p> comment apply --session-path=<SessionPath>
 #    <FromComment>` then loads the comment's settings into the new session's
 #    module, waited for; an exit status other than 0 fails the job: "the
@@ -343,7 +355,10 @@ write_session_record <- function(paths, id, fields) {
 #    (a restart) gets this job as its Job at once, so that the session lists
 #    with this job while it starts.
 # 3. `rave --log Session-<id>/console.log --profile=<p> start --session <id>
-#    --host <h> --port <n> --no-browser` is spawned with RAVE_WARNING_FILE
+#    --host <h> --port <n> --no-browser` is spawned, with --new-session after
+#    `start` when the runner made the id in step 1 (that R makes the session
+#    with ravedash::new_session(session_id = <id>), then opens it; a restart
+#    of the job never has it), with RAVE_WARNING_FILE
 #    and RAVE_SESSION_OWNER, the job's Owner: who started the session, the
 #    name RAVE gives the comments made in it (inst/shell/launcher.R)
 #    (job_spawn_rave()); the job gets SessionId, SessionPath, Host, Port, Pid,
@@ -353,7 +368,8 @@ write_session_record <- function(paths, id, fields) {
 #    is a process of its own, and becomes the job's Pid); then server.dcf says
 #    starting.
 # 5. Within `port_wait` s the port must answer HTTP at the probe host
-#    (port_answers() at session_probe_host(), 1 s each); then server.dcf
+#    (port_answers() at session_probe_host(), 1 s each), for a session that
+#    `rave start` makes (--new-session) including the making; then server.dcf
 #    says running with its URL (session_url_for()), the job gets URL, Message
 #    ("<id> runs at <url>.", plus " Other computers on the network can open
 #    it on port <n> of this computer." for 0.0.0.0) and Warnings
@@ -399,32 +415,45 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
     if (length(status) == 1L && !is.na(status)) as.character(status) else ""
   }
 
-  # 1. A new session: its id
+  # 1. A new session: its id. `rave start --new-session` makes the session
+  # (step 3), but one made from a comment needs its folder first.
+  make_session <- FALSE
   if (!nzchar(id)) {
+    root <- as.character(session_root_for_profile(profile))
     start_log <- field("StartLog")
     if (!nzchar(start_log)) {
       start_log <- file.path(dir, "start.log")
     }
-    id_file <- file.path(dir, "session-id")
-    unlink(id_file)
-    made <- job_spawn_rave(script, c("session", "new"), start_log, profile,
-                           env = c(RAVE_SESSION_ID_FILE = id_file))
-    made$wait()
-    status <- exit_text(made$get_exit_status())
-    id <- new_session_id(id_file)
-    unlink(id_file)
-    if (!identical(status, "0") || is.na(id)) {
-      job_update(job, c(Error = sprintf(
-        "rave session new ended with exit status %s and no session id", if (nzchar(status)) status else "NA"
-      )), paths)
-      return(invisible(FALSE))
+    from_comment <- field("FromComment")
+    if (nzchar(from_comment)) {
+      id_file <- file.path(dir, "session-id")
+      unlink(id_file)
+      made <- job_spawn_rave(script, c("session", "new"), start_log, profile,
+                             env = c(RAVE_SESSION_ID_FILE = id_file))
+      made$wait()
+      status <- exit_text(made$get_exit_status())
+      id <- new_session_id(id_file)
+      unlink(id_file)
+      if (!identical(status, "0") || is.na(id)) {
+        job_update(job, c(Error = sprintf(
+          "rave session new ended with exit status %s and no session id", if (nzchar(status)) status else "NA"
+        )), paths)
+        return(invisible(FALSE))
+      }
+    } else {
+      for (attempt in 1:20) {
+        id <- session_new_id()
+        if (!file.exists(file.path(root, id))) {
+          break
+        }
+      }
+      make_session <- TRUE
     }
-    session_path <- file.path(as.character(session_root_for_profile(profile)), id)
+    session_path <- file.path(root, id)
     command <- paste("rave start --session", id, "--host", host, "--port", port, "--no-browser")
     job_update(job, c(SessionId = id, SessionPath = session_path, Command = command), paths)
 
     # A session made from a comment: the comment's settings, before RAVE starts
-    from_comment <- field("FromComment")
     if (nzchar(from_comment)) {
       loaded <- job_spawn_rave(
         script, c("comment", "apply", paste0("--session-path=", session_path), from_comment), start_log, profile
@@ -468,7 +497,8 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
 
   # 3. `rave start`
   log <- file.path(log_dir, "console.log")
-  words <- c("start", "--session", id, "--host", host, "--port", port, "--no-browser")
+  words <- c("start", if (make_session) "--new-session", "--session", id, "--host", host, "--port", port,
+             "--no-browser")
   process <- job_spawn_rave(script, words, log, profile,
                             env = c(RAVE_WARNING_FILE = warnings, RAVE_SESSION_OWNER = field("Owner")))
   pid <- process$get_pid()
@@ -545,7 +575,8 @@ job_run_session <- function(job, record, script, paths = rave_paths(), build = r
       return(stopped())
     }
     alive <- process$is_alive()
-    if (alive && port_answers(port, host = probe, timeout = 1)) {
+    # `pid`: on Windows only the session's process is asked whether it listens
+    if (alive && port_answers(port, host = probe, timeout = 1, pid = pid)) {
       break
     }
     if (!alive) {

@@ -61,6 +61,18 @@ def start(words, output):
     given = {words[i]: words[i + 1] for i in range(len(words) - 1) if words[i] in ("--session", "--port")}
     session = given.get("--session", "")
     server = SERVER.replace("@PORT@", given.get("--port", ""))
+    # --new-session makes the session's folder, as ravedash::new_session(session_id = ) does,
+    # and fails for a session that is there already
+    if "--new-session" in words:
+        if setting("FAKE_RAVE_NEW_STATUS") not in ("", "0"):
+            return int(setting("FAKE_RAVE_NEW_STATUS"))
+        if setting("FAKE_RAVE_SESSION_ROOT"):
+            folder = os.path.join(setting("FAKE_RAVE_SESSION_ROOT"), session)
+            if os.path.exists(folder):
+                if output is not None:
+                    output.write(("Session [%s] already exists\n" % session).encode("utf-8"))
+                return 1
+            os.makedirs(folder)
     if setting("FAKE_RAVE_WARN") and setting("RAVE_WARNING_FILE"):
         append(setting("RAVE_WARNING_FILE"), setting("FAKE_RAVE_WARN") + "\n")
     if setting("FAKE_RAVE_ENV_FILE"):
