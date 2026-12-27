@@ -5,7 +5,8 @@
 # /Applications/rave/r4.6/bin/rave, and /usr/local/bin/rave and RAVE.app reach
 # it through /Applications/rave/current. installer/macos/README.md ("The `rave`
 # command") describes it. Homebrew's `rave` (inst/shell/rave) is a separate
-# script.
+# script. Windows has the same command in Python, installer/cli: a change here
+# belongs there too, and installer/tests/cli tests both.
 #
 # It must stay standalone bash 3.2, the bash macOS ships: no associative
 # arrays, no ${var,,}, no mapfile, and no `readlink -f`.
@@ -180,11 +181,10 @@ SCRIPT=$(resolve_script "${BASH_SOURCE[0]}") ||
 BUILD_DIR="${RAVE_BUILD_DIR:-$(dirname "$(dirname "$SCRIPT")")}"
 ROOT_DIR=$(dirname "$BUILD_DIR")
 LIBRARY="$BUILD_DIR/library"
-# The same pattern as ravemanager:::session_id_pattern (tests/test-ci.R
-# checks that they agree)
+# The same patterns as ravemanager:::session_id_pattern and
+# ravemanager:::job_id_pattern (installer/tests/cli/test-rave.R checks that
+# they agree)
 SESSION_ID_PATTERN='^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
-# The same pattern as ravemanager:::job_id_pattern (tests/test-rave-script.R
-# checks that they agree)
 JOB_ID_PATTERN='^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$'
 
 export R_LIBS="$LIBRARY"

@@ -98,7 +98,7 @@ clear_uninstalled <- function() {
 install_packages <- function(pkgs, lib = get_libpaths(check = TRUE),
                              repos = get_mirror(), type = getOption("pkgType"),
                              ..., INSTALL_opts = "--no-lock", force = TRUE,
-                             verbose = TRUE, use_pak = TRUE) {
+                             verbose = TRUE, use_pak = TRUE, newest = FALSE) {
 
   if (!force) {
     pkgs <- pkgs[sapply(pkgs, function(pkg) {
@@ -126,12 +126,12 @@ install_packages <- function(pkgs, lib = get_libpaths(check = TRUE),
       repos[current_repos$name] <- current_repos$url
       options(repos = repos)
 
+      # "any::" takes a version that is installed already
       pkgs3 <- pkgs
-      if (!identical(type, "source")) {
+      if (!identical(type, "source") && !newest) {
         pkgs3 <- sprintf("any::%s", pkgs)
       }
-      pak$pkg_install(pkg = pkgs3, ask = FALSE, lib = lib,
-                      upgrade = FALSE, dependencies = NA)
+      pak_install(pkgs3, lib = lib, upgrade = FALSE, newest = newest)
       installed <- TRUE
     }
   }, error = function(e) {
@@ -475,15 +475,18 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
   }
 
 
-  # Make sure the source package is compiled and updated for core packages
+  # Make sure the source package is compiled and updated for core packages. The
+  # RAVE installer's build on Windows gets ready-made ones (update_package_type()),
+  # with pak, which can replace those that a running R has loaded (pak_install())
   packages_to_install <- c(
     rave_depends, "rave", rave_packages,
     rave_suggests[!vapply(rave_suggests, is_installed, FALSE)]
   )
+  type <- update_package_type()
   install_packages(
     packages_to_install, lib = lib_path,
-    repos = repos, type = "source",  force = force,
-    use_pak = FALSE
+    repos = repos, type = type,  force = force,
+    use_pak = identical(type, "binary"), newest = TRUE
   )
 
   set_timestamp("ravemanager_install_internal", Sys.time())
@@ -921,7 +924,7 @@ add_r_package <- function(pkg, lib = get_libpaths(check = TRUE),
   current_repos <- pak$repo_get(bioc = FALSE)
   repos[current_repos$name] <- current_repos$url
   options(repos = repos)
-  pak$pkg_install(pkg = pkg, lib = lib, upgrade = TRUE, ask = FALSE, dependencies = NA)
+  pak_install(pkg, lib = lib, upgrade = TRUE)
   return(invisible())
 }
 

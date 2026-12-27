@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# CI job test-official-rave (.github/workflows/macos-installer.yaml), on a
+# CI job macos-test-official-rave (.github/workflows/installer.yaml), on a
 # fresh runner where setup-r installed the build's R version: a Mac with a
 # RAVE installed the official way keeps it when the pkg is installed.
 # Usage: test-official-rave.sh <pkg>

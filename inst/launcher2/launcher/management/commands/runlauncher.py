@@ -9,7 +9,7 @@ Caddy installed, a thread requests a certificate meanwhile
 (frontend.first_start()); without Caddy, HTTPS stays auto until a start
 that has it.
 The browser opens the URL (OpenBrowser yes and no --no-browser): the HTTPS
-one when Caddy runs and the name resolves to this Mac, else the HTTP one.
+one when Caddy runs and the name resolves to this computer, else the HTTP one.
 After a Restart (--restarted: start_launcher2() gives it to each run after
 exit status 75) it opens only when that URL is not the last run's, which
 the lock file still holds, as the page that asked for the restart
@@ -17,10 +17,8 @@ reconnects to it.
 Exit status 0: stopped, or another launcher of the account runs (its URL is
 printed). 1: the address is in use (the message is printed).
 """
-import fcntl
 import logging
 import os
-import signal
 import sys
 import threading
 import webbrowser
@@ -34,12 +32,15 @@ from django.core.management.base import BaseCommand
 from django.db import connections
 from django.utils import timezone
 
-from launcher.auth import owner_user, owner_username
+from launcher.auth import owner_user
 from launcher.comments import get_indexer
 from launcher.dcf import DcfFile, LauncherSettings, free_port
 from launcher.frontend import first_start, get_frontend
 from launcher.models import Action
 from launcher.poller import get_poller
+from launcher.system import (
+    catch_stop, https_supported, lock_file, own_ports, owner_username,
+)
 from launcher.tls import load_identity, resolves_to
 
 # Replaced by the tests.
@@ -53,7 +54,7 @@ LEFT_BEHIND = "The launcher stopped before this action ended."
 
 
 def take_lock(folder: Path):
-    """Try the account's lock: <folder>/launcher.lock, flock LOCK_EX|LOCK_NB.
+    """Try the account's lock: <folder>/launcher.lock, without waiting (lock_file()).
 
     Held now: (the open file, {}); keep the file open as long as the lock
     should last. Held by another launcher: (None, the record in the file).
@@ -62,9 +63,7 @@ def take_lock(folder: Path):
     """
     path = Path(folder) / "launcher.lock"
     stream = open(path, "a+", encoding="utf-8")
-    try:
-        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not lock_file(stream):
         stream.close()
         return None, DcfFile(path).read()
     return stream, {}
@@ -73,8 +72,8 @@ def take_lock(folder: Path):
 def write_record(stream, record: dict) -> None:
     """Write the record into the file that holds the lock, in place.
 
-    Never DcfFile.write(): its os.replace() gives the file a new inode while
-    the flock stays on the old one, and a second launcher would get a lock
+    Never DcfFile.write(): its replace_file() gives the file a new inode while
+    the lock stays on the old one, and a second launcher would get a lock
     on the new file.
     """
     stream.seek(0)
@@ -116,17 +115,6 @@ def remove_launcher_record(path: str, pid: str) -> None:
             target.unlink(missing_ok=True)
     except OSError:
         pass
-
-
-def _install_sigterm():
-    """Turn SIGTERM into KeyboardInterrupt on the main thread so Caddy stops."""
-    if threading.current_thread() is not threading.main_thread():
-        return None
-
-    def handle(_signum, _frame):
-        raise KeyboardInterrupt()
-
-    return signal.signal(signal.SIGTERM, handle)
 
 
 def serve_options(host: str, port: int, threads: int) -> dict:
@@ -197,7 +185,7 @@ class Command(BaseCommand):
         record_path = os.environ.get("RAVE_LAUNCHER2_RECORD", "").strip()
         owner_pid = os.environ.get("RAVE_LAUNCHER2_OWNER_PID", "").strip() or str(os.getpid())
         build_id = os.environ.get("RAVE_LAUNCHER2_BUILD", "").strip()
-        prev_sigterm = _install_sigterm()
+        restore_stop = catch_stop()
         poller = get_poller()
         poller.start()
         get_indexer().start()
@@ -206,8 +194,9 @@ class Command(BaseCommand):
             port = config.port if config.port is not None else free_port(config.host)
             url = launcher_url(config.host, port)
             frontend.configure(config.host, port, config.https_port)
+            https = https_supported()
             https_url = ""
-            if config.https == "yes" and frontend.start():
+            if https and config.https == "yes" and frontend.start():
                 https_url = frontend.url()
             record = {
                 "Pid": str(os.getpid()),
@@ -227,12 +216,14 @@ class Command(BaseCommand):
                 identity = load_identity(frontend.folder.parent)
                 if resolves_to(identity.name, identity.address):
                     opened = https_url
-            elif config.https == "yes":
+            elif https and config.https == "yes":
                 state = frontend.state()
                 self._say(f"HTTPS: {state['error'] or state['note']}")
             if browser and opened != last_url:
                 open_browser(opened)
-            if config.https == "auto" and not frontend.program:
+            if not https:
+                self._say("HTTPS: not available on this system; the launcher serves HTTP only")
+            elif config.https == "auto" and not frontend.program:
                 self._say("HTTPS: Caddy is not installed, so no certificate is requested; "
                           "the first start with Caddy requests one "
                           f"(HTTPS: no in {config.path} prevents it)")
@@ -243,11 +234,12 @@ class Command(BaseCommand):
                                  daemon=True).start()
             from launcher2.wsgi import application
             try:
-                serve(application, **serve_options(config.host, port, config.threads))
+                serve(application, **own_ports(
+                    serve_options(config.host, port, config.threads)))
             except OSError:
                 self.stderr.write(
                     f"Port {port} of {config.host} is in use, or that address is not this "
-                    f"Mac's. Change Host or Port in {config.path} (an empty Port picks a "
+                    f"computer's. Change Host or Port in {config.path} (an empty Port picks a "
                     "free one), then start the launcher again.")
                 self.stderr.flush()
                 sys.exit(1)
@@ -258,8 +250,8 @@ class Command(BaseCommand):
             get_indexer().stop()
             frontend.stop()
             remove_launcher_record(record_path, owner_pid)
-            if prev_sigterm is not None:
-                signal.signal(signal.SIGTERM, prev_sigterm)
+            if restore_stop is not None:
+                restore_stop()
 
     def _first_start(self):
         try:

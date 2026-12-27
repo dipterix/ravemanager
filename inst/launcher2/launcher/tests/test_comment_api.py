@@ -15,11 +15,13 @@ from django.test import Client
 from launcher import comments
 from launcher.actions import run_action
 from launcher.auth import owner_username
-from launcher.models import ApiToken, CommentArchive, PendingSessionGroup
+from launcher.models import (
+    ApiToken, Comment, CommentArchive, PendingSessionGroup, Session, UserSettings,
+)
 from launcher.rave import RaveCommand
 from launcher.tests.fakes import TINY_PNG, make_comment
 from launcher.tests.test_comments import (
-    C1, C2, C3, C4, LAB, OTHER_KEY, REMOTE, S_ALICE, S_BOB, V1, PageCase,
+    C1, C2, C3, C4, DEFAULT, LAB, OTHER_KEY, REMOTE, S_ALICE, S_BOB, V1, PageCase,
 )
 from launcher.tokens import generate_api_token
 
@@ -146,6 +148,7 @@ class ApiCommentTests(ApiCase):
         figure = self.api(self.alice, "GET", f"comments/{C1}/file/figures/"
                                              "figure-01-power_explorer-brain_viewer.png")
         self.assertEqual(figure.status_code, 200)
+        self.assertEqual(b"".join(figure.streaming_content), TINY_PNG)
         missing = self.api(self.alice, "GET", f"comments/{self.pk(C1)}/file/context.md")
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json()["error"], "This comment has no such image.")
@@ -267,7 +270,9 @@ class ApiBulkTests(ApiCase):
         data = response.json()
         self.assertEqual((data["job"], data["module"], data["comment_id"]),
                          ("job-261216-170000-FFFF", "power_explorer", C1))
-        self.assertEqual(data["text"], f"Starting a RAVE session with the settings of {C1}...")
+        self.assertEqual(data["text"], f"Starting a RAVE session with the settings of {C1} "
+                                       "(profile: lab (Application))...")
+        self.assertEqual(data["profile"], "lab (Application)")
         self.assertEqual(self.fake.calls(), [[
             f"--profile={LAB}", "job", "start", "--type=rave_session", "--owner=carol",
             f"--client={REMOTE}", "--host=0.0.0.0", f"--from-comment={self.f1}", "--json"]])
@@ -281,6 +286,41 @@ class ApiBulkTests(ApiCase):
         self.assertEqual(refused.status_code, 403)
         self.assertIn("cannot start RAVE sessions", refused.json()["error"])
         self.assertEqual(len(self.fake.calls()), 1)
+
+    def test_reproduce_asks_for_the_profile_over_the_api_too(self):
+        # the comment names no profile; carol may start remote sessions with
+        # her own default and her group's
+        Comment.objects.filter(session_id=S_ALICE).update(profile="")
+        Session.objects.filter(id=S_ALICE).update(profile="")
+        UserSettings.objects.create(user=self.carol, default_profile=DEFAULT)
+        path = f"comments/{self.pk(C1)}/reproduce/"
+        response = self.api(self.carol, "POST", path)
+        self.assertEqual(response.status_code, 409)
+        data = response.json()
+        self.assertEqual(data["error"], f"The profile {C1} was made with is not known. Choose "
+                                        "the profile for the new session: default, lab.")
+        self.assertEqual([(item["name"], item["default"]) for item in data["choices"]],
+                         [("default", True), ("lab", False)])
+        self.assertEqual(self.fake.calls(), [])
+        response = self.api(self.carol, "POST", path, {"profile": "lab"})
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()["profile"], "lab (Application)")
+        self.assertEqual(self.fake.calls()[-1][0], f"--profile={LAB}")
+        # the owner's token: a remote start has the launcher's default alone,
+        # so it is taken at once
+        response = self.api(self.owner, "POST", path)
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(self.fake.calls()[-1][0], f"--profile={DEFAULT}")
+        # an empty JSON list, what `rave remote` sent before profiles: no fields
+        response = Client(REMOTE_ADDR=REMOTE).post(
+            f"/api/v1/{path}", "[]", content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.raw[self.owner.username]}")
+        self.assertEqual(response.status_code, 202, response.content)
+        # the comment's own profile, when the account may use it, wins
+        Comment.objects.filter(session_id=S_ALICE).update(profile=LAB)
+        response = self.api(self.carol, "POST", path, {"profile": "default"})
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(self.fake.calls()[-1][0], f"--profile={LAB}")
 
     def test_the_owner_token_names_the_owner(self):
         # the comments of vanilla RAVE are the owner's alone, over the API too

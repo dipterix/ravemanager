@@ -462,6 +462,9 @@ class ConfigurationTests(TestCase):
         Session.objects.create(id="session-c", status="stopped", user=self.owner)
         asked = {"error": "2 RAVE sessions are running.", "running": 2,
                  "choices": ["stop", "ignore"]}
+        # macOS's choices, wherever the tests run
+        self.enterContext(mock.patch("launcher.config_views.running_choices",
+                                     return_value=["stop", "ignore"]))
         cases = [
             ({"action": "update_rave"}, ["--type=update"]),
             ({"action": "install_r", "names": "ggplot2"}, ["--type=install", "r-ggplot2"]),

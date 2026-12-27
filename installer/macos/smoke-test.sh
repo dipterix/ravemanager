@@ -43,12 +43,10 @@ open "$BUILD_DIR/out"
 
 # The installer's and launchers' tests as CI runs them: TEST_INSTALLATION, CI
 # and GITHUB_ACTIONS unset, and every download sent to a dead proxy
-for target in installer launcher; do
-  env -u TEST_INSTALLATION -u CI -u GITHUB_ACTIONS \
-    http_proxy="$DEAD" https_proxy="$DEAD" all_proxy="$DEAD" \
-    HTTP_PROXY="$DEAD" HTTPS_PROXY="$DEAD" ALL_PROXY="$DEAD" \
-    "$RSCRIPT" installer/tests/starter.R "$target"
-done
+env -u TEST_INSTALLATION -u CI -u GITHUB_ACTIONS \
+  http_proxy="$DEAD" https_proxy="$DEAD" all_proxy="$DEAD" \
+  HTTP_PROXY="$DEAD" HTTPS_PROXY="$DEAD" ALL_PROXY="$DEAD" \
+  "$RSCRIPT" installer/tests/starter.R
 
 # ravemanager's own tests (the pkg ships this checkout's ravemanager)
 env -u TEST_INSTALLATION -u CI -u GITHUB_ACTIONS \

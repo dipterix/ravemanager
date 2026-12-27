@@ -57,12 +57,12 @@ LOG = "caddy.log"
 PID = "caddy.pid"
 
 NOT_SET_UP = "HTTPS is not set up in this launcher process."
-LOCAL_ONLY = ("HTTPS starts when Host lets other computers in (0.0.0.0, or this Mac's "
-              "address), then Restart: with Host {host} the launcher serves only this Mac.")
+LOCAL_ONLY = ("HTTPS starts when Host lets other computers in (0.0.0.0, or this computer's "
+              "address), then Restart: with Host {host} the launcher serves only this computer.")
 SAME_PORT = "HttpsPort ({port}) is the same as Port: HTTPS is off. Choose another HttpsPort."
 NO_CADDY = ("Caddy is not installed, so HTTPS is off. It comes with the RAVE installer "
             "(its Caddy component).")
-NO_ADDRESS = ("This Mac has no network IPv4 address on its default route, "
+NO_ADDRESS = ("This computer has no network IPv4 address on its default route, "
               "so no certificate was requested.")
 LATER = "Launcher settings, on the Settings page, can request a certificate later."
 
@@ -557,7 +557,7 @@ def first_start(home=None, frontend=None) -> str:
     frontend.start()
     name = tls.load_identity(home).name
     text = (ready_text(frontend, name, address) +
-            f" {name} and this Mac's address {address} are now in public DNS.")
+            f" {name} and this computer's address {address} are now in public DNS.")
     _toast("success" if frontend.running() else "info", text)
     return text
 
@@ -607,13 +607,13 @@ def upkeep(clock=time.time) -> str:
         address = choose_address(launcher.host)
         if address is None:
             problems.append(f"{identity.name} points at {identity.address}, which is no longer "
-                            "this Mac's address; choose one in Launcher settings, on the Settings page.")
+                            "this computer's address; choose one in Launcher settings, on the Settings page.")
         else:
             try:
                 tls.update_address(folder, launcher.cert_broker, address,
                                    prefix=launcher.https_prefix)
                 frontend.clear_resolved()
-                _toast("info", f"{identity.name} now points at {address}, this Mac's new address.")
+                _toast("info", f"{identity.name} now points at {address}, this computer's new address.")
             except tls.TlsError as error:
                 problems.append(f"The address of {identity.name} was not updated: {error}")
             identity = tls.load_identity(home)

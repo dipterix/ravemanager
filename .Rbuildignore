@@ -3,6 +3,7 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
 ^LICENSE\.md$
+^BUGS\.md$
 ^_pkgdown\.yml$
 ^docs$
 ^pkgdown$
@@ -23,3 +24,4 @@ __pycache__
 \.sqlite3
 ^inst/launcher2/launcher/tests$
 ^package\.json$
+^\.gitattributes$

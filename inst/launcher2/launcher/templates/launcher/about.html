@@ -51,9 +51,9 @@
             <dd class="col-sm-9">{% if logs %}<code>{{ logs }}</code>{% else %}<span class="text-muted">Not known yet.</span>{% endif %}</dd>
             <dt class="col-sm-3">Uninstall</dt>
             <dd class="col-sm-9">
-              <p class="mb-2">To remove RAVE, an administrator runs this in Terminal:</p>
-              <pre class="launcher-command">{{ uninstall }}</pre>
-              <p class="small text-muted mb-0">It lists what it removes and asks first; --dry-run only lists. It keeps R, the subject data and the profiles. The installer's README says more, under &ldquo;Install, replace and uninstall&rdquo;, &ldquo;Uninstall&rdquo;.</p>
+              <p class="mb-2">{{ uninstall.how }}</p>
+              {% if uninstall.command %}<pre class="launcher-command">{{ uninstall.command }}</pre>{% endif %}
+              <p class="small text-muted mb-0">{{ uninstall.keeps }}</p>
             </dd>
           </dl>
         </div>

@@ -6,9 +6,9 @@
     <h5 class="card-title">Comments</h5>
     <div class="card-tools">
       {% if servers %}
-      <label class="small launcher-comments-server" title="Whose comments the table shows: this Mac's, or those of a remote server you saved under Tools, Remote Server">Server
+      <label class="small launcher-comments-server" title="Whose comments the table shows: this computer's, or those of a remote server you saved under Tools, Remote Server">Server
         <select class="form-select form-select-sm" data-launcher-comments-server>
-          <option value=""{% if not server %} selected{% endif %}>This Mac</option>
+          <option value=""{% if not server %} selected{% endif %}>This computer</option>
           {% for name in servers %}<option value="{{ name }}"{% if name == server %} selected{% endif %}>{{ name }}</option>{% endfor %}
         </select>
       </label>
@@ -73,4 +73,24 @@
   </div>
   <div class="launcher-drawer-body" data-launcher-comment-body></div>
 </aside>
+
+{# Reproduce: when the profile of the comment's session is not known (or not yours), which one #}
+<dialog id="launcher_reproduce_profile" class="launcher-dialog" aria-labelledby="launcher_reproduce_profile_title">
+  <form method="dialog" class="launcher-dialog-form" novalidate>
+    <div class="launcher-dialog-header">
+      <h5 id="launcher_reproduce_profile_title" class="launcher-dialog-title">Choose a profile</h5>
+      <button type="button" class="btn-close" aria-label="Close" data-launcher-dialog-close></button>
+    </div>
+    <div class="launcher-dialog-body">
+      <p data-launcher-reproduce-profile-text></p>
+      <label class="form-label" for="launcher_reproduce_profile_select">Profile</label>
+      <select id="launcher_reproduce_profile_select" name="profile" class="form-select"></select>
+      <p class="small text-muted launcher-field-help mb-0">The new session uses this profile's data folders and settings.</p>
+    </div>
+    <div class="launcher-dialog-footer">
+      <button type="button" class="btn btn-secondary" data-launcher-dialog-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Start</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

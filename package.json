@@ -3,7 +3,11 @@
   "private": true,
   "description": "Starters for the tests of RAVE's installer and launchers (installer/tests); R CMD check does not run them",
   "scripts": {
-    "test:installer": "Rscript installer/tests/starter.R installer",
-    "test:launcher": "Rscript installer/tests/starter.R launcher"
+    "test": "Rscript installer/tests/starter.R",
+    "test:common": "Rscript installer/tests/starter.R common",
+    "test:cli": "Rscript installer/tests/starter.R cli",
+    "test:launcher": "Rscript installer/tests/starter.R launcher",
+    "test:macos": "Rscript installer/tests/starter.R macos",
+    "test:windows": "Rscript installer/tests/starter.R windows"
   }
 }

@@ -5,13 +5,11 @@
 # ravemanager::configure_python()
 
 normalize_path <- function(path, ...) {
-  path <- normalizePath(path = path, ...)
-  gsub("[/|\\\\]+", "/", path)
+  single_slashes(normalizePath(path = path, ...))
 }
 
 file_path <- function(...) {
-  path <- file.path(...)
-  gsub("[/|\\\\]+", "/", path)
+  single_slashes(file.path(...))
 }
 
 default_config_home <- function() {
@@ -184,8 +182,9 @@ rpymat_env_folder <- function(prefix) {
 # `profile_name` are as in profile_env(). It changes nothing.
 #
 # `paths/conda_env`, in any profile, names the environment itself,
-# `<conda>/envs/<name>`, and its conda is the one it is in:
-# `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there).
+# `<conda>/envs/<name>`, and its conda is the one it is in: the first of its
+# places (conda_programs(): `<conda>/condabin/conda`, then `<conda>/bin/conda`)
+# that is there, else the first.
 # rpymat cannot take the environment's folder as it is: without
 # R_RPYMAT_CONDA_PREFIX, rpymat::env_path() is `rpymat-conda-env` in the
 # `envs` folder of R_RPYMAT_CONDA_EXE's conda, and with it,
@@ -209,11 +208,8 @@ profile_conda <- function(config, profile_name) {
 
   if (is_string(paths$conda_env)) {
     environment <- paths$conda_env
-    conda <- dirname(dirname(environment))
-    exe <- file.path(conda, "condabin", "conda")
-    if (!file.exists(exe) && file.exists(file.path(conda, "bin", "conda"))) {
-      exe <- file.path(conda, "bin", "conda")
-    }
+    exe <- conda_programs(dirname(dirname(environment)))
+    exe <- c(exe[file.exists(exe)], exe)[[1]]
     prefix <- NA_character_
     if (!identical(basename(environment), "rpymat-conda-env")) {
       prefix <- file.path(dirname(environment), sub("-rpymat-conda-env$", "", basename(environment)))
@@ -233,10 +229,11 @@ profile_conda <- function(config, profile_name) {
     if (is_string(paths$conda)) {
       program <- paths$conda
       # A path that is not there is taken for conda's folder, unless it is in
-      # a `bin` or `condabin` folder
+      # a folder conda keeps its program in (`condabin`, or `bin` on macOS)
+      program_folders <- basename(dirname(conda_programs("conda")))
       if (dir.exists(program) ||
-          (!file.exists(program) && !(basename(dirname(program)) %in% c("bin", "condabin")))) {
-        program <- file.path(program, "condabin", "conda")
+          (!file.exists(program) && !(path_key(basename(dirname(program))) %in% path_key(program_folders)))) {
+        program <- conda_programs(program)[[1]]
       }
       prefix <- file.path(dirname(dirname(program)), "envs", env_prefix)
       conda$environment <- rpymat_env_folder(prefix)
@@ -255,9 +252,7 @@ profile_conda <- function(config, profile_name) {
     if (!nzchar(exe)) {
       exe <- "/opt/homebrew/anaconda3/bin/conda"
       if (!file.exists(exe)) {
-        exe <- file.path(
-          tools::R_user_dir("rpymat", which = "data"),
-          "miniconda", "condabin", "conda")
+        exe <- conda_programs(file.path(tools::R_user_dir("rpymat", which = "data"), "miniconda"))[[1]]
       }
     }
   }
@@ -291,8 +286,8 @@ r_dir_note <- function(kind) {
 
 # `value` with a leading `~` replaced by the account's home folder `home`;
 # "" when it starts with `~` and there is no home folder
-expand_home <- function(value, home = Sys.getenv("HOME")) {
-  if (identical(value, "~") || startsWith(value, "~/")) {
+expand_home <- function(value, home = account_home()) {
+  if (is_home_path(value)) {
     if (!is.character(home) || length(home) != 1 || is.na(home) || !nzchar(home)) {
       return("")
     }
@@ -314,7 +309,7 @@ shared_data_dir <- function(share_root) {
 # paths/r_user_cache, a leading `~` being the account's home folder `home`.
 # "" for a field that is missing or empty. `config` is the profile as
 # read_profile() gives it, its paths expanded. Nothing is made.
-profile_r_dirs <- function(config, home = Sys.getenv("HOME")) {
+profile_r_dirs <- function(config, home = account_home()) {
   paths <- if (is.list(config) && is.list(config$paths)) config$paths else list()
   vapply(r_dir_fields, function(field) {
     value <- paths[[sub("^paths/", "", field)]]
@@ -353,6 +348,13 @@ account_r_dir <- function(kind) {
   current_r_dir(kind)
 }
 
+# What the files `path` are known by: two paths of one file give the same text,
+# whatever links they go through (on Windows also in any case of letters and
+# with any slashes). The files need not exist.
+file_key <- function(path) {
+  path_key(real_path(path))
+}
+
 # Whether two paths name the same folder, links resolved; the folders need
 # not exist. An empty path names no folder.
 same_folder <- function(a, b) {
@@ -360,7 +362,7 @@ same_folder <- function(a, b) {
     return(FALSE)
   }
   plain <- function(path) {
-    sub("(.)/+$", "\\1", normalize_path(path, winslash = "/", mustWork = FALSE))
+    path_key(sub("(.)/+$", "\\1", normalize_path(path, winslash = "/", mustWork = FALSE)))
   }
   identical(plain(a), plain(b))
 }
@@ -369,7 +371,7 @@ same_folder <- function(a, b) {
 # they are missing. A folder that cannot be made or written to is not used:
 # with a warning, the profile comes back without that field, so RAVE goes on
 # as it does for an empty field. Returns the profile.
-ensure_profile_r_dirs <- function(config, home = Sys.getenv("HOME")) {
+ensure_profile_r_dirs <- function(config, home = account_home()) {
   dirs <- profile_r_dirs(config, home)
   for (kind in names(dirs)) {
     folder <- dirs[[kind]]
@@ -412,7 +414,9 @@ ensure_profile_r_dirs <- function(config, home = Sys.getenv("HOME")) {
 #
 # rpymat's conda variables come from profile_conda(). A profile made by the
 # RAVE installer (one with `build/root`) has its `paths/bin`, when the
-# folder exists, first on PATH, once; other profiles leave PATH alone.
+# folder exists, first on PATH, once; other profiles leave PATH alone. It may
+# name several folders, separated as in PATH: on Windows, where one folder of
+# links to all of RAVE's programs cannot be made, it does.
 profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, user) {
   is_string <- function(x) {
     is.character(x) && length(x) == 1 && !is.na(x) && nzchar(x)
@@ -493,9 +497,12 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
   }
 
   # RAVE's own programs come first, once, however often the profile is applied
-  if (is_build_profile && is_string(paths$bin) && dir.exists(paths$bin)) {
+  bin <- if (is_string(paths$bin)) strsplit(paths$bin, .Platform$path.sep, fixed = TRUE)[[1]]
+  bin <- as.character(bin)
+  bin <- search_path_entry(bin[dir.exists(bin)])
+  if (is_build_profile && length(bin)) {
     path <- strsplit(Sys.getenv("PATH"), .Platform$path.sep, fixed = TRUE)[[1]]
-    env[["PATH"]] <- paste(c(paths$bin, path[path != paths$bin]), collapse = .Platform$path.sep)
+    env[["PATH"]] <- paste(c(bin, path[!(path %in% bin)]), collapse = .Platform$path.sep)
   }
 
   # Temporary, until ravepipeline sets it while reading its own stores:
@@ -543,13 +550,14 @@ apply_env <- function(env) {
 #' `r_user_data` (sets `R_USER_DATA_DIR`; `RAVE` keeps its pipelines and
 #' modules there), `r_user_config` (sets `R_USER_CONFIG_DIR`; settings and
 #' module registries) and `r_user_cache` (sets `R_USER_CACHE_DIR`; code
-#' snippets). A value starts with `/` or `~/`, and `{user}` in it stands for
-#' the account name. A folder that is missing is made; one that cannot be
-#' made or written to is not used, with a warning. Without `r_user_data`,
-#' the data folder is `UserPreferences/shared/data` under the profile's
-#' `share_root`. The template brains of the 3D viewer are always in that
-#' shared folder, whatever the data folder is, so no profile needs its own
-#' copy.
+#' snippets). A value is a full path or starts with `~/`, which stands for the
+#' home folder of the account (on `Windows` its user folder, not `Documents`);
+#' `{user}` in it stands for the account name. A folder that is missing is
+#' made; one that cannot be made or written to is not used, with a warning.
+#' Without `r_user_data`, the data folder is `UserPreferences/shared/data`
+#' under the profile's `share_root`. The template brains of the 3D viewer are
+#' always in that shared folder, whatever the data folder is, so no profile
+#' needs its own copy.
 #' @returns `make_profile` returns the path of the profile file. `use_profile`
 #' returns the path of the applied profile invisibly, or `NULL` when the
 #' profile cannot be found or `RAVE` is not installed
@@ -658,8 +666,8 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
 
   # Setup RAVE
   rave_root <- normalize_path(config$paths$share_root)
-  rave_datadir <- normalizePath(config$paths$data, mustWork = FALSE)
-  rave_rawdir <- normalizePath(config$paths$raw, mustWork = FALSE)
+  rave_datadir <- real_path(config$paths$data)
+  rave_rawdir <- real_path(config$paths$raw)
   # The session folder and RAVE's cache. A pkg profile's runtime folder is each
   # account's own (made when missing, another folder when it cannot be made or
   # written to): `sessions` and `cache` in it. Accounts may share another
@@ -692,7 +700,7 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
     # The RAVE installer's profile sets the BIDS folder too
     ravepipeline$raveio_setopt(
       key = "bids_data_dir",
-      value = normalizePath(config$paths$bids, mustWork = FALSE)
+      value = real_path(config$paths$bids)
     )
   }
 
@@ -709,7 +717,7 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
       dir.create(comment_dir, recursive = TRUE, showWarnings = FALSE)
       if (dir.exists(comment_dir)) {
         ravepipeline$raveio_setopt(
-          key = "comment_dir", value = normalizePath(comment_dir, mustWork = FALSE), .save = FALSE
+          key = "comment_dir", value = real_path(comment_dir), .save = FALSE
         )
       } else {
         warning("Cannot make the comments folder ", comment_dir,

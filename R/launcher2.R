@@ -33,18 +33,21 @@
 #' the address of the launcher changed; default is true
 #' @param rave path of the \code{rave} command; the default is the
 #' environment variable \verb{RAVE_CLI} when it is not empty, otherwise
-#' \code{/Applications/rave/current/bin/rave}
+#' \code{/Applications/rave/current/bin/rave}, or on \verb{Windows}
+#' \code{bin/rave.exe} in the folder of the 'RAVE' installer (by default
+#' \verb{Programs/RAVE} in the account's local application data)
 #' @param python path of the Python executable; the default \code{NULL} is
 #' the Python of the environment of \pkg{rpymat}
 #' @param home folder where the launcher keeps its data; the default is the
 #' environment variable \verb{RAVE_LAUNCHER2_HOME} when it is not empty,
 #' otherwise the \code{launcher2} folder in the 'RAVE' folder of the
-#' account's application support
+#' account's application support (on \verb{Windows}, of its local application
+#' data)
 #' @param caddy path of the \verb{Caddy} program, which serves the launcher
 #' over \verb{HTTPS}; the default \code{NULL} is
 #' \file{/Applications/rave/ExternBin/caddy/caddy} when it exists, otherwise
-#' the \code{caddy} on the search path; without one, the launcher serves
-#' \verb{HTTP} only
+#' the \code{caddy} on the search path; without one, and for now always on
+#' \verb{Windows}, the launcher serves \verb{HTTP} only
 #' @param restart whether to run the launcher again inside this call when it
 #' exits with status 75 (Restart); when \code{FALSE}, return \code{75L} so a
 #' supervisor such as \code{RAVE.app} can restart and reload it; default is
@@ -87,12 +90,12 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
   if (length(missing_modules)) {
     stop(sprintf(
       "Launcher 2 needs the Python packages django, waitress, whitenoise and psutil in %s; these do not import: %s.",
-      dirname(dirname(python)), paste(missing_modules, collapse = ", ")
+      python_folder(python), paste(missing_modules, collapse = ", ")
     ), call. = FALSE)
   }
 
   # 3. rave and the launcher itself
-  if (!file.exists(rave) || dir.exists(rave) || file.access(rave, 1L) != 0L) {
+  if (!is_program(rave)) {
     stop(sprintf(
       "Launcher 2 runs the rave command, which is not at %s. Give its path: start_launcher2(rave = \"<path>\").",
       rave
@@ -113,11 +116,15 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
     ))
   }
   dir.create(home, showWarnings = FALSE, recursive = TRUE)
+  comments <- launcher2_comment_dirs()
   new_env <- c(
     RAVE_LAUNCHER2_HOME = home,
     RAVE_LAUNCHER2_RAVE = rave,
     RAVE_LAUNCHER2_CADDY = caddy,
     RAVE_LAUNCHER2_ASSETS = paste(sprintf("%s=%s", names(assets), assets), collapse = "\n"),
+    RAVE_LAUNCHER2_TIME_ZONE = launcher2_time_zone(),
+    RAVE_LAUNCHER2_COMMENTS = comments[["launcher"]],
+    RAVE_LAUNCHER2_VANILLA_COMMENTS = comments[["vanilla"]],
     DJANGO_SETTINGS_MODULE = "launcher2.settings",
     PYTHONDONTWRITEBYTECODE = "1"
   )
@@ -182,7 +189,8 @@ start_launcher2 <- function(launch_browser = TRUE, rave = launcher2_default_rave
 # RAVE.app's O_APPEND launcher.log without pipe buffering). With processx,
 # cleanup_tree tracks Python and its Caddy child (rave.py strips PROCESSX_*
 # so detached RAVE sessions and jobs survive a restart) and SIGINT triggers a
-# graceful TERM followed by KILL within 5 s, inside RAVE.app's 10 s limit.
+# graceful TERM (stop_launcher()) followed by KILL within 5 s, inside
+# RAVE.app's 10 s limit.
 launcher2_run_python <- function(python, args, processx) {
   if (is.null(processx)) {
     status <- tryCatch(
@@ -199,7 +207,8 @@ launcher2_run_python <- function(python, args, processx) {
       stdout = "",
       stderr = "",
       cleanup_tree = TRUE,
-      wd = getwd()
+      wd = getwd(),
+      env = if (length(stop_launcher_env())) c("current", stop_launcher_env())
     ),
     error = function(e) NULL
   )
@@ -217,7 +226,7 @@ launcher2_run_python <- function(python, args, processx) {
   }, interrupt = function(e) {
     # Ask Python to stop cleanly first (so Caddy shuts down and removes
     # caddy.pid and launcher.dcf), then kill_tree() sweeps any survivor.
-    try(pr$signal(15L), silent = TRUE)
+    stop_launcher(pr)
     deadline <- proc.time()[["elapsed"]] + 5
     while (isTRUE(tryCatch(pr$is_alive(), error = function(e) FALSE)) &&
            proc.time()[["elapsed"]] < deadline) {
@@ -228,14 +237,14 @@ launcher2_run_python <- function(python, args, processx) {
   })
 }
 
-# Entry point for the pkg installer's `rave launcher`: records this R process's
-# pid in ~/Library/Logs/RAVE/Launcher/launcher.dcf (written by runlauncher only
-# when it holds the account lock) so RAVE.app recognizes ownership, stops it on
-# quit, adopts it across relaunches, and handles exit status 75.
+# Entry point for the RAVE installer's `rave launcher`: records this R process's
+# pid in <logs>/Launcher/launcher.dcf (rave_paths()$logs; written by runlauncher
+# only when it holds the account lock) so RAVE.app recognizes ownership, stops
+# it on quit, adopts it across relaunches, and handles exit status 75.
 pkg_start_launcher <- function(launch_browser = TRUE, rave = launcher2_default_rave(),
                                python = NULL, home = launcher2_home(), caddy = NULL,
                                restart = TRUE, build_id = "") {
-  record <- if (nzchar(Sys.getenv("HOME"))) {
+  record <- if (nzchar(account_home())) {
     file.path(rave_paths()$logs, "Launcher", "launcher.dcf")
   } else {
     ""
@@ -283,22 +292,9 @@ launcher2_remove_record <- function(path, pid) {
   invisible(FALSE)
 }
 
-launcher2_default_rave <- function() {
-  path <- Sys.getenv("RAVE_CLI", unset = "")
-  if (nzchar(path)) {
-    return(path)
-  }
-  "/Applications/rave/current/bin/rave"
-}
-
-# Caddy of the pkg installer, else the one on PATH; "" when there is none
-launcher2_default_caddy <- function() {
-  path <- "/Applications/rave/ExternBin/caddy/caddy"
-  if (file.exists(path)) {
-    return(path)
-  }
-  unname(Sys.which("caddy"))
-}
+# launcher2_default_rave() and launcher2_default_caddy(), the defaults of
+# `rave` and `caddy`, are in R/system-helpers.R: they differ between macOS
+# and Windows.
 
 launcher2_home <- function() {
   path <- Sys.getenv("RAVE_LAUNCHER2_HOME", unset = "")
@@ -309,7 +305,41 @@ launcher2_home <- function() {
 }
 
 launcher2_python <- function() {
-  file.path(asNamespace("rpymat")$env_path(), "bin", "python")
+  conda_env_python(asNamespace("rpymat")$env_path())
+}
+
+# The local time zone, such as "America/New_York", for the launcher to show
+# times in, from base R (Sys.timezone(), which knows it on macOS and on
+# Windows); "" when R does not know it, and the launcher then looks itself
+launcher2_time_zone <- function() {
+  zone <- tryCatch(Sys.timezone(), error = function(e) NA_character_)
+  if (length(zone) != 1L || is.na(zone)) "" else as.character(zone)
+}
+
+# The two comment folders the launcher reads, as R knows them: `launcher`,
+# `comments` in the account's RAVE folder (rave_paths()$support), where the
+# sessions of the installer's profiles save; `vanilla`, ravepipeline's own
+# default comment_dir (~/rave_data/comment_dir, vanilla_rave_data()), where
+# RAVE started without a profile saves. A folder that RAVE_LAUNCHER2_COMMENTS
+# or RAVE_LAUNCHER2_VANILLA_COMMENTS names is kept. R gives them to the
+# launcher so it reads the folders R writes to: on Windows, R's home folder
+# (Documents) is not Python's. Without a home folder (`home` empty) the
+# others are "", and the launcher uses its own defaults, as before.
+launcher2_comment_dirs <- function(home = account_home()) {
+  folders <- c(
+    launcher = Sys.getenv("RAVE_LAUNCHER2_COMMENTS", unset = ""),
+    vanilla = Sys.getenv("RAVE_LAUNCHER2_VANILLA_COMMENTS", unset = "")
+  )
+  if (!is.character(home) || length(home) != 1L || is.na(home) || !nzchar(home)) {
+    return(folders)
+  }
+  defaults <- c(
+    launcher = file.path(rave_paths(home)$support, "comments"),
+    vanilla = file.path(vanilla_rave_data(home), "comment_dir")
+  )
+  empty <- !nzchar(trimws(folders))
+  folders[empty] <- defaults[empty]
+  folders
 }
 
 # `path` with "~" expanded and, when relative, taken from the working folder.
@@ -318,8 +348,8 @@ launcher2_python <- function() {
 # deletes, and a virtual environment's bin/python is a link that Python
 # follows only as given (PEP 405).
 launcher2_path <- function(path) {
-  path <- path.expand(path)
-  if (nzchar(path) && !startsWith(path, "/")) {
+  path <- expand_own_home(path)
+  if (nzchar(path) && !is_full_path(path)) {
     path <- file.path(getwd(), path)
   }
   path

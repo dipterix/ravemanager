@@ -40,6 +40,7 @@ from .models import SESSION_BUSY, Profile, Session, UserSettings
 from .net import normal_address
 from .permissions import Rights
 from .rave import RaveError, rave_command
+from .system import can_replace_loaded_packages
 
 # The cards whose content comes from `rave`: the permission item each shows,
 # and whether it is about the chosen profile
@@ -296,10 +297,11 @@ def _subject_job(source):
 
 def running_choices(system: str | None = None) -> list[str]:
     """What a job that changes packages may do about the RAVE sessions that
-    run: stop them first, or go on while they run. Not the latter on
-    Windows (`system`, os.name: "nt"), where a package that a running RAVE
-    has loaded cannot be replaced (`rave` refuses --ignore-running there)."""
-    if (os.name if system is None else system) == "nt":
+    run: stop them first, or go on while they run. Not the latter where a
+    package that a running RAVE has loaded cannot be replaced
+    (can_replace_loaded_packages(); `system`: an os.name to use instead;
+    `rave` refuses --ignore-running there)."""
+    if not can_replace_loaded_packages(system):
         return ["stop"]
     return ["stop", "ignore"]
 

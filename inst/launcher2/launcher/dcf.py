@@ -11,12 +11,14 @@ import socket
 import urllib.parse
 from pathlib import Path
 
+from .system import https_supported, replace_file, support_dir
+
 HOME_VARIABLE = "RAVE_LAUNCHER2_HOME"
 
 
 def default_data_dir() -> Path:
-    """The account's data folder of launcher 2."""
-    return Path.home() / "Library" / "Application Support" / "RAVE" / "launcher2"
+    """The account's data folder of launcher 2, in its RAVE folder."""
+    return support_dir() / "launcher2"
 
 
 def data_dir() -> Path:
@@ -85,7 +87,7 @@ class DcfFile:
                 stream.write(text)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
+            replace_file(temporary, self.path)
         except BaseException:
             if os.path.exists(temporary):
                 os.unlink(temporary)
@@ -369,7 +371,7 @@ def prepare_data_dir(folder: Path, *, broker_timeout: float = 10.0) -> LauncherS
     if not current.secret_key:
         fields["SecretKey"] = secrets.token_urlsafe(50)
         changed = True
-    if not is_broker(fields.get("CertBroker", "").strip()):
+    if https_supported() and not is_broker(fields.get("CertBroker", "").strip()):
         from .tls import (
             CERT,
             DEFAULT_BROKER,

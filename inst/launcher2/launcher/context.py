@@ -9,11 +9,12 @@ from django.conf import settings
 from django.contrib.messages import get_messages
 from django.utils.functional import SimpleLazyObject
 
-from .auth import owner_username, visible_jobs, visible_sessions
+from .auth import visible_jobs, visible_sessions
 from .dcf import LauncherSettings
 from .models import JOB_ACTIVE, Fact
 from .frontend import get_frontend
 from .poller import get_poller
+from .system import owner_username
 
 # a `rave status` that has run longer than this is named in the status bar
 HUNG_SECONDS = 30

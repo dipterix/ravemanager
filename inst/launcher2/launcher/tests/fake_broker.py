@@ -1,4 +1,5 @@
-"""Stand-ins for the HTTPS tests (pure Python, no Django).
+"""Stand-ins for the HTTPS tests (pure Python, no Django). The tests that use
+them are skipped where the launcher serves no HTTPS (needs_https).
 
 TestCA signs certificate requests with a test CA made by /usr/bin/openssl.
 FakeBroker answers /provision and /update-ip at http://127.0.0.1:<port> as
@@ -13,9 +14,13 @@ import subprocess
 import tempfile
 import threading
 import time
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from launcher.system import https_supported
+
+needs_https = unittest.skipUnless(https_supported(), "the launcher serves no HTTPS on this system")
 OPENSSL = "/usr/bin/openssl"
 BASE_DOMAIN = "local.dipterix.org"
 

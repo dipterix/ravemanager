@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# CI job test-other-r (.github/workflows/macos-installer.yaml), on a fresh
+# CI job macos-test-other-r (.github/workflows/installer.yaml), on a fresh
 # runner where setup-r installed R of another minor than the build's.
 # Usage: test-other-r.sh <pkg> <build id>
 # The Installer app warns about another R minor first; a silent install goes

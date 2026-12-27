@@ -20,6 +20,8 @@ from launcher.dcf import (
     default_data_dir,
     prepare_data_dir,
 )
+from launcher.system import https_supported
+from launcher.tests.fake_broker import needs_https
 
 
 class DcfTests(unittest.TestCase):
@@ -263,9 +265,11 @@ class DcfTests(unittest.TestCase):
         fields = DcfFile(folder / "settings.dcf").read()
         self.assertEqual(fields["Port"], "18765")
         self.assertEqual(fields["SecretKey"], first.secret_key)
-        self.assertEqual(fields["CertBroker"], "https://cert.dipterix.org")
+        self.assertEqual(fields.get("CertBroker"),
+                         "https://cert.dipterix.org" if https_supported() else None)
 
-        # a Port already set stays; CertBroker is written when missing
+        # a Port already set stays; CertBroker is written when missing, where
+        # the launcher serves HTTPS
         kept = self.folder / "kept"
         kept.mkdir()
         DcfFile(kept / "settings.dcf").write({"Port": "19000", "Name": "Lab"})
@@ -276,7 +280,7 @@ class DcfTests(unittest.TestCase):
         self.assertGreaterEqual(len(settings.secret_key), 50)
         self.assertEqual(
             list(DcfFile(kept / "settings.dcf").read()),
-            ["Port", "Name", "SecretKey", "CertBroker"],
+            ["Port", "Name", "SecretKey", *(["CertBroker"] if https_supported() else [])],
         )
 
         # an empty Port is missing; the port is free on the settings' Host,
@@ -295,6 +299,7 @@ class DcfTests(unittest.TestCase):
                 self.assertEqual(free_port.call_args_list, calls)
                 self.assertEqual(settings.port, effects[-1])
 
+    @needs_https
     def test_prepare_data_dir_picks_primary_broker_once_and_keeps_custom(self):
         from launcher import tls
 
@@ -329,7 +334,9 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(loaded.cert_broker, tls.DEFAULT_BROKER)
 
     def test_data_dir_follows_the_environment(self):
-        default = Path.home() / "Library" / "Application Support" / "RAVE" / "launcher2"
+        support = (Path(os.environ["LOCALAPPDATA"]) if os.name == "nt"
+                   else Path.home() / "Library" / "Application Support")
+        default = support / "RAVE" / "launcher2"
         self.assertEqual(default_data_dir(), default)
         with mock.patch.dict(os.environ, {"RAVE_LAUNCHER2_HOME": str(self.folder)}):
             self.assertEqual(data_dir(), self.folder)

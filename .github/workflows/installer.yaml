@@ -1,0 +1,897 @@
+# Builds the two RAVE installers in one run: the pkg for macOS (Apple silicon), which installs
+# CRAN's R and a prebuilt RAVE, and the setup program for Windows (x64), which installs RAVE for
+# one account with an R of its own. Each installer is tested on fresh runners while the unit tests
+# of its system run (installer-tests.yaml). The jobs of one system start with its name and need
+# nothing of the other system, so a failure on one does not hold back the other.
+#
+# It asks four things: the R version, the RAVE installer version, whether to use the build cache,
+# and whether to publish.
+#   - publish unchecked: both installers are built unsigned and tested. Nothing goes to Apple or
+#     to the Releases page; the installers are artifacts of the run.
+#   - publish checked: the macOS pkg is signed with the Developer ID certificates, tested, and
+#     notarized by Apple only once every macOS test passed; then each installer goes to a draft
+#     GitHub release of its own once the tests of its system passed. The setup program for
+#     Windows is not signed: RAVE has no certificate for Windows yet.
+# Each build job starts from a cache of its R version (downloads, the R library, the Python
+# environment) and saves a new one, and the purge-cache jobs remove the older ones of that R
+# version; with use_cache unchecked a build starts from nothing.
+# installer/macos/README.md and installer/windows/README.md ("CI") describe the jobs and the
+# secrets. Start it from the Actions tab: installer, Run workflow.
+name: installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      r_version:
+        description: "R version: release, or a full version such as 4.6.2"
+        required: true
+        default: release
+        type: string
+      build_id:
+        description: "RAVE installer version: YYYY.MM.N, for example 2026.12.0 (a test version 0000.0.N cannot be published)"
+        required: true
+        type: string
+      use_cache:
+        description: "Use the build cache (unchecked: download and install everything again; the result becomes the newest cache)"
+        required: true
+        default: true
+        type: boolean
+      publish:
+        description: "Publish: sign and notarize the macOS pkg, and put both installers on draft GitHub releases once their tests pass"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  # The two text inputs, checked once for both systems before a build runner starts: the
+  # installer version (a test version only while publish is unchecked), and the R version, where
+  # "release" becomes CRAN's current release, so that both installers get the same R.
+  inputs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      r_version: ${{ steps.inputs.outputs.r_version }}
+      other_r: ${{ steps.inputs.outputs.other_r }}
+      next_id: ${{ steps.inputs.outputs.next_id }}
+    steps:
+      - name: Inputs
+        id: inputs
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          R_VERSION_INPUT: ${{ inputs.r_version }}
+          USE_CACHE: ${{ inputs.use_cache }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [[ $BUILD_ID =~ ^0000[.]0[.](0|[1-9][0-9]*)$ ]]; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::A test version (0000.0.N) cannot be published: give a version YYYY.MM.N, or leave publish unchecked (got: $BUILD_ID)"
+              exit 1
+            fi
+          elif ! [[ $BUILD_ID =~ ^[0-9]{4}[.](0[1-9]|1[0-2])[.](0|[1-9][0-9]*)$ ]]; then
+            echo "::error::build_id must be YYYY.MM.N, for example 2026.12.0, or 0000.0.N for a test build (got: $BUILD_ID)"
+            exit 1
+          fi
+          release=$(curl --fail --silent --show-error --location --retry 3 \
+            https://cloud.r-project.org/src/base/VERSION-INFO.dcf |
+            sed -n 's/^Release:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+          if [ "$R_VERSION_INPUT" = release ]; then
+            r_version=$release
+          else
+            r_version=$R_VERSION_INPUT
+          fi
+          if ! [[ $r_version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::r_version must be release or a full version such as 4.6.2 (got: $r_version)"
+            exit 1
+          fi
+          # macos-test-other-r needs R of another minor first
+          if [ "${r_version%.*}" = "${release%.*}" ]; then other_r=oldrel; else other_r=release; fi
+          next_id="${BUILD_ID%.*}.$(( ${BUILD_ID##*.} + 1 ))"
+          {
+            echo "r_version=$r_version"
+            echo "other_r=$other_r"
+            echo "next_id=$next_id"
+          } >> "$GITHUB_OUTPUT"
+          echo "Build $BUILD_ID for R $r_version (other R: $other_r; next build: $next_id; use the cache: $USE_CACHE; publish: $PUBLISH)"
+
+  # ---------------------------------------------------------------------------------------------
+  # macOS
+  # ---------------------------------------------------------------------------------------------
+
+  macos-build:
+    needs: inputs
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      R_VERSION: ${{ needs.inputs.outputs.r_version }}
+      NEXT_ID: ${{ needs.inputs.outputs.next_id }}
+      SIGN: ${{ inputs.publish }}
+    outputs:
+      pkg: ${{ steps.keep.outputs.pkg }}
+      next_pkg: ${{ steps.next.outputs.next_pkg }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The build folder
+        run: |
+          set -euo pipefail
+          echo "BUILD_DIR=$RUNNER_TEMP/rave-installer" >> "$GITHUB_ENV"
+          echo "Build $BUILD_ID for R $R_VERSION (signed: $SIGN; next build: $NEXT_ID)"
+          df -h "$RUNNER_TEMP"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.inputs.outputs.r_version }}
+
+      # The build cache (installer/macos/README.md, "CI cache"): the newest
+      # entry of this R version. The stages reuse what it holds and update
+      # RAVE's packages. The paths must be the same as in the save step.
+      - name: Restore the build cache
+        if: inputs.use_cache
+        uses: actions/cache/restore@v6
+        with:
+          key: macos-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: macos-installer-${{ needs.inputs.outputs.r_version }}-
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.pkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/caddy_*_mac_arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/downloads/macos-libs
+            ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/python.dcf
+
+      # The certificates are on the runner only in a run that publishes
+      - name: Signing credentials
+        if: inputs.publish
+        env:
+          MACOS_DEVID_APP_P12: ${{ secrets.MACOS_DEVID_APP_P12 }}
+          MACOS_DEVID_INSTALLER_P12: ${{ secrets.MACOS_DEVID_INSTALLER_P12 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: bash installer/macos/ci/setup-signing.sh sign
+
+      # Every stage, but stage notarize runs with --no-notarize: job
+      # macos-notarize runs it once every test passed. A run that does not
+      # publish does not sign either. When signing, build.sh runs stage check
+      # after stage sign.
+      - name: Build
+        run: |
+          set -euo pipefail
+          flags=(--no-notarize)
+          if [ "$SIGN" != true ]; then flags+=(--no-sign); fi
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+            "${flags[@]}"
+
+      # The build's logs, also when it fails; before build B+1 writes its own
+      # logs/info.log, app.log and pkg.log over them
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-build-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # A new entry of the build cache, when the build passed (an entry cannot
+      # change, so each run saves its own; GitHub drops the least recently used
+      # ones past the repository's limit). Also when the run did not use the
+      # cache.
+      - name: Save the build cache
+        uses: actions/cache/save@v6
+        with:
+          key: macos-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.pkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-darwin-arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/caddy_*_mac_arm64.tar.gz
+            ${{ runner.temp }}/rave-installer/downloads/Miniforge3-*-MacOSX-arm64.sh
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/downloads/macos-libs
+            ${{ runner.temp }}/rave-installer/downloads/tools
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/python.dcf
+
+      - name: Keep build ${{ inputs.build_id }}
+        id: keep
+        run: |
+          set -euo pipefail
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$BUILD_DIR/state/pkg.dcf")
+          name=$(basename "$pkg")
+          mkdir -p "$RUNNER_TEMP/artifacts/pkg" "$RUNNER_TEMP/artifacts/facts" "$RUNNER_TEMP/artifacts/next"
+          mv "$BUILD_DIR/$pkg" "$RUNNER_TEMP/artifacts/pkg/$name"
+          (cd "$RUNNER_TEMP/artifacts/pkg" && shasum -a 256 "$name" > "$name.sha256")
+          cp "$BUILD_DIR/roots/build/BUILD" "$BUILD_DIR/roots/build/LOCK" "$BUILD_DIR"/state/*.dcf \
+            "$RUNNER_TEMP/artifacts/facts/"
+          cat "$RUNNER_TEMP/artifacts/pkg/$name.sha256" "$BUILD_DIR/roots/build/BUILD"
+          echo "pkg=$name" >> "$GITHUB_OUTPUT"
+
+      # An unsigned build B+1 from the same roots, for macos-test-replace
+      - name: Build ${{ needs.inputs.outputs.next_id }} (unsigned, for macos-test-replace)
+        id: next
+        run: |
+          set -euo pipefail
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$NEXT_ID" --build-dir "$BUILD_DIR" \
+            --stages info,app,pkg --no-sign
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$BUILD_DIR/state/pkg.dcf")
+          mv "$BUILD_DIR/$pkg" "$RUNNER_TEMP/artifacts/next/"
+          echo "next_pkg=$(basename "$pkg")" >> "$GITHUB_OUTPUT"
+          df -h "$RUNNER_TEMP"
+
+      # The logs once more, with B+1's, when B+1 fails
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.next.outcome == 'failure'
+        with:
+          name: macos-build-logs-next
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/artifacts/pkg/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      # B+1, for macos-test-replace only: job macos-remove-next deletes it once that passed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-pkg-next
+          path: ${{ runner.temp }}/artifacts/next/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-facts
+          path: ${{ runner.temp }}/artifacts/facts/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the signing keychain
+        if: always() && inputs.publish
+        run: |
+          if [ -n "${RAVE_SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$RAVE_SIGN_KEYCHAIN" || true; fi
+
+  # The installer's and ravemanager's own tests on macOS (the pkg ships this
+  # checkout's ravemanager), beside the build. The run id keeps a push's tests
+  # from cancelling them (the tests workflow's concurrency group).
+  macos-unit-tests:
+    needs: inputs
+    uses: ./.github/workflows/installer-tests.yaml
+    with:
+      caller_run: ${{ github.run_id }}
+      system: macos
+
+  macos-test-install:
+    needs: macos-build
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/pkg
+      - name: Install offline, use as an administrator and a standard account, uninstall
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.macos-build.outputs.pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+          SIGNED: ${{ inputs.publish }}
+        run: bash installer/macos/ci/test-install.sh "$PKG" "$BUILD_ID" "$SIGNED"
+      - name: The install log
+        if: always()
+        run: sudo tail -n 300 /var/log/install.log || true
+
+  macos-test-other-r:
+    needs: [inputs, macos-build]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.inputs.outputs.other_r }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/pkg
+      - name: A silent install over R of another minor
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.macos-build.outputs.pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: bash installer/macos/ci/test-other-r.sh "$PKG" "$BUILD_ID"
+
+  macos-test-replace:
+    needs: [inputs, macos-build]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/pkg
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg-next
+          path: ${{ runner.temp }}/next
+      - name: Build ${{ needs.inputs.outputs.next_id }} replaces build ${{ inputs.build_id }}
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.macos-build.outputs.pkg }}
+          NEXT_PKG: ${{ runner.temp }}/next/${{ needs.macos-build.outputs.next_pkg }}
+          BUILD_ID: ${{ inputs.build_id }}
+          NEXT_ID: ${{ needs.inputs.outputs.next_id }}
+        run: bash installer/macos/ci/test-replace.sh "$PKG" "$NEXT_PKG" "$BUILD_ID" "$NEXT_ID"
+
+  macos-test-official-rave:
+    needs: [inputs, macos-build]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.inputs.outputs.r_version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/pkg
+      - name: A RAVE installed the official way stays as it is
+        env:
+          PKG: ${{ runner.temp }}/pkg/${{ needs.macos-build.outputs.pkg }}
+        run: bash installer/macos/ci/test-official-rave.sh "$PKG"
+
+  # Build B+1 (artifact macos-pkg-next) exists only for macos-test-replace.
+  # Once that passed, it is removed from the run, so the run offers build B
+  # only; when macos-test-replace fails, it stays (3 days) to look into. This
+  # job may change the run's artifacts (actions: write), and runs nothing from
+  # the checkout.
+  macos-remove-next:
+    needs: macos-test-replace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove artifact macos-pkg-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=macos-pkg-next" \
+            --jq '.artifacts[0].id // empty') || id=""
+          if [ -z "$id" ]; then
+            echo "::warning::This run has no artifact macos-pkg-next to remove."
+            exit 0
+          fi
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
+            echo "Removed artifact macos-pkg-next ($id): build B+1 was only for macos-test-replace."
+          else
+            echo "::warning::Could not remove artifact macos-pkg-next ($id); it expires 3 days after the build."
+          fi
+
+  # One build cache per R version: once the build passed and saved this run's
+  # entry, the older entries of its R version (this branch's) are removed, since
+  # no run restores them again (a run restores the newest). Like
+  # macos-remove-next, it may change the repository's caches (actions: write)
+  # and runs nothing from the checkout. A failure only warns: GitHub still
+  # drops the least recently used entries past the repository's limit.
+  macos-purge-cache:
+    needs: [inputs, macos-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the older build caches of this R version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: macos-installer-${{ needs.inputs.outputs.r_version }}-
+          KEY: macos-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! entries=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$PREFIX" \
+            -f ref="$GITHUB_REF" -f per_page=100 --paginate --jq '.actions_caches[] | "\(.id) \(.key)"'); then
+            echo "::warning::Could not list the build caches $PREFIX*; the older ones stay until GitHub drops them."
+            exit 0
+          fi
+          if ! printf '%s\n' "$entries" | awk -v key="$KEY" '$2 == key { found = 1 } END { exit !found }'; then
+            echo "::warning::This run's build cache $KEY is not listed; the older ones of this R version stay."
+            exit 0
+          fi
+          printf '%s\n' "$entries" | while read -r id key; do
+            case "$key" in
+              "$KEY" | "") continue ;;
+              "$PREFIX"*) ;;
+              *) continue ;;
+            esac
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null; then
+              echo "Removed build cache $key ($id): this run saved a newer one."
+            else
+              echo "::warning::Could not remove build cache $key ($id); GitHub drops it once unused."
+            fi
+          done
+
+  # Only in a run that publishes, and only a pkg that passed every macOS test
+  # goes to Apple. Stage notarize staples Apple's ticket to the pkg file (the
+  # signed contents stay the ones the tests installed) and asks Gatekeeper,
+  # which must accept the pkg as notarized.
+  # The status functions in "if" decide here, not GitHub's default: each call
+  # of installer-tests.yaml skips the other system's job, and GitHub may then
+  # skip every job that needs the call, although no test failed (reported in
+  # https://github.com/orgs/community/discussions/189172; its documentation
+  # says nothing). !failure() is false when a job that this one needs, or one
+  # that those need, failed, so a failed test still keeps the pkg from Apple.
+  # The same holds for macos-release and windows-release.
+  macos-notarize:
+    needs: [inputs, macos-build, macos-unit-tests, macos-test-install, macos-test-other-r, macos-test-replace, macos-test-official-rave]
+    if: ${{ !cancelled() && !failure() && inputs.publish }}
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      R_VERSION: ${{ needs.inputs.outputs.r_version }}
+      PKG: ${{ needs.macos-build.outputs.pkg }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.inputs.outputs.r_version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg
+          path: ${{ runner.temp }}/pkg
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-facts
+          path: ${{ runner.temp }}/facts
+
+      - name: Notary credentials
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash installer/macos/ci/setup-signing.sh notarize
+
+      # The build's records (state/*.dcf) and its pkg, where stage notarize
+      # finds them; then that stage alone
+      - name: Notarize build ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+          build_dir="$RUNNER_TEMP/rave-installer"
+          (cd "$RUNNER_TEMP/pkg" && shasum -a 256 -c "$PKG.sha256")
+          mkdir -p "$build_dir/state"
+          cp "$RUNNER_TEMP"/facts/*.dcf "$build_dir/state/"
+          pkg=$(sed -n 's/^Pkg:[[:space:]]*//p' "$build_dir/state/pkg.dcf")
+          if [ "$(basename "$pkg")" != "$PKG" ]; then
+            echo "::error::state/pkg.dcf names $pkg, but job macos-build kept $PKG"
+            exit 1
+          fi
+          mkdir -p "$build_dir/$(dirname "$pkg")"
+          mv "$RUNNER_TEMP/pkg/$PKG" "$build_dir/$pkg"
+          bash installer/macos/build.sh --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$build_dir" \
+            --stages notarize
+          mkdir -p "$RUNNER_TEMP/artifacts/notarized"
+          mv "$build_dir/$pkg" "$RUNNER_TEMP/artifacts/notarized/$PKG"
+          (cd "$RUNNER_TEMP/artifacts/notarized" && shasum -a 256 "$PKG" > "$PKG.sha256")
+          cat "$RUNNER_TEMP/artifacts/notarized/$PKG.sha256" "$build_dir/state/notarize.dcf"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-notarize-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-pkg-notarized
+          path: ${{ runner.temp }}/artifacts/notarized/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove the notary key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/rave-notary"
+
+  # The status functions as in macos-notarize; and only a pkg that Apple notarized
+  macos-release:
+    needs: [inputs, macos-build, macos-notarize]
+    if: ${{ !cancelled() && !failure() && inputs.publish && needs.macos-notarize.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-pkg-notarized
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-facts
+          path: facts
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          R_VERSION: ${{ needs.inputs.outputs.r_version }}
+          PKG: ${{ needs.macos-build.outputs.pkg }}
+        run: |
+          set -euo pipefail
+          tag="macos-installer-$BUILD_ID"
+          lock="${PKG%.pkg}-LOCK.dcf"
+          cp facts/LOCK "dist/$lock"
+          {
+            echo "RAVE installer for macOS (Apple silicon), build $BUILD_ID: installs R $R_VERSION and RAVE."
+            echo "Signed and notarized. installer/macos/README.md in this repository describes it."
+            echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the brain template has FreeSurfer's: the License screen shows them all."
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            cat "dist/$PKG.sha256"
+            echo '```'
+            echo
+            echo "BUILD:"
+            echo
+            echo '```'
+            cat facts/BUILD
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "RAVE installer $BUILD_ID for macOS (R $R_VERSION, Apple silicon)" --notes-file notes.md \
+            "dist/$PKG" "dist/$PKG.sha256" "dist/$lock"
+          echo "Draft release $tag: publish it on the Releases page when ready."
+
+  # ---------------------------------------------------------------------------------------------
+  # Windows
+  # ---------------------------------------------------------------------------------------------
+
+  windows-build:
+    needs: inputs
+    runs-on: windows-2025
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      R_VERSION: ${{ needs.inputs.outputs.r_version }}
+      NEXT_ID: ${{ needs.inputs.outputs.next_id }}
+    outputs:
+      setup: ${{ steps.keep.outputs.setup }}
+      next_setup: ${{ steps.next.outputs.next_setup }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The build folder
+        run: |
+          set -euo pipefail
+          echo "BUILD_DIR=$RUNNER_TEMP\\rave-installer" >> "$GITHUB_ENV"
+          echo "Build $BUILD_ID for R $R_VERSION (next build: $NEXT_ID)"
+          python --version
+          df -h
+
+      # The newest entry of this R version (installer/windows/README.md, "CI"). The stages use
+      # what it holds again and update RAVE's packages. The paths must be the same as in the save
+      # step.
+      - name: Restore the build cache
+        if: inputs.use_cache
+        uses: actions/cache/restore@v6
+        with:
+          key: windows-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: windows-installer-${{ needs.inputs.outputs.r_version }}-
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.nupkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
+            ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
+            ${{ runner.temp }}/rave-installer/downloads/wheels
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/conda.dcf
+
+      # Not signed, also in a run that publishes: RAVE has no certificate for Windows yet
+      - name: Build
+        run: |
+          python installer/windows/build.py --r-version "$R_VERSION" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR" \
+            --no-sign
+
+      # The build's logs, also when it fails; before build B+1 writes its own over them
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-build-logs
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # A new entry of the build cache, when the build passed (an entry cannot change, so each run
+      # saves its own). Also when the run did not use the cache.
+      - name: Save the build cache
+        uses: actions/cache/save@v6
+        with:
+          key: windows-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/rave-installer/cran/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.exe
+            ${{ runner.temp }}/rave-installer/downloads/*.nupkg
+            ${{ runner.temp }}/rave-installer/downloads/pandoc-*.zip
+            ${{ runner.temp }}/rave-installer/downloads/node-v*-win-x64.zip
+            ${{ runner.temp }}/rave-installer/downloads/python-*-embed-amd64.zip
+            ${{ runner.temp }}/rave-installer/downloads/wheels
+            ${{ runner.temp }}/rave-installer/downloads/templates
+            ${{ runner.temp }}/rave-installer/tools-lib
+            ${{ runner.temp }}/rave-installer/roots/build/library
+            ${{ runner.temp }}/rave-installer/roots/conda
+            ${{ runner.temp }}/rave-installer/state/conda.dcf
+
+      - name: Keep build ${{ inputs.build_id }}
+        id: keep
+        run: |
+          set -euo pipefail
+          setup=$(sed -n 's/^Setup:[[:space:]]*//p' "$BUILD_DIR/state/setup.dcf")
+          mkdir -p "$RUNNER_TEMP/artifacts/setup" "$RUNNER_TEMP/artifacts/facts" "$RUNNER_TEMP/artifacts/next"
+          mv "$BUILD_DIR/out/$setup" "$RUNNER_TEMP/artifacts/setup/"
+          (cd "$RUNNER_TEMP/artifacts/setup" && sha256sum "$setup" > "$setup.sha256")
+          cp "$BUILD_DIR/roots/build/BUILD" "$BUILD_DIR/roots/build/LOCK" "$BUILD_DIR"/state/*.dcf \
+            "$RUNNER_TEMP/artifacts/facts/"
+          cat "$RUNNER_TEMP/artifacts/setup/$setup.sha256" "$BUILD_DIR/roots/build/BUILD"
+          echo "setup=$setup" >> "$GITHUB_OUTPUT"
+
+      # Build B+1 from the same files, compressed less, for windows-test-replace
+      - name: Build ${{ needs.inputs.outputs.next_id }} (for windows-test-replace)
+        id: next
+        run: |
+          set -euo pipefail
+          python installer/windows/build.py --r-version "$R_VERSION" --build-id "$NEXT_ID" --build-dir "$BUILD_DIR" \
+            --stages app,info,sign,setup --no-sign --quick
+          setup=$(sed -n 's/^Setup:[[:space:]]*//p' "$BUILD_DIR/state/setup.dcf")
+          mv "$BUILD_DIR/out/$setup" "$RUNNER_TEMP/artifacts/next/"
+          echo "next_setup=$setup" >> "$GITHUB_OUTPUT"
+          df -h
+
+      # The logs once more, with B+1's, when B+1 fails
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.next.outcome == 'failure'
+        with:
+          name: windows-build-logs-next
+          path: ${{ runner.temp }}/rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-setup
+          path: ${{ runner.temp }}/artifacts/setup/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      # B+1, for windows-test-replace only: job windows-remove-next deletes it once that passed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-setup-next
+          path: ${{ runner.temp }}/artifacts/next/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-facts
+          path: ${{ runner.temp }}/artifacts/facts/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The installer's and ravemanager's own tests on Windows, beside the build. The run id keeps a
+  # push's tests from cancelling them (the tests workflow's concurrency group).
+  windows-unit-tests:
+    needs: inputs
+    uses: ./.github/workflows/installer-tests.yaml
+    with:
+      caller_run: ${{ github.run_id }}
+      system: windows
+
+  windows-test-install:
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup
+          path: ${{ runner.temp }}/setup
+      - name: Install offline as an account that is no administrator, use RAVE, uninstall
+        shell: powershell
+        env:
+          SETUP: ${{ runner.temp }}/setup/${{ needs.windows-build.outputs.setup }}
+        run: |
+          & installer\windows\ci\as_account.ps1 $env:SETUP
+          exit $LASTEXITCODE
+
+  windows-test-replace:
+    needs: [inputs, windows-build]
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ needs.inputs.outputs.r_version }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup
+          path: ${{ runner.temp }}/setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup-next
+          path: ${{ runner.temp }}/next
+      - name: Build ${{ needs.inputs.outputs.next_id }} replaces build ${{ inputs.build_id }}, beside another RAVE
+        env:
+          SETUP: ${{ runner.temp }}/setup/${{ needs.windows-build.outputs.setup }}
+          NEXT_SETUP: ${{ runner.temp }}/next/${{ needs.windows-build.outputs.next_setup }}
+        run: python -B installer/windows/ci/test_install.py replace "$SETUP" "$NEXT_SETUP"
+
+  # Build B+1 (artifact windows-setup-next) exists only for windows-test-replace. Once that
+  # passed, it is removed from the run, so the run offers build B only; when windows-test-replace
+  # fails, it stays (3 days) to look into. This job may change the run's artifacts (actions:
+  # write), and runs nothing from the checkout.
+  windows-remove-next:
+    needs: windows-test-replace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove artifact windows-setup-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=windows-setup-next" \
+            --jq '.artifacts[0].id // empty') || id=""
+          if [ -z "$id" ]; then
+            echo "::warning::This run has no artifact windows-setup-next to remove."
+            exit 0
+          fi
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; then
+            echo "Removed artifact windows-setup-next ($id): build B+1 was only for windows-test-replace."
+          else
+            echo "::warning::Could not remove artifact windows-setup-next ($id); it expires 3 days after the build."
+          fi
+
+  # One build cache per R version: the older entries of this R version and branch go once this
+  # run's is saved, since no run restores them again. This job may change the repository's caches
+  # (actions: write), and runs nothing from the checkout. A failure only warns: GitHub drops the
+  # least recently used entries past the repository's limit.
+  windows-purge-cache:
+    needs: [inputs, windows-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the older build caches of this R version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: windows-installer-${{ needs.inputs.outputs.r_version }}-
+          KEY: windows-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! entries=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$PREFIX" \
+            -f ref="$GITHUB_REF" -f per_page=100 --paginate --jq '.actions_caches[] | "\(.id) \(.key)"'); then
+            echo "::warning::Could not list the build caches $PREFIX*; the older ones stay until GitHub drops them."
+            exit 0
+          fi
+          if ! printf '%s\n' "$entries" | awk -v key="$KEY" '$2 == key { found = 1 } END { exit !found }'; then
+            echo "::warning::This run's build cache $KEY is not listed; the older ones of this R version stay."
+            exit 0
+          fi
+          printf '%s\n' "$entries" | while read -r id key; do
+            case "$key" in
+              "$KEY" | "") continue ;;
+              "$PREFIX"*) ;;
+              *) continue ;;
+            esac
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null; then
+              echo "Removed build cache $key ($id): this run saved a newer one."
+            else
+              echo "::warning::Could not remove build cache $key ($id); GitHub drops it once unused."
+            fi
+          done
+
+  # Only in a run that publishes, and only a setup program that passed every Windows test. The
+  # status functions in "if" decide, as in macos-notarize: windows-unit-tests skips the macOS job.
+  windows-release:
+    needs: [inputs, windows-build, windows-unit-tests, windows-test-install, windows-test-replace]
+    if: ${{ !cancelled() && !failure() && inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-facts
+          path: facts
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          R_VERSION: ${{ needs.inputs.outputs.r_version }}
+          SETUP: ${{ needs.windows-build.outputs.setup }}
+        run: |
+          set -euo pipefail
+          tag="windows-installer-$BUILD_ID"
+          lock="${SETUP%.exe}-LOCK.dcf"
+          cp facts/LOCK "dist/$lock"
+          (cd dist && sha256sum -c "$SETUP.sha256")
+          {
+            echo "RAVE installer for Windows (x64), build $BUILD_ID: installs RAVE, with R $R_VERSION of its own, for one account."
+            echo "Not signed: Windows warns before it runs, and Smart App Control may block it."
+            echo "installer/windows/README.md in this repository describes it."
+            echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the template brain has FreeSurfer's: license.txt, which the setup shows, has them all."
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            cat "dist/$SETUP.sha256"
+            echo '```'
+            echo
+            echo "BUILD:"
+            echo
+            echo '```'
+            cat facts/BUILD
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "RAVE installer $BUILD_ID for Windows (R $R_VERSION, x64)" --notes-file notes.md \
+            "dist/$SETUP" "dist/$SETUP.sha256" "dist/$lock"
+          echo "Draft release $tag: publish it on the Releases page when ready."

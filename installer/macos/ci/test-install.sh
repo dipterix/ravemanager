@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# CI job test-install (.github/workflows/macos-installer.yaml), on a fresh
-# runner, with the pkg before it is notarized (job notarize runs only once
+# CI job macos-test-install (.github/workflows/installer.yaml), on a fresh
+# runner, with the pkg before it is notarized (job macos-notarize runs only once
 # every test passed, and asks Gatekeeper then).
 # Usage: test-install.sh <pkg> <build id> <signed: true or false>
 #   1. (signed pkgs) the pkg is signed with a Developer ID Installer identity

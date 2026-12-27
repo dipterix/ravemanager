@@ -11,6 +11,13 @@ get_python_package_name <- function(lib) {
   }))
 }
 
+# What conda installs together with numpy, for the linear algebra of RAVE's
+# Python: OpenBLAS, which works in one process with R's own library. conda-forge
+# gives it by itself on macOS and Linux, and Intel's MKL on Windows.
+conda_blas <- function() {
+  if (on_windows()) "libblas=*=*openblas"
+}
+
 
 #' @name configure-python
 #' @title Install & Configure 'python' environment for 'RAVE'
@@ -385,14 +392,14 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
     # Increase timeout to 30min
     options("timeout" = 60 * 30)
     tryCatch({
-      rpymat$configure_conda(python_ver = python_ver, force = TRUE, standalone = standalone)
+      rpymat$configure_conda(python_ver = python_ver, packages = conda_blas(), force = TRUE, standalone = standalone)
     }, error = function(e) {
       rpymat$set_conda(temporary = TRUE)
       rpymat$miniconda_installer_url()
       reticulate <- asNamespace("reticulate")
       reticulate$install_miniconda(path = rpymat$conda_path(),
                                    update = TRUE, force = TRUE)
-      rpymat$configure_conda(python_ver = python_ver, force = TRUE)
+      rpymat$configure_conda(python_ver = python_ver, packages = conda_blas(), force = TRUE)
     })
   }
 
@@ -407,11 +414,12 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
     rpymat$add_packages(get_python_package_name(pkgs))
   }
 
-  # install jupyter lab to the conda environment
+  # install jupyter lab to the conda environment; matplotlib-base is matplotlib
+  # without Qt, whose windows RAVE does not use
   pkgs <- c("notebook", "jupyterlab")
   if (!all(pkgs %in% installed_pkgs_tbl$package)) {
     try({
-      rpymat$add_packages(packages = get_python_package_name(c("notebook", "numpy", "h5py", "matplotlib", "pandas", "jupyterlab")))
+      rpymat$add_packages(packages = get_python_package_name(c("notebook", "numpy", "h5py", "matplotlib-base", "pandas", "jupyterlab")))
       rpymat$jupyter_register_R()
     })
   }
@@ -437,9 +445,10 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
   pkgs <- pkgs[!pkgs %in% installed_pkgs_tbl$package]
   if (length(pkgs)) {
     # antspyx pins numpy<2.4 & scipy<1.16. Left to pip, they get replaced by PyPI
-    # wheels, and PyPI scipy<1.16 for macOS arm64 fails to load on macOS 27.
+    # wheels: PyPI scipy<1.16 for macOS arm64 fails to load on macOS 27, and on
+    # Windows conda no longer knows of the numpy and scipy its packages need.
     # Get the pinned versions from conda-forge first so pip keeps them.
-    if (identical(get_os(), "darwin")) {
+    if (get_os() %in% c("darwin", "windows")) {
       try({
         rpymat$add_packages(packages = c("numpy<2.4", "scipy<1.16"))
       })
@@ -484,7 +493,29 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
 #' @export
 remove_conda <- function(ask = TRUE) {
   rpymat <- asNamespace("rpymat")
-  rpymat$remove_conda(ask = ask)
+  if (interactive()) {
+    rpymat$remove_conda(ask = ask)
+    return(invisible())
+  }
+  env_name <- NA
+  ask <- FALSE
+  if (rpymat$conda_is_user_defined()) {
+    envpath <- rpymat$env_path(env_name = env_name)
+    if (!dir.exists(envpath)) {
+      return(invisible())
+    }
+    system2(
+      conda_bin(),
+      args = c(sprintf("remove --prefix %s --all --yes", shQuote(envpath)))
+    )
+  } else {
+    root <- normalizePath(rpymat$install_root(), mustWork = FALSE)
+    if (!dir.exists(root)) {
+      return(invisible())
+    }
+    unlink(root, recursive = TRUE, force = TRUE)
+  }
+  return(invisible())
 }
 
 #' @rdname configure-python

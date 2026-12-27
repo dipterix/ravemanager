@@ -1,4 +1,5 @@
-"""Reading a log file from an offset (the terminal panel's reader)."""
+"""Reading a log file from an offset (the terminal panel's reader). Lines that
+end in CR LF, as programs write them on Windows, are given with LF alone."""
 import os
 
 
@@ -7,8 +8,8 @@ def read_log(path, offset=0, max_bytes=262144):
     most `max_bytes` of it. A file shorter than `offset` is read from its
     start and reset is True. A first read (offset 0) of a longer file starts
     `max_bytes` before its end, after the first newline there. A UTF-8
-    character cut at the end waits for the next read. A missing file is
-    empty."""
+    character or a CR LF cut at the end waits for the next read. A missing
+    file is empty."""
     offset = int(offset)
     try:
         size = os.path.getsize(path)
@@ -45,10 +46,12 @@ def read_log(path, offset=0, max_bytes=262144):
             if keep - i < need:
                 keep = i
             break
+    if keep > start and data[keep - 1:keep] == b"\r":
+        keep -= 1
     used = data[start:keep].replace(b"\x00", b"?")
     # Bytes that are not UTF-8 show as "?", so the page always gets text
     text = used.decode("utf-8", errors="replace").replace("\ufffd", "?")
-    return text, offset + keep, reset
+    return text.replace("\r\n", "\n"), offset + keep, reset
 
 
 def tail_log(path, max_lines=1000, max_bytes=262144):
@@ -76,7 +79,7 @@ def tail_log(path, max_lines=1000, max_bytes=262144):
         if newline >= 0:
             data = data[newline + 1:]
     used = data.replace(b"\x00", b"?")
-    text = used.decode("utf-8", errors="replace").replace("\ufffd", "?")
+    text = used.decode("utf-8", errors="replace").replace("\ufffd", "?").replace("\r\n", "\n")
     lines = text.splitlines(keepends=True)
     if len(lines) > max_lines:
         lines = lines[-max_lines:]

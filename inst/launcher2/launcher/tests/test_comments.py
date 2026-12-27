@@ -7,7 +7,7 @@ folders that stand for the launcher's comments folder and for vanilla RAVE's.
 alice is a person in the enabled group lab, bob one in no group, carol one in
 lab too; their requests are signed in and come from 203.0.113.7. The test
 client's own requests come from 127.0.0.1: the owner. `rave` is the stand-in
-(fake_rave.sh), the action runner keeps what it is given, and no thread
+(fake_rave.py), the action runner keeps what it is given, and no thread
 starts.
 """
 import hashlib
@@ -35,12 +35,13 @@ from launcher.auth import can_edit_comment, owner_user, owner_username, visible_
 from launcher.dcf import LauncherSettings
 from launcher.models import (
     Action, Comment, CommentArchive, CommentCopy, Fact, GroupSettings, Profile, Session,
-    Toast,
+    Toast, UserSettings,
 )
 from launcher.poller import set_poller, sweep
 from launcher.rave import RaveCommand
 from launcher.tests.fakes import (
-    COMMENT_ID, COMMENT_SESSION, DEMO_KEY, canned, make_comment, make_fake_rave, page_messages,
+    COMMENT_ID, COMMENT_SESSION, DEMO_KEY, canned, link_folder, make_comment, make_fake_rave,
+    page_messages,
 )
 from launcher.tests.test_views import FakePoller, RecordingExecutor
 
@@ -80,7 +81,8 @@ def rewrite_meta(folder, **changes):
 
 
 class CommentCase(TestCase):
-    """Two scratch comment folders, the people, and alice's session."""
+    """Two scratch comment folders, the people, and alice's session (group
+    lab, profile lab)."""
 
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="comments with space "))
@@ -102,7 +104,7 @@ class CommentCase(TestCase):
         GroupSettings.objects.create(group=self.lab, profile=LAB, enabled=True)
         self.alice.groups.add(self.lab)
         self.carol.groups.add(self.lab)
-        Session.objects.create(id=S_ALICE, user=self.alice, group=self.lab)
+        Session.objects.create(id=S_ALICE, user=self.alice, group=self.lab, profile=LAB)
         # the rows whose settings could not be saved are the process's: none
         # from another test
         comments._settings_failed.clear()
@@ -112,7 +114,35 @@ class CommentCase(TestCase):
         return Comment.objects.get(source=source, comment_id=ident)
 
 
+MINE = "/Users/someone/Library/Application Support/RAVE/profiles/mine.dcf"
+DEFAULT = "/Applications/rave/profiles/rave.dcf"
+
+
 class IndexTests(CommentCase):
+    def test_a_comment_keeps_the_profile_its_session_ran_with(self):
+        make_comment(self.launcher)
+        make_comment(self.launcher, session=S_OWNER, ident=C3)
+        comments.scan()
+        self.assertEqual(self.row(C1).profile, LAB)
+        # a session the launcher never knew names none
+        self.assertEqual(self.row(C3).profile, "")
+        # kept: what the session says later is not taken
+        Session.objects.filter(id=S_ALICE).update(profile=MINE)
+        comments.scan()
+        self.assertEqual(self.row(C1).profile, LAB)
+        # a row without one (indexed before rows kept profiles) gets it at a
+        # scan that finds nothing else new, and keeps it after the session
+        Comment.objects.filter(comment_id=C1).update(profile="")
+        comments.scan()
+        self.assertEqual(self.row(C1).profile, MINE)
+        Session.objects.filter(id=S_ALICE).delete()
+        comments.scan()
+        self.assertEqual(self.row(C1).profile, MINE)
+        # a session found later gives its owner, group and profile at once
+        Session.objects.create(id=S_OWNER, user=self.bob, profile=DEFAULT)
+        comments.scan()
+        self.assertEqual((self.row(C3).user, self.row(C3).profile), (self.bob, DEFAULT))
+
     def test_a_new_comment_gets_a_row_with_what_the_table_shows(self):
         make_comment(self.launcher, tags=["hot", "check"],
                      text="This electrode (ch14)\nlooks   hot!",
@@ -380,13 +410,13 @@ class IndexTests(CommentCase):
                 setattr(broken, field, value)
                 self.assertIsNone(comments.folder_of(broken))
 
-    def test_symlinked_comment_and_session_folders_are_ignored(self):
+    def test_linked_comment_and_session_folders_are_ignored(self):
         outside = self.home / "outside"
         outside.mkdir()
         target = make_comment(outside, session=S_ALICE, ident=C2)
         os.makedirs(self.launcher / S_ALICE, exist_ok=True)
-        os.symlink(target, self.launcher / S_ALICE / C2)
-        os.symlink(outside / S_ALICE, self.launcher / S_BOB)
+        link_folder(target, self.launcher / S_ALICE / C2)
+        link_folder(outside / S_ALICE, self.launcher / S_BOB)
         self.assertEqual(comments.scan()["added"], 0)
         self.assertEqual(Comment.objects.count(), 0)
         fake_row = Comment(source="launcher", relpath=f"{S_ALICE}/{C2}",
@@ -1029,7 +1059,14 @@ class ExportTests(PageCase):
         os.mkdir(lock_dir)
         with open(os.path.join(lock_dir, "pid"), "w") as handle:
             handle.write("1234")
-        os.symlink("/etc/hosts", os.path.join(self.f1, "figures", "hosts.png"))
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "secret.png").write_bytes(b"x")
+        link_folder(outside, os.path.join(self.f1, "linked"))
+        try:
+            os.symlink(outside / "secret.png", os.path.join(self.f1, "figures", "secret.png"))
+        except OSError:
+            pass    # Windows: an account that is no administrator makes no link to a file
         response = self.remote(self.alice).get("/comments/export/", {"ids": str(self.pk(C1))})
         prefix = f"{S_ALICE}/{C1}/"
         self.assertEqual(self.names(response), sorted(prefix + name for name in (
@@ -1216,13 +1253,16 @@ class ReproduceTests(PageCase):
         response = self.client.post(f"/comments/{self.pk(C1)}/reproduce/")
         self.assertEqual(response.status_code, 202)
         data = response.json()
-        self.assertEqual(data["text"], f"Starting a RAVE session with the settings of {C1}...")
+        self.assertEqual(data["text"], f"Starting a RAVE session with the settings of {C1} "
+                                       "(profile: lab (Application))...")
         self.assertEqual(data["module"], "power_explorer")
         action = Action.objects.get(pk=data["action"])
         # a start like any other: its group is applied the same way
         self.assertEqual((action.kind, action.target, action.user), ("start", "", self.owner))
+        # the profile of the comment's session (lab), not the owner's default
+        # (default, the first listed)
         self.assertEqual(json.loads(action.words), [
-            "--profile=/Applications/rave/profiles/rave.dcf", "job", "start", "--type=rave_session",
+            f"--profile={LAB}", "job", "start", "--type=rave_session",
             f"--owner={owner_username()}", "--client=127.0.0.1", "--host=127.0.0.1", "--open",
             f"--from-comment={self.f1}", "--json"])
         # the owner is not in lab, the group of the comment's session: private
@@ -1279,6 +1319,81 @@ class ReproduceTests(PageCase):
                          "No RAVE profile is listed yet, so no session can start.")
         self.assertEqual(Action.objects.count(), 0)
         self.assertEqual(self.client.get(f"/comments/{self.pk(C1)}/reproduce/").status_code, 405)
+
+    def started_with(self, response) -> str:
+        """The profile the start Action of a Reproduce answer names."""
+        self.assertEqual(response.status_code, 202, response.content)
+        words = json.loads(Action.objects.get(pk=response.json()["action"]).words)
+        self.assertTrue(words[0].startswith("--profile="), words)
+        return words[0][len("--profile="):]
+
+    def test_the_profile_stays_with_the_comment_after_its_session_is_gone(self):
+        self.assertEqual(self.row(C1).profile, LAB)
+        Session.objects.filter(id=S_ALICE).delete()
+        url = f"/comments/{self.pk(C1)}/reproduce/"
+        self.assertEqual(self.started_with(self.client.post(url)), LAB)
+        # a row that kept none takes the session's
+        Comment.objects.filter(comment_id=C1).update(profile="")
+        Session.objects.create(id=S_ALICE, user=self.alice, group=self.lab, profile=MINE)
+        self.assertEqual(self.started_with(self.client.post(url)), MINE)
+
+    def test_an_unknown_profile_is_chosen_from_several_or_taken_when_one(self):
+        Comment.objects.filter(session_id=S_ALICE).update(profile="")
+        Session.objects.filter(id=S_ALICE).update(profile="")
+        url = f"/comments/{self.pk(C1)}/reproduce/"
+        # the owner may take any of the three listed profiles: the page asks
+        response = self.client.post(url)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {
+            "error": f"The profile {C1} was made with is not known. Choose the profile for the "
+                     "new session: default, lab, mine.",
+            "choices": [
+                {"name": "default", "label": "default (Application)", "default": True},
+                {"name": "lab", "label": "lab (Application)", "default": False},
+                {"name": "mine", "label": "mine (User)", "default": False}]})
+        self.assertEqual(Action.objects.count(), 0)
+        # the choice starts, by its name or its label
+        self.assertEqual(self.started_with(self.client.post(url, {"profile": "mine"})), MINE)
+        self.assertEqual(self.started_with(
+            self.client.post(url, {"profile": "lab (Application)"})), LAB)
+        # one that is not among them is refused
+        response = self.client.post(url, {"profile": "nope"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error"],
+                         f"Profile 'nope' is not available for {owner_username()}.")
+        # carol has one profile, her group's: it is taken without asking
+        self.assertEqual(self.started_with(self.remote(self.carol).post(url)), LAB)
+        # the comments of vanilla RAVE name no profile either
+        response = self.client.post(f"/comments/{self.pk(V1, 'vanilla')}/reproduce/")
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(response.json()["error"].startswith(
+            f"The profile {V1} was made with is not known."))
+
+    def test_a_profile_the_person_may_not_use_counts_as_unknown(self):
+        Comment.objects.filter(session_id=S_ALICE).update(profile=MINE)
+        url = f"/comments/{self.pk(C1)}/reproduce/"
+        # the owner may use every listed profile: the comment's is taken
+        self.assertEqual(self.started_with(self.client.post(url)), MINE)
+        # carol may use lab only, her group's: it is taken
+        self.assertEqual(self.started_with(self.remote(self.carol).post(url)), LAB)
+        # with a default of her own she has two: she chooses, hers selected
+        UserSettings.objects.create(user=self.carol, default_profile=DEFAULT)
+        response = self.remote(self.carol).post(url)
+        self.assertEqual(response.status_code, 409)
+        data = response.json()
+        self.assertEqual(data["error"], (
+            f"{C1} was made with a profile you cannot start sessions with here (it is not "
+            "listed, or not one of yours). Choose the profile for the new session: default, lab."))
+        self.assertEqual([(item["name"], item["default"]) for item in data["choices"]],
+                         [("default", True), ("lab", False)])
+        # she cannot name the comment's profile herself
+        self.assertEqual(self.remote(self.carol).post(url, {"profile": "mine"}).status_code, 403)
+        self.assertEqual(self.started_with(self.remote(self.carol).post(url, {"profile": "lab"})),
+                         LAB)
+        # a profile that is no longer listed: the owner chooses too
+        Comment.objects.filter(session_id=S_ALICE).update(
+            profile="/Applications/rave/profiles/gone.dcf")
+        self.assertEqual(self.client.post(url).status_code, 409)
 
     def test_with_https_the_session_listens_on_this_mac_only(self):
         from launcher.frontend import set_frontend
@@ -1452,12 +1567,12 @@ class CopyTests(SessionCommentCase):
         make_comment(self.sessions / "elsewhere", session="comments", ident=C4)
         Session.objects.create(id=S_BOB, user=self.bob, path=str(self.sessions / "elsewhere"))
         # in alice's: a folder that is not a comment's, one without a record,
-        # a symlink to a comment elsewhere
+        # a link to a comment elsewhere
         (self.session_dir / "comments" / "notes").mkdir(parents=True)
         (self.session_dir / "comments" / C2).mkdir()
         (self.session_dir / "comments" / C2 / "screenshot.png").write_bytes(b"x")
         outside = make_comment(self.home / "outside", session="x", ident=C3)
-        os.symlink(outside, self.session_dir / "comments" / C3)
+        link_folder(outside, self.session_dir / "comments" / C3)
         self.assertEqual(comments.copy_from_sessions(), {"copied": 0, "updated": 0})
         self.assertEqual(os.listdir(self.launcher), [])
         self.assertEqual(os.listdir(self.vanilla), [])

@@ -28,6 +28,7 @@ from .comments import sweep_reports
 from .dcf import LauncherSettings
 from .models import JOB_ACTIVE, Fact, Job, PendingSessionGroup, Profile, Session, Toast
 from .rave import JOB_KEYS, PROFILE_KEYS, SESSION_KEYS, RaveCommand, RaveError, rave_command
+from .system import https_supported
 
 FAST = 3.0
 SLOW = 30.0
@@ -501,7 +502,9 @@ class Poller:
 
     def https_once(self) -> bool:
         """The HTTPS chore; what it reports, or its error, is kept as
-        state()["https_error"]."""
+        state()["https_error"]. None where the launcher serves no HTTPS."""
+        if not https_supported():
+            return True
         try:
             if self.upkeep is None:
                 from .frontend import upkeep

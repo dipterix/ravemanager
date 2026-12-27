@@ -23,7 +23,10 @@ files (the text and the people's names travel in a JSON file, never on the
 command line), `rave comment report` makes the report as an Action (kind
 comment_report, its files in <data folder>/comment-reports/<action id>/),
 and Reproduce is a start Action whose `rave job start` gets
---from-comment=<folder>. Archive marks are the launcher's own
+--from-comment=<folder> and the profile the comment's session ran with
+(reproduce_check()); when that profile is not known, or is not one the
+person may use, the person chooses one (an answer 409 with the choices)
+unless only one is theirs. Archive marks are the launcher's own
 (CommentArchive), a person's each.
 
 What the page does to comments is in functions of a person (edit_comment(),
@@ -56,16 +59,20 @@ from django.views.decorators.http import require_GET, require_POST
 from . import comments
 from .actions import get_runner, new_action, start_words
 from .auth import (
+    _match_profile,
     allowed_profile,
     can_edit_comment,
     default_profile_for,
+    profile_choices,
+    reproduce_profiles,
     resolve_session_group,
     visible_comments,
 )
-from .models import Action, CommentArchive
+from .models import Action, CommentArchive, Session
 from .net import normal_address
 from .rave import RaveError, rave_command
 from .remote_views import remote_rows
+from .system import is_link
 from .views import CANNOT_START, _error, _https_base, _local, remote_host
 
 PER_PAGE = 25
@@ -92,6 +99,13 @@ EMPTY_REPLY = "The reply is empty: type some text first."
 NO_REPLY = "There is no such reply."
 NO_SETTINGS = "{ident} has no saved pipeline settings, so it cannot be reproduced."
 NO_PROFILE = "No RAVE profile is listed yet, so no session can start."
+# a Reproduce whose profile the person chooses: the names of the choices end it
+UNKNOWN_PROFILE = ("The profile {ident} was made with is not known. Choose the profile for "
+                   "the new session: {names}.")
+OTHER_PROFILE = ("{ident} was made with a profile you cannot start sessions with here (it is "
+                 "not listed, or not one of yours). Choose the profile for the new session: "
+                 "{names}.")
+NOT_YOURS = "Profile '{wanted}' is not available for {user}."
 FORMAT_TEXT = "A report is one HTML file (html), or a zip with its Markdown (zip)."
 REPORT_GONE = "That report is no longer kept. Make it again."
 # files of a comment's folder that an export leaves out: locks and
@@ -107,6 +121,16 @@ class Problem(Exception):
         super().__init__(text)
         self.text = text
         self.status = status
+
+
+class ChooseProfile(Problem):
+    """A Reproduce that needs its profile chosen (status 409): `choices` are
+    the profiles the person may take, as profile_choices() gives them; the
+    same request with one of their names as `profile` starts."""
+
+    def __init__(self, text: str, choices: list):
+        super().__init__(text, 409)
+        self.choices = choices
 
 
 class Refused(Problem):
@@ -667,11 +691,12 @@ def _zip_folder(archive_file, folder, prefix: str) -> int:
     added = 0
     for where, folders, names in os.walk(folder):
         folders[:] = sorted(name for name in folders
-                            if not name.startswith(".") and not name.endswith(SKIPPED_ENDINGS))
+                            if not name.startswith(".") and not name.endswith(SKIPPED_ENDINGS)
+                            and not is_link(os.path.join(where, name)))
         for name in sorted(names):
             path = os.path.join(where, name)
             if (name.startswith(".") or name.endswith(SKIPPED_ENDINGS)
-                    or os.path.islink(path) or not os.path.isfile(path)):
+                    or is_link(path) or not os.path.isfile(path)):
                 continue
             inside = os.path.relpath(path, folder).replace(os.sep, "/")
             try:
@@ -834,34 +859,74 @@ def report_file(request, pk):
 
 # ---- reproduce -----------------------------------------------------------------------
 
-def reproduce_check(user, row) -> tuple:
+def comment_profile(row) -> str:
+    """The path of the profile the session of the comment `row` ran with:
+    the one its row kept (comments.py), else its session's (Session); ""
+    when neither names one."""
+    if row.profile:
+        return row.profile
+    found = Session.objects.filter(pk=row.session_id).values_list("profile", flat=True).first()
+    return found or ""
+
+
+def reproduce_check(user, row, wanted: str = "", remote: bool = False) -> tuple:
     """What a Reproduce of the comment `row` by `user` starts from: (its
-    folder, the profile, the group). The profile is the person's default
-    one; the group is the group of the comment's session when the person
-    belongs to it (and it is enabled), else None. Problem when the comment
-    has no saved pipeline settings, or the person may not start sessions."""
+    folder, the profile's path, the profile's label, the group).
+
+    The profiles the person may use are reproduce_profiles() (`remote`: a
+    request of the REST API). The profile is the one the comment's session
+    ran with (comment_profile()) when it is one of them; else the one named
+    `wanted` (a name or label of profile_choices()); else the only one.
+    Several and none named: ChooseProfile, whose choices mark the person's
+    default (on the pages, for someone who is not a superuser, the profile
+    Apps starts them with). The group is the group of the comment's session
+    when the person belongs to it (and it is enabled), else None. Problem
+    when the comment has no saved pipeline settings, when the person may not
+    start sessions, or when `wanted` is not one of theirs."""
     folder = comment_folder(row)
     if not row.has_settings:
         raise Problem(NO_SETTINGS.format(ident=row.comment_id), 400)
-    if user.is_superuser:
-        profile = default_profile_for(user)
-        if profile is None:
-            raise Problem(NO_PROFILE, 403)
-    else:
-        profile = allowed_profile(user)
-        if profile is None:
-            raise Problem(CANNOT_START, 403)
+    rows = reproduce_profiles(user, remote)
+    if not rows:
+        raise Problem(NO_PROFILE if user.is_superuser else CANNOT_START, 403)
+    default = (default_profile_for(user) if user.is_superuser or remote
+               else allowed_profile(user))
+    choices = profile_choices(rows, default)
+    recorded = comment_profile(row)
+    chosen = _match_profile(recorded, rows) if recorded else None
+    if chosen is None and wanted:
+        named = [found for found, item in zip(rows, choices)
+                 if wanted in (item["name"], item["label"])]
+        if not named:
+            raise Problem(NOT_YOURS.format(wanted=wanted, user=user.get_username()), 403)
+        chosen = named[0]
+    if chosen is None and len(rows) == 1:
+        chosen = rows[0]
+    if chosen is None:
+        text = OTHER_PROFILE if recorded else UNKNOWN_PROFILE
+        names = ", ".join(item["name"] for item in choices)
+        raise ChooseProfile(text.format(ident=row.comment_id, names=names), choices)
+    label = choices[rows.index(chosen)]["label"]
     group = None
     if row.group_id is not None and user.groups.filter(pk=row.group_id).exists():
         ok, group = resolve_session_group(user, row.group.name)
         if not ok:
             group = None
-    return folder, profile, group
+    return folder, chosen.path, label, group
 
 
-def reproduce_text(row) -> str:
-    """What the start of a Reproduce of `row` says."""
-    return f"Starting a RAVE session with the settings of {row.comment_id}..."
+def reproduce_text(row, label: str) -> str:
+    """What the start of a Reproduce of `row` with the profile labelled
+    `label` says."""
+    return f"Starting a RAVE session with the settings of {row.comment_id} (profile: {label})..."
+
+
+def reproduce_refused(problem: Problem) -> JsonResponse:
+    """The answer to a Reproduce that cannot start: its text, and for
+    ChooseProfile the choices."""
+    if isinstance(problem, ChooseProfile):
+        return JsonResponse({"error": problem.text, "choices": problem.choices}, status=409)
+    return _error(problem.text, problem.status)
 
 
 @require_POST
@@ -869,15 +934,18 @@ def reproduce(request, pk):
     """Reproduce: a new RAVE session of the person, started at once, whose
     module the comment was made in gets the comment's saved pipeline
     settings (`rave job start --from-comment=<folder>`), with the profile
-    and the group of reproduce_check(); its host is 127.0.0.1 with HTTPS or
-    from this Mac, else the address of this Mac the person reached the
-    launcher at. 202 {action, text, module}."""
+    and the group of reproduce_check() (the field `profile`: the name the
+    person chose); its host is 127.0.0.1 with HTTPS or from this Mac, else
+    the address of this Mac the person reached the launcher at. 202 {action,
+    text, module}; 409 {error, choices} when the person is to choose the
+    profile."""
     user = request.user
     row = _visible(request, pk)
     try:
-        folder, profile, group = reproduce_check(user, row)
+        folder, profile, label, group = reproduce_check(
+            user, row, wanted=request.POST.get("profile", "").strip())
     except Problem as problem:
-        return _error(problem.text, problem.status)
+        return reproduce_refused(problem)
     https_active = bool(_https_base())
     host = "127.0.0.1" if https_active or _local(request) else remote_host(request)
     words = start_words(profile=profile, host=host, port="", session="",
@@ -887,5 +955,5 @@ def reproduce(request, pk):
                         from_comment=str(folder))
     action = new_action(user, "start", "", words, group=group)
     get_runner().submit(action)
-    return JsonResponse({"action": action.pk, "text": reproduce_text(row), "module": row.module_id},
-                        status=202)
+    return JsonResponse({"action": action.pk, "text": reproduce_text(row, label),
+                         "module": row.module_id}, status=202)

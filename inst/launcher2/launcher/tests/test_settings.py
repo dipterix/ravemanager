@@ -20,6 +20,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from launcher import net
 from launcher.dcf import DcfFile, default_data_dir
+from launcher.system import https_supported
 from launcher.tls import Identity, tls_dir
 
 LAUNCHER2_DIR = Path(__file__).resolve().parents[2]
@@ -154,15 +155,18 @@ class SettingsTests(SimpleTestCase):
                 {"AllowedHosts": "lab.example.org, 10.0.0.5", "Debug": "yes", "SecretKey": "k" * 60}
             )
             values = evaluate_settings(home)
-            # the launcher's own HTTPS name, its identity made now (no network)
+            # the launcher's own HTTPS name, its identity made now (no
+            # network), where it serves HTTPS
+            self.assertEqual((Path(home) / "tls" / "identity.dcf").exists(), https_supported())
             name = Identity.load(tls_dir(home)).name
-            self.assertTrue((Path(home) / "tls" / "identity.dcf").exists())
-            self.assertEqual(evaluate_settings(home)["ALLOWED_HOSTS"][-1], name)
+            own_name = [name] if https_supported() else []
+            self.assertEqual(evaluate_settings(home)["ALLOWED_HOSTS"][-1:],
+                             own_name or ["10.0.0.5"])
         self.assertEqual(
             values["ALLOWED_HOSTS"],
             ["127.0.0.1", "localhost", "::1", "[::1]", *host_names(),
              *(f"[{a}]" if ":" in a else a for a in sorted(local_addresses())),
-             "lab.example.org", "10.0.0.5", name],
+             "lab.example.org", "10.0.0.5", *own_name],
         )
         # no other name under local.dipterix.org: whoever holds one can point
         # it at this Mac
@@ -174,7 +178,8 @@ class SettingsTests(SimpleTestCase):
             Identity.load(tls_dir(home)).save(Broker="https://cert.rave.wiki",
                                               BaseDomain="local.rave.wiki")
             rave_name = evaluate_settings(home)["ALLOWED_HOSTS"][-1]
-        self.assertRegex(rave_name, r"^neuro-2-[a-z2-7]{8}\.local\.rave\.wiki$")
+        if https_supported():
+            self.assertRegex(rave_name, r"^neuro-2-[a-z2-7]{8}\.local\.rave\.wiki$")
         self.assertIs(values["DEBUG"], True)
         self.assertEqual(values["SECRET_KEY"], "k" * 60)
         # without a SecretKey in the file, a random one

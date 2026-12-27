@@ -26,17 +26,21 @@ job_runner_default_code <- paste(
 # -e <code> job-runner <job> <root> <script> <lib>`, with its output in
 # <job>/runner.log. The job id on its command line is what job_status()
 # knows it by. Not tied to this R (cleanup = FALSE): it runs on after `rave
-# job start` has ended.
+# job start` has ended. On Windows it must not keep that command's output open
+# (keep_output_private()), and it gets a console nobody sees: without one,
+# each program it starts would open a window of its own.
 job_spawn_runner <- function(job, root, script, paths = rave_paths()) {
   dir <- job_dir(job, paths)
   code <- getOption("ravemanager.job_runner_code", job_runner_default_code)
   lib <- dirname(getNamespaceInfo("ravemanager", "path"))
   processx <- asNamespace("processx")
+  keep_output_private()
   runner <- processx$process$new(
-    file.path(R.home("bin"), "Rscript"),
+    rscript_program(),
     c("--no-init-file", "-e", code, "job-runner", job, root, script, lib),
     stdin = NULL, stdout = file.path(dir, "runner.log"), stderr = "2>&1",
-    cleanup = FALSE, cleanup_tree = FALSE
+    cleanup = FALSE, cleanup_tree = FALSE,
+    windows_hide_window = TRUE, windows_detached_process = FALSE
   )
   runner$get_pid()
 }
@@ -163,11 +167,15 @@ job_run_command <- function(job, record, script, paths = rave_paths(), poll = 1)
 # processx process. bin/rave's --log keeps its own process (the pid a job
 # records) until it has written the log's footer, and the log's path holds
 # the job id, so the job's command line names the job. Not tied to this R
-# (cleanup = FALSE); `env` adds variables to this R's.
+# (cleanup = FALSE), and with an invisible console on Windows, as
+# job_spawn_runner() has it; `env` adds variables to this R's.
 job_spawn_rave <- function(script, words, log, profile, env = character()) {
   processx <- asNamespace("processx")
+  rave <- rave_program(script)
+  keep_output_private()
   processx$process$new(
-    script, c("--log", log, paste0("--profile=", profile), words),
-    stdin = NULL, stdout = NULL, stderr = NULL, cleanup = FALSE, env = c("current", env)
+    rave$command, c(rave$args, "--log", log, paste0("--profile=", profile), words),
+    stdin = NULL, stdout = NULL, stderr = NULL, cleanup = FALSE, env = c("current", env),
+    windows_hide_window = TRUE, windows_detached_process = FALSE
   )
 }

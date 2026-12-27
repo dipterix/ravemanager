@@ -892,7 +892,7 @@ run_helper <- function(home, rave, port, command, detached = FALSE) {
   vars <- c(HOME = home, PATH = "/usr/bin:/bin:/usr/sbin:/sbin", RAVE_APP_RAVE = rave,
             RAVE_APP_PORT = port)
   vars[c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")] <-
-    fake_root_dead_proxy
+    fake_root_dead_proxy()
   program <- "/usr/bin/env"
   args <- c("-i", shQuote(paste0(names(vars), "=", vars)), "/bin/bash",
             shQuote(scripts_path("app", "rave-app.sh")), command)

@@ -1,3 +1,5 @@
+{# where the profile goes. A system that keeps every profile in one folder has no application folder, so nothing to choose: launcher.js then sends the account's own #}
+{% if not folders or folders.application.path %}
 <fieldset class="mb-3 launcher-profile-folders">
   <legend class="form-label">Save to</legend>
   <div class="form-check">
@@ -9,3 +11,6 @@
     <label class="form-check-label" for="{{ prefix }}_application">Application: every account{% if folders.application.path %} (<code>{{ folders.application.path }}</code>){% endif %}{% if folders and not folders.application.writable %} - this account cannot write there{% endif %}</label>
   </div>
 </fieldset>
+{% else %}
+<p class="small text-muted mb-3 launcher-profile-folders">It is saved with your other profiles{% if folders.user.path %}, in <code>{{ folders.user.path }}</code>{% endif %}.</p>
+{% endif %}

@@ -39,7 +39,7 @@ comment_folder <- function(path) {
       !file.exists(meta_file) || dir.exists(meta_file)) {
     stop(sprintf("%s is not a comment's folder.", paste(path, collapse = " ")), call. = FALSE)
   }
-  normalizePath(path)
+  real_path(path)
 }
 
 # The record of the comment in `folder` (meta.json) as a nested list
@@ -362,7 +362,7 @@ cli_comment_reply <- function(words, options, ctx) {
 comment_open_module <- function(module_dir, module, session_path, open) {
   pipeline <- open(module_dir)
   opened <- comment_string(as.character(pipeline$pipeline_path))
-  if (!nzchar(opened) || !identical(normalizePath(opened, mustWork = FALSE), normalizePath(module_dir))) {
+  if (!nzchar(opened) || !identical(file_key(opened), file_key(module_dir))) {
     stop(sprintf("The module %s of the session at %s could not be opened as a pipeline.", module, session_path),
          call. = FALSE)
   }
@@ -490,7 +490,7 @@ comment_save_settings <- function(folder, session_path,
   temp <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".rds")
   on.exit(unlink(temp), add = TRUE)
   saveRDS(settings, temp)
-  if (!file.rename(temp, file.path(folder, comment_settings_rds))) {
+  if (!replace_file(temp, file.path(folder, comment_settings_rds))) {
     stop(sprintf("The settings of %s cannot be saved in its folder.", id), call. = FALSE)
   }
   yaml <- file.path(folder, "pipeline-settings.yaml")
@@ -499,7 +499,7 @@ comment_save_settings <- function(folder, session_path,
     temp_yaml <- tempfile(".pipeline-settings-", tmpdir = folder, fileext = ".yaml")
     on.exit(unlink(temp_yaml), add = TRUE)
     if (file.copy(module_yaml, temp_yaml)) {
-      file.rename(temp_yaml, yaml)
+      replace_file(temp_yaml, yaml)
     }
   }
   saved$pipeline <- name
@@ -651,12 +651,12 @@ comment_subject <- function(meta, saved = if (is.list(meta$pipeline_settings)) m
 # `folder`
 comment_listed_files <- function(folder, meta, key) {
   files <- if (is.list(meta$files)) as.character(unlist(meta$files[[key]])) else character()
-  files <- files[!is.na(files) & nzchar(files) & !startsWith(files, "/") &
+  files <- files[!is.na(files) & nzchar(files) & !is_full_path(files) &
                    !grepl("\\", files, fixed = TRUE) & !grepl("(^|/)[.][.](/|$)", files)]
   if (!length(files)) {
     return(character())
   }
-  inside <- tryCatch(normalizePath(folder, mustWork = TRUE), error = function(e) "")
+  inside <- tryCatch(path_key(real_path(folder, mustWork = TRUE)), error = function(e) "")
   if (!nzchar(inside)) {
     return(character())
   }
@@ -666,7 +666,7 @@ comment_listed_files <- function(folder, meta, key) {
     if (!file.exists(path) || dir.exists(path)) {
       return(FALSE)
     }
-    resolved <- tryCatch(normalizePath(path, mustWork = TRUE), error = function(e) "")
+    resolved <- tryCatch(path_key(real_path(path, mustWork = TRUE)), error = function(e) "")
     nzchar(resolved) && startsWith(resolved, prefix)
   }, FALSE, USE.NAMES = FALSE)
   files[keep]
@@ -853,7 +853,7 @@ comment_report_pandoc <- function(ctx) {
     comment_string(config$paths$pandoc)
   }), error = function(e) "")
   if (nzchar(folder) && dir.exists(folder)) {
-    Sys.setenv(RSTUDIO_PANDOC = normalizePath(folder))
+    Sys.setenv(RSTUDIO_PANDOC = real_path(folder))
   }
   invisible(folder)
 }
@@ -889,7 +889,7 @@ cli_comment_report <- function(words, options, ctx) {
     title <- "RAVE comments"
   }
   dir.create(output, recursive = TRUE, showWarnings = FALSE)
-  output <- normalizePath(output)
+  output <- real_path(output)
   unlink(file.path(output, "report_images"), recursive = TRUE)
   markdown <- file.path(output, "report.md")
   write_lines_atomic(markdown, enc2utf8(comment_report_markdown(folders, output, title, comment_string(input$by))))

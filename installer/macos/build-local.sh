@@ -30,7 +30,7 @@ Steps, run in the order given (default: build test launch):
           those of --stages; unsigned unless --sign. Its stage check tests
           the build and starts RAVE once from a copy laid out like
           /Applications/rave (the smoke root, <build folder>/smoke/rave).
-  test    offline, as CI's unit-tests job: the installer's and launchers'
+  test    offline, as CI's macos-unit-tests job: the installer's and launchers'
           tests (installer/tests/starter.R) and ravemanager's own tests. Then,
           when the build folder has a pkg: its components, the install
           scripts of the build and app components, its size (under 2 GiB)
@@ -212,7 +212,7 @@ step_test() {
   say "Tests, offline"
   [ -x "$RSCRIPT" ] || fail "CRAN's R is not installed ($RSCRIPT)."
   cd "$CHECKOUT" || fail "Cannot go to $CHECKOUT."
-  # The packages CI's unit-tests job installs: the tests skip without them,
+  # The packages CI's macos-unit-tests job installs: the tests skip without them,
   # so a missing one stops here instead
   missing=$(offline "$RSCRIPT" -e '
     p <- c("testthat", "withr", "httpuv", "yaml", "docopt", "rave")
@@ -221,10 +221,8 @@ step_test() {
   if [ -n "$missing" ]; then
     fail "The tests need these R packages: $missing. Install them first; CI installs them from https://rave-ieeg.r-universe.dev and CRAN."
   fi
-  for target in installer launcher; do
-    say "installer/tests/starter.R $target"
-    offline "$RSCRIPT" installer/tests/starter.R "$target" || failed="$failed $target"
-  done
+  say "installer/tests/starter.R"
+  offline "$RSCRIPT" installer/tests/starter.R || failed="$failed starter.R"
   say "ravemanager's tests"
   offline "$RSCRIPT" -e 'testthat::test_local(stop_on_failure = TRUE)' || failed="$failed tests/testthat"
   say "The pkg"

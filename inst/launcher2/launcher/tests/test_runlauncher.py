@@ -8,7 +8,6 @@ script (tests/fake_broker.py): no server starts, no browser opens, no port
 is bound, no broker is asked.
 """
 import errno
-import fcntl
 import io
 import os
 import tempfile
@@ -26,7 +25,8 @@ from launcher.frontend import NO_CADDY, Frontend, set_frontend
 from launcher.management.commands import runlauncher
 from launcher.models import Action
 from launcher.poller import get_poller, set_poller
-from launcher.tests.fake_broker import CaddyStandIn, TestCA
+from launcher.system import https_supported, lock_file
+from launcher.tests.fake_broker import CaddyStandIn, TestCA, needs_https
 from launcher.tls import Identity
 
 
@@ -71,7 +71,9 @@ class RunLauncherTests(TestCase):
             self.https_done.set()
             return "HTTPS is off: a test."
 
+        # own_ports() would bind the ports on Windows: test_system.py
         for name, value in (("serve", fake_serve),
+                            ("own_ports", lambda options: options),
                             ("open_browser", lambda url: self.browser_calls.append(url)),
                             ("start_https", fake_start_https)):
             patcher = mock.patch.object(runlauncher, name, value)
@@ -148,6 +150,18 @@ class RunLauncherTests(TestCase):
         self.run_command("--no-browser")
         self.assertEqual(self.serve_calls[1][1]["listen"], "10.0.0.5:18765 127.0.0.1:18765")
 
+    def test_a_port_in_use_is_found_before_the_launcher_serves(self):
+        self.write_settings("Host: 127.0.0.1\nPort: 18765\n")
+        err = io.StringIO()
+        with (mock.patch.object(runlauncher, "own_ports", side_effect=OSError("in use")),
+              self.assertRaises(SystemExit) as caught):
+            call_command("runlauncher", "--no-browser", stdout=io.StringIO(), stderr=err)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("Port 18765 of 127.0.0.1 is in use", err.getvalue())
+        self.assertEqual(self.serve_calls, [])
+        self.assertEqual(self.poller_calls, ["start", "stop"])
+
+    @needs_https
     def test_a_first_start_requests_a_certificate_in_a_thread(self):
         self.write_settings("Host: 127.0.0.1\nPort: 18765\nHTTPS: auto\n")
         out, _ = self.run_command("--no-browser")
@@ -158,6 +172,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(len(self.serve_calls), 1)
         self.assertEqual(self.caddy.calls(), [])
 
+    @needs_https
     def test_a_first_start_without_caddy_requests_nothing_and_stays_auto(self):
         self.write_settings("Host: 127.0.0.1\nPort: 18765\nHTTPS: auto\n")
         self.frontend.program = ""
@@ -174,13 +189,29 @@ class RunLauncherTests(TestCase):
         # default HTTPS is no (no settings file needed)
         out, _ = self.run_command("--no-browser")
         self.assertFalse(self.https_done.wait(0.3))
-        self.assertNotIn("HTTPS", out)
-        self.assertEqual(self.caddy.calls(), [])
+        self.assert_no_https(out)
         self.write_settings("Host: 0.0.0.0\nPort: 18765\nHTTPS: no\n")
         out, _ = self.run_command("--no-browser")
         self.assertFalse(self.https_done.wait(0.3))
-        self.assertNotIn("HTTPS", out)
+        self.assert_no_https(out)
+
+    def assert_no_https(self, out):
+        """The launcher says nothing of HTTPS, or only that this system has
+        none; no Caddy started."""
+        if https_supported():
+            self.assertNotIn("HTTPS", out)
+        else:
+            self.assertEqual([line for line in out.splitlines() if "HTTPS" in line],
+                             ["HTTPS: not available on this system; the launcher serves HTTP only"])
         self.assertEqual(self.caddy.calls(), [])
+
+    def test_https_yes_starts_nothing_where_there_is_no_https(self):
+        self.write_settings("Host: 0.0.0.0\nPort: 18765\nHTTPS: yes\n")
+        with mock.patch.object(runlauncher, "https_supported", return_value=False):
+            out, _ = self.run_command("--no-browser")
+        self.assertIn("HTTPS: not available on this system; the launcher serves HTTP only", out)
+        self.assertEqual((self.caddy.calls(), self.https_calls), ([], []))
+        self.assertEqual(len(self.serve_calls), 1)
 
     def https_yes(self, host="0.0.0.0"):
         self.write_settings(f"Host: {host}\nPort: 18765\nHttpsPort: 18443\nHTTPS: yes\n"
@@ -192,6 +223,7 @@ class RunLauncherTests(TestCase):
         ca.make_pair(self.folder / "tls", identity.name)
         return f"https://{identity.name}:18443/"
 
+    @needs_https
     def test_https_yes_starts_caddy_and_opens_the_https_url(self):
         https_url = self.https_yes()
         with mock.patch.object(runlauncher, "resolves_to", return_value=True) as resolves:
@@ -212,6 +244,7 @@ class RunLauncherTests(TestCase):
             self.run_command("--restarted")
         self.assertEqual(self.browser_calls, [])
 
+    @needs_https
     def test_https_yes_opens_http_when_the_name_does_not_resolve(self):
         self.https_yes()
         with mock.patch.object(runlauncher, "resolves_to", return_value=False):
@@ -219,6 +252,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(self.browser_calls, ["http://127.0.0.1:18765/"])
         self.assertIn("HTTPS: https://", out)
 
+    @needs_https
     def test_https_yes_without_caddy_serves_http_and_says_why(self):
         self.https_yes()
         self.frontend.program = ""
@@ -228,6 +262,7 @@ class RunLauncherTests(TestCase):
         self.assertEqual(len(self.serve_calls), 1)
         self.assertNotIn("HttpsURL", DcfFile(self.folder / "launcher.lock").read())
 
+    @needs_https
     def test_https_yes_with_a_local_host_says_why_it_waits(self):
         self.https_yes(host="127.0.0.1")
         out, _ = self.run_command("--no-browser")
@@ -283,7 +318,7 @@ class RunLauncherTests(TestCase):
         lock = self.folder / "launcher.lock"
         lock.write_text("Pid: 1\nURL: http://127.0.0.1:19999/\nStarted: now\n")
         with open(lock, "a+") as held:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertTrue(lock_file(held))
             out, _ = self.run_command("--no-browser")
             self.assertEqual(
                 out.splitlines(),
@@ -356,7 +391,7 @@ class RunLauncherTests(TestCase):
         lock = self.folder / "launcher.lock"
         lock.write_text("Pid: 2222\nURL: http://127.0.0.1:19999/\n")
         with open(lock, "a+") as held, mock.patch.dict(os.environ, env):
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertTrue(lock_file(held))
             self.run_command("--no-browser")
         self.assertEqual(DcfFile(record_path).read()["Pid"], "1111")
 

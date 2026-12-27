@@ -1,9 +1,9 @@
-"""Tests of launcher/logs.py: read_log()."""
+"""Tests of launcher/logs.py: read_log(), tail_log()."""
 import os
 import tempfile
 import unittest
 
-from launcher.logs import read_log
+from launcher.logs import read_log, tail_log
 
 
 class ReadLogTests(unittest.TestCase):
@@ -45,6 +45,19 @@ class ReadLogTests(unittest.TestCase):
         self.write(b"\xa9z", "ab")
         text, offset, _ = read_log(self.path, offset)
         self.assertEqual((text, offset), ("\u00e9z", 5))
+
+    def test_a_log_written_on_windows_reads_as_any_other(self):
+        self.write(b"one\r\ntwo\r")
+        text, offset, _ = read_log(self.path)
+        self.assertEqual((text, offset), ("one\ntwo", 8))
+        self.write(b"\nthree\r\n", "ab")
+        self.assertEqual(read_log(self.path, offset), ("\nthree\n", 17, False))
+        self.assertEqual(read_log(self.path, 17), ("", 17, False))
+        self.assertEqual(tail_log(self.path), ("one\ntwo\nthree\n", 3, False))
+        self.assertEqual(tail_log(self.path, 2), ("two\nthree\n", 2, True))
+        # a carriage return of a progress bar stays
+        self.write(b"10%\r20%")
+        self.assertEqual(read_log(self.path)[0], "10%\r20%")
 
     def test_read_log_replaces_nul_and_bad_bytes(self):
         self.write(b"a\x00b\xffc\n")

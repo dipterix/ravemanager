@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# CI job test-replace (.github/workflows/macos-installer.yaml), on a fresh
+# CI job macos-test-replace (.github/workflows/installer.yaml), on a fresh
 # runner: a new build of the same R minor replaces the installed one.
 # Usage: test-replace.sh <pkg of build B> <pkg of build B+1> <B> <B+1>
 #   1. install B; an administrator edits paths/data in rave.dcf, and files
