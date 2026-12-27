@@ -1,6 +1,6 @@
 """RAVE-launcher.exe (installer/windows/app), made by stage app of the build. A small web server runs in place
-of `rave`, the windows are on a desktop that nobody sees (installer/windows/desktop.py), and the addresses for the
-web browser go into a file (/define:TRIAL)."""
+of `rave`, the windows are on a desktop that nobody sees, or for an administrator on the account's own
+(installer/windows/desktop.py), and the addresses for the web browser go into a file (/define:TRIAL)."""
 
 import contextlib
 import os
@@ -267,7 +267,10 @@ class WindowTests(ScratchTestCase):
         self.assertEqual(sorted(opened.read_text().split()), wanted)
 
     def test_without_the_web_view_the_launcher_opens_in_the_web_browser(self):
-        window = self.start(page=False, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=str(self.home))
+        # Without WebView2's loader no web view can be made, for any account. The variable that names another folder
+        # for WebView2 (WEBVIEW2_BROWSER_EXECUTABLE_FOLDER) would not do: a program of an administrator ignores it.
+        (self.root / "ExternBin" / "webview2" / "WebView2Loader.dll").unlink()
+        window = self.start(page=False)
         self.assertTrue(window.wait(lambda: window.shows("RAVE is open in your web browser")), window.said())
         page = (self.root / "opened.txt").read_text().strip()
         self.assertEqual(answer(page), 200)

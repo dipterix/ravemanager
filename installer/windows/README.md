@@ -136,7 +136,9 @@ Without it, the launcher opens in the web browser, and the window says so and en
 is closed. RAVE brings only the three DLLs that a program needs to use it.
 
 **Trying it.** [desktop.py](desktop.py) starts it on a Windows desktop that nobody sees, reads its windows
-and presses their buttons. Stage check, the tests and the install test use that. Compiled with
+and presses their buttons. Stage check, the tests and the install test use that. When they run as an
+administrator, as everything does on GitHub's runners, it is the account's own desktop: WebView2 gives
+the program of an administrator no web view on a desktop that a program made. Compiled with
 `/define:TRIAL`, as in the tests, it writes the addresses for the web browser into a file.
 
 ## The build
@@ -220,27 +222,43 @@ what to do for a template brain of another origin. The texts of both licenses ar
 
 ## CI
 
-[windows-installer.yaml](../../.github/workflows/windows-installer.yaml) is started by hand (Actions >
-windows-installer > Run workflow) with the R version and the build id. GitHub offers this once the
-file is on `main`; from then on it can build any branch.
+Two workflows, which this installer shares with the one for macOS. "CI" in the
+[macOS README](../macos/README.md) describes their macOS jobs.
+
+[installer.yaml](../../.github/workflows/installer.yaml) builds both installers in one run. It is started
+by hand (Actions > installer > Run workflow). GitHub offers this once the file is on `main`; from then on
+it can build any branch. It asks four things:
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| r_version | release | the R version, for both installers: release, or a full version such as 4.6.2 |
+| build_id | (required) | the RAVE installer version, which is the build id: YYYY.MM.N. A test id, 0000.0.N, is taken only without publish |
+| use_cache | true | start from the build cache. Unchecked, the build starts from nothing |
+| publish | false | put the setup program on a draft GitHub release when every Windows test passed (and sign, notarize and release the macOS pkg) |
+
+The setup program is not signed, with publish or without: RAVE has no certificate for Windows yet. The
+names of the Windows jobs start with `windows-`. They need nothing from the macOS jobs, so a failure there
+does not hold back the setup program.
 
 | Job | What it does |
 | --- | --- |
-| build | every stage; then build B+1 with `--quick`, for test-replace |
-| unit-tests | the workflow below |
-| test-install | [as_account.ps1](ci/as_account.ps1) makes a new account that is no administrator and has no network, with a space and an "ë" in its name. In it, [test_install.py](ci/test_install.py) installs RAVE silently, runs every part of it, and removes it |
-| test-replace | test_install.py, in an account with R and another RAVE: installs build B, changes it, adds packages, installs build B+1 over it, then without the optional parts, and removes it. The other RAVE must stay as it was |
-| remove-setup-next, purge-cache | remove build B+1 and the older build caches |
-| release | with input release: a draft GitHub release, when every test passed |
+| inputs | for both systems, before a build starts: checks the build id (a test id with publish stops the run), and turns release into CRAN's current R version |
+| windows-build | every stage; then build B+1 with `--quick`, for windows-test-replace |
+| windows-unit-tests | job windows of the workflow below |
+| windows-test-install | [as_account.ps1](ci/as_account.ps1) makes a new account that is no administrator and has no network, with a space and an "ë" in its name. In it, [test_install.py](ci/test_install.py) installs RAVE silently, runs every part of it, and removes it |
+| windows-test-replace | test_install.py, in an account with R and another RAVE: installs build B, changes it, adds packages, installs build B+1 over it, then without the optional parts, and removes it. The other RAVE must stay as it was |
+| windows-remove-next, windows-purge-cache | remove build B+1 and the older build caches |
+| windows-release | with input publish: a draft GitHub release, when every Windows test passed |
 
 The build job keeps a cache for each R version, as on macOS: the downloads, the R library and the
-conda folder. The stages use what is still right and update RAVE's packages. Input rebuild starts from
-nothing.
+conda folder. The stages use what is still right and update RAVE's packages. Without input use_cache the
+build starts from nothing, and its result still becomes the newest cache.
 
-[windows-installer-tests.yaml](../../.github/workflows/windows-installer-tests.yaml) runs the offline
-tests with each push to `main` or to a pull request that changes the installer, ravemanager or the
-launcher. Each part has a runner of its own (`common`, `cli`, `windows` and `launcher`; see "Tests"), so
-that they run at the same time and one that stops does not keep the others from running.
+[installer-tests.yaml](../../.github/workflows/installer-tests.yaml) runs the offline tests with each push
+to `main` or to a pull request that changes the installer, ravemanager or the launcher. Its job windows
+gives each part a runner of its own (`common`, `cli`, `windows` and `launcher`; see "Tests"), so that they
+run at the same time and one that stops does not keep the others from running. Its job macos runs the
+tests on macOS. The build workflow calls it once for each system.
 
 test_install.py also runs on a computer in use, with a trial setup (`--id=`); its header says how.
 
@@ -262,7 +280,7 @@ runs only the tests in that folder. In `windows`:
 | test_steps.py | the helpers, the DLL check, and the steps conda, info and setup on small folders |
 | test_postinstall.py | postinstall.py: paths, profile, `PATH`, records |
 | test_setup.py | the setup program with small files: install, update, refusal, failure, parts, uninstall |
-| test_app.py | stage app, and RAVE-launcher.exe with a stand-in for `rave`, on a desktop that nobody sees |
+| test_app.py | stage app, and RAVE-launcher.exe with a stand-in for `rave`, on a desktop that nobody sees (for an administrator, on the account's own) |
 | test_ci.py | what the workflows and the install test share with the rest |
 
 At its end the starter names the tests that failed. It also ends the programs that a test left running,

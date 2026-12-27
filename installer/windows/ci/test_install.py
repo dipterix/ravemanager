@@ -1,5 +1,5 @@
-"""Installs RAVE with its setup program and tries what it installed. The jobs test-install and
-test-replace of .github/workflows/windows-installer.yaml run this, each on a new computer:
+"""Installs RAVE with its setup program and tries what it installed. The jobs windows-test-install and
+windows-test-replace of .github/workflows/installer.yaml run this, each on a new computer:
 
   python test_install.py install <setup program>
       Installs RAVE silently, runs each of its parts, and removes it. as_account.ps1 runs this

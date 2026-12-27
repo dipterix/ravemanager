@@ -1,6 +1,6 @@
 """Runs RAVE-launcher.exe, which has windows, for stage check, the tests and ci/test_install.py: on a
-Windows desktop that nobody sees, where they read its windows and press their buttons. Standard
-library only."""
+Windows desktop that nobody sees, where they read its windows and press their buttons; on this
+account's own desktop when this program runs as an administrator (elevated()). Standard library only."""
 
 import ctypes
 import os
@@ -50,11 +50,22 @@ def text_of(window):
     return buffer.value
 
 
+def elevated():
+    """Whether this program runs as an administrator, as every program does on GitHub's runners. The
+    web view of a program that an administrator started needs Explorer, which a desktop that a program
+    made does not have: Microsoft Edge WebView2 then gives no web view ("Invalid window handle",
+    0x80070578; WebView2Feedback issues 2005 and 960 at github.com/MicrosoftEdge)."""
+    return bool(ctypes.WinDLL("shell32").IsUserAnAdmin())
+
+
 class Desktop:
     """A desktop that nobody sees, for a `with` block; with `hidden=False` the one that this program is
-    on. What still runs at the end of the block is killed."""
+    on. Without `hidden` it is the one that nobody sees, but for an administrator (elevated()) the one
+    that this program is on. What still runs at the end of the block is killed."""
 
-    def __init__(self, hidden=True):
+    def __init__(self, hidden=None):
+        if hidden is None:
+            hidden = not elevated()
         self.before = self.handle = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
         self.name, self.started = None, []
         if hidden:
@@ -156,7 +167,7 @@ class Window:
         return got or test()
 
 
-def try_window(program, variables, hidden=True):
+def try_window(program, variables, hidden=None):
     """Runs RAVE-launcher.exe until it shows the launcher's page, and closes it: the launcher must end too.
     Returns what was wrong ("" for nothing), and after how many seconds the page was there."""
     started = time.monotonic()

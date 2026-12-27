@@ -985,19 +985,29 @@ test_that("a waiting runner keeps working after its package's lazy-load database
       wait_for(function() !child$is_alive() || (file.exists(path) && length(readLines(path)) > 0L), 60)
       if (file.exists(path)) readLines(path) else character()
     }
+    # How the child ended, for the message of one that gave no line
+    ended <- function() {
+      if (child$is_alive()) "still running" else paste("exit status", child$get_exit_status())
+    }
     answer <- c(loaded = "", result = "", first = first)
     loaded <- lines_of(files[[1]])
     if (!length(loaded)) {
-      answer[["result"]] <- paste(c("no answer:", readLines(files[[4]])), collapse = "\n")
+      answer[["result"]] <- paste(c(sprintf("no answer (child %s):", ended()), readLines(files[[4]])),
+                                  collapse = "\n")
       return(answer)
     }
     answer[["loaded"]] <- loaded[[1]]
-    writeBin(raw(4096), rdb)
+    # Zeros of the database's own length. R (4.6) copies an object from its
+    # copy of the file at the place the index gave when the package was
+    # loaded, and does not check that place against the file's length: with
+    # a shorter file it reads memory that is not its own, and may end without
+    # a word instead of raising its error (seen once on Windows).
+    writeBin(raw(length(database)), rdb)
     on.exit(writeBin(database, rdb), add = TRUE)
     file.create(files[[2]])
     result <- lines_of(files[[3]])
     answer[["result"]] <- if (length(result)) result[[1]] else {
-      paste(c("no result:", readLines(files[[4]])), collapse = "\n")
+      paste(c(sprintf("no result (child %s):", ended()), readLines(files[[4]])), collapse = "\n")
     }
     answer
   }

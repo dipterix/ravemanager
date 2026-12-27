@@ -94,10 +94,17 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(postinstall.remove_tree, account)
 
     def shared_folder(self):
-        """The folder that stands in for C:\\ProgramData, for the time of a test."""
+        """The folder that stands in for C:\\ProgramData, for the time of a test. It has rights of its own, for this
+        account, Windows and the administrators, as the real one has its own. Without them it would hand down what
+        Python gives its temporary folders (since 3.13): an entry for the owner (S-1-3-4) that Windows does not mark
+        as inherited, so that the setup's folder would keep it."""
         folder = self.folder / "ProgramData"
         folder.mkdir()
         self.addCleanup(postinstall.remove_tree, folder)
+        own = [f"{os.getlogin()}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+        subprocess.run(["icacls", str(folder), "/inheritance:r", "/grant:r", *own], stdout=subprocess.DEVNULL, check=True)
+        # The owner's entry, where the first command left it: there is none where Windows marked it as inherited
+        subprocess.run(["icacls", str(folder), "/remove:g", "*S-1-3-4"], stdout=subprocess.DEVNULL)
         return folder
 
     def run_silently(self, program, *options):

@@ -7,8 +7,8 @@ fails fails the build, and nothing downloads:
   smoke     a scratch installation, laid out as the setup will, answers on
             http://127.0.0.1:8799/ within 180 s of `rave start`
   launcher  the page of `rave launcher` answers too
-  window    RAVE-launcher.exe shows that page, on a desktop that nobody sees, and ends the
-            launcher when it is closed
+  window    RAVE-launcher.exe shows that page, on a desktop that nobody sees (for an administrator
+            on the account's own: desktop.py), and ends the launcher when it is closed
   changes   none of them changed a file of the programs, or of the shared data but where RAVE keeps
             what an account made (template brains, settings)
 

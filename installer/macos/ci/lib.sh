@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Functions for the CI jobs of the RAVE installer for macOS
-# (.github/workflows/macos-installer.yaml; installer/macos/README.md, "CI").
+# (.github/workflows/installer.yaml; installer/macos/README.md, "CI").
 # The scripts in this folder source this file. They run on GitHub's macOS
 # runners, as the runner's account (an administrator with sudo and no
 # password), and change the Mac: they install the pkg, add an account and

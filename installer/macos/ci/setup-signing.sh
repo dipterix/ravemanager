@@ -1,10 +1,10 @@
 #!/bin/bash
 
-# CI jobs build and notarize (.github/workflows/macos-installer.yaml): the
+# CI jobs macos-build and macos-notarize (.github/workflows/installer.yaml): the
 # signing or the notary credentials, from the repository's secrets, for
 # build.sh.
 # Usage: setup-signing.sh <sign or notarize>
-#   sign      (job build) reads, from the workflow's env:
+#   sign      (job macos-build) reads, from the workflow's env:
 #               MACOS_DEVID_APP_P12, MACOS_DEVID_INSTALLER_P12  base64 of the
 #                 .p12 exports of the Developer ID Application and Installer
 #                 certificates, each with its private key
@@ -13,7 +13,7 @@
 #             Developer ID intermediate certificates), puts it first in the
 #             account's keychain search list, and adds RAVE_SIGN_APP,
 #             RAVE_SIGN_INSTALLER and RAVE_SIGN_KEYCHAIN to $GITHUB_ENV.
-#   notarize  (job notarize, after every test passed) reads NOTARY_KEY_P8,
+#   notarize  (job macos-notarize, after every test passed) reads NOTARY_KEY_P8,
 #             NOTARY_KEY_ID and NOTARY_ISSUER_ID: an App Store Connect API
 #             key (the text of its .p8 file, its key id, its issuer id).
 #             Writes the key to $RUNNER_TEMP/rave-notary, and adds

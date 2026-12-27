@@ -240,6 +240,8 @@ sealed class LauncherWindow : Form
         }
         catch (Exception error)
         {
+            // Its kind, its code and the calls that it came from, in one line
+            log.Note("the web view could not be made: " + error.ToString().Replace("\r\n", " | "));
             return error.Message;
         }
         CoreWebView2 core = web.CoreWebView2;

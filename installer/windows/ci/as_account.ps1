@@ -1,4 +1,4 @@
-# CI job test-install (.github/workflows/windows-installer.yaml): runs `test_install.py install` as
+# CI job windows-test-install (.github/workflows/installer.yaml): runs `test_install.py install` as
 # a new account that is no administrator and has no network. Its name has a space and a letter that
 # is not in ASCII, so its folders have them too.
 #   powershell -File as_account.ps1 <setup program>
