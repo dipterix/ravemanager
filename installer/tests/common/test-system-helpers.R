@@ -69,7 +69,9 @@ test_that("what an installation's accounts share, and the packages added, are be
 test_that("the data of a RAVE without the installer is in rave_data: the home folder's, or on Windows the one in Documents when it is there", {
   home <- cli_test_home()
   expect_identical(vanilla_rave_data(home), file_path(home, "rave_data"))
-  expect_identical(expand_vanilla_home("~/rave_data/raw_dir", home), file_path(home, "rave_data", "raw_dir"))
+  # "~" becomes the home folder as it is spelled (R's temporary folder is
+  # ".../T//Rtmp..." on macOS); the callers clean the slashes
+  expect_identical(expand_vanilla_home("~/rave_data/raw_dir", home), paste0(home, "/rave_data/raw_dir"))
   dir.create(file.path(home, "Documents", "rave_data"), recursive = TRUE)
   in_documents <- file_path(home, "Documents", "rave_data")
   expect_identical(as_macos(vanilla_rave_data(home)), file_path(home, "rave_data"))
@@ -79,7 +81,7 @@ test_that("the data of a RAVE without the installer is in rave_data: the home fo
   if (test_on_windows()) {
     expect_identical(expand_vanilla_home("~\\rave_data", home), paste0(home, "/Documents\\rave_data"))
   }
-  expect_identical(as_windows(expand_vanilla_home("~/elsewhere", home)), file_path(home, "elsewhere"))
+  expect_identical(as_windows(expand_vanilla_home("~/elsewhere", home)), paste0(home, "/elsewhere"))
   expect_identical(as_windows(expand_vanilla_home("D:/data", home)), "D:/data")
 })
 

@@ -1172,9 +1172,16 @@ class ViewTests(TestCase):
                 response = client.get(url)
                 self.assertEqual(response.status_code, 200)
                 text = response.content.decode()
-                self.assertNotIn('src="http', text)
-                self.assertNotIn('href="http', text)
-                self.assertNotIn("cdn", text.lower())
+                # Strip random CSRF token values so a token containing "cdn" does not false-positive
+                without_csrf = re.sub(
+                    r'(<meta name="csrf-token" content=")[^"]+(")',
+                    r"\1\2",
+                    re.sub(r'(name="csrfmiddlewaretoken" value=")[^"]+(")', r"\1\2", text),
+                )
+                self.assertNotIn('src="http', without_csrf)
+                self.assertNotIn('href="http', without_csrf)
+                self.assertNotRegex(without_csrf, r'(?i)\b(?:src|href)\s*=\s*["\']?//')
+                self.assertNotIn("cdn", without_csrf.lower())
                 if url != "/accounts/login/":
                     for css in ("bootstrap/bootstrap.min.css", "fontawesome/css/all.min.css",
                                 "shidashi/shidashi/css/shidashi.css", "launcher/launcher.css"):

@@ -13,8 +13,8 @@ import winreg
 from pathlib import Path
 from unittest import mock
 
-from fixtures import (ISCC, account_variables, link_folder, needs_inno_setup, postinstall, small_python, stand_in_build,
-                      write)
+from fixtures import (ISCC, account_variables, end_program, link_folder, needs_inno_setup, postinstall, small_python,
+                      stand_in_build, write)
 from helpers import compile_setup, step
 from postinstall import PATH_LIST, PLACEHOLDER
 
@@ -161,13 +161,14 @@ class SetupTests(unittest.TestCase):
         before = self.programs_now()
         for program in ("bin/rave.exe", "RAVE-launcher.exe"):
             words = [str(self.app / program), "-c", "import time; print('runs', flush=True); time.sleep(120)"]
-            with subprocess.Popen(words, stdout=subprocess.PIPE) as running:
-                running.stdout.readline()
-                self.install("update", status=7)
-                self.assertIn("PrepareToInstall failed: RAVE is running.", self.said())
-                self.uninstall(status=1)
-                self.assertIn("RAVE is running.", self.said())
-                running.kill()
+            running = subprocess.Popen(words, stdout=subprocess.PIPE)
+            self.addCleanup(end_program, running)
+            running.stdout.readline()
+            self.install("update", status=7)
+            self.assertIn("PrepareToInstall failed: RAVE is running.", self.said())
+            self.uninstall(status=1)
+            self.assertIn("RAVE is running.", self.said())
+            end_program(running)
         self.assertEqual(self.programs_now(), before)
         self.install("update")
 

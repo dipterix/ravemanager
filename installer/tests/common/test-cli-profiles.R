@@ -207,12 +207,15 @@ test_that("validate_profile_file() reports missing folders and an uninstalled te
   on.exit(unlink(root, recursive = TRUE))
   profile <- make_test_profile(
     root, extra = list(
-      "paths/data" = "/proc-does-not-exist/nope/data",
+      "paths/data" = file.path(root, "a-file", "nope", "data"),
       "threeBrain/template_subject" = "N27"
     )
   )
+  # a folder inside a regular file: no account can make it, root or an
+  # administrator included, on any system
+  file.create(file.path(root, "a-file"))
   problems <- ravemanager:::validate_profile_file(profile, user = "alice")
-  expect_match(paste(problems, collapse = "\n"), "paths/data", fixed = TRUE)
+  expect_true(any(grepl("^paths/data .* cannot be created$", problems)))
   expect_match(paste(problems, collapse = "\n"), "N27", fixed = TRUE)
   # folders that can be made are fine
   ok <- make_test_profile(temp_path("pkgroot2-"))

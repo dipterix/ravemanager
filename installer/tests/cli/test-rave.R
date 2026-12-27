@@ -1892,7 +1892,7 @@ test_that("install records UPDATED and additions after success", {
   ), lines, fixed = TRUE)))
   expect_true(any(grepl(sprintf(
     'ravemanager:::record_additions("%s", c("r-foo", "r-bar"), "%s")',
-    fx$additions, fx$build_id
+    file.path(true_path(dirname(fx$additions)), basename(fx$additions)), fx$build_id
   ), lines, fixed = TRUE)))
 
   # The code itself works: run it in R

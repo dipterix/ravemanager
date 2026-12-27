@@ -139,9 +139,14 @@ save_profile_fields <- function(source, fields, target = source, mode = NULL) {
 }
 
 # Whether a folder exists and can be written to, or does not exist but can
-# be made (the closest folder that exists can be written to). Nothing is made.
+# be made: the closest folder that exists can be written to, and no file is
+# on the way (no folder can be made in the place of a file or inside one).
+# Nothing is made.
 folder_usable <- function(path) {
   while (!dir.exists(path)) {
+    if (file.exists(path)) {
+      return(FALSE)
+    }
     parent <- dirname(path)
     if (identical(parent, path)) {
       return(FALSE)

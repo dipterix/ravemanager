@@ -836,7 +836,7 @@ test_that("vanilla_report() says what was found, written and copied", {
   dry <- set_up(world, dry_run = TRUE)
   lines <- report(dry)
   expect_identical(lines[[1]], paste("Found RAVE in the R library", world$library))
-  expect_identical(lines[[2]], paste("Would save", plain(world$target)))
+  expect_identical(lines[[2]], paste("Would save", world$target))
   expect_true(paste0("  paths/library: ", world$library) %in% lines)
   expect_true(paste0("  paths/r_user_data: ", world$own[["data"]]) %in% lines)
   expect_true(paste0("  paths/r_user_config: ", world$own[["config"]]) %in% lines)
@@ -852,7 +852,7 @@ test_that("vanilla_report() says what was found, written and copied", {
 
   done <- set_up(world)
   lines <- report(done)
-  expect_identical(lines[[2]], paste("Saved", plain(world$target)))
+  expect_identical(lines[[2]], paste("Saved", world$target))
   expect_true(paste0("Template models for ", done$shared_data, ":") %in% lines)
   expect_true("  template brain bert: copied" %in% lines)
   expect_false(any(grepl("problems", lines, fixed = TRUE)))
@@ -860,7 +860,7 @@ test_that("vanilla_report() says what was found, written and copied", {
   kept <- set_up(world)
   lines <- report(kept)
   expect_identical(lines[[2]], sprintf(
-    "Kept %s, which is there already. To write it anew: rave profile vanilla --overwrite", plain(world$target)
+    "Kept %s, which is there already. To write it anew: rave profile vanilla --overwrite", world$target
   ))
   expect_false(any(grepl("paths/library", lines, fixed = TRUE)))
   expect_true("No template models to copy: the RAVE installer's shared folder has all that this account has." %in% lines)
@@ -879,7 +879,7 @@ test_that("vanilla_report() says when there is no vanilla RAVE, and when the lib
   result <- set_up(blocked, copy = function(from, to, timeout) "")
   lines <- report(result)
   expect_identical(lines[[1]], paste("Found RAVE in the R library", blocked$library))
-  expect_identical(lines[[2]], paste("Not saved:", plain(blocked$target)))
+  expect_identical(lines[[2]], paste("Not saved:", blocked$target))
   expect_identical(lines[[3]], sprintf("  paths/library %s has no ravemanager package", blocked$library))
   expect_identical(lines[[4]], "Install the ravemanager package into that library, then run rave profile vanilla again.")
 })
@@ -895,7 +895,7 @@ test_that("vanilla_report() lists the problems of a saved profile, failed copies
     copy = function(from, to, timeout) if (basename(to) == "bert") "the disk is full" else ""
   )
   lines <- report(result)
-  expect_identical(lines[[2]], paste("Saved", plain(world$target)))
+  expect_identical(lines[[2]], paste("Saved", world$target))
   at <- match("The profile has problems that stop a session until they are fixed:", lines)
   expect_false(is.na(at))
   expect_identical(lines[[at + 1L]], sprintf("  paths/data %s/data_dir does not exist and cannot be created", locked))

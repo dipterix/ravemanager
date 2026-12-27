@@ -15,8 +15,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from fixtures import (CHECKOUT, INSTALLER, WEBVIEW2, WRAPPER, ScratchTestCase, account_variables, needs_window, postinstall,
-                      small_python, stand_in_build, write)
+from fixtures import (CHECKOUT, INSTALLER, WEBVIEW2, WRAPPER, ScratchTestCase, account_variables, end_program, needs_window,
+                      postinstall, small_python, stand_in_build, write)
 from desktop import Desktop, try_window
 from helpers import answer, compile_window, pin, read_state, signer, step
 
@@ -236,18 +236,24 @@ class WindowTests(ScratchTestCase):
         self.assertEnds(window)
 
     def test_a_launcher_that_runs_already_is_shown_and_goes_on(self):
-        words = [self.root / "bin" / "rave.exe", "launcher"]
-        with subprocess.Popen(words, stdout=subprocess.PIPE, text=True, env=self.variables,
-                              creationflags=subprocess.CREATE_NO_WINDOW) as other:
-            self.addCleanup(other.kill)
-            other.stdout.readline()
-            page = other.stdout.readline().split()[1]
-            window = self.start(RUNS_ALREADY=page)
-            self.assertEqual(window.page(), page)
-            window.close()
-            self.assertEnds(window)
-            self.assertEqual(answer(page), 200)
-            other.kill()
+        # Its output goes to a file, which the test reads without waiting on the program
+        said = self.scratch / "said.txt"
+        with open(said, "w") as output:
+            other = subprocess.Popen([self.root / "bin" / "rave.exe", "launcher"], stdout=output, env=self.variables,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(end_program, other)
+        # Its first two lines: the command, and the address of its page
+        until = time.monotonic() + 60
+        while said.read_text().count("\n") < 2 and other.poll() is None and time.monotonic() < until:
+            time.sleep(0.1)
+        lines = said.read_text().splitlines()
+        self.assertGreaterEqual(len(lines), 2, lines)
+        page = lines[1].split()[1]
+        window = self.start(RUNS_ALREADY=page)
+        self.assertEqual(window.page(), page)
+        window.close()
+        self.assertEnds(window)
+        self.assertEqual(answer(page), 200)
 
     def test_other_addresses_open_in_the_web_browser(self):
         window = self.start(PAGE_CODE="window.open('http://localhost:9/session'); window.open('ms-settings:about'); "

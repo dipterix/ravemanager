@@ -106,6 +106,21 @@ def small_python(folder):
     return folder / Path(PYTHON).name
 
 
+def end_program(process, seconds=30):
+    """Ends a program that a test started, with what it started (rave.exe starts a Python), and waits at most so
+    many seconds for it to end. For a test's cleanup: a test that fails must not wait for a program that runs on,
+    as a `with subprocess.Popen(...)` block does."""
+    if process.poll() is None:
+        taskkill = Path(os.environ["SystemRoot"], "System32", "taskkill.exe")
+        subprocess.run([taskkill, "/T", "/F", "/PID", str(process.pid)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        if process.poll() is None:
+            process.kill()
+    process.wait(seconds)
+    if process.stdout:
+        process.stdout.close()
+
+
 class ScratchTestCase(unittest.TestCase):
     """Each test has a new folder, self.scratch, whose path a build folder can have."""
 
