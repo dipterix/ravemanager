@@ -435,9 +435,16 @@ jobs:
   # goes to Apple. Stage notarize staples Apple's ticket to the pkg file (the
   # signed contents stay the ones the tests installed) and asks Gatekeeper,
   # which must accept the pkg as notarized.
+  # The status functions in "if" decide here, not GitHub's default: each call
+  # of installer-tests.yaml skips the other system's job, and GitHub may then
+  # skip every job that needs the call, although no test failed (reported in
+  # https://github.com/orgs/community/discussions/189172; its documentation
+  # says nothing). !failure() is false when a job that this one needs, or one
+  # that those need, failed, so a failed test still keeps the pkg from Apple.
+  # The same holds for macos-release and windows-release.
   macos-notarize:
     needs: [inputs, macos-build, macos-unit-tests, macos-test-install, macos-test-other-r, macos-test-replace, macos-test-official-rave]
-    if: inputs.publish
+    if: ${{ !cancelled() && !failure() && inputs.publish }}
     runs-on: macos-15
     timeout-minutes: 150
     env:
@@ -511,9 +518,10 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/rave-notary"
 
+  # The status functions as in macos-notarize; and only a pkg that Apple notarized
   macos-release:
     needs: [inputs, macos-build, macos-notarize]
-    if: inputs.publish
+    if: ${{ !cancelled() && !failure() && inputs.publish && needs.macos-notarize.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -835,10 +843,11 @@ jobs:
             fi
           done
 
-  # Only in a run that publishes, and only a setup program that passed every Windows test
+  # Only in a run that publishes, and only a setup program that passed every Windows test. The
+  # status functions in "if" decide, as in macos-notarize: windows-unit-tests skips the macOS job.
   windows-release:
     needs: [inputs, windows-build, windows-unit-tests, windows-test-install, windows-test-replace]
-    if: inputs.publish
+    if: ${{ !cancelled() && !failure() && inputs.publish }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

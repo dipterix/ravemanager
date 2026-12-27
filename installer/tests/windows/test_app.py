@@ -267,10 +267,9 @@ class WindowTests(ScratchTestCase):
         self.assertEqual(sorted(opened.read_text().split()), wanted)
 
     def test_without_the_web_view_the_launcher_opens_in_the_web_browser(self):
-        # Without WebView2's loader no web view can be made, for any account. The variable that names another folder
-        # for WebView2 (WEBVIEW2_BROWSER_EXECUTABLE_FOLDER) would not do: a program of an administrator ignores it.
-        (self.root / "ExternBin" / "webview2" / "WebView2Loader.dll").unlink()
-        window = self.start(page=False)
+        # Pass the folder directly to WebView2 via /define:TRIAL: an administrator ignores the environment
+        # variable itself, and unlinking WebView2Loader.dll still lets WebView2 load another copy on the machine.
+        window = self.start(page=False, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=str(self.home))
         self.assertTrue(window.wait(lambda: window.shows("RAVE is open in your web browser")), window.said())
         page = (self.root / "opened.txt").read_text().strip()
         self.assertEqual(answer(page), 200)

@@ -1,8 +1,15 @@
 # Runs one part of the R tests, for starter.R, which sets its environment:
 #
-#   Rscript installer/tests/part.R common installer|launcher    common/, with this checkout's
-#                                                               ravemanager loaded
-#   Rscript installer/tests/part.R <file>                       a file of cli/ or macos/
+#   Rscript installer/tests/part.R <folder> [<start>]     the tests of installer/tests/<folder>
+#                                                         (common, cli or launcher), or those
+#                                                         whose file names start with
+#                                                         test-<start>, with this checkout's
+#                                                         ravemanager loaded
+#   Rscript installer/tests/part.R <file>                 one file, of cli/ or macos/
+#
+# The tests of a folder get the helpers of common/ (its helper-*.R), and not those of their own
+# folder, which are for the files run one by one: the tests of `rave` (cli/test-rave.R) and of
+# macOS. On Windows they also get a scratch user folder (below).
 #
 # Ends with status 1 when a test failed, and then writes the ones that did into the file
 # RAVE_TEST_FAILED names: for each its place and name, and below that what it says first. Until
@@ -43,14 +50,24 @@ NowReporter <- R6::R6Class("NowReporter", inherit = testthat::Reporter, public =
 reporters <- c(testthat::default_reporter(), "now")
 
 args <- commandArgs(trailingOnly = TRUE)
-if (args[[1]] == "common") {
-  pkgload::load_all(".", quiet = TRUE, helpers = FALSE)
-  results <- testthat::test_dir(
-    "installer/tests/common", filter = "^launcher", invert = args[[2]] == "installer",
-    package = "ravemanager", load_package = "none", stop_on_failure = FALSE, reporter = reporters
-  )
-} else {
+if (grepl("[.]R$", args[[1]])) {
   results <- testthat::test_file(args[[1]], stop_on_failure = FALSE, reporter = reporters)
+} else {
+  pkgload::load_all(".", quiet = TRUE, helpers = FALSE)
+  env <- testthat::test_env("ravemanager")
+  testthat::source_test_helpers("installer/tests/common", env)
+  # On Windows, a scratch user folder for the whole test run. RAVE's folders and R's own are
+  # there in %LOCALAPPDATA% and %APPDATA%, which a test that forgets to set them would otherwise
+  # take from the account that runs the tests. (On macOS a test sets HOME, and the tests of
+  # `rave` set it for all they run.)
+  if (env$test_on_windows()) {
+    do.call(Sys.setenv, as.list(env$home_vars(env$cli_test_home())))
+  }
+  results <- testthat::test_dir(
+    file.path("installer/tests", args[[1]]), filter = if (length(args) > 1L) paste0("^", args[[2]]),
+    env = env, load_helpers = FALSE, package = "ravemanager", load_package = "none",
+    stop_on_failure = FALSE, reporter = reporters
+  )
 }
 
 failed <- character()

@@ -15,7 +15,8 @@
 // - A launcher that this account started elsewhere, such as in a terminal, is shown and left alone.
 //
 // Compiled with /define:TRIAL, for the tests, it writes the addresses for the web browser into opened.txt
-// beside it instead.
+// beside it instead, and forwards WEBVIEW2_BROWSER_EXECUTABLE_FOLDER to WebView2 (which an administrator's
+// program otherwise ignores).
 
 using System;
 using System.Collections.Generic;
@@ -231,8 +232,13 @@ sealed class LauncherWindow : Form
         Controls.Add(web);
         try
         {
+#if TRIAL
+            string browser = Environment.GetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER");
+#else
+            string browser = null;
+#endif
             environment = await CoreWebView2Environment.CreateAsync(
-                null, Path.Combine(Program.Files, "UserPreferences", "RAVE-launcher"));
+                browser, Path.Combine(Program.Files, "UserPreferences", "RAVE-launcher"));
             var exited = new TaskCompletionSource<bool>();
             environment.BrowserProcessExited += (sender, e) => exited.TrySetResult(true);
             await web.EnsureCoreWebView2Async(environment);

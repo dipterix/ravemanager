@@ -1,21 +1,25 @@
 # Starts the tests of RAVE's installer and launchers. R CMD check never runs
 # them: installer/ is in .Rbuildignore. From the repository root:
 #
-#   Rscript installer/tests/starter.R installer    (npm run test:installer)
-#   Rscript installer/tests/starter.R launcher     (npm run test:launcher)
+#   Rscript installer/tests/starter.R                 (npm test)
+#   Rscript installer/tests/starter.R cli launcher    (npm run test:cli, ...)
 #
-# installer: the tests in common/ except the launcher ones, in one R with this
-#   checkout's ravemanager loaded (as testthat::test_local() does). Then, each
-#   file in an R of its own, cli/, the tests of the `rave` command, on macOS for
-#   the bash script and again for the front in Python, which Windows has; and
-#   macos/, on macOS only. On Windows then windows/, the tests of its build and
-#   setup program, with the Python named in RAVE_TEST_PYTHON, else the one on
-#   PATH (fixtures.py says what else some of them need). With names of these
-#   folders after it, as in `installer cli windows`, only the tests in those.
-# launcher: the launcher tests in common/ (test-launcher*.R) the same way,
-#   then launcher 2's Django tests (inst/launcher2, in a scratch
-#   RAVE_LAUNCHER2_HOME) with the Python named in RAVE_TEST_PYTHON, else
-#   RAVE's Python in /Applications/rave; skipped when there is neither.
+# Without names it runs the parts of this system, in this order; with names of
+# parts, only those:
+# common: the tests in common/, in one R with this checkout's ravemanager
+#   loaded (as testthat::test_local() does).
+# cli: the tests of the `rave` command. cli/test-cli*.R the same way; then,
+#   each in an R of its own, cli/test-rave.R, on macOS for the bash script and
+#   again for the front in Python, which Windows has, and on macOS
+#   cli/test-rave-cli.R, the `rave` of Homebrew.
+# launcher: the tests in launcher/ the same way as common/, then launcher 2's
+#   Django tests (inst/launcher2, in a scratch RAVE_LAUNCHER2_HOME) with the
+#   Python named in RAVE_TEST_PYTHON, else RAVE's Python in /Applications/rave;
+#   skipped when there is neither.
+# macos (macOS only): the files in macos/, each in an R of its own.
+# windows (Windows only): windows/, the tests of its build and setup program,
+#   with the Python named in RAVE_TEST_PYTHON, else the one on PATH
+#   (fixtures.py says what else some of them need).
 #
 # The R tests run offline (every download goes to the dead proxy
 # http://127.0.0.1:9), with NOT_CRAN=true and without TEST_INSTALLATION, and
@@ -28,17 +32,20 @@
 # There a part may take 40 minutes at most: when a job ends at a limit of its
 # own, nothing tells what took so long.
 
+on_macos <- identical(Sys.info()[["sysname"]], "Darwin")
+on_windows <- .Platform$OS.type == "windows"
+# The parts, in the order they run
+parts <- c("common", "cli", "launcher", "macos", "windows")
 args <- commandArgs(trailingOnly = TRUE)
-target <- if (length(args)) args[[1]] else ""
-# The folders with the tests of target installer, and those to run (none named: all)
-folders <- c("common", "cli", "macos", "windows")
-only <- args[-1]
-if (!target %in% c("installer", "launcher") || !all(only %in% if (target == "installer") folders)) {
-  message("Usage: Rscript installer/tests/starter.R installer [", paste(folders, collapse = "|"), " ...]\n",
-          "       Rscript installer/tests/starter.R launcher")
+if (!all(args %in% parts)) {
+  message("Usage: Rscript installer/tests/starter.R [", paste(parts, collapse = "|"), " ...]")
   quit(save = "no", status = 2)
 }
-wanted <- function(folder) !length(only) || folder %in% only
+# Without names: the parts of this system
+if (!length(args)) {
+  args <- c("common", "cli", "launcher", if (on_macos) "macos", if (on_windows) "windows")
+}
+wanted <- function(part) part %in% args
 
 # The repository root, two folders above this script. Rscript writes a space
 # in the script's path as "~+~".
@@ -203,57 +210,39 @@ run_unittest <- function(name, python, args, ..., verbose) {
   keep(name, result, said)
 }
 
-# ---- the tests in common/ ---------------------------------------------------
-if (wanted("common")) {
-  run_r(sprintf("common/ (%s)", if (target == "installer") "all but the launcher tests" else "the launcher tests"),
-        c("common", target))
-}
-
-# ---- installer: the files in cli/ and macos/, one R each -------------------
-# Runs the test files of `folder`, with the variables in `set` set as well;
-# `note` says in the output what is special about this run
-run_files <- function(folder, set = character(), note = "") {
-  for (file in list.files(file.path(tests_dir, folder), pattern = "^test-.*[.]R$", full.names = TRUE)) {
+# Runs the test files of `folder` whose names match `pattern`, each in an R of
+# its own, with the variables in `set` set as well; `note` says in the output
+# what is special about this run
+run_files <- function(folder, pattern = "^test-.*[.]R$", set = character(), note = "") {
+  for (file in list.files(file.path(tests_dir, folder), pattern = pattern, full.names = TRUE)) {
     run_r(paste0(folder, "/", basename(file), note), file, set)
   }
 }
 
-on_macos <- identical(Sys.info()[["sysname"]], "Darwin")
-if (target == "installer" && wanted("cli")) {
-  if (on_macos) {
-    run_files("cli", c(RAVE_TEST_COMMAND = "bash"), " (the bash script)")
-  }
-  if (on_macos || .Platform$OS.type == "windows") {
-    run_files("cli", c(RAVE_TEST_COMMAND = "python"), " (the front in Python)")
-  } else {
-    say("Skipped cli/ (neither macOS nor Windows)")
-  }
+# ---- common -----------------------------------------------------------------
+if (wanted("common")) {
+  run_r("common/", "common")
 }
-if (target == "installer" && wanted("macos")) {
+
+# ---- cli: test-cli*.R in one R, then the `rave`s, one R each -----------------
+if (wanted("cli")) {
+  run_r("cli/ (test-cli*.R)", c("cli", "cli"))
   if (on_macos) {
-    run_files("macos")
-  } else {
-    say("Skipped macos/ (not macOS)")
+    run_files("cli", "^test-rave[.]R$", c(RAVE_TEST_COMMAND = "bash"), " (the bash script)")
   }
-}
-if (target == "installer" && wanted("windows")) {
-  python <- Sys.getenv("RAVE_TEST_PYTHON")
-  if (!nzchar(python)) {
-    python <- "python"
-  }
-  if (.Platform$OS.type != "windows") {
-    say("Skipped windows/ (not Windows)")
-  } else if (!nzchar(Sys.which(python))) {
-    say("Skipped windows/ (no Python: set RAVE_TEST_PYTHON)")
+  if (on_macos || on_windows) {
+    run_files("cli", "^test-rave[.]R$", c(RAVE_TEST_COMMAND = "python"), " (the front in Python)")
   } else {
-    say("windows/")
-    run_unittest("windows/", python, c("-B", "-m", "unittest", "discover", "-b", "-s", "installer/tests/windows"),
-                 set = c(r_set, RAVE_TEST_RSCRIPT = paste0(rscript, ".exe")), unset = r_unset, verbose = "-v")
+    say("Skipped cli/test-rave.R (neither macOS nor Windows)")
+  }
+  if (on_macos) {
+    run_files("cli", "^test-rave-cli[.]R$")
   }
 }
 
-# ---- launcher: launcher 2's Django tests -----------------------------------
-if (target == "launcher") {
+# ---- launcher: launcher/ in one R, then launcher 2's Django tests ------------
+if (wanted("launcher")) {
+  run_r("launcher/", "launcher")
   python <- Sys.getenv("RAVE_TEST_PYTHON")
   if (!nzchar(python)) {
     python <- "/Applications/rave/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python"
@@ -276,6 +265,32 @@ if (target == "launcher") {
     unlink(launcher_home, recursive = TRUE)
   } else {
     say(sprintf("Skipped launcher 2's Django tests: no Python at %s (set RAVE_TEST_PYTHON)", python))
+  }
+}
+
+# ---- macos: the files in macos/, one R each ---------------------------------
+if (wanted("macos")) {
+  if (on_macos) {
+    run_files("macos")
+  } else {
+    say("Skipped macos/ (not macOS)")
+  }
+}
+
+# ---- windows: Python's unittest in windows/ --------------------------------
+if (wanted("windows")) {
+  python <- Sys.getenv("RAVE_TEST_PYTHON")
+  if (!nzchar(python)) {
+    python <- "python"
+  }
+  if (!on_windows) {
+    say("Skipped windows/ (not Windows)")
+  } else if (!nzchar(Sys.which(python))) {
+    say("Skipped windows/ (no Python: set RAVE_TEST_PYTHON)")
+  } else {
+    say("windows/")
+    run_unittest("windows/", python, c("-B", "-m", "unittest", "discover", "-b", "-s", "installer/tests/windows"),
+                 set = c(r_set, RAVE_TEST_RSCRIPT = paste0(rscript, ".exe")), unset = r_unset, verbose = "-v")
   }
 }
 
