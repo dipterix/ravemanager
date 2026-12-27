@@ -3,6 +3,7 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
 ^LICENSE\.md$
+^BUGS\.md$
 ^_pkgdown\.yml$
 ^docs$
 ^pkgdown$

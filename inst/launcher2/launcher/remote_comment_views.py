@@ -75,6 +75,15 @@ def _dicts(value) -> list:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def _profile_choices(value) -> list:
+    """The profiles a server offers to choose from ({name, label, default}
+    each, as its launcher/auth.py profile_choices() gives them): the items
+    with a name, as text, and a flag."""
+    return [{"name": item["name"], "label": _str(item.get("label")) or item["name"],
+             "default": item.get("default") is True}
+            for item in _dicts(value) if _str(item.get("name"))]
+
+
 def _cell(value) -> str:
     return "" if value is None else str(value)
 
@@ -417,17 +426,25 @@ def report_file(request, server, pk):
 def reproduce(request, server, pk):
     """Reproduce on the server: a new RAVE session there of the token's
     account, with its own rules for the profile and the group, whose module
-    gets the comment's saved pipeline settings. An Action of kind
-    remote_reproduce waits until it runs; its toast names the job and where
-    the session runs. 202 {action, text, module}."""
+    gets the comment's saved pipeline settings; `profile` (a name the server
+    offered) goes on to it. An Action of kind remote_reproduce waits until
+    it runs; its toast names the job and where the session runs. 202
+    {action, text, module}; 409 {error, choices} when the server asks for
+    the profile, with the choices it gave."""
     try:
-        data = _client(request, server).comment_reproduce(pk)
+        data = _client(request, server).comment_reproduce(
+            pk, profile=request.POST.get("profile", "").strip())
     except RemoteError as error:
+        choices = _profile_choices(error.data.get("choices")) if error.status == 409 else []
+        if choices:
+            return JsonResponse({"error": f"{server}: {error.message}", "choices": choices},
+                                status=409)
         return _failed(server, error)
     job = _str(data.get("job"))
     if not JOB_ID.fullmatch(job):
         return _error(f"{server}: {NOT_A_JOB}", 502)
     comment = _str(data.get("comment_id"))
+    profile = _str(data.get("profile"))
     # Apps lists the new session under the server
     get_remote_cache().invalidate(request.user.get_username(), server)
     action = new_action(request.user, "remote_reproduce", job, [server, job, comment])
@@ -435,6 +452,6 @@ def reproduce(request, server, pk):
     return JsonResponse({
         "action": action.pk,
         "text": f"Starting a RAVE session on {server} with the settings of "
-                f"{comment or 'the comment'}...",
+                f"{comment or 'the comment'}" + (f" (profile: {profile})..." if profile else "..."),
         "module": _str(data.get("module")),
     }, status=202)

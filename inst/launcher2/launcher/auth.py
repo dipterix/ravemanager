@@ -203,14 +203,11 @@ def allowed_profiles(user) -> list[Profile]:
     return ordered
 
 
-def public_profiles(user) -> list[dict]:
-    """Safe list of profiles available to `user` for remote clients.
-
-    Exposes only `name`, `label`, and `default`, never filesystem paths or
-    internal profile details.
-    """
-    rows = allowed_profiles(user)
-    default_path = default_profile_for(user)
+def profile_choices(rows: list[Profile], default_path: str | None) -> list[dict]:
+    """`rows` as a client sees them, in their order: `name`, `label` and
+    `default` (whether the row's path is `default_path`) each, never a path.
+    A name is the profile's slug, with its kind in front (<kind>/<slug>)
+    when two rows share the slug."""
     slugs = [_profile_slug(row) for row in rows]
     counts: dict[str, int] = {}
     for slug in slugs:
@@ -224,6 +221,54 @@ def public_profiles(user) -> list[dict]:
             "default": bool(default_path and row.path == default_path),
         })
     return out
+
+
+def public_profiles(user) -> list[dict]:
+    """Safe list of profiles available to `user` for remote clients.
+
+    Exposes only `name`, `label`, and `default`, never filesystem paths or
+    internal profile details.
+    """
+    return profile_choices(allowed_profiles(user), default_profile_for(user))
+
+
+def reproduce_profiles(user, remote: bool = False) -> list[Profile]:
+    """The listed profiles `user` may start a Reproduce of a comment with,
+    in order (the Comments page, launcher/comment_views.py).
+
+    Through the REST API (`remote`), those of a remote start
+    (allowed_profiles()). On the pages: a superuser, every listed profile;
+    anyone else, none without an enabled group, else their own default
+    profile and the profiles of their enabled groups (by group name), as far
+    as they are listed. Unlike allowed_profiles(), the launcher's default
+    never stands in: a person with no default of their own whose groups name
+    no profile cannot start sessions, as on Apps (allowed_profile()).
+    """
+    if remote:
+        return allowed_profiles(user)
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", True):
+        return []
+    all_rows = list(Profile.objects.all())
+    if user.is_superuser:
+        return all_rows
+    groups = _enabled_user_groups(user)
+    if not groups:
+        return []
+    ordered: list[Profile] = []
+    seen_paths: set[str] = set()
+
+    def add(row: Profile | None) -> None:
+        if row is not None and row.path not in seen_paths:
+            seen_paths.add(row.path)
+            ordered.append(row)
+
+    own = UserSettings.objects.filter(user=user).first()
+    if own is not None and own.default_profile:
+        add(_match_profile(own.default_profile, all_rows))
+    for gs in groups:
+        if gs.profile:
+            add(_match_profile(gs.profile, all_rows))
+    return ordered
 
 
 def resolve_allowed_profile(user, wanted: str = "") -> str | None:

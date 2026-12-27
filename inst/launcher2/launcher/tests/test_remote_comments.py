@@ -23,12 +23,12 @@ from django.test import Client
 
 from launcher import actions, comments
 from launcher.actions import ActionRunner, action_toast, new_action, run_action
-from launcher.models import Action, CommentArchive, Toast
+from launcher.models import Action, Comment, CommentArchive, Session, Toast, UserSettings
 from launcher.rave import RaveCommand
 from launcher.remote_client import RemoteClient, RemoteError
 from launcher.tests.fakes import TINY_PNG, make_comment, page_messages
 from launcher.tests.test_comment_api import ApiCase
-from launcher.tests.test_comments import C1, C2, REMOTE, S_ALICE
+from launcher.tests.test_comments import C1, C2, DEFAULT, LAB, REMOTE, S_ALICE
 from launcher.tests.test_views import RecordingExecutor
 from launcher.tokens import UserRemoteStore
 
@@ -372,8 +372,8 @@ class BulkTests(RemoteCommentsCase):
             response = self.browser.post(f"/comments/remote/lab/{self.pk(C1)}/reproduce/")
         self.assertEqual(response.status_code, 202, response.content)
         data = response.json()
-        self.assertEqual(data["text"],
-                         f"Starting a RAVE session on lab with the settings of {C1}...")
+        self.assertEqual(data["text"], f"Starting a RAVE session on lab with the settings of "
+                                       f"{C1} (profile: lab (Application))...")
         self.assertEqual(data["module"], "power_explorer")
         cache.return_value.invalidate.assert_called_once_with("dave", "lab")
         # the server started it, as alice, from the client launcher's address
@@ -384,6 +384,35 @@ class BulkTests(RemoteCommentsCase):
         self.assertEqual((mine.kind, mine.target), ("remote_reproduce", "job-261216-170000-FFFF"))
         self.assertEqual(json.loads(mine.words), ["lab", "job-261216-170000-FFFF", C1])
         self.assertEqual(self.trip.asked[-1][2], 120.0)
+
+
+    def test_a_reproduce_the_server_asks_a_profile_for(self):
+        # on the server alice may use her own default and her group's, and
+        # the comment names no profile
+        Comment.objects.filter(session_id=S_ALICE).update(profile="")
+        Session.objects.filter(id=S_ALICE).update(profile="")
+        UserSettings.objects.create(user=self.alice, default_profile=DEFAULT)
+        url = f"/comments/remote/lab/{self.pk(C1)}/reproduce/"
+        response = self.browser.post(url)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {
+            "error": f"lab: The profile {C1} was made with is not known. Choose the profile "
+                     "for the new session: default, lab.",
+            "choices": [
+                {"name": "default", "label": "default (Application)", "default": True},
+                {"name": "lab", "label": "lab (Application)", "default": False}]})
+        self.assertEqual(Action.objects.count(), 0)
+        # the choice goes on to the server
+        with mock.patch("launcher.remote_comment_views.get_remote_cache"):
+            response = self.browser.post(url, {"profile": "lab"})
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()["text"], f"Starting a RAVE session on lab with the "
+                                                  f"settings of {C1} (profile: lab (Application))...")
+        self.assertEqual(self.fake.calls()[-1][0], f"--profile={LAB}")
+        # any other refusal of the server stays an error
+        response = self.browser.post(url, {"profile": "nope"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"error": "lab: Profile 'nope' is not available for alice."})
 
 
 class FakeServer:

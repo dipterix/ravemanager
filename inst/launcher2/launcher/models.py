@@ -277,7 +277,10 @@ class Comment(models.Model):
     vanilla), `relpath` its folder below it: <session id>/<comment id>.
     `user` and `group` are those of its session when the index first found
     that session among the launcher's, and stay after the session is deleted;
-    a comment whose session the launcher never knew has neither. `tags` is a
+    a comment whose session the launcher never knew has neither. `profile` is
+    the path of the profile its session ran with (Session.profile), kept the
+    same way, so that Reproduce starts with it after the session is gone; ""
+    when the session named none, or the launcher never knew it. `tags` is a
     JSON list; `tags_text` holds the same tags, each between line breaks, so
     that "has all of these tags" is a question SQLite answers. `subject_key`
     is the key the module stamped the comment with (shidashi's digest of the
@@ -300,6 +303,7 @@ class Comment(models.Model):
         related_name="+")
     group = models.ForeignKey(
         Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    profile = models.TextField(blank=True)
     author = models.TextField(blank=True)
     created_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)

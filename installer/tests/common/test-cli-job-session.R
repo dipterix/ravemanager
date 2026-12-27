@@ -1294,10 +1294,12 @@ test_that("a start without the marker fails after the marker wait", {
   fx <- js_fixture()
   asNamespace("withr")$local_envvar(FAKE_RAVE_START = "nomarker")
   job <- js_make_job(fx, c(port = as.character(free_port())))
-  expect_false(js_run(fx, job, marker_wait = 1))
+  # Long enough for its R to run by then, also on a slow computer: on Windows
+  # the stand-in for `rave` leaves an R that starts later behind
+  expect_false(js_run(fx, job, marker_wait = 5))
   record <- ravemanager:::job_read(job, fx$paths)
   id <- record[["SessionId"]]
-  expect_identical(record[["Error"]], "its process did not start RAVE within 1 s")
+  expect_identical(record[["Error"]], "its process did not start RAVE within 5 s")
   expect_identical(js_server(fx$paths, id)[c("Status", "ExitStatus", "Job")],
                    c(Status = "failed", ExitStatus = "", Job = job))
   # Its process, without the marker but with the session id, was stopped

@@ -62,6 +62,13 @@ class CiTests(ScratchTestCase):
                 for option in re.findall(r" (--[a-z-]+)", command):
                     self.assertIn(f"  {option} ", usage, file.name)
 
+    def test_the_tests_workflow_runs_every_part(self):
+        starter = (CHECKOUT / "installer" / "tests" / "starter.R").read_text(encoding="utf-8")
+        folders = re.findall(r'"(\w+)"', re.search(r"(?m)^folders <- c\((.*)\)$", starter)[1])
+        text = (WORKFLOWS / "windows-installer-tests.yaml").read_text(encoding="utf-8")
+        parts = re.search(r"(?m)^\s+part: \[(.*)\]$", text)[1].split(", ")
+        self.assertEqual(sorted(parts), sorted({*folders, "launcher"} - {"macos"}))
+
     def test_rscript_gets_no_code_of_several_lines(self):
         # R's bin/Rscript.exe, the one on the runner's PATH, crashes on it (R 4.6)
         for file in WORKFLOWS.glob("windows-installer*.yaml"):

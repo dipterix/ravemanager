@@ -239,7 +239,8 @@ nothing.
 
 [windows-installer-tests.yaml](../../.github/workflows/windows-installer-tests.yaml) runs the offline
 tests with each push to `main` or to a pull request that changes the installer, ravemanager or the
-launcher.
+launcher. Each part has a runner of its own (`common`, `cli`, `windows` and `launcher`; see "Tests"), so
+that they run at the same time and one that stops does not keep the others from running.
 
 test_install.py also runs on a computer in use, with a trial setup (`--id=`); its header says how.
 
@@ -252,7 +253,8 @@ python -B -m unittest discover -s installer/tests/windows
 ```
 
 The starter runs all of them on Windows: `installer/tests/common` (ravemanager and the build's R
-helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/windows`:
+helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/windows`. `installer cli`
+runs only the tests in that folder. In `windows`:
 
 | File | What it tests |
 | --- | --- |
@@ -262,6 +264,11 @@ helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/window
 | test_setup.py | the setup program with small files: install, update, refusal, failure, parts, uninstall |
 | test_app.py | stage app, and RAVE-launcher.exe with a stand-in for `rave`, on a desktop that nobody sees |
 | test_ci.py | what the workflows and the install test share with the rest |
+
+At its end the starter names the tests that failed. It also ends the programs that a test left running,
+and names them. On GitHub it stops a part after 40 minutes, and what it has to say about a part is an
+annotation on the run's page, which can be read without signing in: the tests that failed, the one that
+ran when the part was stopped, and the programs that ran on.
 
 All are offline, in scratch folders below `%TEMP%`, and change nothing of the account. Those in
 `windows` need a `%TEMP%` whose path has only plain letters and digits, as a build folder's has: when

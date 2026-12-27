@@ -186,11 +186,12 @@ jc_kill <- function(paths, needles = character()) {
 
 # A bash that sleeps, in a process group of its own, with `words` on its
 # command line (`/bin/bash -c sleep 60; exit 0 <words>`): a stand-in for a
-# process whose command line holds them. On Windows it is a Python.
+# process whose command line holds them. On Windows it is a Python, for longer:
+# there each look at the processes takes seconds on a slow computer.
 jc_double <- function(words) {
   process <- asNamespace("processx")$process
   if (test_on_windows()) {
-    return(process$new(test_python(), c("-c", "import time; time.sleep(60)", words)))
+    return(process$new(test_python(), c("-c", "import time; time.sleep(300)", words)))
   }
   process$new("/bin/bash", c("-c", "sleep 60; exit 0", words))
 }
@@ -524,17 +525,16 @@ test_that("job delete removes a session folder only by its name, and the job's f
   # A session folder that cannot be removed keeps the job's folder, so the
   # session stays listed and can be deleted again
   id2 <- jc_session_id(2)
-  locked <- file.path(base, "locked sessions")
-  path2 <- jc_session(paths, locked, id2, c(Status = "stopped"))
+  path2 <- jc_session(paths, file.path(base, "locked sessions"), id2, c(Status = "stopped"))
   job2 <- jc_job(paths, "rave_session", SessionId = id2, SessionPath = path2, Pid = "900022",
                  StopRequested = stopped_at)
-  unlock <- lock_folder(locked)
+  release <- keep_folder(path2)
   expect_identical(ravemanager:::job_delete(job2, paths, table),
                    list(ok = FALSE, text = sprintf("Could not delete %s.", path2)))
   expect_true(dir.exists(path2))
   expect_false(dir.exists(ravemanager:::session_log_dir(id2, paths)))
   expect_true(dir.exists(ravemanager:::job_dir(job2, paths)))
-  unlock()
+  release()
   expect_identical(ravemanager:::job_delete(job2, paths, table), list(ok = TRUE, text = paste("Deleted", job2)))
   expect_false(any(dir.exists(c(path2, ravemanager:::job_dir(job2, paths)))))
 })

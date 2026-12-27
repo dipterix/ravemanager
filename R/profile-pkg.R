@@ -50,7 +50,7 @@ resolve_profile_path <- function(profile_name) {
 # first: `read.dcf()` skips them itself only from R 4.6.0 on, and an older
 # `read.dcf()` stops at them.
 read_dcf_record <- function(path) {
-  lines <- readLines(path, warn = FALSE)
+  lines <- read_record_lines(path)
   con <- textConnection(lines[!startsWith(lines, "#")])
   on.exit(close(con), add = TRUE)
   records <- read.dcf(con)

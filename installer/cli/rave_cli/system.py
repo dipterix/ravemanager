@@ -62,6 +62,20 @@ def full_path(path):
     return path if path.startswith("/") else f"{os.getcwd()}/{path}"
 
 
+def read_record(path):
+    """The text of a record that R may be replacing at this moment, when Windows refuses
+    to open it: there it is tried again for up to a second (R's read_record_lines())."""
+    end = time.monotonic() + (1 if WINDOWS else 0)
+    while True:
+        try:
+            with open(path, encoding="utf-8", errors="surrogateescape") as file:
+                return file.read()
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+        time.sleep(0.01)
+
+
 def _app_folder(variable, name):
     """%LOCALAPPDATA% or %APPDATA%, or its usual place."""
     return plain_path(os.environ.get(variable, "")) or f"{home()}/AppData/{name}"

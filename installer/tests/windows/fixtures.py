@@ -111,8 +111,11 @@ class ScratchTestCase(unittest.TestCase):
 
     def setUp(self):
         self.scratch = Path(tempfile.mkdtemp(prefix="rt-")).resolve()
-        self.addCleanup(postinstall.remove_tree, self.scratch)
+        self.addCleanup(self.remove_scratch)
         self.home = self.scratch / "home dir"
+
+    def remove_scratch(self):
+        postinstall.remove_tree(self.scratch)
 
     def run_program(self, words, **variables):
         """Runs a program to its end: its .returncode, .stdout and .stderr, as text."""

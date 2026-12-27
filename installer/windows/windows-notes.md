@@ -108,7 +108,9 @@ Tried on Windows 11 with R 4.5.2 and 4.6.2, Python 3.14.11 and Inno Setup 6.7.1.
    none: format v2 needs no program (item 6).
 7. Replacing an open file (item 19): with two readers at 20 reads a second 1% of the renames
    failed at first, and all worked within 18 ms; with four readers that never pause, within one
-   second. `replace_file()` tries for up to 3 seconds.
+   second. `replace_file()` tries for up to 3 seconds. A reader can be refused too, at the moment of
+   the rename: one that never paused was, 21 times in 216 renames, and R then took the record for an
+   empty one. `read_record_lines()` tries for up to a second, as `read_record()` of `rave` does.
 8. Folder links (item 18): `Sys.junction()` works without an administrator, `file.symlink()` does
    not. `Sys.readlink()` gives "" for a junction; `normalizePath()` gives its target. On an
    existing link `Sys.junction()` makes a new link inside the old target and returns TRUE. So:
@@ -280,7 +282,7 @@ as it was. The Windows sides were written on 2026-12-26, all but HTTPS, which is
 | 16 Processes | | `ps_value()`, `ps_lines()`, `process_table()`, `process_command_table()`, `port_owner()`, `port_is_closed()`, `send_signal()`, `session_process_pid()` |
 | 17 Starting R | | `rscript_program()`, `keep_output_private()` |
 | 18 Profile tools | | `read_folder_link()`, `is_dead_link()`, `link_folder()`, `copy_tree()`, `run_plain_r()` |
-| 19 State files | `replace_file()` | `replace_file()`, `remove_folder()` |
+| 19 State files | `replace_file()` | `replace_file()`, `read_record_lines()`, `remove_folder()` |
 | Replacing packages in use | `can_replace_loaded_packages()` | `can_replace_loaded_packages()`, `update_package_type()`, `pak_install()` |
 
 Done on macOS with the helpers, nothing more needed there:
@@ -327,7 +329,19 @@ Done with the Windows sides (2026-12-26):
 - The tests' home, `%LOCALAPPDATA%` and `%APPDATA%` are scratch folders (`setup-home.R`,
   `home_vars()`), so the account's RAVE is neither read nor changed. A test of the default home
   replaces `windows_documents()`, because the registry names the real Documents folder.
-- `chmod` does nothing on Windows: `lock_folder()` closes a folder with `icacls`.
+- `chmod` does nothing on Windows: `lock_folder()` closes a folder with `icacls`. That keeps files
+  from being written, for every account. It may not keep folders from being made, renamed or
+  deleted: when an administrator's Git Bash starts a program, as on GitHub's runner, it switches on
+  the right to restore files (`SeRestorePrivilege`), and Windows then does not ask the rules of a
+  folder for these. RAVE is right to say "Deleted <session>" there, because the folder is gone; only
+  a test that expects a refusal fails, as it would for root on a Mac. So a test in which a folder
+  must stay uses `keep_folder()`, which holds a file in it open, and one in which a folder cannot be
+  made uses a path inside a file.
+- R's `system2()` waits for more than the program it starts: also for every program below that one
+  which was started with processx and `cleanup = FALSE`, as RAVE starts its jobs and sessions. When
+  a test fails and leaves such a stand-in running, `system2()` comes back only when that one ends.
+  So `starter.R` starts each part with processx, waits for that program alone, and then ends what
+  its tests left (found with `ps::ps_mark_tree()`) and names it.
 - `installer/tests/cli/` tests both `rave`s with the same tests. `RAVE_TEST_COMMAND` names the
   one to test: `python` (the front) or `bash` (the script, on macOS only).
 - The tests' dead proxy is a small server on Windows, which closes every connection at once: a
@@ -707,6 +721,10 @@ administrator can allow it.
 5. Jobs, sessions and updates with that front. Done.
 6. The build: `installer/windows/build.py`. Done.
 7. The setup program (items 20 and 21). Done.
-8. CI, and `installer/windows/README.md`. Written. The tests' workflow ran on the pull request and
-   stopped before the first test, because of a mistake in the workflow (corrected since). The
-   build's workflow has not run yet.
+8. CI, and `installer/windows/README.md`. Written. The tests' workflow has not passed yet. On the
+   pull request it first stopped before the first test, because of a mistake in the workflow. Then a
+   test that locks a folder failed (see "Tests on Windows"), and the run still went on at its limit
+   of 90 minutes, while all the tests take 25 minutes on a developer's computer. What it waited for
+   is not known; most likely for a program that a failed test had left running. Now the starter ends
+   such programs, stops a part after 40 minutes and names the test that ran, and each part has a
+   runner of its own. The build's workflow has not run yet.

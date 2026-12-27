@@ -132,10 +132,12 @@ path_start <- function() {
   if (test_on_windows()) "a drive, as in C:/" else "/"
 }
 
-# Makes `folder` one that this account cannot write into, until the test that
-# calls this ends or calls the function this gives: nothing can be made,
-# renamed or removed in it. Skips the test for an account that can write
-# anywhere (root).
+# Makes `folder` one that this account cannot write files into, until the test
+# that calls this ends or calls the function this gives. Skips the test for an
+# account that can write anywhere (root). It does not keep a folder from being
+# made, renamed or removed in there: on Windows an administrator's program may
+# do that whatever the rights say, as those that Git Bash starts on GitHub do.
+# keep_folder() is for that, and a path in a file, which no account can make.
 lock_folder <- function(folder, env = parent.frame()) {
   if (test_on_windows()) {
     # *S-1-1-0 is everyone, in every language. The second rule is for what is
@@ -153,6 +155,46 @@ lock_folder <- function(folder, env = parent.frame()) {
   asNamespace("withr")$defer(unlock(), envir = env)
   testthat::skip_if(file.access(folder, 2L) == 0L, "running as a user who can write anywhere")
   invisible(unlock)
+}
+
+# Makes `folder` one that cannot be removed, until the test that calls this
+# ends or calls the function this gives: on Windows a file in it stays open,
+# elsewhere the folder it is in is locked
+keep_folder <- function(folder, env = parent.frame()) {
+  if (!test_on_windows()) {
+    return(lock_folder(dirname(folder), env))
+  }
+  open <- file(file.path(folder, "in use"), "w")
+  release <- function() {
+    if (!is.null(open)) {
+      close(open)
+      open <<- NULL
+    }
+  }
+  asNamespace("withr")$defer(release(), envir = env)
+  invisible(release)
+}
+
+# A program that has the file `path` for itself for `seconds`, on Windows: no
+# other one can open it, as at the moment another file takes its place. Back
+# once it has.
+hold_alone <- function(path, seconds) {
+  code <- c(
+    "import ctypes, sys, time",
+    "create = ctypes.WinDLL('kernel32').CreateFileW",
+    "create.restype = ctypes.c_void_p",
+    "handle = create(sys.argv[1], 0x80000000, 0, None, 3, 0, None)",
+    "print('no' if handle == ctypes.c_void_p(-1).value else 'held', flush=True)",
+    "time.sleep(float(sys.argv[2]))"
+  )
+  process <- asNamespace("processx")$process$new(
+    test_python(), c("-I", "-c", paste(code, collapse = "\n"), path, seconds), stdout = "|"
+  )
+  process$poll_io(30000)
+  if (!identical(process$read_output_lines(), "held")) {
+    stop("cannot hold ", path)
+  }
+  process
 }
 
 # A program that prints `text`, whatever its arguments: <dir>/<name>, or
@@ -308,11 +350,12 @@ free_port <- function() {
   stop("no free port")
 }
 
-# R code for a child that answers every request with `HTTP/1.0 200`
+# R code for a child that answers every request with `HTTP/1.0 200`, once it has
+# read all of it (closed before that, Windows may drop the answer)
 http_server_code <- function(port) {
   sprintf(paste0(
     "srv <- serverSocket(%d); repeat { con <- socketAccept(srv, blocking = TRUE, open = 'r+'); ",
-    "try(readLines(con, n = 1), silent = TRUE); ",
+    "try(while (any(nzchar(readLines(con, n = 1)))) NULL, silent = TRUE); ",
     "try({ writeLines(c('HTTP/1.0 200 OK', ''), con, sep = '\\r\\n'); flush(con) }, silent = TRUE); ",
     "close(con) }"
   ), port)
@@ -335,12 +378,12 @@ http_server_code <- function(port) {
 #   `Rscript --no-init-file -e "# rave-pkg-start:test" -e
 #   "<http_server_code(n)>" --args start --session <id>`, an R that looks
 #   like a RAVE session; with FAKE_RAVE_START=exit it exits 3, =silent runs
-#   the marked R without listening, =nomarker runs the server without the
-#   marker line. On Windows, which has no exec, that R is its child. First it
-#   adds $FAKE_RAVE_WARN, when set, as a line to the file RAVE_WARNING_FILE
-#   names, as bin/rave adds the warnings of `rave start` there, and writes
-#   RAVE_SESSION_OWNER, as it got it, to the file $FAKE_RAVE_ENV_FILE names,
-#   when set;
+#   the marked R without listening (for 5 minutes, should its test not stop
+#   it), =nomarker runs the server without the marker line. On Windows, which
+#   has no exec, that R is its child. First it adds $FAKE_RAVE_WARN, when set,
+#   as a line to the file RAVE_WARNING_FILE names, as bin/rave adds the
+#   warnings of `rave start` there, and writes RAVE_SESSION_OWNER, as it got
+#   it, to the file $FAKE_RAVE_ENV_FILE names, when set;
 # - any other words: appends them to $FAKE_RAVE_TRACE when set, prints `ran
 #   <words>`, sleeps ${FAKE_RAVE_SLEEP:-0} s and exits ${FAKE_RAVE_STATUS:-0}.
 fake_rave <- function(dir) {
@@ -419,7 +462,7 @@ fake_rave <- function(dir) {
     "  [ -z \"${FAKE_RAVE_ENV_FILE:-}\" ] || printf '%s\\n' \"${RAVE_SESSION_OWNER-<unset>}\" >\"$FAKE_RAVE_ENV_FILE\"",
     "  case \"${FAKE_RAVE_START:-}\" in",
     "    exit) exit 3 ;;",
-    "    silent) exec \"$rscript\" --no-init-file -e \"$marker\" -e 'repeat Sys.sleep(1)' --args start --session \"$session\" ;;",
+    "    silent) exec \"$rscript\" --no-init-file -e \"$marker\" -e 'Sys.sleep(300)' --args start --session \"$session\" ;;",
     "    nomarker) exec \"$rscript\" --no-init-file -e \"${server//@PORT@/$port}\" --args start --session \"$session\" ;;",
     "  esac",
     "  exec \"$rscript\" --no-init-file -e \"$marker\" -e \"${server//@PORT@/$port}\" --args start --session \"$session\"",

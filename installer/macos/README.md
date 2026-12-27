@@ -2969,7 +2969,8 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   of `cli/` and `macos/` in an R of its own. On macOS `cli/` runs twice, for the script and
   for the command in Python (`RAVE_TEST_COMMAND`, `bash` or `python`). `macos/` runs on macOS
   only and `windows/` on Windows only, the others on both (see
-  `installer/windows/windows-notes.md`, "Tests on Windows"). The R tests' stand-ins need
+  `installer/windows/windows-notes.md`, "Tests on Windows"). With names of folders after
+  `installer`, only the tests in those run. The R tests' stand-ins need
   Python 3: `RAVE_TEST_PYTHON`, else the `python3` on `PATH`; without it their tests are
   skipped. `npm run test:launcher` (or
   `Rscript installer/tests/starter.R launcher`) runs `common/test-launcher*.R`, then
@@ -2979,8 +2980,13 @@ icon); and the workflows `.github/workflows/macos-installer.yaml` and
   (skipped when neither exists). The starter runs the R tests offline (dead proxy), with
   `NOT_CRAN=true` and without `TEST_INSTALLATION`, after installing this checkout into a
   temporary library that comes first in `R_LIBS` and that `RAVE_TEST_LIBRARY` names, for the
-  tests that start R processes of their own; R's library is not touched. It names what
-  failed and ends with status 1.
+  tests that start R processes of their own; R's library is not touched. Every part runs to
+  its end, the R tests through `part.R`, whatever fails (testthat alone would stop after the
+  file with the 10th failure). Then the starter names the tests that failed, with the first
+  lines of what each says, and ends with status 1. It also ends the programs that the tests of
+  a part left running, and names them. On GitHub it stops a part after 40 minutes, and writes an
+  annotation of the run for each part that failed, with the test that ran when it was stopped:
+  everyone can read those, while a job's log needs a sign-in.
   One file: `testthat::test_file("installer/tests/macos/<file>")`.
 - ravemanager's own tests (`tests/testthat`, the ones R CMD check runs):
   `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The workflow

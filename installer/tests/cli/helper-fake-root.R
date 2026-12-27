@@ -470,9 +470,23 @@ fake_root_path <- function(fx) {
 # is also R's. With `split = TRUE` it also returns stdout and stderr apart,
 # byte for byte (but Windows' line ends read "\n"); `stdin` then names a file
 # for its standard input. A run that takes more than `timeout` seconds is
-# stopped, with status 124.
+# stopped, with status 124; without a `timeout` of its own that is an error,
+# which names the programs that ran then (on Windows) and what it printed last.
 run_rave <- function(fx, args = character(), env = character(),
-                     command = fx$script, timeout = 600, split = FALSE, stdin = "") {
+                     command = fx$script, timeout = 180, split = FALSE, stdin = "") {
+  res <- run_rave_within(fx, args, env, command, timeout, split, stdin)
+  if (missing(timeout) && res$status == 124L) {
+    printed <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
+    stop(paste(c(
+      sprintf("rave %s was stopped after %g seconds.", paste(args, collapse = " "), timeout),
+      if (length(fake_root_state$stopped)) c("These programs ran below it:", fake_root_state$stopped),
+      "It printed last:", utils::tail(printed[nzchar(printed)], 5L)
+    ), collapse = "\n"), call. = FALSE)
+  }
+  res
+}
+
+run_rave_within <- function(fx, args, env, command, timeout, split, stdin) {
   user <- Sys.info()[["user"]]
   vars <- c(
     home_vars(fx$home),
@@ -542,7 +556,7 @@ run_rave <- function(fx, args = character(), env = character(),
   )
 }
 
-# run_rave() on Windows, where the tests' Python runs `command`
+# run_rave_within() on Windows, where the tests' Python runs `command`
 run_rave_on_windows <- function(fx, command, args, vars, timeout, split, stdin) {
   files <- file.path(fx$tmp, basename(tempfile(c("stdout-", "stderr-"))))
   process <- processx::process$new(
@@ -552,6 +566,7 @@ run_rave_on_windows <- function(fx, command, args, vars, timeout, split, stdin) 
   process$wait(timeout * 1000)
   status <- if (process$is_alive()) 124L else process$get_exit_status()
   if (status == 124L) {
+    fake_root_state$stopped <- programs_below(process$get_pid())
     kill_process_group(process$get_pid())
   }
   out <- read_text(files[[1]])
@@ -560,6 +575,16 @@ run_rave_on_windows <- function(fx, command, args, vars, timeout, split, stdin) 
     list(status = status, output = if (split) paste0(out, err) else sub("\n$", "", out), pid = process$get_pid()),
     if (split) list(stdout = out, stderr = err)
   )
+}
+
+# The command lines of the programs that the process `pid` started, and those
+# started, on Windows; of a long one the two ends
+programs_below <- function(pid) {
+  tryCatch(vapply(ps::ps_children(ps::ps_handle(pid), recursive = TRUE), function(program) {
+    line <- gsub("[[:space:]]+", " ", paste(ps::ps_cmdline(program), collapse = " "))
+    size <- nchar(line)
+    if (size > 200L) paste(substr(line, 1L, 60L), "...", substr(line, size - 130L, size)) else line
+  }, ""), error = function(e) character())
 }
 
 # The text of a file, with "\n" for Windows' line ends

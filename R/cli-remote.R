@@ -1363,16 +1363,26 @@ remote_comment_report <- function(target, words, options, ctx) {
   0L
 }
 
-# `reproduce <comment>`: a new RAVE session of the token's account on the
-# server with the comment's saved pipeline settings; it starts in the
-# background (`rave remote job wait <job>` waits for it)
+# `reproduce <comment> [--profile=<name>]`: a new RAVE session of the
+# token's account on the server with the comment's saved pipeline settings,
+# and the profile the comment's session ran with when the server knows it
+# and the account may use it; else --profile, one of the account's profiles
+# (`rave remote profile list`), else the account's only one. When the
+# account has several and none is given, the server refuses and its error
+# names them. It starts in the background (`rave remote job wait <job>`
+# waits for it)
 remote_comment_reproduce <- function(target, words, options, ctx) {
-  cli_allow(options, remote_target_opts, "remote comment reproduce")
+  cli_allow(options, c(remote_target_opts, "profile"), "remote comment reproduce")
   if (length(words) != 1L) {
-    stop("Usage: rave remote --remote=<name> comment reproduce <comment>", call. = FALSE)
+    stop("Usage: rave remote --remote=<name> comment reproduce <comment> [--profile=<name>]", call. = FALSE)
   }
+  # a JSON object, also with no field ({}): the server reads its fields
+  body <- structure(list(), names = character())
+  profile <- command_option(options, "profile")
+  if (!nzchar(profile)) profile <- ctx$profile_given %||% ""
+  if (nzchar(profile)) body$profile <- profile
   res <- remote_http(target, "POST", sprintf("/api/v1/comments/%s/reproduce/", remote_comment_ident(words[[1]])),
-                     body = list(), timeout = 120)
+                     body = body, timeout = 120)
   if (ctx$json) {
     cli_out(cli_json(res))
   } else {

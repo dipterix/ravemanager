@@ -31,7 +31,10 @@ is gone loses its row; when a whole root (or a session's folder) cannot be
 listed, its rows stay, so that a drive that is not connected takes nobody's
 archive marks away. A row's owner and group are those of its session among
 the launcher's (Session), taken when the index first finds that session and
-kept from then on; a vanilla comment is the owner's. The indexer's thread
+kept from then on; a vanilla comment is the owner's. Its profile, the one its
+session ran with (Session.profile), is kept the same way, for Reproduce: a
+row that has none gets it at any scan while its session names one (also a
+row indexed before rows kept profiles). The indexer's thread
 scans when the launcher starts and then every EVERY seconds; the page's
 Update scans at once.
 
@@ -321,6 +324,12 @@ def _listing(root):
     return found, unread
 
 
+def _session_profiles() -> dict:
+    """{session id: profile path} of the launcher's sessions that name the
+    profile they ran with."""
+    return dict(Session.objects.exclude(profile="").values_list("id", "profile"))
+
+
 def _owners(source: str) -> dict:
     """{session id: (user id, group id)} of the sessions whose comments have
     an owner. The launcher's comments: its sessions with a user. Vanilla
@@ -374,28 +383,43 @@ def _scan_source(source: str, root: Path, summary: dict) -> None:
     gone_set = set(gone)
     orphans = [row for row in existing.values()
                if row.user_id is None and row.pk not in gone_set]
-    if not (new or changed or gone or orphans):
+    # rows without a profile whose session names one now: they keep it
+    profiles = _session_profiles()
+    unfilled = [row for row in existing.values()
+                if not row.profile and row.pk not in gone_set and row.session_id in profiles]
+    if not (new or changed or gone or orphans or unfilled):
         return
     owners = _owners(source)
     orphan_ids = {row.pk for row in orphans}
+    unfilled_ids = {row.pk for row in unfilled}
     with transaction.atomic():
         for row in [*new, *orphans]:
             owner = owners.get(row.session_id, owners.get(None))
             if owner is not None:
                 row.user_id, row.group_id = owner
+        for row in [*new, *unfilled]:
+            row.profile = profiles.get(row.session_id, "")
         if new:
             Comment.objects.bulk_create(new)
+
+        def kept(row) -> list:
+            # what an orphan or an unfilled row took above
+            fields = []
+            if row.pk in orphan_ids and row.user_id is not None:
+                fields.extend(("user", "group"))
+            if row.pk in unfilled_ids:
+                fields.append("profile")
+            return fields
+
         for row, values in changed:
             for name, value in values.items():
                 setattr(row, name, value)
-            fields = [*values, "indexed"]
-            if row.pk in orphan_ids and row.user_id is not None:
-                fields.extend(("user", "group"))
-            row.save(update_fields=fields)
+            row.save(update_fields=[*values, "indexed", *kept(row)])
         saved = {row.pk for row, _ in changed}
-        for row in orphans:
-            if row.user_id is not None and row.pk not in saved:
-                row.save(update_fields=["user", "group"])
+        for row in {row.pk: row for row in [*orphans, *unfilled]}.values():
+            fields = kept(row)
+            if fields and row.pk not in saved:
+                row.save(update_fields=fields)
         for start in range(0, len(gone), 500):
             Comment.objects.filter(pk__in=gone[start:start + 500]).delete()
     summary["added"] += len(new)

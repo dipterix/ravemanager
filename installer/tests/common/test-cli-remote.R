@@ -404,4 +404,28 @@ test_that("comment update and reproduce ask the server", {
   expect_equal(got$out[[1]], "Starting a RAVE session with the settings of comment-261222T113332-bksp...")
   expect_true("Job: job-261225-090000-ABCD" %in% got$out)
   expect_equal(asked$calls[[2]]$timeout, 120)
+  # no profile given: a JSON object with no field, which the server reads
+  expect_equal(as.character(ravemanager:::cli_json(asked$calls[[2]]$body)), "{}")
+})
+
+test_that("comment reproduce sends --profile, and shows the server's choices without it", {
+  started <- list(job = "job-261225-090000-ABCD", status = "starting", session_id = "", url = "",
+                  text = "Starting a RAVE session with the settings of comment-261222T113332-bksp (profile: lab)...")
+  asked <- remote_comment_fixture(list(
+    "POST /api/v1/comments/12/reproduce/" = function(path, body) {
+      if (is.null(body$profile)) {
+        return(paste("The profile comment-261222T113332-bksp was made with is not known.",
+                     "Choose the profile for the new session: default, lab."))
+      }
+      started
+    }
+  ))
+  got <- run_remote_comment("reproduce", "12")
+  expect_equal(got$status, 1L)
+  expect_match(got$err, "Choose the profile for the new session: default, lab.", fixed = TRUE)
+  got <- run_remote_comment("reproduce", "12", "--profile=lab")
+  expect_equal(got$status, 0L, info = got$err)
+  expect_equal(asked$calls[[2]]$body, list(profile = "lab"))
+  expect_equal(got$out[[1]], started$text)
+  expect_true("Job: job-261225-090000-ABCD" %in% got$out)
 })

@@ -1070,6 +1070,24 @@ replace_file <- function(from, to, within = 3) {
   file.rename(from, to)
 }
 
+# The lines of the text file `path`, a record that replace_file() may be
+# replacing: at that moment Windows refuses to open it, so there it is tried
+# again for up to `within` seconds, as long as it is there. Else a job or a
+# session would look for a moment as if it had no record.
+read_record_lines <- function(path, within = 1) {
+  if (on_windows()) {
+    deadline <- Sys.time() + within
+    while (file.exists(path) && !dir.exists(path) && Sys.time() < deadline) {
+      lines <- tryCatch(suppressWarnings(readLines(path, warn = FALSE)), error = function(e) NULL)
+      if (!is.null(lines)) {
+        return(lines)
+      }
+      Sys.sleep(0.01)
+    }
+  }
+  readLines(path, warn = FALSE)
+}
+
 # Deletes the folder `path` with what is in it, and tells whether it is gone.
 # Windows refuses a file that a program has open, also one that is just ending
 # (a session that was stopped a moment ago), so there it is tried again for up

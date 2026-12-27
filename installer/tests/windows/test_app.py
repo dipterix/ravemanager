@@ -2,6 +2,7 @@
 of `rave`, the windows are on a desktop that nobody sees (installer/windows/desktop.py), and the addresses for the
 web browser go into a file (/define:TRIAL)."""
 
+import contextlib
 import os
 import re
 import shutil
@@ -112,6 +113,12 @@ class WindowTests(ScratchTestCase):
         self.desktop = Desktop()
         self.addCleanup(self.desktop.__exit__)
 
+    def remove_scratch(self):
+        """The web view's own programs, which have files in this folder open, have a low priority: on a busy computer
+        they can take minutes to end. The folder stays in %TEMP% then."""
+        with contextlib.suppress(OSError):
+            super().remove_scratch()
+
     def start(self, page=True, **variables):
         """Starts the program, and waits until it shows the launcher's page."""
         window = self.desktop.start(self.root / "RAVE-launcher.exe", {**self.variables, **variables})
@@ -158,13 +165,16 @@ class WindowTests(ScratchTestCase):
         # A second start shows the window that there is
         self.assertEqual(self.start(page=False).status(20), 0)
         self.assertEqual((window.said().count("rave launcher"), window.status()), (1, None))
-        page = window.page()
+        lock = self.home / "AppData" / "Local" / "RAVE" / "UserPreferences" / "RAVE-launcher" / "EBWebView" / "lockfile"
+        self.assertTrue(lock.exists())  # as long as the web view runs
+        page, closed = window.page(), time.monotonic()
         window.close()
         self.assertEnds(window)
+        # It ends after the web view, unless that takes longer than it waits
+        waits = int(re.search(r"WhenAny\(webEnded, Task\.Delay\((\d+)\)\)", SOURCE)[1]) / 1000
+        self.assertTrue(time.monotonic() - closed > waits or not lock.exists())
         self.assertIn("\nCtrl+C\n", window.said())
         self.assertEqual(answer(page), 0)
-        # Nothing uses the account's folder any more
-        shutil.rmtree(self.home / "AppData" / "Local" / "RAVE")
         self.assertEqual(try_window(self.root / "RAVE-launcher.exe", self.variables)[0], "")
 
     def test_it_can_be_closed_before_the_page_is_there_and_opened_again_at_once(self):

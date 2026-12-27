@@ -519,8 +519,8 @@ test_that("session_delete() keeps the job when a session folder remains, and rem
   job <- ravemanager:::job_create("rave_session", fields = c(SessionId = id), paths = paths,
                                   time = as.POSIXct("2026-12-16 14:00:00"))
   profiles <- data.frame(path = profile$path)
-  # The session folder cannot go: its parent cannot be written to
-  restore <- lock_folder(profile$sessions)
+  # The session folder cannot go
+  restore <- keep_folder(folder)
   res <- ravemanager:::session_delete(id, paths, sc_table(), profiles)
   expect_false(res$ok)
   expect_identical(res$text, sprintf("Could not delete %s.", folder))

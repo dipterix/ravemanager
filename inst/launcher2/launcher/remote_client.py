@@ -37,12 +37,15 @@ DOWNLOAD_TIMEOUT = 1800.0
 
 
 class RemoteError(Exception):
-    """A failed request to a remote RAVE launcher."""
+    """A failed request to a remote RAVE launcher: `status` is the HTTP
+    status of an error answer, `data` the JSON object it held ({} for
+    none)."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, data: dict | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
+        self.data = data if isinstance(data, dict) else {}
 
 
 def _is_loopback_or_link_local(hostname: str) -> bool:
@@ -151,13 +154,15 @@ class RemoteClient:
             except (OSError, http.client.HTTPException):
                 raw = ""
             msg = ""
+            parsed = None
             try:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict) and parsed.get("error"):
                     msg = str(parsed["error"])
             except ValueError:
                 pass
-            raise RemoteError(msg or f"Remote server returned HTTP {error.code}.", error.code) from error
+            raise RemoteError(msg or f"Remote server returned HTTP {error.code}.", error.code,
+                              parsed) from error
         except urllib.error.URLError as error:
             raise RemoteError(f"Could not reach remote server: {error.reason}") from error
         except (OSError, http.client.HTTPException) as error:
@@ -251,8 +256,9 @@ class RemoteClient:
         return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/reply/", payload,
                              timeout=WRITE_TIMEOUT)
 
-    def comment_reproduce(self, ident) -> dict:
-        return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/reproduce/", {},
+    def comment_reproduce(self, ident, profile: str = "") -> dict:
+        payload = {"profile": profile} if profile else {}
+        return self._request("POST", f"/api/v1/comments/{_quoted(ident)}/reproduce/", payload,
                              timeout=REPRODUCE_TIMEOUT)
 
     def comments_archive(self, params) -> dict:

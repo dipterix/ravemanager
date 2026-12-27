@@ -895,9 +895,8 @@ test_that("a pkg profile keeps a YAEL folder that R's data folder has", {
 
 test_that("a folder for R's files that cannot be made is not used, with a warning", {
   fx <- new_pkg_root()
-  blocked <- file.path(fx$base, "read only")
-  dir.create(blocked)
-  lock_folder(blocked)
+  blocked <- file.path(fx$base, "a file")
+  file.create(blocked)
   fields <- fx$fields
   fields[["paths/r_user_config"]] <- file.path(blocked, "config")
   write_pkg_fields(fx$profile, fields)

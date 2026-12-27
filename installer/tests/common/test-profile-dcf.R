@@ -698,10 +698,9 @@ test_that("ensure_runtime_dir() uses the fallback when the folder cannot be writ
 })
 
 test_that("ensure_runtime_dir() uses the fallback when the folder cannot be created", {
-  parent <- tempfile("read-only-")
-  dir.create(parent)
-  lock_folder(parent)
-  path <- file.path(parent, "rave cache")
+  a_file <- tempfile("file-")
+  file.create(a_file)
+  path <- file.path(a_file, "rave cache")
   fallback <- file.path(tempfile("fallback-"), "rave-runtime")
 
   expect_warning(
@@ -992,8 +991,8 @@ test_that("link_shared_ants() links a profile's own data folder to the shared YA
 
   # A link that cannot be made is a warning, not an error
   blocked <- file.path(base, "blocked")
-  dir.create(file.path(blocked, "R"), recursive = TRUE)
-  lock_folder(file.path(blocked, "R"))
+  dir.create(blocked)
+  file.create(file.path(blocked, "R"))
   expect_warning(made <- link_shared_ants(blocked, shared, own_data = own), "YAEL's templates could not be linked")
   expect_false(made)
 })

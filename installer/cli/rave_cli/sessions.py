@@ -182,8 +182,7 @@ def job_log(*arguments):
     folder = f"{system.jobs_folder()}/{job_id}"
     if not os.path.isfile(f"{folder}/job.dcf"):
         fail(f"rave job log: no job {job_id}")
-    with open(f"{folder}/job.dcf", encoding="utf-8", errors="surrogateescape") as file:
-        record = file.read()
+    record = system.read_record(f"{folder}/job.dcf")
 
     def field(name):
         found = re.search(rf"^{name}:[ \t]*(.*)$", record, re.MULTILINE)

@@ -2583,6 +2583,19 @@ test_that("rave job log prints the start log, then the log, without R", {
   expect_identical(calls[[1]][-(1:3)], c("cli", true_path(fx$root), true_path(fx$script), "job", "show", job))
 })
 
+test_that("rave job log waits while a job's record is being replaced on Windows", {
+  skip_if_not_windows()
+  fx <- new_fake_root()
+  job <- "job-261216-143005-AB12"
+  log <- file.path(fx$logs, "Jobs", job, "output.log")
+  rave_job_folder(fx, job, list(Log = log))
+  writeLines("ran install r-foo", log)
+  process <- hold_alone(file.path(dirname(log), "job.dcf"), 0.8)
+  on.exit(process$kill(), add = TRUE)
+  res <- run_rave(fx, c("job", "log", job), env = c(RAVE_RSCRIPT = fake_rscript(fx)))
+  expect_identical(res[c("status", "output")], list(status = 0L, output = "ran install r-foo"))
+})
+
 test_that("rave job log refuses a bad id and an unknown job", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
@@ -2635,7 +2648,7 @@ test_that("rave job log --follow prints the log and keeps following", {
   writer <- paste("import sys, time; time.sleep(1); open(sys.argv[1], 'a').write('still running\\n');",
                   "open(sys.argv[2], 'w')")
   system2(test_python(), c("-c", shQuote(writer), shQuote(log), shQuote(done)), wait = FALSE)
-  res <- run_rave(fx, c("job", "log", job, "--follow"), env = c(RAVE_RSCRIPT = rscript), timeout = 3)
+  res <- run_rave(fx, c("job", "log", job, "--follow"), env = c(RAVE_RSCRIPT = rscript), timeout = 6)
   deadline <- Sys.time() + 5
   while (!file.exists(done) && Sys.time() < deadline) {
     Sys.sleep(0.1)

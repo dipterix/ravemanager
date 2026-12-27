@@ -103,7 +103,7 @@ class SetupTests(unittest.TestCase):
     def run_silently(self, program, *options):
         """The exit status of a setup program or an uninstaller; what it did is in self.log."""
         done = subprocess.run([str(program), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={self.log}", *options],
-                              env=self.variables, timeout=300)
+                              env=self.variables, timeout=120)
         return done.returncode
 
     def install(self, name, *options, status=0):
@@ -250,8 +250,13 @@ class SetupTests(unittest.TestCase):
         self.use(self.folder / "home é")
         shared = self.shared_folder()
         # This account may make folders in here, but not change their rights
-        subprocess.run(["icacls", str(shared), "/inheritance:r", "/grant:r", f"{os.getlogin()}:F",
-                        "*S-1-3-4:(OI)(CI)(IO)RX"], stdout=subprocess.DEVNULL, check=True)
+        own = ["/inheritance:r", "/grant:r", f"{os.getlogin()}:F"]
+        subprocess.run(["icacls", str(shared), *own, "*S-1-3-4:(OI)(CI)(IO)RX"], stdout=subprocess.DEVNULL, check=True)
+        trial = shared / "trial"
+        trial.mkdir()
+        if subprocess.run(["icacls", str(trial), *own], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            self.skipTest("an administrator can change the rights of every folder")
+        trial.rmdir()
         self.install("far", status=7)
         self.assertRegex(self.said(), r"Cannot make the folder .*\\RAVE-[0-9a-f]{8} for this account alone\.")
         self.assertEqual(list(shared.iterdir()), [])

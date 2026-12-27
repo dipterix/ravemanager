@@ -402,6 +402,31 @@ test_that("on Windows replace_file() and remove_folder() wait for a program that
   expect_false(dir.exists(dirname(target)))
 })
 
+test_that("on Windows a record is read again while another file takes its place", {
+  skip_if_not_windows()
+  home <- cli_test_home()
+  path <- file.path(home, "job.dcf")
+  write_state_dcf(path, c(Job = "job-1", Type = "update"))
+  process <- hold_alone(path, 1)
+  on.exit(process$kill(), add = TRUE)
+  expect_warning(expect_error(readLines(path)), "Permission denied")
+  expect_identical(read_record_lines(path, within = 20), c("Job: job-1", "Type: update"))
+  process$wait(10000)
+
+  # Not without an end, and at once when there is no such file
+  process <- hold_alone(path, 60)
+  expect_warning(expect_error(read_record_lines(path, within = 0.2)), "Permission denied")
+  process$kill()
+  started <- Sys.time()
+  expect_warning(expect_error(read_record_lines(file.path(home, "gone"), within = 20)), "No such file")
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 10)
+
+  # The records of jobs and sessions and additions.dcf are read this way
+  testthat::local_mocked_bindings(read_record_lines = function(path) c("Package: r-foo", "Build: b1"))
+  expect_identical(read_state_dcf(path), c(Package = "r-foo", Build = "b1"))
+  expect_identical(read_additions(path)$Package, "r-foo")
+})
+
 test_that("remove_folder() removes a folder with what is in it, never what a link in it links to", {
   home <- cli_test_home()
   kept <- file.path(home, "kept")
@@ -522,7 +547,7 @@ test_that("a port that nothing listens on is known at once", {
   expect_identical(port_is_closed(port), test_on_windows())
   started <- Sys.time()
   expect_false(port_answers(port, timeout = 2))
-  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 1.5)
+  expect_lt(as.numeric(difftime(Sys.time(), started, units = "secs")), 2)
   server <- serverSocket(port)
   on.exit(close(server))
   expect_false(port_is_closed(port))

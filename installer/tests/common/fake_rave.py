@@ -69,7 +69,7 @@ def start(words, output):
     how = setting("FAKE_RAVE_START")
     if how == "exit":
         return 3
-    code = {"silent": ["-e", MARKER, "-e", "repeat Sys.sleep(1)"], "nomarker": ["-e", server]}
+    code = {"silent": ["-e", MARKER, "-e", "Sys.sleep(300)"], "nomarker": ["-e", server]}
     code = code.get(how, ["-e", MARKER, "-e", server])
     return subprocess.call([RSCRIPT, "--no-init-file", *code, "--args", "start", "--session", session],
                            stdout=output, stderr=None if output is None else subprocess.STDOUT)

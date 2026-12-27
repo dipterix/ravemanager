@@ -143,7 +143,7 @@ read_additions <- function(path) {
   if (!file.exists(path)) {
     return(empty)
   }
-  lines <- readLines(path, warn = FALSE)
+  lines <- read_record_lines(path)
   records <- tryCatch(
     read.dcf(textConnection(lines[!startsWith(lines, "#")])),
     error = function(e) NULL

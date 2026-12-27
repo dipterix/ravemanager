@@ -91,7 +91,10 @@
  *   /comments/archive/; Export opens /comments/export/ (a zip); Report POSTs
  *   /comments/report/, and the toast of that action starts the download;
  *   Reproduce POSTs .../reproduce/, and the address of the new session stays
- *   on the page as a link once it runs.
+ *   on the page as a link once it runs. When the profile of the comment's
+ *   session is not known (or not the person's) and the person has several,
+ *   the answer is 409 {error, choices}: the dialog launcher_reproduce_profile
+ *   asks, and Start posts again with the chosen `profile`.
  * - A response that is the login page (the sign-in ended) reloads the page.
  */
 (function () {
@@ -3216,7 +3219,9 @@
   }
 
   // A POST about comments: `done(data)` when it worked, else a toast
-  function commentPost(url, fields, button, done) {
+  // `refused(answer)`, when given, sees an answer that is not ok first: true
+  // when it took care of it (no toast then)
+  function commentPost(url, fields, button, done, refused) {
     if (button) {
       button.disabled = true;
     }
@@ -3232,7 +3237,7 @@
       restore();
       if (answer.ok) {
         done(answer.data);
-      } else {
+      } else if (!(refused && refused(answer))) {
         showToast('danger', answer.data.error || statusText(answer.status));
       }
     }, function () {
@@ -3332,10 +3337,17 @@
 
   // Reproduce: the launcher starts a session; the toast of that action
   // names its job, and the job's toast, once the session runs, where
-  // (commentsToast())
-  function reproduceComment(button) {
-    var url = commentsBase() + encodeURIComponent(commentsUi.open) + '/reproduce/';
-    commentPost(url, {}, button, function (data) {
+  // (commentsToast()). A 409 with choices asks for the profile first
+  // (askReproduceProfile()), and the choice is posted to the same address.
+  function reproduceComment(button, url, profile) {
+    url = url || commentsBase() + encodeURIComponent(commentsUi.open) + '/reproduce/';
+    var fields = profile ? { profile: profile } : {};
+    var refused = function (answer) {
+      return askReproduceProfile(answer, function (choice) {
+        reproduceComment(button, url, choice);
+      });
+    };
+    commentPost(url, fields, button, function (data) {
       var key = actionKey(data);
       showToast('info', data.text, key);
       if (key) {
@@ -3351,6 +3363,65 @@
         });
       }
       pollSoon();
+    }, refused);
+  }
+
+  // The profile of a Reproduce: the function `again(name)` that
+  // askReproduceProfile() was given, while its dialog is open
+  var reproduceAsked = null;
+
+  // True when `answer` (409 {error, choices}) asks which profile: the dialog
+  // lists the choices, the person's default selected, and Start runs
+  // `again(name)`; Cancel runs nothing
+  function askReproduceProfile(answer, again) {
+    var dialog = document.getElementById('launcher_reproduce_profile');
+    var choices = answer.data ? answer.data.choices : null;
+    if (!dialog || answer.status !== 409 || !Array.isArray(choices) || !choices.length) {
+      return false;
+    }
+    dialog.querySelector('[data-launcher-reproduce-profile-text]').textContent =
+      String(answer.data.error || '');
+    var select = dialog.querySelector('select');
+    select.textContent = '';
+    for (var i = 0; i < choices.length; i++) {
+      var item = choices[i] || {};
+      var name = String(item.name || '');
+      if (!name) {
+        continue;
+      }
+      var option = document.createElement('option');
+      option.value = name;
+      option.textContent = String(item.label || name);
+      option.selected = item['default'] === true;
+      select.appendChild(option);
+    }
+    if (!select.options.length) {
+      return false;
+    }
+    reproduceAsked = again;
+    openDialog(dialog);
+    select.focus();
+    return true;
+  }
+
+  function initReproduceProfile() {
+    var dialog = document.getElementById('launcher_reproduce_profile');
+    if (!dialog) {
+      return;
+    }
+    var form = dialog.querySelector('form');
+    form.addEventListener('submit', function (evt) {
+      evt.preventDefault();
+      var again = reproduceAsked;
+      var choice = form.querySelector('select').value;
+      reproduceAsked = null;
+      closeDialog(dialog);
+      if (again && choice) {
+        again(choice);
+      }
+    });
+    dialog.addEventListener('close', function () {
+      reproduceAsked = null;
     });
   }
 
@@ -3633,6 +3704,7 @@
       }
     });
     document.addEventListener('click', closeMenus);
+    initReproduceProfile();
     syncComments();
     showTagCount();
     scheduleCommentRedraw();

@@ -28,7 +28,8 @@ a list.
   GET  comments/<c>/file/<name>  an image of it (its screenshot, a figure)
   POST comments/<c>/edit/        {comment, tags}: its text and tags
   POST comments/<c>/reply/       {text, reply}: a reply, or a change of one
-  POST comments/<c>/reproduce/   a new session with its settings, 202 job
+  POST comments/<c>/reproduce/   {profile}: a new session with its settings, 202 job;
+                                 409 {error, choices} when a profile is to be chosen
 """
 from django.core.paginator import Paginator
 from django.http import JsonResponse, QueryDict
@@ -42,7 +43,8 @@ from .comment_views import (
     FORMAT_TEXT, GONE, NO_COMMENT, PER_PAGE, REPORT_FORMATS, REPORT_GONE, Filters, Problem,
     _marked, _page_number, archive_comments, edit_comment, export_response, image_response,
     last_report_action, matching, menus, report_response, report_text, reply_comment,
-    reproduce_check, reproduce_text, selection_for, start_report, update_text,
+    reproduce_check, reproduce_refused, reproduce_text, selection_for, start_report,
+    update_text,
 )
 from .models import Action, CommentArchive, PendingSessionGroup
 from .net import normal_address
@@ -297,16 +299,25 @@ def comment_reply(request, ident):
 def comment_reproduce(request, ident):
     """A new RAVE session of the account, started at once, whose module the
     comment was made in gets the comment's saved pipeline settings (`rave
-    job start --from-comment`), with the page's profile and group
-    (reproduce_check()); it listens where a session the API starts does.
-    202 with the job, as /api/v1/sessions/start/ gives it, and `text`,
-    `module`, `comment_id`."""
+    job start --from-comment`), with the page's rules for the profile and
+    the group (reproduce_check()), the profiles being those the account may
+    start remote sessions with; `profile` names the one chosen when the
+    comment's own is not known or not the account's. It listens where a
+    session the API starts does. 202 with the job, as
+    /api/v1/sessions/start/ gives it, and `text`, `module`, `comment_id` and
+    `profile` (the label of the profile); 409 {error, choices} when the
+    profile is to be chosen."""
     user = request.user
     try:
+        # `rave remote` before profiles sent an empty JSON list: no fields
+        data = {} if request.body.strip() == b"[]" else _body(request)
         row = _comment(user, ident)
-        folder, profile, group = reproduce_check(user, row)
+        folder, profile, label, group = reproduce_check(
+            user, row, wanted=str(data.get("profile") or "").strip(), remote=True)
+    except ValueError as error:
+        return _error(str(error), 400)
     except Problem as problem:
-        return _problem(problem)
+        return reproduce_refused(problem)
     https_base = _https_base()
     words = start_words(profile=profile, host=_api_session_host(request, https_base), port="",
                         session="", owner=user.get_username(),
@@ -323,7 +334,8 @@ def comment_reproduce(request, ident):
                                    str(payload.get("session_id") or ""))
     get_poller().wake()
     result = _serialize_rave_job(payload, request, https_base)
-    result.update(text=reproduce_text(row), module=row.module_id, comment_id=row.comment_id)
+    result.update(text=reproduce_text(row, label), module=row.module_id,
+                  comment_id=row.comment_id, profile=label)
     return JsonResponse(result, status=202)
 
 
