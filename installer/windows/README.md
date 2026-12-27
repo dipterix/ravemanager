@@ -255,24 +255,25 @@ conda folder. The stages use what is still right and update RAVE's packages. Wit
 build starts from nothing, and its result still becomes the newest cache.
 
 [installer-tests.yaml](../../.github/workflows/installer-tests.yaml) runs the offline tests with each push
-to `main` or to a pull request that changes the installer, ravemanager or the launcher. Its job windows
-gives each part a runner of its own (`common`, `cli`, `windows` and `launcher`; see "Tests"), so that they
-run at the same time and one that stops does not keep the others from running. Its job macos runs the
-tests on macOS. The build workflow calls it once for each system.
+to `main` or to a pull request that changes the installer, ravemanager or the launcher. Both its job
+`macos` (`common`, `cli`, `launcher` and `macos`) and its job `windows` (`common`, `cli`, `launcher` and
+`windows`; see "Tests") give each part a runner of its own, so that they run at the same time and one that
+stops does not keep the others from running. The build workflow calls it once for each system.
 
 test_install.py also runs on a computer in use, with a trial setup (`--id=`); its header says how.
 
 ## Tests
 
 ```
-Rscript installer/tests/starter.R installer
-Rscript installer/tests/starter.R launcher        (RAVE_TEST_PYTHON: a Python with the launcher's packages)
+Rscript installer/tests/starter.R                 (npm test)
+Rscript installer/tests/starter.R cli launcher    (npm run test:cli, ...; RAVE_TEST_PYTHON for Django)
 python -B -m unittest discover -s installer/tests/windows
 ```
 
-The starter runs all of them on Windows: `installer/tests/common` (ravemanager and the build's R
-helpers), `installer/tests/cli` (the `rave` command) and `installer/tests/windows`. `installer cli`
-runs only the tests in that folder. In `windows`:
+Without names, the starter runs all four parts on Windows: `installer/tests/common` (ravemanager and the
+build's R helpers), `installer/tests/cli` (the `rave` command and its R code), `installer/tests/launcher`
+(and launcher 2's Django tests when `RAVE_TEST_PYTHON` names a Python with its packages) and
+`installer/tests/windows`. With names of parts, it runs only those. In `windows`:
 
 | File | What it tests |
 | --- | --- |

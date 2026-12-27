@@ -319,14 +319,13 @@ Done with the Windows sides (2026-12-26):
 
 ## Tests on Windows
 
-- `Rscript installer/tests/starter.R installer` runs `installer/tests/common/` without the few
-  tests that are about macOS alone, then `installer/tests/cli/`, and
-  `Rscript installer/tests/starter.R launcher` the launchers' tests. Target `installer` also runs
-  `installer/tests/windows/`, the tests of the build and the setup program, in Python (see
-  [README.md](README.md), "Tests"). The R tests need a Python for their stand-ins:
-  `RAVE_TEST_PYTHON`, else the one on `PATH`. Launcher 2's Django tests run only with
-  `RAVE_TEST_PYTHON`, a Python that has the launcher's packages.
-- The tests' home, `%LOCALAPPDATA%` and `%APPDATA%` are scratch folders (`setup-home.R`,
+- `Rscript installer/tests/starter.R` runs `installer/tests/common/` (without the few tests that
+  are about macOS alone), `installer/tests/cli/`, `installer/tests/launcher/` (and launcher 2's
+  Django tests when `RAVE_TEST_PYTHON` has the launcher's packages), and `installer/tests/windows/`
+  (the tests of the build and the setup program, in Python; see [README.md](README.md), "Tests").
+  With names of parts (`common`, `cli`, `launcher`, `windows`), it runs only those. The R tests
+  need a Python for their stand-ins: `RAVE_TEST_PYTHON`, else the one on `PATH`.
+- The tests' home, `%LOCALAPPDATA%` and `%APPDATA%` are scratch folders (`part.R`,
   `home_vars()`), so the account's RAVE is neither read nor changed. A test of the default home
   replaces `windows_documents()`, because the registry names the real Documents folder.
 - `chmod` does nothing on Windows: `lock_folder()` closes a folder with `icacls`. That keeps files

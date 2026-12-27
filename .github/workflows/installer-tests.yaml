@@ -1,5 +1,5 @@
 # Runs the offline tests of the RAVE installers and launchers (installer/tests, through
-# installer/tests/starter.R) and ravemanager's own tests, on a macOS runner and on Windows runners:
+# installer/tests/starter.R) and ravemanager's own tests, on macOS runners and on Windows runners:
 # when the installers, the code they ship, or these workflows change, and as jobs macos-unit-tests
 # and windows-unit-tests of installer.yaml, which publishes an installer only after the tests of its
 # system pass. The tests run the build scripts and their stages with stand-in tools, the rave
@@ -53,11 +53,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Each part on a runner of its own, so that they run at the same time and one that stops does
+  # not keep the others from running. The parts are starter.R's: common, cli, launcher, then the
+  # system's own (macos or windows). The starter stops a part after 40 minutes, and names the test.
   macos:
-    name: macos
+    name: macos (${{ matrix.part }})
     if: inputs.system != 'windows'
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [common, cli, launcher, macos]
     steps:
       - uses: actions/checkout@v7
 
@@ -88,11 +95,13 @@ jobs:
       # dead proxy and unsets TEST_INSTALLATION for its tests, and installs
       # this checkout into a temporary library first, for the tests that start
       # R processes of their own (test-launcher.R runs inst/shell/launcher.R,
-      # which calls packageVersion("ravemanager")). The launcher target finds
+      # which calls packageVersion("ravemanager")). The launcher part finds
       # no Python with Django on the runner, so it skips launcher 2's Django
-      # tests and runs the launchers' R tests.
-      - name: The installer's and launchers' tests, offline
+      # tests and runs the launchers' R tests; ravemanager's own tests, which
+      # take seconds, go with it.
+      - name: The tests, offline
         env:
+          TEST_PART: ${{ matrix.part }}
           http_proxy: http://127.0.0.1:9
           https_proxy: http://127.0.0.1:9
           all_proxy: http://127.0.0.1:9
@@ -102,26 +111,22 @@ jobs:
           export HTTPS_PROXY="$https_proxy"
           export ALL_PROXY="$all_proxy"
           failed=""
-          for target in installer launcher; do
-            echo "::group::starter.R $target"
-            if ! Rscript installer/tests/starter.R "$target"; then
-              failed="$failed $target"
+          run() {  # run <name> <command>...
+            echo "::group::$1"
+            if ! "${@:2}"; then
+              failed="$failed, $1"
             fi
             echo "::endgroup::"
-          done
-          echo "::group::ravemanager's own tests (tests/testthat)"
-          if ! Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'; then
-            failed="$failed tests/testthat"
+          }
+          run "$TEST_PART" Rscript installer/tests/starter.R "$TEST_PART"
+          if [ "$TEST_PART" = launcher ]; then
+            run tests/testthat Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'
           fi
-          echo "::endgroup::"
           if [ -n "$failed" ]; then
-            echo "::error::Failed:$failed"
+            echo "::error::Failed: ${failed#, }"
             exit 1
           fi
 
-  # Each part on a runner of its own, so that they run at the same time and one that stops does
-  # not keep the others from running. These are the folders of the starter's target installer,
-  # and its target launcher. The starter stops a part after 40 minutes, and names the test.
   windows:
     name: windows (${{ matrix.part }})
     if: inputs.system != 'macos'
@@ -133,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [common, cli, windows, launcher]
+        part: [common, cli, launcher, windows]
     steps:
       - uses: actions/checkout@v7
 
@@ -194,11 +199,9 @@ jobs:
             fi
             echo "::endgroup::"
           }
+          run "$TEST_PART" Rscript installer/tests/starter.R "$TEST_PART"
           if [ "$TEST_PART" = launcher ]; then
-            run launcher Rscript installer/tests/starter.R launcher
             run tests/testthat Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'
-          else
-            run "$TEST_PART" Rscript installer/tests/starter.R installer "$TEST_PART"
           fi
           if [ -n "$failed" ]; then
             echo "::error::Failed: ${failed#, }"

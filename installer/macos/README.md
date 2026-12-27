@@ -2677,11 +2677,14 @@ on GitHub's `macos-15` runners (Apple silicon):
   `.Rbuildignore` or these workflows, and when started by hand. Its job `macos` runs them
   on macOS, and its job `windows` on Windows. The installer workflow also calls it, once
   for each system (input `system`; its job `macos-unit-tests` runs job `macos` only),
-  because the pkg ships this checkout's ravemanager. Job `macos` installs testthat,
-  withr, httpuv, yaml, docopt and rave first, and fails if one of them or Python 3 is
-  missing, because the tests would skip without them. It runs
-  `installer/tests/starter.R installer` and `launcher` (the runner has no Python with Django, so the launcher target skips launcher
-  2's Django tests), then ravemanager's own tests. The starter installs the checkout into
+  because the pkg ships this checkout's ravemanager. Both `macos` (`common`, `cli`,
+  `launcher`, `macos`) and `windows` (`common`, `cli`, `launcher`, `windows`) give each
+  part a runner of its own, so they run in parallel and one that stops does not hold up
+  the others. Job `macos` installs testthat, withr, httpuv, yaml, docopt and rave first,
+  and fails if one of them or Python 3 is missing, because the tests would skip without
+  them. Each runner runs `installer/tests/starter.R "$TEST_PART"` (the `launcher` runner
+  has no Python with Django, so it skips launcher 2's Django tests, and also runs
+  ravemanager's own tests). The starter installs the checkout into
   a temporary library: some tests start R processes of their own (`test-launcher.R` runs
   `inst/shell/launcher.R`, which calls `packageVersion("ravemanager")`, and
   `test-rave-cli.R` skips without it), and those find ravemanager only in a library. The
@@ -2981,26 +2984,27 @@ icon); and the workflows `.github/workflows/installer.yaml` and
 ### Tests
 
 - The tests of the installer, the `rave` command and the launchers are in
-  `installer/tests/`, which R CMD check never reads (`installer/` is in `.Rbuildignore`):
-  `macos/` holds the tests that run only on macOS (this installer's `test-helpers.R`,
-  `test-build.R`, `test-scripts.R`, `test-ci.R` and their `helper-fake-root.R` and
-  `swift/`, and `test-rave-cli.R`), `cli/` those of the `rave` command (`test-rave.R`, with
-  `helper-fake-root.R`, which lays out a small installation, and `fake_rscript.py`, a
-  stand-in for Rscript), `windows/` those of the Windows installer, in Python (see
-  `installer/windows/README.md`), `common/` the others (`test-cli*.R` and `helper-cli.R` for
-  the R code behind `rave`, `test-build-helpers.R` for the helpers that both builds share, the
-  profiles, `install()` and the launchers). From the repository root:
-  `npm run test:installer` (or `Rscript installer/tests/starter.R installer`) runs
-  `common/` except `test-launcher*.R`, in one R with this checkout loaded, then each file
-  of `cli/` and `macos/` in an R of its own. On macOS `cli/` runs twice, for the script and
-  for the command in Python (`RAVE_TEST_COMMAND`, `bash` or `python`). `macos/` runs on macOS
-  only and `windows/` on Windows only, the others on both (see
-  `installer/windows/windows-notes.md`, "Tests on Windows"). With names of folders after
-  `installer`, only the tests in those run. The R tests' stand-ins need
-  Python 3: `RAVE_TEST_PYTHON`, else the `python3` on `PATH`; without it their tests are
-  skipped. `npm run test:launcher` (or
-  `Rscript installer/tests/starter.R launcher`) runs `common/test-launcher*.R`, then
-  launcher 2's Django tests (`manage.py test launcher` in `inst/launcher2`, with a scratch
+  `installer/tests/`, which R CMD check never reads (`installer/` is in `.Rbuildignore`),
+  split into five parts: `common/` (`helper-cli.R`, `helper-build.R`,
+  `test-build-helpers.R` for the helpers that both builds share, the profiles,
+  `install()`, Python and system helpers), `cli/` (`test-cli*.R` for the R code behind
+  `rave`, `test-rave.R` with `helper-fake-root.R`, `fake_rave.py` and `fake_rscript.py`,
+  and `test-rave-cli.R` for Homebrew's `rave` on macOS), `launcher/` (`test-launcher.R`
+  and `test-launcher2.R`), `macos/` (macOS only: `test-helpers.R`, `test-build.R`,
+  `test-scripts.R`, `test-ci.R` and their `helper-fake-root.R` and `swift/`), and
+  `windows/` (Windows only: Python tests of the Windows installer; see
+  `installer/windows/README.md`). From the repository root: `npm test` (or
+  `Rscript installer/tests/starter.R`) runs the parts for the current system in order:
+  `common`, `cli`, `launcher`, then `macos` (on macOS) or `windows` (on Windows); with
+  names of parts (e.g. `Rscript installer/tests/starter.R cli launcher`, or
+  `npm run test:cli`, `npm run test:launcher`, ...), only those run. `common/`,
+  `cli/test-cli*.R` and `launcher/` each run in one R with this checkout loaded;
+  `cli/test-rave.R` (twice on macOS: bash script and Python front, via
+  `RAVE_TEST_COMMAND`), `cli/test-rave-cli.R` (on macOS) and each file of `macos/` run
+  in an R of their own (see `installer/windows/windows-notes.md`, "Tests on Windows").
+  The R tests' stand-ins need Python 3: `RAVE_TEST_PYTHON`, else the `python3` on
+  `PATH`; without it their tests are skipped. `launcher` also runs launcher 2's Django
+  tests (`manage.py test launcher` in `inst/launcher2`, with a scratch
   `RAVE_LAUNCHER2_HOME` and no other `RAVE_LAUNCHER2_*` variables) with the Python
   in `RAVE_TEST_PYTHON`, else `/Applications/rave/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python`
   (skipped when neither exists). The starter runs the R tests offline (dead proxy), with
@@ -3016,7 +3020,7 @@ icon); and the workflows `.github/workflows/installer.yaml` and
   One file: `testthat::test_file("installer/tests/macos/<file>")`.
 - ravemanager's own tests (`tests/testthat`, the ones R CMD check runs):
   `Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'`. The workflow
-  `installer-tests.yaml` runs both starters and these, on GitHub, offline (see "CI").
+  `installer-tests.yaml` runs all parts and these, on GitHub, offline (see "CI").
 - Tests use temporary roots, a scratch `HOME` and the dead proxy `http://127.0.0.1:9`.
   They never touch the real `~/rave_data`, `/Applications/rave`, `/usr/local/bin`, R's
   library, or `/tmp/tmp-rave-cache-*`.

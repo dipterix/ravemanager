@@ -362,8 +362,8 @@ http_server_code <- function(port) {
 }
 
 # Writes `<dir>/rave`, a bash stand-in for bin/rave (mode 755), and returns
-# its path. On Windows it is `<dir>/rave.py`, made from fake_rave.py beside
-# this file, which must do the same with its words:
+# its path. On Windows it is `<dir>/rave.py`, made from cli/fake_rave.py,
+# which must do the same with its words:
 # - `--log <file>` first: appends `# command: rave <words>` (the words after
 #   the file, as bin/rave's run_logged() writes them), runs itself without
 #   --log with its output appended, then appends `# finished <time>, exit

@@ -221,10 +221,8 @@ step_test() {
   if [ -n "$missing" ]; then
     fail "The tests need these R packages: $missing. Install them first; CI installs them from https://rave-ieeg.r-universe.dev and CRAN."
   fi
-  for target in installer launcher; do
-    say "installer/tests/starter.R $target"
-    offline "$RSCRIPT" installer/tests/starter.R "$target" || failed="$failed $target"
-  done
+  say "installer/tests/starter.R"
+  offline "$RSCRIPT" installer/tests/starter.R || failed="$failed starter.R"
   say "ravemanager's tests"
   offline "$RSCRIPT" -e 'testthat::test_local(stop_on_failure = TRUE)' || failed="$failed tests/testthat"
   say "The pkg"

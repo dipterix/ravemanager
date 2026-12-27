@@ -112,7 +112,7 @@ class TokenStoreTests(TestCase):
                         decrypt_token(key, "alice", "lab", bad)
 
     def test_a_known_v2_token_reads_as_r_reads_it(self):
-        # the same value is in installer/tests/common/test-cli-remote.R
+        # the same value is in installer/tests/cli/test-cli-remote.R
         key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
         with (mock.patch.object(tokens, "token_format", return_value="v2"),
               mock.patch("launcher.tokens.secrets.token_bytes",

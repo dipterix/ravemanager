@@ -88,7 +88,7 @@ test_that("the data of a RAVE without the installer is in rave_data: the home fo
 test_that("windows_documents() is the folder the registry names", {
   skip_if_not_windows()
   # Read only: it names the folder of the account that runs the tests, which
-  # may lie below the scratch user folder (setup-home.R) by its variable
+  # may lie below the scratch user folder (part.R) by its variable
   expect_true(is_full_path(windows_documents()))
   expect_false(grepl("%", windows_documents(), fixed = TRUE))
   expect_identical(windows_documents("C:/h"), "C:/h/Documents")
