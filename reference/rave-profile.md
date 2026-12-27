@@ -64,13 +64,15 @@ packages (see
 three fields under `paths`: `r_user_data` (sets `R_USER_DATA_DIR`;
 `RAVE` keeps its pipelines and modules there), `r_user_config` (sets
 `R_USER_CONFIG_DIR`; settings and module registries) and `r_user_cache`
-(sets `R_USER_CACHE_DIR`; code snippets). A value starts with `/` or
-`~/`, and `{user}` in it stands for the account name. A folder that is
-missing is made; one that cannot be made or written to is not used, with
-a warning. Without `r_user_data`, the data folder is
-`UserPreferences/shared/data` under the profile's `share_root`. The
-template brains of the 3D viewer are always in that shared folder,
-whatever the data folder is, so no profile needs its own copy.
+(sets `R_USER_CACHE_DIR`; code snippets). A value is a full path or
+starts with `~/`, which stands for the home folder of the account (on
+`Windows` its user folder, not `Documents`); `{user}` in it stands for
+the account name. A folder that is missing is made; one that cannot be
+made or written to is not used, with a warning. Without `r_user_data`,
+the data folder is `UserPreferences/shared/data` under the profile's
+`share_root`. The template brains of the 3D viewer are always in that
+shared folder, whatever the data folder is, so no profile needs its own
+copy.
 
 ## Examples
 

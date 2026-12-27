@@ -80,5 +80,27 @@ ravemanager::system_requirements("opensuse", "42")
 ravemanager::system_requirements("sle", "12")
 
 }
+#> # Please consider the following system libraries under sle-12
+#> zypper install -y python
+#> zypper install -y libX11-devel
+#> zypper install -y git
+#> zypper install -y libcurl-devel
+#> zypper install -y libopenssl-devel
+#> zypper install -y fftw3-devel
+#> zypper install -y cmake
+#> zypper install -y make
+#> zypper install -y libuv-devel
+#> zypper install -y libgit2-24
+#> zypper install -y zlib-devel
+#> zypper install -y libxml2-devel
+#> zypper install -y zeromq-devel
+#> zypper install -y libpng16-compat-devel
+#> zypper install -y freetype2-devel
+#> zypper install -y libjpeg8-devel
+#> zypper install -y libtiff-devel
+#> zypper install -y libwebp-devel
+#> zypper install -y pkg-config
+#> zypper install -y libicu-devel
+#> zypper install -y fontconfig-devel
 
 ```

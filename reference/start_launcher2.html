@@ -19,7 +19,7 @@ for a restart (exit status 75)."></head><body>
 
     <a class="navbar-brand me-2" href="../index.html">ravemanager</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.0.76</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.0.78</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -78,7 +78,9 @@ the address of the launcher changed; default is true</p></dd>
 <dt id="arg-rave">rave<a class="anchor" aria-label="anchor" href="#arg-rave"></a></dt>
 <dd><p>path of the <code>rave</code> command; the default is the
 environment variable <code>RAVE_CLI</code> when it is not empty, otherwise
-<code>/Applications/rave/current/bin/rave</code></p></dd>
+<code>/Applications/rave/current/bin/rave</code>, or on <code>Windows</code>
+<code>bin/rave.exe</code> in the folder of the 'RAVE' installer (by default
+<code>Programs/RAVE</code> in the account's local application data)</p></dd>
 
 
 <dt id="arg-python">python<a class="anchor" aria-label="anchor" href="#arg-python"></a></dt>
@@ -90,15 +92,16 @@ the Python of the environment of <span class="pkg">rpymat</span></p></dd>
 <dd><p>folder where the launcher keeps its data; the default is the
 environment variable <code>RAVE_LAUNCHER2_HOME</code> when it is not empty,
 otherwise the <code>launcher2</code> folder in the 'RAVE' folder of the
-account's application support</p></dd>
+account's application support (on <code>Windows</code>, of its local application
+data)</p></dd>
 
 
 <dt id="arg-caddy">caddy<a class="anchor" aria-label="anchor" href="#arg-caddy"></a></dt>
 <dd><p>path of the <code>Caddy</code> program, which serves the launcher
 over <code>HTTPS</code>; the default <code>NULL</code> is
 <code class="file">/Applications/rave/ExternBin/caddy/caddy</code> when it exists, otherwise
-the <code>caddy</code> on the search path; without one, the launcher serves
-<code>HTTP</code> only</p></dd>
+the <code>caddy</code> on the search path; without one, and for now always on
+<code>Windows</code>, the launcher serves <code>HTTP</code> only</p></dd>
 
 
 <dt id="arg-restart">restart<a class="anchor" aria-label="anchor" href="#arg-restart"></a></dt>

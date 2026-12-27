@@ -32,7 +32,9 @@ start_launcher2(
 
   path of the `rave` command; the default is the environment variable
   `RAVE_CLI` when it is not empty, otherwise
-  `/Applications/rave/current/bin/rave`
+  `/Applications/rave/current/bin/rave`, or on `Windows` `bin/rave.exe`
+  in the folder of the 'RAVE' installer (by default `Programs/RAVE` in
+  the account's local application data)
 
 - python:
 
@@ -44,14 +46,14 @@ start_launcher2(
   folder where the launcher keeps its data; the default is the
   environment variable `RAVE_LAUNCHER2_HOME` when it is not empty,
   otherwise the `launcher2` folder in the 'RAVE' folder of the account's
-  application support
+  application support (on `Windows`, of its local application data)
 
 - caddy:
 
   path of the `Caddy` program, which serves the launcher over `HTTPS`;
   the default `NULL` is `/Applications/rave/ExternBin/caddy/caddy` when
-  it exists, otherwise the `caddy` on the search path; without one, the
-  launcher serves `HTTP` only
+  it exists, otherwise the `caddy` on the search path; without one, and
+  for now always on `Windows`, the launcher serves `HTTP` only
 
 - restart:
 

@@ -7,7 +7,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">ravemanager</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.0.76</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">1.0.78</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -98,13 +98,14 @@ packages (see <code><a href="https://rdrr.io/r/tools/userdir.html" class="extern
 <code>r_user_data</code> (sets <code>R_USER_DATA_DIR</code>; <code>RAVE</code> keeps its pipelines and
 modules there), <code>r_user_config</code> (sets <code>R_USER_CONFIG_DIR</code>; settings and
 module registries) and <code>r_user_cache</code> (sets <code>R_USER_CACHE_DIR</code>; code
-snippets). A value starts with <code>/</code> or <code>~/</code>, and <code>{user}</code> in it stands for
-the account name. A folder that is missing is made; one that cannot be
-made or written to is not used, with a warning. Without <code>r_user_data</code>,
-the data folder is <code>UserPreferences/shared/data</code> under the profile's
-<code>share_root</code>. The template brains of the 3D viewer are always in that
-shared folder, whatever the data folder is, so no profile needs its own
-copy.</p>
+snippets). A value is a full path or starts with <code>~/</code>, which stands for the
+home folder of the account (on <code>Windows</code> its user folder, not <code>Documents</code>);
+<code>{user}</code> in it stands for the account name. A folder that is missing is
+made; one that cannot be made or written to is not used, with a warning.
+Without <code>r_user_data</code>, the data folder is <code>UserPreferences/shared/data</code>
+under the profile's <code>share_root</code>. The template brains of the 3D viewer are
+always in that shared folder, whatever the data folder is, so no profile
+needs its own copy.</p>
     </div>
 
     <div class="section level2">
