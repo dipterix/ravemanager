@@ -299,8 +299,14 @@ signed program), Inno Setup, or WebView2 and its package from nuget.org, and are
 
 - **A signature.** Without one, Windows warns people who download the setup program, and Smart App
   Control, which is on in some new Windows 11 installations, may block it or an unsigned program in it,
-  such as `RAVE-launcher.exe`, without a way to allow it. This needs a certificate first. Stage sign is
-  where it goes: before stage check, which tries what ships.
+  such as `RAVE-launcher.exe`, without a way to allow it. RAVE is applying for SignPath Foundation's
+  free signing: "Code signing policy" in the repository's [README](../../README.md#code-signing-policy)
+  says what it will sign. Their terms allow signing only what a project builds from its own source:
+  for RAVE, the setup program, its uninstaller and `RAVE-launcher.exe`. The programs of other projects
+  in it keep their makers' signatures, or have none, and those without one stay a risk with Smart App
+  Control. Stage sign is where `RAVE-launcher.exe` gets signed, before stage check, which tries what
+  ships. The uninstaller is made, and signed, while stage setup compiles the setup program, and the
+  setup program is signed after that.
 - An install for every account of a computer, and RAVE on Windows for ARM.
 - Compilers: `rave install` can only add R packages that have a Windows binary or no compiled code,
   unless [Rtools](https://cran.r-project.org/bin/windows/Rtools/) is installed.

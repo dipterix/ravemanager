@@ -70,7 +70,7 @@ OutputBaseFilename=RAVE-{#BuildId}-R{#RMinor}-x64
 
 [Messages]
 WelcomeLabel1=RAVE {#BuildId}
-WelcomeLabel2=This installs RAVE for your account, ready to use without the internet:%n%n- R {#RVersion}. It is RAVE's own: an R that this computer has stays as it is.%n- RAVE's {#PackageCount} R packages, its pipelines, the template brain {#Templates}, and pandoc.%n- Python {#PythonVersion} and Node.js {#NodeVersion} for RAVE, unless you leave them out.%n%nA RAVE that this program installed before is replaced. Close it first. Your subject data, comments and profiles stay as they are.
+WelcomeLabel2=This installs RAVE for your account, ready to use without the internet:%n%n- R {#RVersion}. It is RAVE's own: an R that this computer has stays as it is.%n- RAVE's {#PackageCount} R packages, its pipelines, the template brain {#Templates}, and pandoc.%n- Python {#PythonVersion} and Node.js {#NodeVersion} for RAVE, unless you leave them out.%n- The command rave, on your account's PATH.%n%nA RAVE that this program installed before is replaced. Close it first. Your subject data, comments and profiles stay as they are.
 SelectComponentsLabel2=RAVE uses Python for some of its pipelines, and Node.js for its AI agent tools and 3D viewer. To add one that you leave out now, run this program again.
 ; Below what PrepareToInstall() says
 CannotContinue=Then click Back to try again, or Cancel to leave this program.
