@@ -26,6 +26,24 @@ Please cite the following paper for publication use:
   EEG data. NeuroImage, 223, p.117341.
   ([DOI](https://doi.org/10.1016/j.neuroimage.2020.117341))
 
+## Privacy
+
+This program will not transfer any information to other networked
+systems unless specifically requested by the user or the person
+installing or operating it. The setup program does not go online. On
+Windows, RAVE goes online only when the user asks, for example: to
+install or update RAVE, its R and Python packages, its pipelines and
+snippets, and the Python tools and model files it uses (from r-universe,
+CRAN, Posit’s package manager and CRAN mirror, Bioconductor, GitHub,
+conda-forge, PyPI and figshare); to add a template brain or a subject
+(from GitHub, OpenNeuro, the sites that host them, or an address the
+user gives); to check for newer versions or make a bug report, when the
+user runs those functions in R; and to reach servers and services that
+the user sets up, such as another computer’s RAVE or an AI service.
+While the launcher’s page is open, it asks each RAVE server that the
+user added for its sessions every few seconds. These services have their
+own privacy policies.
+
 # Package index
 
 ## All functions
