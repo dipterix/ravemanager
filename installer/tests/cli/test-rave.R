@@ -1,7 +1,8 @@
-# Tests for the `rave` command: the bash script of the macOS pkg,
-# installer/macos/payload/bin/rave, and the front in Python, installer/cli, which
-# Windows has. They do the same, so the tests are the same; RAVE_TEST_COMMAND
-# chooses (helper-fake-root.R). Run from the repository root:
+# Tests for the `rave` command: the front in Python, installer/cli, which both
+# installers ship (on macOS behind the launcher file
+# installer/macos/payload/bin/rave). On macOS, RAVE_TEST_COMMAND=bash runs them
+# against the soft-retired bash script, installer/macos/retired/rave, instead
+# (helper-fake-root.R), by hand only. Run from the repository root:
 # env -u TEST_INSTALLATION Rscript -e 'testthat::test_file("installer/tests/cli/test-rave.R", stop_on_failure = TRUE)'
 #
 # helper-fake-root.R lays out each fake root and runs `rave` there with a
@@ -195,6 +196,38 @@ test_that("run through links, the script still finds its build", {
     expect_identical(res$status, 0L, info = res$output)
     expect_match(res$output, sprintf("RAVE installer build %s", fx$build_id), fixed = TRUE)
     expect_match(res$output, "manager=v", fixed = TRUE)
+  }
+})
+
+test_that("on macOS, without the installer's Python every command stops in the launcher file, before R", {
+  skip_if(test_on_windows() || tested_rave() != "python", "macOS's launcher file runs the front")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  python <- file.path(fx$root, "ExternBin", "conda", "bin", "python")
+  expect_true(file.remove(python))
+  # The launcher file finds the root from its own path, links resolved
+  missing <- file.path(true_path(fx$root), "ExternBin", "conda", "bin", "python")
+  for (args in list("--version", "info")) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 1L, info = res$output)
+    expect_identical(res$output, sprintf(
+      "Python for RAVE isn't installed: %s is missing. Run the RAVE installer again.", missing
+    ))
+  }
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("on macOS the front writes no compiled files into the build", {
+  skip_if(test_on_windows() || tested_rave() != "python", "macOS's launcher file runs the front")
+  fx <- new_fake_root()
+  # -I makes Python ignore PYTHONDONTWRITEBYTECODE: the launcher file's -B is what
+  # keeps the build as installed
+  for (args in list("--version", c("job", "list"))) {
+    res <- run_rave(fx, args, env = c(PYTHONDONTWRITEBYTECODE = NA))
+    expect_identical(res$status, 0L, info = res$output)
+  }
+  for (folder in c(dirname(fx$script), file.path(fx$build, "cli"), file.path(fx$build, "cli", "rave_cli"))) {
+    expect_false(dir.exists(file.path(folder, "__pycache__")), info = folder)
   }
 })
 
@@ -2698,14 +2731,16 @@ front_says <- function(code) {
   system2(test_python(), c("-B", shQuote(file), shQuote(front)), stdout = TRUE)
 }
 
-test_that("the front's usage is the bash script's, and on Windows differs only in what Windows has not", {
-  script <- readLines(file.path(fake_root_state$installer, "payload", "bin", "rave"))
-  first <- grep("^usage\\(\\) \\{$", script)
-  last <- first + grep("^EOF$", script[first:length(script)])[[1]] - 1L
-  expect_identical(script[first + 1L], "  cat <<'EOF'")
-  bash <- script[(first + 2L):(last - 1L)]
+test_that("the front's usage differs on Windows only in what Windows has not", {
   macos <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=False), end='')"))
-  expect_identical(macos, bash)
+  # The soft-retired bash script is compared only when it is tested
+  if (tested_rave() == "bash") {
+    script <- readLines(file.path(fake_root_state$installer, "retired", "rave"))
+    first <- grep("^usage\\(\\) \\{$", script)
+    last <- first + grep("^EOF$", script[first:length(script)])[[1]] - 1L
+    expect_identical(script[first + 1L], "  cat <<'EOF'")
+    expect_identical(macos, script[(first + 2L):(last - 1L)])
+  }
 
   windows <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=True), end='')"))
   # A command's line begins after two spaces, and what it does follows after more
@@ -2717,7 +2752,7 @@ test_that("the front's usage is the bash script's, and on Windows differs only i
   expect_lte(max(nchar(windows)), 80L)
 })
 
-test_that("both `rave`s know a session's and a job's id as ravemanager does", {
+test_that("the front knows a session's and a job's id as ravemanager does", {
   # From the checkout's code: session_id_pattern and job_id_pattern
   pattern <- function(file, name) {
     for (expr in parse(file.path(fake_root_state$installer, "..", "..", "R", file), keep.source = FALSE)) {
@@ -2730,9 +2765,12 @@ test_that("both `rave`s know a session's and a job's id as ravemanager does", {
   job <- pattern("cli-jobs.R", "job_id_pattern")
   expect_match(session, "^\\^session-")
   expect_match(job, "^\\^job-")
-  script <- readLines(file.path(fake_root_state$installer, "payload", "bin", "rave"))
-  expect_true(sprintf("SESSION_ID_PATTERN='%s'", session) %in% script)
-  expect_true(sprintf("JOB_ID_PATTERN='%s'", job) %in% script)
+  # The soft-retired bash script is compared only when it is tested
+  if (tested_rave() == "bash") {
+    script <- readLines(file.path(fake_root_state$installer, "retired", "rave"))
+    expect_true(sprintf("SESSION_ID_PATTERN='%s'", session) %in% script)
+    expect_true(sprintf("JOB_ID_PATTERN='%s'", job) %in% script)
+  }
   # The front matches the whole word, so its patterns need no ^ and $
   front <- front_says("from rave_cli.sessions import SESSION_ID, JOB_ID; print(SESSION_ID); print(JOB_ID)")
   expect_identical(paste0("^", front, "$"), c(session, job))

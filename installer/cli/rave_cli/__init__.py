@@ -1,10 +1,15 @@
-"""The `rave` command of the RAVE installer, in Python's standard library.
+"""The `rave` command of the RAVE installers, in Python's standard library.
 
-On Windows this is what rave.exe runs, through rave-script.py beside it. On macOS the
-command is a bash script, installer/macos/payload/bin/rave: both do the same, with the
-same words, messages, R code and exit statuses, and installer/tests/cli tests both. A
-change of one belongs into the other. installer/macos/README.md ("The `rave` command")
-describes the command.
+macOS and Windows run this same front. On Windows <root>/bin/rave.exe runs rave-script.py
+beside it. On macOS <build>/bin/rave, a small bash launcher file
+(installer/macos/payload/bin/rave), runs <build>/bin/rave-script.py with the Python of
+the installer's item "Python for RAVE". installer/macos/README.md ("The `rave` command")
+describes the command, and installer/tests/cli tests it. The bash script that macOS ran
+before is soft-retired in installer/macos/retired/rave and is not kept in step with this
+front.
+
+Code that differs between systems has a comment line above it that says NOTE:
+OS-specific; search for that line when adding a system.
 
 main.py        the options before the command, --log, and which function runs a command
 installation.py  the installation: its build, its R, and the code each R starts with

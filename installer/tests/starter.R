@@ -9,9 +9,10 @@
 # common: the tests in common/, in one R with this checkout's ravemanager
 #   loaded (as testthat::test_local() does).
 # cli: the tests of the `rave` command. cli/test-cli*.R the same way; then,
-#   each in an R of its own, cli/test-rave.R, on macOS for the bash script and
-#   again for the front in Python, which Windows has, and on macOS
-#   cli/test-rave-cli.R, the `rave` of Homebrew.
+#   each in an R of its own, cli/test-rave.R for the front in Python, which
+#   both installers ship (before it, on macOS, for the soft-retired bash script
+#   when RAVE_TEST_COMMAND is "bash"), and on macOS cli/test-rave-cli.R, the
+#   `rave` of Homebrew.
 # launcher: the tests in launcher/ the same way as common/, then launcher 2's
 #   Django tests (inst/launcher2, in a scratch RAVE_LAUNCHER2_HOME) with the
 #   Python named in RAVE_TEST_PYTHON, else RAVE's Python in /Applications/rave;
@@ -227,8 +228,9 @@ if (wanted("common")) {
 # ---- cli: test-cli*.R in one R, then the `rave`s, one R each -----------------
 if (wanted("cli")) {
   run_r("cli/ (test-cli*.R)", c("cli", "cli"))
-  if (on_macos) {
-    run_files("cli", "^test-rave[.]R$", c(RAVE_TEST_COMMAND = "bash"), " (the bash script)")
+  # The soft-retired bash script only when asked for: no promise that it passes
+  if (on_macos && identical(Sys.getenv("RAVE_TEST_COMMAND"), "bash")) {
+    run_files("cli", "^test-rave[.]R$", c(RAVE_TEST_COMMAND = "bash"), " (the soft-retired bash script)")
   }
   if (on_macos || on_windows) {
     run_files("cli", "^test-rave[.]R$", c(RAVE_TEST_COMMAND = "python"), " (the front in Python)")

@@ -1,10 +1,11 @@
 """Everything in the `rave` front that differs between macOS and Windows.
 
 Each helper checks the system inside, so the code that calls it never asks which
-system it runs on. The macOS side does what installer/macos/payload/bin/rave does;
-the Windows side follows installer/windows/windows-notes.md. The folders here are
-those of R/system-helpers.R (rave_paths(), additions_file()), which has R's own
-helpers; the launcher's are in inst/launcher2/launcher/system.py.
+system it runs on. The macOS side was ported from the bash script that macOS ran
+before this front, now soft-retired in installer/macos/retired/rave; the Windows side
+follows installer/windows/windows-notes.md. The folders here are those of
+R/system-helpers.R (rave_paths(), additions_file()), which has R's own helpers; the
+launcher's are in inst/launcher2/launcher/system.py.
 """
 
 import os
@@ -15,6 +16,8 @@ import subprocess
 import sys
 import time
 
+# NOTE: OS-specific
+# The system: every system that is not Windows is taken to be macOS
 WINDOWS = os.name == "nt"
 
 # How the messages name the computer
@@ -35,24 +38,32 @@ BINARY_PACKAGES_ONLY = WINDOWS
 
 # ---- Paths ----------------------------------------------------------------------
 
+# NOTE: OS-specific
 def plain_path(path):
     """`path` as RAVE writes paths: with "/" on Windows too, as R does."""
     return path.replace("\\", "/") if WINDOWS else path
 
 
+# NOTE: OS-specific
 def path_key(path):
-    """What two spellings of one path have in common, to compare them."""
+    """What two spellings of one path have in common, to compare them. On Windows,
+    paths that differ only in case or in the kind of slash are the same."""
     return plain_path(path).lower() if WINDOWS else path
 
 
+# NOTE: OS-specific
 def home():
-    """The account's home folder, which a leading "~" stands for; "" when not known."""
+    """The account's home folder, which a leading "~" stands for; "" when not known.
+    It is %USERPROFILE% on Windows and $HOME on macOS."""
     return plain_path(os.environ.get("USERPROFILE" if WINDOWS else "HOME", ""))
 
 
+# NOTE: OS-specific
 def full_path(path):
     """`path` as a full path: "~/" is the home folder, and any other path that is
-    not full starts at the working folder."""
+    not full starts at the working folder. A full path starts with "/" on macOS, and
+    with a drive and a slash on Windows, where "~" and either slash is the home
+    folder too."""
     if path.startswith(("~/", "~\\") if WINDOWS else "~/"):
         return f"{home()}/{plain_path(path[2:])}"
     if WINDOWS:
@@ -62,6 +73,7 @@ def full_path(path):
     return path if path.startswith("/") else f"{os.getcwd()}/{path}"
 
 
+# NOTE: OS-specific
 def read_record(path):
     """The text of a record that R may be replacing at this moment, when Windows refuses
     to open it: there it is tried again for up to a second (R's read_record_lines())."""
@@ -76,25 +88,30 @@ def read_record(path):
         time.sleep(0.01)
 
 
+# NOTE: OS-specific
 def _app_folder(variable, name):
-    """%LOCALAPPDATA% or %APPDATA%, or its usual place."""
+    """Windows only: %LOCALAPPDATA% or %APPDATA%, or its usual place."""
     return plain_path(os.environ.get(variable, "")) or f"{home()}/AppData/{name}"
 
 
 # ---- The installation -----------------------------------------------------------
 
+# NOTE: OS-specific
 def command_path(file):
     """The `rave` that was run, links resolved, for R and the launcher to call it
-    again. `file` is the Python file that runs; on Windows it is rave-script.py,
-    which rave.exe beside it runs."""
+    again. `file` is the Python file that runs. In an installation it is
+    rave-script.py, and the program beside it runs it: rave.exe on Windows, the
+    launcher file rave on macOS. In a checkout no such program is beside it, and the
+    Python file is the command."""
     path = os.path.realpath(file)
-    if WINDOWS and path.lower().endswith("-script.py"):
-        program = path[:-len("-script.py")] + ".exe"
-        if os.path.isfile(program):
+    if path.lower().endswith("-script.py"):
+        program = path[:-len("-script.py")] + (".exe" if WINDOWS else "")
+        if is_program(program):
             path = program
     return plain_path(path)
 
 
+# NOTE: OS-specific
 def build_folder(command):
     """The build that the `rave` at `command` belongs to: macOS has the command in
     <build>/bin, Windows in <root>/bin, and the build in <root>/current."""
@@ -102,6 +119,7 @@ def build_folder(command):
     return f"{above}/current" if WINDOWS else above
 
 
+# NOTE: OS-specific
 def r_program(root):
     """Rscript: CRAN's on macOS, on Windows the one of RAVE's own R. (There
     bin/Rscript.exe would go through cmd.exe; the one in bin/x64 is R itself.)"""
@@ -110,57 +128,74 @@ def r_program(root):
     return "/Library/Frameworks/R.framework/Resources/bin/Rscript"
 
 
+# NOTE: OS-specific
 def r_library(root):
-    """The library of the packages that come with that R."""
+    """The library of the packages that come with that R: CRAN's R on macOS, RAVE's
+    own R on Windows."""
     if WINDOWS:
         return f"{root}/ExternBin/R/library"
     return "/Library/Frameworks/R.framework/Resources/library"
 
 
+# NOTE: OS-specific
 def python_program(root):
-    """The Python for RAVE, an optional item of the installer."""
+    """The Python of RAVE's environment, from the installer's item "Python for RAVE",
+    which is required on macOS and optional on Windows. The program is python.exe in
+    the environment's folder on Windows, and bin/python there on macOS."""
     environment = f"{root}/ExternBin/conda/envs/rave-rpymat-conda-env"
     return f"{environment}/python.exe" if WINDOWS else f"{environment}/bin/python"
 
 
+# NOTE: OS-specific
 def node_program(root):
-    """Node.js, an optional item of the installer."""
+    """Node.js, an optional item of the installer: node.exe on Windows, bin/node on
+    macOS."""
     return f"{root}/ExternBin/nodejs/node.exe" if WINDOWS else f"{root}/ExternBin/nodejs/bin/node"
 
 
+# NOTE: OS-specific
 def launcher_python(root):
     """The Python that runs the launcher. On Windows it is the one that runs this
-    front: RAVE's small Python, which has the launcher's packages."""
+    front: RAVE's small Python, which has the launcher's packages. On macOS it is the
+    Python of RAVE's environment (python_program())."""
     return plain_path(sys.executable) if WINDOWS else python_program(root)
 
 
+# NOTE: OS-specific
 def caddy_program(root):
     """Caddy, which serves the launcher over HTTPS; "" without it, as on Windows."""
     program = f"{root}/ExternBin/caddy/caddy"
     return program if not WINDOWS and is_program(program) else ""
 
 
+# NOTE: OS-specific
 def default_profile(root):
-    """The profile the installer made."""
+    """The profile the installer made: <root>/profiles/rave.dcf on macOS, one in
+    %APPDATA% on Windows."""
     if WINDOWS:
         return f"{_app_folder('APPDATA', 'Roaming')}/RAVE/profiles/default.dcf"
     return f"{root}/profiles/rave.dcf"
 
 
+# NOTE: OS-specific
 def additions_file(root):
-    """The file that records the packages `rave install` added."""
+    """The file that records the packages `rave install` added: in <root>/profiles on
+    macOS, in %LOCALAPPDATA% on Windows."""
     if WINDOWS:
         return f"{_app_folder('LOCALAPPDATA', 'Local')}/RAVE/additions.dcf"
     return f"{root}/profiles/additions.dcf"
 
 
+# NOTE: OS-specific
 def jobs_folder():
-    """The folder of the jobs' folders."""
+    """The folder of the jobs' folders: in ~/Library/Logs on macOS, in %LOCALAPPDATA%
+    on Windows."""
     if WINDOWS:
         return f"{_app_folder('LOCALAPPDATA', 'Local')}/RAVE/Logs/Jobs"
     return f"{home()}/Library/Logs/RAVE/Jobs"
 
 
+# NOTE: OS-specific
 def installed_r_minor(rscript):
     """The version of the R of `rscript` ("4.6"), read from its files: starting R to
     ask it takes a second. "" when they do not say, and on macOS, where R is not
@@ -178,13 +213,17 @@ def installed_r_minor(rscript):
 
 # ---- The account ----------------------------------------------------------------
 
+# NOTE: OS-specific
 def account_name():
+    """The name of this account: Windows tells it, macOS has it in its account
+    records."""
     if WINDOWS:
         return os.getlogin()
     import pwd
     return pwd.getpwuid(os.geteuid()).pw_name
 
 
+# NOTE: OS-specific
 def can_write(folder):
     """Whether this account can make files in `folder`. Windows is asked by making
     one: os.access() knows nothing of its permissions."""
@@ -202,8 +241,10 @@ def can_write(folder):
 
 # ---- Programs -------------------------------------------------------------------
 
+# NOTE: OS-specific
 def is_program(path):
-    """Whether `path` is a program that program_words() can start."""
+    """Whether `path` is a program that program_words() can start. On Windows any
+    file counts; on macOS it must be executable."""
     return os.path.isfile(path) and (WINDOWS or os.access(path, os.X_OK))
 
 
@@ -213,6 +254,7 @@ def program_words(path):
     return [sys.executable, path] if path.lower().endswith(".py") else [path]
 
 
+# NOTE: OS-specific
 def find_program(name):
     """The full path of the program `name`, looked for on PATH unless it names a
     folder; None when there is none. Windows would look in the working folder
@@ -232,6 +274,7 @@ def find_program(name):
     return None
 
 
+# NOTE: OS-specific
 def program_command(program, arguments):
     """What starts `program` with `arguments`, for subprocess: a list, or for a
     batch file on Windows (npm.cmd, conda.bat) a command line that cmd.exe gives to
@@ -268,9 +311,11 @@ def _cannot_start(program, error):
     return 126
 
 
+# NOTE: OS-specific
 def _wait(child):
     """The exit status of `child`, and whether Ctrl+C was pressed meanwhile. The
-    child gets that too, and decides what to do about it."""
+    child gets that too, and decides what to do about it. On Windows the status is a
+    signed number; on macOS a child ended by a signal has 128 plus its number."""
     interrupted = False
     while True:
         try:
@@ -309,6 +354,7 @@ def output_of(words):
     return child.returncode, output.decode("utf-8", "surrogateescape").splitlines()
 
 
+# NOTE: OS-specific
 def hand_over(words, quiet=True, whole_tree=False, stay=False, name=""):
     """The last thing a command does: the program takes its place, and the program's
     exit status is the command's. `name` is what a program that cannot start is called.
@@ -332,17 +378,22 @@ def hand_over(words, quiet=True, whole_tree=False, stay=False, name=""):
     sys.stderr.flush()
     if quiet:
         os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-    # Python ignores this signal, and a program would inherit that
+    # Python ignores these signals, and a program would inherit that
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    if hasattr(signal, "SIGXFSZ"):
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
     try:
         os.execv(words[0], words)
     except OSError as error:
         raise SystemExit(_cannot_start(name or words[0], error))
 
 
+# NOTE: OS-specific
+# Windows only: the flag that starts a process suspended
 _CREATE_SUSPENDED = 0x00000004
 
 
+# NOTE: OS-specific
 def _tie_to_this_process(child):
     """Puts `child`, a program started suspended, into a Windows job object that only
     this process holds, and lets it run. When this process is killed, the job goes,
@@ -386,9 +437,10 @@ def _tie_to_this_process(child):
     return lambda: limit(0)
 
 
+# NOTE: OS-specific
 def awake(words):
     """The words that run a long command while the computer stays awake. Windows keeps
-    awake from here until this process ends."""
+    awake from here until this process ends; macOS runs the command with caffeinate."""
     if WINDOWS:
         import ctypes
         CONTINUOUS, SYSTEM_REQUIRED = 0x80000000, 0x00000001
@@ -397,6 +449,7 @@ def awake(words):
     return ["/usr/bin/caffeinate", "-i", *words]
 
 
+# NOTE: OS-specific
 def running_pids(rave, everyone):
     """The RAVEs of this build that run, as "<pid>, <pid>": every `rave start` has
     rave-pkg-start:<BuildId> on its command line. With `everyone` those of every
@@ -417,10 +470,11 @@ def running_pids(rave, everyone):
 
 # ---- This process ---------------------------------------------------------------
 
+# NOTE: OS-specific
 def prepare_process():
     """What this process prints is UTF-8, as R's output is; Windows would give a file
-    or a pipe the characters of its old code page. A reader that has gone (`rave
-    --help | head`) ends this process quietly."""
+    or a pipe the characters of its old code page. On macOS a reader that has gone
+    (`rave --help | head`) ends this process quietly, and LANG is set when missing."""
     # A process started without output has none
     sys.stdout = sys.stdout or open(os.devnull, "w")
     sys.stderr = sys.stderr or open(os.devnull, "w")

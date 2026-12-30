@@ -61,11 +61,13 @@ class Change:
         self.shared_python = system.path_key(self.python).startswith(
             system.path_key(f"{self.rave.root}/ExternBin/conda/"))
 
+    # NOTE: OS-specific
     def _check_targets(self, r, python):
         """Whether this account can write to what changes, and that no RAVE runs with
         it: one of any account when the installation itself changes, otherwise one of
         this account. The RAVEs come last, so that none is stopped for a command that is
-        refused anyway."""
+        refused anyway. Only on macOS, where one installation serves every account, does
+        the message ask for an administrator."""
         shared = (r and self.shared_library) or (python and self.shared_python)
         if shared and not system.can_write(self.rave.library):
             if system.SHARED_BY_ACCOUNTS:
@@ -81,12 +83,14 @@ class Change:
                      f"is your own, or ask whoever owns it to run: rave {self.rave.given}")
         self._check_running(shared)
 
+    # NOTE: OS-specific
     def _check_running(self, everyone):
         """Replacing packages under a running RAVE can make it fail until it is
         restarted, and `install` does that too: pak upgrades the dependencies of what it
         installs. So a RAVE of this build that runs refuses the command. With
         --stop-running the RAVEs are stopped first, each with the processes it started;
-        with --ignore-running they are left to run, where a system allows that."""
+        with --ignore-running they are left to run, which only macOS allows: Windows
+        locks a package that a running RAVE has loaded."""
         again = f"rave {self.rave.given}"
         if self.ignore_running and not system.CAN_IGNORE_RUNNING:
             fail("--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be "
@@ -142,7 +146,10 @@ class Change:
             warn(f"RAVE is updated, but the change could not be recorded in {self.rave.build}/UPDATED or {additions}.")
 
 
+# NOTE: OS-specific
 def say_done(shared):
+    """Says that the change is done, and whom it affects: on macOS every account, when
+    the installation itself changed, and open sessions keep the old packages."""
     who = "RAVE started with this profile"
     if shared:
         who = f"Every account on {system.THIS_COMPUTER}" if system.SHARED_BY_ACCOUNTS else "RAVE"
@@ -221,8 +228,10 @@ if (any(.rave_pip)) {{ .rave_python(.rave_names[.rave_pip], '^pip-', 'pip') }}""
         fail("Could not install the R packages. Check the names and your internet connection.")
 
 
+# NOTE: OS-specific
 def update(rave, *arguments):
-    """`rave update`: the profile's R packages, its pipelines and its snippets."""
+    """`rave update`: the profile's R packages, its pipelines and its snippets. On
+    Windows it takes ready-made packages only."""
     change = Change(rave, "update")
     for argument in arguments:
         if not change.takes(argument):
@@ -263,6 +272,7 @@ quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = {l
     say_done(change.shared_library)
 
 
+# NOTE: OS-specific
 def refresh_r_library_copy(rave):
     """On macOS R's own library has a copy of ravemanager, for R without RAVE. One with
     the installer's marker file is replaced by the build's; any other is left alone."""

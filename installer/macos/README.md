@@ -38,9 +38,10 @@ installer package (below, "the pkg"), one per R minor version, arm64 only, named
 - a prebuilt RAVE under `/Applications/rave`: about 235 R packages as binaries, with their
   C libraries (HDF5, FFTW, ...) built in, plus RAVE's pipelines, one 3D brain template
   (`cvs_avg35_inMNI152`, the default template brain) and pandoc;
-- two optional items, ticked by default: Python for RAVE (Miniforge's conda and RAVE's
-  Python environment, with every package `ravemanager::configure_python()` installs) and
-  Node.js (for the RAVE agents' MCP servers and threeBrain's viewer hub);
+- Python for RAVE (Miniforge's conda and RAVE's Python environment, with every package
+  `ravemanager::configure_python()` installs), which the `rave` command also runs with;
+- two optional items, ticked by default: Node.js (for the RAVE agents' MCP servers and
+  threeBrain's viewer hub) and Caddy (which serves the launcher over HTTPS);
 - `/Applications/RAVE.app` and the `rave` command (`/usr/local/bin/rave`), with `rave run
   <program>` to run a program with RAVE's resources, for example `rave run python` or
   `rave run node`.
@@ -117,7 +118,8 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/` | root folder | admins | postinstall |
 | `/Applications/rave/r4.6/` | the build for R 4.6.x | admins | build component |
 | `.../r4.6/library/` | the one RAVE library (225 packages in build 2026.12.0, including ravemanager, pak, docopt) | admins | build component |
-| `.../r4.6/bin/rave` | the pkg's `rave` command | admins | build component |
+| `.../r4.6/bin/rave` | the pkg's `rave` command: a launcher file that runs the front in Python (see "The `rave` command") | admins | build component |
+| `.../r4.6/bin/rave-script.py`, `.../r4.6/cli/rave_cli/` | the front in Python, from `installer/cli` | admins | build component |
 | `.../r4.6/share/rave-gists.zip` | the snippets again, as an archive; an account's first start unpacks it when the shared snippet folder is missing, or when the profile's cache folder is R's own, where no link is made | admins | build component |
 | `.../r4.6/UPDATED` | the build's record of who changed it last, when and how (`write_updated_record()`; the postinstall writes `root`, `RAVE installer <BuildId>`; `rave install` and `rave update` rewrite it) | admins | postinstall |
 | `.../r4.6/{BUILD,LOCK,profile.dcf,uninstall.sh}` | build facts, shipped versions, profile template, uninstaller | admins | build component |
@@ -125,7 +127,7 @@ whichever R 4.6.x build is installed.
 | `/Applications/rave/UserPreferences/shared/data/` | the pkg profile's `R_USER_DATA_DIR` (`paths/r_user_data`): pipelines (`R/raveio/...`), snippets (`R/raveio/rave-gists-main`) and YAEL's templates (`R/rpyANTs`), shared by builds; and the template brains (`R/threeBrain/<name>`), which every profile reads from here | every account (all of `UserPreferences/shared`) | shared-data component; the postinstall sets access |
 | `/Applications/rave/UserPreferences/shared/users/<user>/` | one account's `config/` and `cache/`: the pkg profile's `R_USER_CONFIG_DIR` and `R_USER_CACHE_DIR` (`paths/r_user_config`, `paths/r_user_cache`), with RAVE's settings and the account's snippet folder | every account | the postinstall makes `users/`; the account's first start makes its folder |
 | `/Applications/rave/ExternBin/pandoc/` | pandoc | admins | pandoc component |
-| `/Applications/rave/ExternBin/conda/` | Python for RAVE: Miniforge's conda (the base) | admins | python component (optional) |
+| `/Applications/rave/ExternBin/conda/` | Python for RAVE: Miniforge's conda (the base), whose `bin/python` runs the `rave` command | admins | python component (required) |
 | `.../conda/envs/rave-rpymat-conda-env/` | RAVE's Python environment | admins | python component |
 | `.../conda/LOCK` | every package in it, conda's and pip's: version, source, license | admins | python component |
 | `/Applications/rave/ExternBin/nodejs/` | Node.js: `bin/node`, `npm`, `npx` | admins | nodejs component (optional) |
@@ -287,7 +289,7 @@ choices, in `choices-outline` order:
 | 1 | Texinfo (CRAN's `texinfo`) | `org.r-project.arm64.texinfo` | `/` (all of it in `/opt/R/arm64`) | no; unticked |
 | 2 | shared data | `org.rave-ieeg.rave.shared-data` | `/Applications/rave/UserPreferences/shared/data` | yes |
 | 3 | pandoc | `org.rave-ieeg.rave.pandoc` | `/Applications/rave/ExternBin/pandoc` | yes |
-| 4 | "Python for RAVE (Python `<x.y.z>`)" | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` | no; ticked (`start_selected="true"`) |
+| 4 | "Python for RAVE (Python `<x.y.z>`)" | `org.rave-ieeg.rave.python` | `/Applications/rave/ExternBin/conda` | yes: the `rave` command runs with it (decision 21) |
 | 5 | "Node.js `<version>`" | `org.rave-ieeg.rave.nodejs` | `/Applications/rave/ExternBin/nodejs` | no; ticked |
 | 6 | "Caddy `<version>`" | `org.rave-ieeg.rave.caddy` | `/Applications/rave/ExternBin/caddy` | no; ticked |
 | 7 | the build | `org.rave-ieeg.rave.r<x.y>` | `/Applications/rave/r<x.y>` | yes |
@@ -297,24 +299,27 @@ choices, in `choices-outline` order:
 - Of RAVE's components, the build has a `preinstall` and a `postinstall`, the app a
   `preinstall`, and Python, Node.js and Caddy a `preinstall` and a `postinstall` each (see
   Install, replace and uninstall). CRAN's `R-fw` keeps its own `postflight`.
-- Python for RAVE, Node.js and Caddy are optional and ticked by default, so a silent
-  `installer -pkg` installs all three. Each can be unticked under Customize, or in a silent
-  install with a choice changes file (`installer -applyChoiceChangesXML <file>`; `man
-  installer`, CHOICE CHANGES FILE), which test-other-r uses:
+- Node.js and Caddy are optional and ticked by default, so a silent `installer -pkg`
+  installs both. Each can be unticked under Customize, or in a silent install with a choice
+  changes file (`installer -applyChoiceChangesXML <file>`; `man installer`, CHOICE CHANGES
+  FILE), which test-other-r uses:
 
   ```xml
   <array>
     <dict>
-      <key>choiceIdentifier</key><string>org.rave-ieeg.rave.python</string>
+      <key>choiceIdentifier</key><string>org.rave-ieeg.rave.nodejs</string>
       <key>choiceAttribute</key><string>selected</string>
       <key>attributeSetting</key><integer>0</integer>
     </dict>
   </array>
   ```
 
-  (inside the usual plist header, `<plist version="1.0">`). Without Python, RAVE uses each
-  account's own Python (`~/Library/r-rpymat`, made online by `configure_python()`), as a
-  `ravemanager::install()` RAVE does (P8).
+  (inside the usual plist header, `<plist version="1.0">`).
+- Python for RAVE is required (ticked and greyed out, as the build is), because the
+  `rave` command, and so RAVE.app and the launcher, runs with its base Python (decision
+  21). Before 2026-12-29 it was optional, and without it RAVE used each account's own
+  Python (`~/Library/r-rpymat`, made online by `configure_python()`), as a
+  `ravemanager::install()` RAVE does (P8); the R code still handles a profile without it.
 - Each RAVE component's version is the build id. CRAN's four components, and gfortran's,
   are wrapped again unchanged: their `Bom`, `PackageInfo` and `Payload` stay byte for byte.
 - Of CRAN's choices, the framework is required, R GUI stays as CRAN made it (selected by
@@ -363,9 +368,9 @@ As read from CRAN's R 4.6.2 arm64 installer:
 
 - Title: `RAVE <BuildId> (R <x.y.z>)`.
 - Welcome: what gets installed (R, the number of RAVE's packages, the pipelines and the
-  templates by name, pandoc, the app and the `rave` command; the three optional items,
-  Python for RAVE, Node.js and Caddy, with their versions, ticked unless unticked under
-  Customize); it works offline, and only the launcher, with Caddy, asks
+  templates by name, pandoc, the app and the `rave` command; Python for RAVE, with its
+  version, which the `rave` command runs with; the two optional items, Node.js and Caddy,
+  with their versions, ticked unless unticked under Customize); it works offline, and only the launcher, with Caddy, asks
   `cert.dipterix.org` when HTTPS is enabled in Admin Tools; quit RAVE
   in every account first, since a build for the same R minor is replaced, while `data/`
   and `profiles/` stay; R `<x.y>` becomes the Mac's R.
@@ -502,7 +507,7 @@ build/root: /Applications/rave/current
 | `paths/runtime_root` | RAVE's `tensor_temp_path` (`<runtime_root>/cache`) and session folder (`<runtime_root>/sessions`): the folder is one account's own (decision 13b). Profiles without `build/root` keep `<runtime_root>/shared` and `<runtime_root>/sessions/<user>`, because accounts may share their runtime folder (`make_profile()` puts it under `share_root`). |
 | `paths/comments` | Where the comments made in RAVE's modules are saved, each session's in a folder of its own, `<comments>/<session id>/comment-.../` (RAVE's `comment_dir` setting, for this R only). A leading `~` is the account's home folder, so each account has its own folder: `~/Library/Application Support/RAVE/comments` is where launcher 2 looks for the comments of its sessions (its Comments page). A pkg profile without the field (one made before it) uses that folder too; a profile without `build/root` and without the field leaves RAVE's own folder (`~/rave_data/comment_dir`) alone. It must start with `/` or `~/`. No command changes it (`rave profile set` refuses), and launcher 2 shows it read-only. |
 | `paths/pandoc` | `RSTUDIO_PANDOC`. |
-| `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (Python unticked) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. Not used when the profile has `paths/conda_env`. |
+| `paths/conda` | The Python item's conda: its folder (as here) or its program, `<folder>/condabin/conda` (as `paths/conda` is in the profiles `make_profile()` writes). When that program exists, `R_RPYMAT_CONDA_EXE` is the program and `R_RPYMAT_CONDA_PREFIX` is `<folder>/envs/<conda/env_prefix>`, so rpymat uses `<folder>/envs/rave-rpymat-conda-env`. Otherwise (no Python for RAVE: a pkg before 2026-12-29 could leave it out) both are unset, and rpymat uses the account's own conda, as with `ravemanager::install()`. Not used when the profile has `paths/conda_env`. |
 | `paths/conda_env` | Not written by the pkg. The folder of a conda environment for RAVE's Python, such as the account's own `~/Library/r-rpymat/miniconda/envs/rpymat-conda-env` (what `rpymat::env_path()` gives without a profile). Any profile may have it, and it wins over `paths/conda` and `conda/env_prefix`. It must be `<conda>/envs/rpymat-conda-env` or `<conda>/envs/<name>-rpymat-conda-env`, the names rpymat uses; the folder may be missing. `R_RPYMAT_CONDA_EXE` is `<conda>/condabin/conda` (`<conda>/bin/conda` when only that one is there), and `R_RPYMAT_CONDA_PREFIX` is unset for `rpymat-conda-env` and `<conda>/envs/<name>` otherwise, so `rpymat::env_path()` is this folder. The folder itself can't go into `R_RPYMAT_CONDA_PREFIX`: rpymat (0.1.9) reads that variable as `<folder>/<name>` and uses `<folder>/<name>-rpymat-conda-env`. |
 | `paths/bin` | The folder of links to RAVE's programs. When it exists, it goes first on `PATH`, once, however often the profile is applied. |
 | `conda/env_prefix` | The prefix of the conda environment's name, `rave` for `rave-rpymat-conda-env`. Without it the prefix comes from the profile's file name (`lab.dcf` gives `lab`), as for every other profile. |
@@ -636,7 +641,7 @@ same folder, unless the second can't write to it and so falls back to a folder o
 `pkg_profile_path()` decides which profile the `rave` command uses (decision 10). The
 `rave` command sets `RAVE_PKG_PROFILE` to the pkg's profile.
 
-- `rave <command> --profile <file>` names the profile for one command: the script sets
+- `rave <command> --profile <file>` names the profile for one command: the front sets
   `RAVE_PROFILE_PATH` to the file (as an absolute path) and `RAVE_PROFILE_STRICT=true`
   (see `--profile` in "The `rave` command"). The rules below apply, except that a
   profile with problems stops the command.
@@ -688,7 +693,8 @@ Problems that `check_profile()` and `profile_problems()` report:
   `paths/bin` get the path checks the other paths get, and a `conda/env_prefix` other
   than letters, digits, `.`, `_` and `-` gives
   ``Configuration `config.conda.env_prefix` is invalid: use only letters, digits, `.`, `_` and `-` ``.
-  Their folders may be missing, since Python and Node.js are optional. Other profiles keep
+  Their folders may be missing, since Node.js is optional (and a pkg before 2026-12-29
+  could leave out Python). Other profiles keep
   their own conda values unchecked, as before;
 - in any profile, `paths/conda_env`, when it is not empty: the path checks, then
   `paths/conda_env <p> is not an environment rpymat can use: it must be <conda>/envs/rpymat-conda-env or <conda>/envs/<name>-rpymat-conda-env`
@@ -796,8 +802,10 @@ Nothing else is written outside the user's own folders and RAVE's settings.
 ### How RAVE finds its files at run time
 
 1. `/usr/local/bin/rave` and the app run `/Applications/rave/current/bin/rave`, which
-   resolves to `<build>/bin/rave`. The script reads `<build>/BUILD`.
-2. The script puts `<build>/library` first in `.libPaths()` and sets `RAVE_PKG_PROFILE`.
+   resolves to `<build>/bin/rave`, the launcher file, which runs the front in Python
+   (`<build>/bin/rave-script.py`) with `<root>/ExternBin/conda/bin/python`. The front reads
+   `<build>/BUILD`.
+2. The front puts `<build>/library` first in `.libPaths()` and sets `RAVE_PKG_PROFILE`.
 3. `pkg_profile_path()` picks the profile, and `use_profile()` applies it.
 4. Packages load from `paths/library`. Pipelines are found under `R_USER_DATA_DIR`
    (`R/raveio/...`), RAVE's settings under `R_USER_CONFIG_DIR`, the snippets under
@@ -915,21 +923,45 @@ What differs between macOS and Windows is in `R/system-helpers.R` (for the launc
 
 ### The `rave` command
 
-A standalone bash script: `installer/macos/payload/bin/rave` in this repository, installed
-as `<build>/bin/rave`, and reached from `/usr/local/bin/rave` through
-`/Applications/rave/current/bin/rave`. It ships only in the pkg; Homebrew's
-`inst/shell/rave` doesn't change (decision 5); `inst/shell/launcher.R` gains only
-`--session=<id>` (below), and hands docopt its words, because on Windows docopt breaks
-the ones with a space when it reads them itself.
+The front in Python, `installer/cli/` in this repository (Python's standard library only;
+Python 3.9 or newer), the same code that the Windows installer ships (see
+`installer/windows/windows-notes.md`). The pkg installs it as `<build>/bin/rave-script.py`
+and `<build>/cli/rave_cli/`. `<build>/bin/rave`, reached from `/usr/local/bin/rave` through
+`/Applications/rave/current/bin/rave`, is a launcher file
+(`installer/macos/payload/bin/rave`, bash 3.2) with no commands of its own. It resolves
+its own path, links included (a `readlink` loop, without `-f`), and runs
 
-Windows has the same command in Python, `installer/cli/` (standard library only; see
-`installer/windows/windows-notes.md`). Both have the same commands, R code and exit statuses,
-and, but for a few words on Windows, the same messages. A change to one belongs in the other;
-`installer/tests/cli/test-rave.R` tests both. What follows is about the script. It:
+```sh
+exec <root>/ExternBin/conda/bin/python -I -S -B <build>/bin/rave-script.py "$@"
+```
 
-- finds its build by resolving its own path, links included (a `readlink` loop, without
-  `-f`), and reads `BUILD`; `RAVE_BUILD_DIR` names another build instead, so the script
-  can run from a checkout (`rave-debug.sh`, for debugging on a vanilla RAVE install);
+so the front keeps the process id that RAVE.app, launcher 2 and R record, as `rave.exe`
+does on Windows. `-I` ignores the `PYTHON*` variables and the account's own site folder,
+`-S` skips the packages installed into that Python, and `-B` writes no compiled (`.pyc`)
+files into the build. Miniforge's base Python runs the front, not RAVE's environment,
+because RAVE's commands change and rebuild the environment (decision 21). When that Python
+is missing, every command prints `Python for RAVE isn't installed:
+<root>/ExternBin/conda/bin/python is missing. Run the RAVE installer again.` and exits with
+status 1, before any R starts.
+
+The command ships only in the pkg; Homebrew's `inst/shell/rave` doesn't change (decision
+5); `inst/shell/launcher.R` gains only `--session=<id>` (below), and hands docopt its
+words, because on Windows docopt breaks the ones with a space when it reads them itself.
+
+Until 2026-12-29 the macOS command was a bash script with the same commands, R code, exit
+statuses and messages. It is soft-retired in `installer/macos/retired/rave` (decision 21):
+kept for reference, but not installed, not tested by CI and not kept in step with
+`installer/cli`. `RAVE_TEST_COMMAND=bash` runs `installer/tests/cli/test-rave.R` against it
+by hand, with no promise that it passes. The front's macOS side was ported from it, and
+Windows differs only in a few words of its messages. Code of the front that differs between
+systems has the comment line `# NOTE: OS-specific` directly above it (the launcher file
+has it too); a search for that line lists what a new system, such as Linux, has to handle.
+What follows is about the front. It:
+
+- finds its build from its own path, links resolved (`<build>/bin/rave-script.py`, or the
+  launcher file beside it), and reads `BUILD`; `RAVE_BUILD_DIR` names another build
+  instead, so the front can run from a checkout (`rave-debug.sh`, for debugging on a
+  vanilla RAVE install);
 - uses CRAN R's `Rscript`; `RAVE_RSCRIPT` overrides it, for tests.
 
 Around every command:
@@ -937,10 +969,10 @@ Around every command:
 - `--profile <file>` or `--profile=<file>` names the profile for this command (the
   maintainer's request, 2026-12-14). It comes before the command or among the command's own
   arguments; for `rave run`, only before the program, since what follows the program is
-  the program's. The script takes it out of the arguments and makes the path absolute (a
+  the program's. The front takes it out of the arguments and makes the path absolute (a
   relative path is taken from the working folder, and a leading `~/` is the home folder).
   The commands R's `ravemanager:::cli_command()` runs (below) get it back as their last
-  argument, `--profile=<absolute path>`; no other R process gets it as an argument. The file must exist. The script then exports
+  argument, `--profile=<absolute path>`; no other R process gets it as an argument. The file must exist. The front then exports
   `RAVE_PROFILE_PATH=<path>` and `RAVE_PROFILE_STRICT=true`, so every R process it starts,
   and the program under `rave run` with its children, use that profile, and a profile with
   problems stops the command instead of falling back to the pkg's profile (see "Choosing
@@ -955,7 +987,7 @@ Around every command:
   refuse to run under `sudo` (when `SUDO_USER` is set), and so do the commands R's
   `cli_command()` runs: `job` (but `job log`), `status`, `profile`, `info`, `package`,
   `module`, `template list`, `subject samples`, `snippets status`, `session list` with
-  `--all` or `--json`, `session delete`, and any word the script does not know. Of these,
+  `--all` or `--json`, `session delete`, and any word the front does not know. Of these,
   `start`, `install`,
   `update`, `configure python`, `session new`, `template add`, `snippets update`,
   `snippets use-shared`, `subject install` and `subject openneuro` apply the profile, which
@@ -975,7 +1007,7 @@ Around every command:
   `cli_command()` runs and a job's runner (`R/cli-job-runner.R`):
   they apply no profile, their output is read by programs, and quitting RAVE.app must not depend on
   `~/.Rprofile`. So a `~/.Rprofile` that fails
-  makes the other commands fail. A job's command is this script run again (`rave --log
+  makes the other commands fail. A job's command is this `rave` run again (`rave --log
   <log> <words>`), so it reads `~/.Rprofile` as that command does: `rave job start` works,
   and the job fails, with R's error in its log. No R process it starts reads its standard input, which under `rave run`
   belongs to the program.
@@ -994,13 +1026,13 @@ Around every command:
 - `warn_foreign_namespaces()` warns when a package was loaded, before the profile, from a
   folder that is neither RAVE's library nor R's own library. The warning is an
   implementation choice (open to change); see decision 15.
-- The commands R's `cli_command()` runs (`cli_route()` in the script: the commands listed
+- The commands R's `cli_command()` runs (`r_command()` in the front's `sessions.py`: the commands listed
   under `sudo` above) refuse `sudo`, check the build, then `exec` `Rscript --no-init-file`
   with `ravemanager:::cli_command(<words>, <root>, <script>)`, the profile, when one was
   given, as `--profile=<absolute path>` last, and standard input from `/dev/null`. They
   read the profile (`pkg_profile_path()`) and never apply it. `rave launcher` runs
   `Rscript --vanilla` pinned to the build's library, Python and Caddy (no `--profile`);
-  `rave job log` is plain bash.
+  `rave job log` is plain Python.
 
   ```
   Loaded before RAVE's profile, from outside RAVE's library (a line in ~/.Rprofile?): <pkg> (<library>), ...
@@ -1022,7 +1054,7 @@ Commands:
 | `rave snippets use-shared` | Any account; refuses `sudo`; no internet needed. Applies the profile, then `ravemanager:::use_shared_snippets("<build>")`: the profile's snippet folder (with the pkg's profile, the one in the account's folder inside the shared one) becomes a link to the shared one, `UserPreferences/shared/data/R/raveio/rave-gists-main` in the root next to the build (where `seed_build_profile()` links a first start). A folder of the account's own (or a file, or a link to another folder) is first renamed `rave-gists-main.own-<YYYYMMDD-HHMMSS>` in the same folder, never deleted; a missing folder, or a link to a folder that is gone, is just replaced. A link to the shared folder already: it says so and changes nothing. Without the shared folder it changes nothing and fails: `The shared snippet folder <path> is not there, so your snippet folder <path> is left as it is. Running the RAVE installer again puts the shared folder back.` A job runs it: `rave job start --type=use_shared_snippets`, titled "Use the shared snippets". |
 | `rave subject install <name\|zip\|folder\|url>` | Any account; refuses `sudo`. Applies the profile, then `ravecore::install_subject(<argument>, ask = FALSE)`. |
 | `rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]` | Any account; refuses `sudo`; needs the internet. Applies the profile, then `ravecore::install_openneuro()` with the accession, and the subject codes and the tag when they are given. The options are read by the script: an unknown one gives `rave: unknown option <option> for subject openneuro.`, a second accession `rave: subject openneuro takes one accession number.`, and a missing value `rave: --subjects needs a comma separated list after it.` or `rave: --tag needs a tag after it.` |
-| `rave launcher [--no-browser]` | Any account; refuses `sudo` and `--profile`. Runs launcher 2 (`ravemanager:::pkg_start_launcher()`, via `Rscript --vanilla`) strictly from this installation's bundle: `.libPaths(<build>/library, include.site = FALSE)`, `<root>/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` (failing with the `configure python` message when missing), `<root>/ExternBin/caddy/caddy` when installed (else none, never `PATH`), and this build's `rave`, clearing shell variables (`R_LIBS_USER`, `R_LIBS_SITE`, `RAVE_CLI`, `RAVE_PROFILE_PATH`, `RAVE_PROFILE_STRICT`, `DJANGO_SETTINGS_MODULE`, `R_RPYMAT_*`, `RETICULATE_*`) and pinning `RAVE_PKG_PROFILE` to `<root>/profiles/rave.dcf`. Writes `# rave-pkg-launcher:<BuildId>` on R's command line and `~/Library/Logs/RAVE/Launcher/launcher.dcf` with R's pid while running. `--exit-on-restart` (used by `RAVE.app`) exits with status 75 on Restart instead of looping inside R. |
+| `rave launcher [--no-browser]` | Any account; refuses `sudo` and `--profile`. Runs launcher 2 (`ravemanager:::pkg_start_launcher()`, via `Rscript --vanilla`) strictly from this installation's bundle: `.libPaths(<build>/library, include.site = FALSE)`, `<root>/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python` (failing with `Python for RAVE isn't installed. Run the RAVE installer again.` when missing), `<root>/ExternBin/caddy/caddy` when installed (else none, never `PATH`), and this build's `rave`, clearing shell variables (`R_LIBS_USER`, `R_LIBS_SITE`, `RAVE_CLI`, `RAVE_PROFILE_PATH`, `RAVE_PROFILE_STRICT`, `DJANGO_SETTINGS_MODULE`, `R_RPYMAT_*`, `RETICULATE_*`) and pinning `RAVE_PKG_PROFILE` to `<root>/profiles/rave.dcf`. Writes `# rave-pkg-launcher:<BuildId>` on R's command line and `~/Library/Logs/RAVE/Launcher/launcher.dcf` with R's pid while running. `--exit-on-restart` (used by `RAVE.app`) exits with status 75 on Restart instead of looping inside R. |
 | `rave session new` | Applies the profile (`ravedash::new_session()` needs the session root it sets) and prints the new session's id as the last line of standard output. When `RAVE_SESSION_ID_FILE` names a file, it also writes the id to that file: the runner of a session job made from a comment sets it and reads the id there (other session jobs make the id themselves and run `rave start --new-session --session=<id>`), since the command's output goes to the job's `start.log`, between the header and the footer of `rave --log` and with R's other output. |
 | `rave session list [--all] [--json]` | One line per session of the profile, newest first: `<id>`, `<status>` and `<port>`, tab-separated (`list_profile_sessions()`). `rave session list --all` lists the sessions of every profile, and `--json` gives an array of objects, one per session, with every column. The profile is read, not applied. Problems with the profile go to standard error. A session recorded running stays `running` while its process (with `rave-pkg-start:<BuildId>` of any build, so a session an older build started counts) lives and its port takes a connection or is that process's, even when R is too busy to answer HTTP; a starting one becomes `running` only once its port answers HTTP (`session_status()`). The work is `ravemanager:::session_list_command()`. |
 | `rave session stop <id>` or `--all` | Stops the session, or with `--all` the sessions recorded in the account, of any RAVE build, and the sessions this installation started that have no record (`ravemanager:::session_stop_command()`, given the id or `--all` and the root). The recorded sessions are those of `~/Library/Logs/RAVE/Session-<id>/server.dcf`, and those without `server.dcf` that the profile's `server-info.log` shows as running, whose process has `rave-pkg-start:` (the marker of any build) on its command line; a record does not say which installation or profile started the session, so `--all` stops another installation's recorded sessions as well. The unrecorded ones are the account's processes whose command line has both `rave-pkg-start:` and `"<root>/` (the start of the library line `rave start` writes, a space shown as `~+~`), such as a session started in Terminal, less those with such a process or a recorded session among their parents: a worker that a session forks (`parallel::mcparallel()`, future's multicore) keeps its command line, and goes with its session. Each unrecorded session is reported as `Stopped RAVE (process <pid>)`, or `Could not stop RAVE (process <pid>)` (exit status 1). A session is stopped with the processes it started (`stop_session_processes()`): from one `ps` snapshot taken before any signal, the session, its descendants, and every process group one of them leads, with the processes in it (a callr job leads a group of its own; a parallel worker whose parent has ended stays in the session's group), never the command itself or its parents. TERM goes to all of them and to those groups at once; after one wait of up to 10 s for the sessions to end, KILL goes to each of those processes that still runs with the same pid and start time. A group that none of them leads (a shell's, a terminal's, RAVE.app's) is never signalled. Afterwards `server.dcf` has `Status: stopped`, `Stopped: <iso>` and `ExitStatus:` (empty: unknown). An id that doesn't match `session-<yymmdd>-<HHMMSS>-<zone>-<4 characters>` is refused. The profile is read, not applied. |
@@ -1030,7 +1062,7 @@ Commands:
 | `rave job list [--type=<type>] [--owner=<name>] [--status=<status>] [--json]` | One line per job, ended ones too, newest first: the job, type, status, owner, creation time, and a session's id and address or the title. With `--json`, an array of objects with the keys `job`, `type`, `title`, `status`, `owner`, `client`, `created`, `started`, `finished`, `profile`, `command`, `method`, `session_id`, `session_path`, `host`, `port`, `url`, `log`, `start_log`, `pid`, `exit_status`, `error`, `stopped_by`, `message` and `warnings`. |
 | `rave job show <job> [--json]` | The record of one job: its `job.dcf` fields as `Name: value` lines, with `Status:` after `Job` and `Type`, and `Error:` last for a failure the record does not explain; with `--json` the object `rave job list --json` gives for it. |
 | `rave job wait <job> [--timeout=<seconds>]` | Waits until the job has got as far as `rave job start --wait` waits for, and prints the same line. |
-| `rave job log <job> [--follow]` | Prints the runner's output (`runner.log`, when it is not empty), the job's `start.log` and its log; with `--follow` it goes on printing the log. Plain bash, with no R. |
+| `rave job log <job> [--follow]` | Prints the runner's output (`runner.log`, when it is not empty), the job's `start.log` and its log; with `--follow` it goes on printing the log, until the log is deleted. Plain Python, with no R. |
 | `rave job stop [--force] [--by=<name>] <job>...` or `--all [--owner=<name>]` | Stops the jobs (`--all`: every job that waits or runs, of `--owner` when given) and prints `Stopped <job>`. A running install or update stops only with `--force`, since stopping it halfway can leave a library broken. `--by=<name>` is recorded as who stopped it (`stopped_by`). |
 | `rave job restart <job> [--owner=<name>] [--client=<address>] [--stop-running] [--ignore-running] [--json]` | Runs the work of a job that failed again, as a new job with the failed job's type, title, profile and words (its `args`), and prints the new id (with `--json` its record). The failed job stays, with its log. An install or update takes `--stop-running` or `--ignore-running` anew, as `rave job start` does; the failed job's own choice is not kept. A session's job is refused (`rave job start --type=rave_session --session=<id>` starts its session again), and so is a job that has not failed. |
 | `rave job delete <job>...` | Deletes the job's folder and, for a session job, the session's folder and its `Session-<id>/` log folder. A job that is queued, starting, running or stopping is refused: stop it first. |
@@ -1143,8 +1175,8 @@ maintainer's decision, 2026-12-23):
   replaced while a process has it loaded, so the running RAVE keeps what it has loaded;
   the done message says that open sessions keep the old packages until restarted. On
   Windows the file is locked and the change would fail part way, so the option is
-  refused there: by the script when `uname -s` starts with `MINGW`, `MSYS`, `CYGWIN` or
-  `Windows`, and by `rave job start` when R's `.Platform$OS.type` is `windows`.
+  refused there: by the front on Windows (`CAN_IGNORE_RUNNING` in its `system.py`), and by
+  `rave job start` when R's `.Platform$OS.type` is `windows`.
 - With both, the RAVEs that can be stopped are stopped, and what still runs is ignored.
 
 The launcher asks the same question: a job that changes packages (Update RAVE, the two
@@ -1243,7 +1275,7 @@ Other messages:
   `subject openneuro` that fail: `rave <command and its names> failed. Check the names and
   your internet connection.` (after R's own error; for `snippets use-shared`, which needs
   no internet, that error is the one that says what is wrong);
-- `rave launcher` with `--profile`: `rave launcher does not take --profile; choose profiles inside the launcher.` (exit status 1); without the installer's Python: the `Python for RAVE` message (exit status 1);
+- `rave launcher` with `--profile`: `rave launcher does not take --profile; choose profiles inside the launcher.` (exit status 1); without the environment's Python (`<root>/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python`): `Python for RAVE isn't installed. Run the RAVE installer again.` (exit status 1);
 - `rave session stop`: `rave session stop: \`<text>\` is not a session id.` (exit status 1),
   `rave session stop: no session <id>` (no record of it; exit status 1),
   `<id> is not running` (the session has ended; exit status 0) and
@@ -1253,7 +1285,9 @@ Other messages:
 - `rave: --log needs a file after it.` and `rave: cannot write to <file>.`;
 - `RAVE did not finish updating. Check your internet connection and run rave update again.`;
 - `` `r-` needs a package name after it. `` and `Package names start with r-, py- or pip-, as in r-<name>, py-<name> or pip-<name>.` (`py-` and `pip-` are refused alike when empty);
-- `Could not find the RAVE build of <path>.` (the script's own path can't be resolved);
+- `Python for RAVE isn't installed: <root>/ExternBin/conda/bin/python is missing. Run the RAVE installer again.`
+  (the launcher file, before the front starts);
+- `Could not find the RAVE build of <path>.` (the launcher file's own path can't be resolved);
 - a missing `BUILD`, or one without `BuildId` or `RMinor`, gives the "incomplete" message
   with the build folder's name (for example `r4.6`) in place of the id;
 - `RAVE is updated, but the copy of ravemanager in R's library could not be replaced: <path>`
@@ -1325,7 +1359,7 @@ Known limits:
 - An account whose `~/.Renviron` sets `R_LIBS` and whose `~/.Rprofile` loads an older
   ravemanager (as the `use_profile()` example in `R/profiles.R` suggests) gets an R error
   ("object 'pkg_profile_path' not found") instead of the warning about packages loaded
-  before the profile: the older namespace is already loaded, and the script's `.libPaths()`
+  before the profile: the older namespace is already loaded, and the front's `.libPaths()`
   line can't replace it.
 - Under `rave run`, a plain `R` or `Rscript` reads `~/.Renviron`, which overrides the
   variables `rave run` set. An account whose `~/.Renviron` sets `R_LIBS` gets its own
@@ -1689,8 +1723,8 @@ of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the p
 | `R`, `Rscript` | the R that `rave` uses: CRAN's R framework (`RAVE_RSCRIPT` in tests) | always |
 | `pandoc` | `../ExternBin/pandoc/pandoc` | always |
 | `node`, `npm`, `npx` | `../ExternBin/nodejs/bin/<name>` | Node.js is installed |
-| `conda` | `../ExternBin/conda/condabin/conda` | Python for RAVE is installed |
-| `python`, `python3`, `pip`, `jupyter`, `dcm2niix` | `../ExternBin/conda/envs/rave-rpymat-conda-env/bin/<name>` | Python for RAVE is installed |
+| `conda` | `../ExternBin/conda/condabin/conda` | Python for RAVE is installed (always, since it is required) |
+| `python`, `python3`, `pip`, `jupyter`, `dcm2niix` | `../ExternBin/conda/envs/rave-rpymat-conda-env/bin/<name>` | Python for RAVE is installed (always, since it is required) |
 
 - Links to RAVE's own files are relative (`../current/...`, `../ExternBin/...`), as
   `current` is.
@@ -1698,8 +1732,8 @@ of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the p
   its prefix (test-install checks `sys.prefix`).
 - `npm` and `npx` start with `#!/usr/bin/env node`, so under `rave run` they run on RAVE's
   node.
-- When Python or Node.js isn't installed, its programs have no link, and `rave run` finds
-  the Mac's own program, if there is one (P22).
+- When Node.js isn't installed (or Python for RAVE was removed by hand), its programs have
+  no link, and `rave run` finds the Mac's own program, if there is one (P22).
 
 ### What a new build replaces
 
@@ -1708,18 +1742,17 @@ of them. `rave run` and RAVE's own processes put it first on `PATH`, once (the p
 | a build of the same R minor | The old `r<x.y>` is moved aside and deleted once the new one is in place, so packages that `rave install` or `rave update` changed are gone. `rave.dcf` keeps its edits and gains only missing fields. `data/` is untouched. |
 | a build of another R minor | Installer warns first (decision 2). CRAN's R of the new minor becomes the Mac's R. `current` points at the new build; the old `r<a.b>` (it holds a `BUILD` file) is deleted and its receipt forgotten. `data/` and `profiles/` stay. |
 
-- Python for RAVE, Node.js and Caddy, when ticked, are replaced whole, whatever the R minor: the
+- Python for RAVE (always), and Node.js and Caddy when ticked, are replaced whole, whatever the R minor: the
   old folder is moved aside and deleted, so packages an admin added to them by hand are
   gone (P13).
 - An item unticked in a later install keeps its earlier folder: Installer never removes
-  what an unticked choice installed before. To remove Python for RAVE, as the ReadMe
-  screen says: `sudo rm -rf /Applications/rave/ExternBin/conda
-  /Applications/rave/bin/{conda,python,python3,pip,jupyter,dcm2niix}`; for Node.js,
+  what an unticked choice installed before. To remove Node.js, as the ReadMe screen says:
   `sudo rm -rf /Applications/rave/ExternBin/nodejs /Applications/rave/bin/{node,npm,npx}`;
   for Caddy, `sudo rm -rf /Applications/rave/ExternBin/caddy` (it has no link in `bin`).
-  `sudo pkgutil --forget org.rave-ieeg.rave.python` (or `.nodejs`, or `.caddy`) then forgets its
+  `sudo pkgutil --forget org.rave-ieeg.rave.nodejs` (or `.caddy`) then forgets its
   receipt. Links left behind lead nowhere, so `rave run` looks further along `PATH`, and
-  the next install removes them.
+  the next install removes them. Python for RAVE cannot be removed on its own: the `rave`
+  command, and so RAVE.app, runs with it (decision 21).
 - Only one build is installed at a time. A folder `r<a.b>` without a `BUILD` file is left
   alone.
 - Reinstalling the pkg is the way back to the shipped package versions.
@@ -2189,7 +2222,10 @@ already there is used again. The log has every downloaded file's SHA-256.
    build is for R <y>; run stage r again.` when the state is from another R version.
    Writes `roots/build/profile.dcf` with `write_installer_profile()` (the default root,
    `/Applications/rave`), copies
-   `payload/bin/rave` to `roots/build/bin/rave` (mode 755),
+   `payload/bin/rave` (the launcher file) to `roots/build/bin/rave` (mode 755), the front
+   in Python, `installer/cli/rave-script.py`, to `roots/build/bin/rave-script.py` and the
+   `*.py` files of `installer/cli/rave_cli` into an emptied `roots/build/cli/rave_cli`
+   (mode 644, so a module removed from the checkout doesn't stay),
    and copies `payload/uninstall.sh` to `roots/build/uninstall.sh` when it exists (until
    then the log says the build has none). It downloads nothing.
 9. `check`: each of these fails the build if it fails:
@@ -2205,11 +2241,15 @@ already there is used again. The log has every downloaded file's SHA-256.
    - (c) the library's ravemanager has the checkout's `DESCRIPTION` version;
    - (d) `roots/pandoc/pandoc --version` runs and reports `PandocVersion`;
    - (e) the smoke start answers, run only when (a) to (d) pass ((f) to (h) don't decide
-     it: the smoke root has no Python or Node.js). `$BUILD/smoke/rave` is
+     it: the smoke start uses no Node.js, and of Python only the base `bin/python`, which
+     runs the front).
+     `$BUILD/smoke/rave` is
      laid out like `/Applications/rave` from clones (`cp -c`) of the roots: `r<x.y>` (a
      real folder), `current` linking to it, `UserPreferences/shared/data`, an empty
      `UserPreferences/shared/users` (the folder postinstall step 2 makes),
-     `ExternBin/pandoc`, `data/{data_dir,raw_dir,bids_dir}`, and `profiles/rave.dcf` from
+     `ExternBin/pandoc`, `ExternBin/conda` (a link to `roots/conda`, whose `bin/python`
+     runs the launcher file's front; the stage stops with `roots/conda has no bin/python:
+     run stage python first.` without it), `data/{data_dir,raw_dir,bids_dir}`, and `profiles/rave.dcf` from
      `write_installer_profile()` with the smoke root and a runtime folder in
      `$BUILD/smoke/runtime`. `<smoke root>/r<x.y>/bin/rave start --no-browser --port 8799`
      runs in the background with a clean environment, `HOME=$BUILD/smoke/home dir` (with a
@@ -2222,7 +2262,8 @@ already there is used again. The log has every downloaded file's SHA-256.
 
      The start must also change nothing that a standard account could not change in a
      real install. `smoke_snapshot()` records the smoke root before the start and again
-     after its processes are stopped: every path, links not followed, except the inside
+     after its processes are stopped: every path, links not followed (so `ExternBin/conda`
+     is one entry), except the inside
      of the subject data folders, of `UserPreferences/shared/data/R/threeBrain` and of
      `UserPreferences/shared/users` (the profile keeps each account's settings and cache
      there, so a start writes there, as any account may in a real install), and except
@@ -2357,8 +2398,10 @@ already there is used again. The log has every downloaded file's SHA-256.
     `com.apple.security.cs.disable-library-validation`, so it loads libraries whatever
     team signed them.
 13. `pkg`: first checks that the roots are this build's: `roots/build/BUILD` has this
-    run's build id, and `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
-    files in `payload/` (else `... run stage info again.`); every root must be there.
+    run's build id, `roots/build/bin/rave` and `roots/build/uninstall.sh` equal the
+    files in `payload/`, `roots/build/bin/rave-script.py` equals `installer/cli/rave-script.py`,
+    and `roots/build/cli/rave_cli` holds exactly the `*.py` files of `installer/cli/rave_cli`,
+    each equal (else `... run stage info again.`); every root must be there.
     Signing (without `--no-sign`) needs `RAVE_SIGN_INSTALLER` (`Set RAVE_SIGN_INSTALLER
     to the Developer ID Installer identity, or build with --no-sign.`), and roots that
     stage `sign` signed and stage `check` passed since (`pkg_signing_problem()`, which
@@ -2631,7 +2674,7 @@ expanded pkg shows them (the compressed `Payload`, and `installKBytes` from
 | `texinfo.pkg` (CRAN's) | 1.9 MiB | 9.8 MiB | no |
 
 A default install wrote about 2.0 GiB, and with every choice ticked about 2.9 GiB, before
-phase 2. Python for RAVE and Node.js, ticked by default, add about 1.5 GiB installed (1309
+phase 2. Python for RAVE (required since 2026-12-29) and Node.js (ticked by default) add about 1.5 GiB installed (1309
 and 222 MiB), and about 0.43 GiB to the pkg (387 and 56 MiB gzip'd, as stage `pkg`
 compresses), which puts the pkg at about 1.64 GiB, under the 2 GiB limit. These are
 estimates from the roots; the first CI build that holds both gives the real numbers.
@@ -2824,15 +2867,15 @@ on GitHub's `macos-15` runners (Apple silicon):
        the build, `current`, `ExternBin`, `bin`, the app, the link and the receipts
        (Python's and Node.js's included) are gone.
      - `macos-test-other-r`: R of another minor first (`oldrel` when the pkg's R has the
-       release's minor, otherwise `release`). The install unticks Python for RAVE and
-       Node.js with a choice changes file (`ci_untick`; `installer -applyChoiceChangesXML`).
-       A silent install goes ahead; R is then the pkg's minor, and `rave --version` names
-       the build, but neither Python nor Node.js. There must be no `ExternBin/conda` or
-       `ExternBin/nodejs`, and `/Applications/rave/bin` must hold only `R`, `Rscript`,
-       `pandoc` and `rave`. `rave run node` must run the runner's own node, outside
-       `/Applications/rave` (on a runner without node, `rave run` must say `command not
-       found`); `rave configure python` must say that Python for RAVE isn't installed; and
-       `rave start` must answer.
+       release's minor, otherwise `release`). The install unticks the two optional items,
+       Node.js and Caddy, with a choice changes file (`ci_untick`; `installer
+       -applyChoiceChangesXML`). A silent install goes ahead; R is then the pkg's minor, and
+       `rave --version` names the build, but not Node.js. There must be no
+       `ExternBin/nodejs` or `ExternBin/caddy`, and `/Applications/rave/bin` must hold only
+       `R`, `Rscript`, `pandoc`, `rave` and the links of Python for RAVE (`conda`,
+       `dcm2niix`, `jupyter`, `pip`, `python`, `python3`), which is required. `rave run node`
+       must run the runner's own node, outside `/Applications/rave` (on a runner without
+       node, `rave run` must say `command not found`); and `rave start` must answer.
      - `macos-test-replace`: installs B; sets `paths/data` in `rave.dcf`, and adds a file to the
        build's library, one to the environment's `site-packages` and one to
        `ExternBin/nodejs`; installs B+1, whose seven RAVE install scripts must each have
@@ -2961,8 +3004,9 @@ In `installer/macos/`:
 | `ci/setup-signing.sh` | CI jobs `macos-build` (`sign`: the certificates) and `macos-notarize` (`notarize`: the notary key), from the repository's secrets |
 | `ci/test-install.sh`, `ci/test-other-r.sh`, `ci/test-replace.sh`, `ci/test-official-rave.sh` | the CI test jobs of the same names, with `macos-` in front |
 | `R/helpers.R` | build helpers; those that the Windows build uses too are in `installer/common/R/helpers.R` |
-| `payload/bin/rave` | the pkg's `rave` command (the same command in Python, for Windows, is `installer/cli/`) |
-| `rave-debug.sh` | for debugging: runs this checkout's `payload/bin/rave` on a vanilla RAVE install (R, `ravemanager::install()`, `configure_python()`), with no build; its values to fill in, and what it keeps in `~/Library/Caches/org.R-project.R/R/ravemanager/debug`, are at its top |
+| `payload/bin/rave` | the pkg's `rave` command: the launcher file that runs the front in Python, `installer/cli/`, which Windows ships too (see "The `rave` command") |
+| `retired/rave` | the bash script that was the pkg's `rave` command until 2026-12-29; soft-retired: kept for reference, not installed, not tested by CI, not kept in step (decision 21) |
+| `rave-debug.sh` | for debugging: runs this checkout's front, `installer/cli/rave-script.py`, on a vanilla RAVE install (R, `ravemanager::install()`, `configure_python()`), with no build, with `/Applications/rave/ExternBin/conda/bin/python` when there is one, else the `python3` on `PATH` (`RAVE_SCRIPT` may name the retired bash script instead); its values to fill in, and what it keeps in `~/Library/Caches/org.R-project.R/R/ravemanager/debug`, are at its top |
 | `payload/uninstall.sh` | the uninstaller |
 | `scripts/build/preinstall`, `scripts/build/postinstall` | the build component's scripts |
 | `scripts/app/preinstall` | the app component's script |
@@ -2999,8 +3043,9 @@ icon); and the workflows `.github/workflows/installer.yaml` and
   names of parts (e.g. `Rscript installer/tests/starter.R cli launcher`, or
   `npm run test:cli`, `npm run test:launcher`, ...), only those run. `common/`,
   `cli/test-cli*.R` and `launcher/` each run in one R with this checkout loaded;
-  `cli/test-rave.R` (twice on macOS: bash script and Python front, via
-  `RAVE_TEST_COMMAND`), `cli/test-rave-cli.R` (on macOS) and each file of `macos/` run
+  `cli/test-rave.R` (for the front in Python; on macOS in the installed layout, through the
+  launcher file; first for the soft-retired bash script too when `RAVE_TEST_COMMAND` is
+  `bash`), `cli/test-rave-cli.R` (on macOS) and each file of `macos/` run
   in an R of their own (see `installer/windows/windows-notes.md`, "Tests on Windows").
   The R tests' stand-ins need Python 3: `RAVE_TEST_PYTHON`, else the `python3` on
   `PATH`; without it their tests are skipped. `launcher` also runs launcher 2's Django
@@ -3159,9 +3204,9 @@ icon); and the workflows `.github/workflows/installer.yaml` and
   `sudo installer -pkg RAVE-<BuildId>-R<x.y>-arm64.pkg -target /`. It goes ahead when the
   Mac's R is another minor, and R `<x.y>` then becomes the Mac's R (the Installer app
   warns first).
-- Choices: R GUI, Python for RAVE, Node.js and Caddy are ticked; Tcl/Tk, Texinfo and
-  "Libraries for compiling" are not (see "Installer components"). To change them (for
-  example to leave out Python for RAVE, `org.rave-ieeg.rave.python`, Node.js,
+- Choices: R GUI, Node.js and Caddy are ticked; Tcl/Tk, Texinfo and "Libraries for
+  compiling" are not; Python for RAVE is required, as the build and the app are (see
+  "Installer components"). To change them (for example to leave out Node.js,
   `org.rave-ieeg.rave.nodejs`, or Caddy, `org.rave-ieeg.rave.caddy`), list the choices with
   `installer -showChoiceChangesXML -pkg <pkg>`, keep the entries to change in a file with
   `attributeSetting` 1 (ticked) or 0, and install with
@@ -3286,7 +3331,7 @@ Decisions:
 - **6. Commands: `start`, `run`, `--version`, `--help`, `install r-<name>`, `update`,
   `configure python`.**
   Why: the maintainer's choice. `start`, `--version` and `--help` are the commands that
-  `inst/shell/launcher.R` already handles, so the script runs that launcher unchanged.
+  `inst/shell/launcher.R` already handles, so the `rave` command runs that launcher unchanged.
   `rave run <program>` runs a program with RAVE's resources and "the full RAVE setup"
   (the maintainer's idea and answer, 2026-12-13): RAVE's Node.js and Python are reached
   through it, not through links in `/usr/local/bin` ("no breaking userspace except for
@@ -3457,7 +3502,8 @@ Decisions:
   `ExternBin/pandoc`; RAVE and rmarkdown find it through `RSTUDIO_PANDOC`. Python for RAVE
   and Node.js ship as optional items, ticked by default, in `ExternBin/conda` and
   `ExternBin/nodejs` (the maintainer's call, 2026-12-13; phase 1 had planned them as
-  unticked items for later). RAVE's programs are linked in `/Applications/rave/bin`, the
+  unticked items for later). Since 2026-12-29 Python for RAVE is required (decision 21).
+  RAVE's programs are linked in `/Applications/rave/bin`, the
   one folder RAVE puts on `PATH` (the maintainer's comment). Demo data stays out.
   Why: Quarto is not required, because reports use rmarkdown, which finds pandoc through
   `RSTUDIO_PANDOC`. pandoc is required. Python is RAVE's Python side (ANTsPy, MNE, NWB,
@@ -3473,6 +3519,22 @@ Decisions:
 - **20. No sources archive.** The license screen points to CRAN, r-universe and the
   upstream projects.
   Why: the license screen links to the upstream sources instead.
+- **21. One `rave` command for macOS and Windows: the front in Python, run by Python for
+  RAVE** (the maintainer's decisions, 2026-12-29). `<build>/bin/rave` is a launcher file
+  that runs the front, `installer/cli`, the code that Windows runs too, with Miniforge's
+  base Python (see "The `rave` command"). The bash script that was the command until then
+  is soft-retired in `installer/macos/retired/rave`: kept for reference, but not installed,
+  not tested by CI and not kept in step. Python for RAVE is required. No bash fallback
+  ships.
+  Why: one command to maintain instead of two that had to match (both had the same
+  commands, usage, R code, messages and exit statuses, and `installer/tests/cli/test-rave.R`
+  passed for both). The front needs only Python's standard library, Python 3.9 or newer.
+  macOS has no dependable Python of its own (`/usr/bin/python3` asks to install the Command
+  Line Tools), so the pkg's Python runs it, which makes that item required. The base
+  Python is the one that RAVE's commands never change: `rave install py-<name>` changes
+  the environment and `configure_python()` rebuilds it, and the front is the tool that
+  repairs the environment. The repair for a broken Python is to run the installer again,
+  so a fallback would only be one more command to keep working.
 
 Phase 2 (the plan's questions P1 to P24). The maintainer answered P1, P5, P6, P7 and P20
 on 2026-12-13, and gave the calls marked as theirs; the questions left unanswered took the
@@ -3493,7 +3555,8 @@ plan's picks, which are implementation choices (open to change):
   are reached through `rave run` (the maintainer's answer, "no breaking userspace except
   for R.app").
 - **P8. Without the Python item, RAVE uses each account's own Python**, as a
-  `ravemanager::install()` RAVE does (implementation choice).
+  `ravemanager::install()` RAVE does (implementation choice). Revised on 2026-12-29: the
+  Python item is required (decision 21).
 - **P9. With the Python item, RAVE uses it even when the account has its own**
   `~/Library/r-rpymat`, as decision 6b keeps one RAVE library per build (implementation
   choice).

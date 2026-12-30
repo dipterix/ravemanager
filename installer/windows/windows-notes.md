@@ -49,7 +49,10 @@ The items call these "Open decisions"; the numbers are the same.
 5. What runs behind `rave.exe` (item 15): neither route. A Python program ("the front",
    `installer/cli/`, standard library only) does what the bash script does, run by a small
    Python that ships with RAVE. It calls R only for the commands that need R, so a later
-   client-only release can use it without R. macOS keeps its bash script for now.
+   client-only release can use it without R. Since 2026-12-29 macOS runs the same front:
+   its `<build>/bin/rave` is a launcher file that runs it with the pkg's Python, which is
+   now required there, and the bash script is soft-retired in `installer/macos/retired/rave`
+   (see "The `rave` command" in `installer/macos/README.md`).
 6. RAVE.app's counterpart (item 20): `RAVE-launcher.exe`, the launcher in a window of its own, with a
    Start-menu shortcut to it. (Until 2026-12-26: a shortcut to `rave launcher`, whose console window
    ended the launcher.)

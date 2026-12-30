@@ -32,8 +32,8 @@ session_new_id <- function(time = Sys.time(), zone = format(time, "%Z")) {
   id
 }
 
-# The session marker without its build id. `rave start` of installer/macos
-# (payload/bin/rave) puts `# rave-pkg-start:<BuildId>` in the code it gives R,
+# The session marker without its build id. `rave start` of the `rave` command
+# (installer/cli) puts `# rave-pkg-start:<BuildId>` in the code it gives R,
 # so R's command line has it; with this prefix, a session of any build of the
 # pkg counts. It is written out only here: no R code that bin/rave passes on
 # a command line may hold it, or that R process would look like a session to

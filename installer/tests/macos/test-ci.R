@@ -358,14 +358,15 @@ test_that("the job id pattern of test-install.sh is ravemanager's", {
   }
 })
 
-test_that("the session id patterns of test-install.sh and bin/rave are ravemanager's", {
+test_that("the session id patterns of test-install.sh and the rave front are ravemanager's", {
   pattern <- ci_test_session_id_pattern()
   # A zone without letters gives a signed offset, such as -03
   expect_true(grepl(pattern, "session-261215-063751--03-AB12"))
   expect_match(ci_test_code("test-install.sh"), sprintf("/usr/bin/grep -Eq '%s'", pattern),
                fixed = TRUE)
-  rave <- readLines(file.path(ci_test_installer, "payload", "bin", "rave"))
-  expect_true(sprintf("SESSION_ID_PATTERN='%s'", pattern) %in% rave)
+  # The front (installer/cli) matches the whole word, so its pattern has no ^ and $
+  front <- readLines(file.path(ci_test_installer, "..", "cli", "rave_cli", "sessions.py"))
+  expect_true(sprintf('SESSION_ID = r"%s"', sub("^\\^(.*)\\$$", "\\1", pattern)) %in% front)
   # grep -E and bash 3.2's =~ read the pattern as R does
   ids <- c("session-261215-063751--03-AB12", "session-261215-063751-+0545-AB12",
            "session-261215-063751-EST-AB12", "session-261215-063751--AB12",

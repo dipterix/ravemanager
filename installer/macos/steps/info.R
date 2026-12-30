@@ -4,7 +4,11 @@
 # earlier stages recorded in $BUILD/state:
 #   roots/build/BUILD        the BUILD record (write_build(): exactly its fields)
 #   roots/build/profile.dcf  the pkg's profile template (write_installer_profile())
-#   roots/build/bin/rave     payload/bin/rave, mode 755
+#   roots/build/bin/rave     payload/bin/rave, the launcher file, mode 755
+#   roots/build/bin/rave-script.py
+#                            installer/cli/rave-script.py, mode 644
+#   roots/build/cli/rave_cli the front in Python that they run,
+#                            installer/cli/rave_cli/*.py, mode 644
 #   roots/build/uninstall.sh payload/uninstall.sh, mode 755, when it exists
 # It downloads nothing.
 
@@ -53,7 +57,7 @@ local({
   write_installer_profile(file.path(build_root, "profile.dcf"))
   build_say("Wrote ", file.path(build_root, "profile.dcf"))
 
-  # The rave command
+  # The rave command: the launcher file, and the front in Python that it runs
   bin <- file.path(build_root, "bin")
   dir.create(bin, showWarnings = FALSE, recursive = TRUE)
   rave <- file.path(bin, "rave")
@@ -62,6 +66,22 @@ local({
   }
   Sys.chmod(rave, "755", use_umask = FALSE)
   build_say("Copied payload/bin/rave to ", rave)
+  cli <- file.path(ctx$checkout, "installer", "cli")
+  script <- file.path(bin, "rave-script.py")
+  if (!file.copy(file.path(cli, "rave-script.py"), script, overwrite = TRUE)) {
+    stop("Cannot copy installer/cli/rave-script.py to ", script, call. = FALSE)
+  }
+  Sys.chmod(script, "644", use_umask = FALSE)
+  # Emptied first, so that a module the checkout no longer has does not stay
+  front <- file.path(build_root, "cli", "rave_cli")
+  unlink(front, recursive = TRUE)
+  dir.create(front, recursive = TRUE)
+  modules <- list.files(file.path(cli, "rave_cli"), pattern = "[.]py$", full.names = TRUE)
+  if (!length(modules) || !all(file.copy(modules, front))) {
+    stop("Cannot copy installer/cli/rave_cli to ", front, call. = FALSE)
+  }
+  Sys.chmod(file.path(front, basename(modules)), "644", use_umask = FALSE)
+  build_say("Copied installer/cli/rave-script.py to ", script, ", and installer/cli/rave_cli to ", front)
 
   # The uninstaller, once the payload has it
   uninstall <- file.path(ctx$installer, "payload", "uninstall.sh")

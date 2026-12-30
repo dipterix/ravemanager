@@ -1,0 +1,1278 @@
+#!/bin/bash
+
+# SOFT-RETIRED on 2026-12-29. This bash script was the `rave` command of the
+# RAVE installer for macOS (the pkg), installed as <build>/bin/rave. The pkg no
+# longer installs it: <build>/bin/rave is now a small launcher file
+# (installer/macos/payload/bin/rave) that runs the `rave` command in Python,
+# installer/cli, the same code that Windows runs. This script is not tested by
+# CI and is not kept in step with installer/cli; it is kept for reference.
+# RAVE_TEST_COMMAND=bash runs installer/tests/cli/test-rave.R against it by
+# hand, with no promise that it passes, and installer/macos/rave-debug.sh runs
+# it when its RAVE_SCRIPT names this file.
+#
+# It must stay standalone bash 3.2, the bash macOS ships: no associative
+# arrays, no ${var,,}, no mapfile, and no `readlink -f`.
+#
+# For tests: RAVE_RSCRIPT replaces CRAN's Rscript, and RAVE_RLIB replaces R's
+# own library. RAVE_BUILD_DIR replaces the build this script is in, so the
+# script can run from a checkout (installer/macos/rave-debug.sh), and
+# RAVE_PKG_PROFILE replaces the installer's profile, <root>/profiles/rave.dcf.
+
+# For Debug locally using vanilla installation:
+# eval "$(installer/macos/rave-debug.sh --env)"; bash -x $RAVE_CLI info
+
+set -u
+unset CDPATH
+
+RSCRIPT="${RAVE_RSCRIPT:-/Library/Frameworks/R.framework/Resources/bin/Rscript}"
+# The installer puts a copy of ravemanager here for plain R, with the marker
+# file RAVE-INSTALLER
+R_OWN_LIBRARY="${RAVE_RLIB:-/Library/Frameworks/R.framework/Resources/library}"
+RAVE_REPO="https://rave-ieeg.r-universe.dev"
+
+# RAVE.app may start this script without LANG
+export LANG="${LANG:-en_US.UTF-8}"
+
+DONE_MESSAGE="Done. Every account on this Mac now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
+OWN_DONE_MESSAGE="Done. RAVE started with this profile now uses the updated packages; RAVE sessions already open keep the old ones until restarted."
+
+# What install and update do about a RAVE that runs: "yes" once the command
+# was given --stop-running or --ignore-running (see check_running())
+STOP_RUNNING=""
+IGNORE_RUNNING=""
+
+usage() {
+  cat <<'EOF'
+RAVE command-line interface (RAVE installer)
+
+Usage:
+  rave start [options]          Open RAVE
+  rave launcher [--no-browser]  Open the RAVE launcher
+  rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
+                                R, Python, Node.js and pandoc come first
+  rave update                   Update the profile's RAVE: its R packages,
+                                pipelines and snippets (needs the internet)
+  rave install r-<name> | py-<name> | pip-<name>...
+                                Add R packages to the profile's library, or
+                                Python packages (py- with conda, pip- with
+                                pip) to its Python environment; numpy and
+                                scipy stay as they are (needs the internet)
+  rave update|install [--stop-running] [--ignore-running]
+                                While RAVE runs, both refuse, unless told to
+                                stop it first (--stop-running) or to go on
+                                (--ignore-running: open RAVE sessions keep
+                                the old packages until restarted)
+  rave template add <name>...   Download brain templates: a threeBrain
+                                template such as N27, or ants-<name> for an
+                                ANTs template (needs the internet)
+  rave snippets update          Download the latest RAVE snippets
+  rave snippets use-shared      Link your snippet folder to the shared one
+                                that every account uses; a folder of your
+                                own is kept as rave-gists-main.own-<time>
+  rave subject install <name|zip|folder|url>
+                                Install a RAVE subject
+  rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]
+                                Install a subject from OpenNeuro
+  rave configure python         Check RAVE's Python (no internet needed)
+  rave job start|list|show|wait|log|stop|restart|delete|sweep
+                                Start, follow and stop work that runs in the
+                                background, such as a RAVE session
+  rave job restart <job>        Run the work of a failed job again, as a new
+                                job
+  rave job stop [--force] [--by=<name>] <job>... | --all [--owner=<name>]
+                                Stop jobs, or with --all every job that waits
+                                or runs; a running install or update stops
+                                only with --force
+  rave status [--json]          Count the RAVE sessions and jobs; with --json,
+                                list them all
+  rave profile list|show|check|set|import|vanilla
+                                List, show, check, change or import profiles
+  rave profile vanilla [--overwrite] [--dry-run]
+                                For a RAVE installed without the RAVE
+                                installer: make the profile local.dcf for it
+                                (one that is there is kept, unless
+                                --overwrite), and copy its brain templates
+                                into the folder every account shares
+  rave info                     Show this installation and its profile
+  rave package list [--python]  List the R packages installed in the
+                                profile's library, or with --python the
+                                Python packages of its Python environment
+  rave package missing          List the packages added with rave install
+                                that are missing
+  rave template list            List the brain templates RAVE offers and the
+                                installed ones
+  rave subject samples          List the sample subjects
+  rave snippets status          Show the state of the RAVE snippets
+  rave module list|show         List the RAVE modules, or show one
+  rave session new              Make a RAVE session and print its id
+  rave session list [--all] [--json]
+                                List the sessions of the profile: id, status
+                                and port, separated by tabs
+  rave session delete <id>      Delete a session that neither runs nor
+                                starts: its folder, its Session-<id> log
+                                folder and the job that owns it
+  rave session stop <id> | --all
+                                Stop one session, or with --all the sessions
+                                recorded in your account (any RAVE build) and
+                                this installation's unrecorded ones
+  rave comment edit|reply|settings|apply|report
+                                Change the text and tags of a comment a RAVE
+                                module saved, reply to it, save its module's
+                                pipeline settings beside it, load its settings
+                                into a session, or write a report of several
+  rave remote add|list|show|test|remove ...
+                                Manage saved remote RAVE launcher connections
+  rave remote --remote=<name> status|whoami|profile|session|job|comment ...
+                                Query and control a remote RAVE launcher via
+                                its REST API (non-blocking job start; use
+                                job show/wait --timeout=<sec> to wait); comment
+                                lists, shows, edits, replies to, archives,
+                                exports, reports and reproduces its comments
+  rave --log <file> <command> [args...]
+                                Run the command and append what it prints to
+                                <file>, with a header and a footer
+  rave -h | --help              Show this screen
+  rave --version                Show version
+
+Commands that list or show things take --json, for output that programs read.
+
+Every command takes --profile <file> (or --profile=<file>): a RAVE profile to
+use instead of the installer's, as RAVE_PROFILE_PATH does, except that a
+profile with problems stops the command. For `rave run`, it comes before the
+program. --log comes before the command, and may be combined with --profile.
+
+update and install change the library and the Python environment of the
+profile. The installer's, which every account on this Mac uses, need an
+administrator; a profile's own need an account that can write to them.
+
+Run `rave start --help` to see the options for `rave start`.
+EOF
+}
+
+# The messages are printed exactly as they are, with nothing added
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+warn() {
+  printf '%s\n' "$*" >&2
+}
+
+# This script's path, with every link resolved, folder links such as
+# /Applications/rave/current included
+resolve_script() {
+  local path="$1" dir target hops=0
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 64 ] || return 1
+    dir=$(cd -P "$(dirname "$path")" && pwd -P) || return 1
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path="$target" ;;
+      *) path="$dir/$target" ;;
+    esac
+  done
+  dir=$(cd -P "$(dirname "$path")" && pwd -P) || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+SCRIPT=$(resolve_script "${BASH_SOURCE[0]}") ||
+  fail "Could not find the RAVE build of ${BASH_SOURCE[0]}."
+# <build>/bin/rave; the root holds profiles/rave.dcf
+BUILD_DIR="${RAVE_BUILD_DIR:-$(dirname "$(dirname "$SCRIPT")")}"
+ROOT_DIR=$(dirname "$BUILD_DIR")
+LIBRARY="$BUILD_DIR/library"
+# The same patterns as ravemanager:::session_id_pattern and
+# ravemanager:::job_id_pattern (installer/tests/cli/test-rave.R checks that
+# they agree)
+SESSION_ID_PATTERN='^session-[0-9]{6}-[0-9]{6}-[+-]?[^-]+-[A-Z0-9]{4}$'
+JOB_ID_PATTERN='^job-[0-9]{6}-[0-9]{6}-[A-Z0-9]{4}$'
+
+export R_LIBS="$LIBRARY"
+export RAVE_PKG_PROFILE="${RAVE_PKG_PROFILE:-$ROOT_DIR/profiles/rave.dcf}"
+
+# The installer's optional items, which `rave --version` names when they are
+# installed
+PYTHON_PROGRAM="$ROOT_DIR/ExternBin/conda/envs/rave-rpymat-conda-env/bin/python"
+NODE_PROGRAM="$ROOT_DIR/ExternBin/nodejs/bin/node"
+CADDY_PROGRAM="$ROOT_DIR/ExternBin/caddy/caddy"
+
+# A field of <build>/BUILD (DCF, one record), or nothing
+build_field() {
+  [ -f "$BUILD_DIR/BUILD" ] || return 0
+  sed -n "s/^$1:[[:space:]]*//p" "$BUILD_DIR/BUILD" | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+BUILD_ID=$(build_field BuildId)
+R_VERSION=$(build_field RVersion)
+R_MINOR=$(build_field RMinor)
+
+# The argument as an R string literal
+r_string() {
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+LIBRARY_R=$(r_string "$LIBRARY")
+LAUNCHER_R=$(r_string "$LIBRARY/ravemanager/shell/launcher.R")
+
+# The first line of every R process this script starts. ~/.Renviron can
+# override R_LIBS, so the library is written into the code.
+CODE_LIBRARY=".libPaths(c($LIBRARY_R, .libPaths()))"
+
+# Applies the profile (start, install and update). Separate top-level calls,
+# so each warning shows before what comes next. When RAVE_WARNING_FILE names a
+# file, each warning is also added to it: RAVE.app sets it, and shows them.
+CODE_PROFILE=".rave_warn <- function(w) { f <- Sys.getenv('RAVE_WARNING_FILE'); if (nzchar(f)) try(cat(conditionMessage(w), '\n', sep = '', file = f, append = TRUE), silent = TRUE) }
+.rave_profile <- withCallingHandlers(ravemanager:::pkg_profile_path(), warning = .rave_warn)
+invisible(withCallingHandlers(ravemanager::use_profile(.rave_profile, auto_install = FALSE, set_config_dir = FALSE, set_cache_dir = FALSE), warning = .rave_warn))
+rm(.rave_profile)
+withCallingHandlers(ravemanager:::warn_foreign_namespaces($LIBRARY_R), warning = .rave_warn)
+rm(.rave_warn)"
+
+# For `rave run`: the variables the profile sets, as `rave start` gets them,
+# from an R that reads no ~/.Rprofile or ~/.Renviron (--vanilla), so nothing
+# they print or set gets in. They come as NUL-terminated records (see
+# write_env_records()) on R's standard output, which is a pipe, never the
+# program's.
+CODE_RUN_ENV="$CODE_LIBRARY
+ravemanager:::write_env_records(ravemanager:::pkg_profile_env(ravemanager:::pkg_profile_path()))"
+
+# `rave session list` and `rave session stop <id> | --all` run R functions of
+# ravemanager (R/cli-session-commands.R): session_list_command() and
+# session_stop_command(). They read the profile (pkg_profile_path() honors
+# --profile) but never apply it, because use_profile() rewrites the account's
+# RAVE settings. The code here never names the session marker: CODE_LIBRARY
+# puts the root on R's command line, and with the marker as well that R would
+# look like a session of this installation. `session list` prints one line
+# per session, tab-separated; problems go to standard error. `session stop`
+# gets the id or --all, then the installation's root (ROOT_DIR): --all stops
+# the sessions recorded in the account, of any build (the records do not say
+# which installation started them), and those this installation started
+# without a record, each with the processes it started. Every other new
+# command runs ravemanager:::cli_command(args, root, script) (CODE_CLI, by
+# cli_route()), also with --no-init-file: R's arguments are `cli`, the root,
+# this script, then the command's words and options, with --profile=<path>
+# last when the command was given --profile.
+CODE_SESSION_LIST="quit(save = 'no', status = ravemanager:::session_list_command())"
+CODE_CLI="quit(save = 'no', status = ravemanager:::cli_command(commandArgs(TRUE)[-(1:3)], commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
+CODE_SESSION_STOP="quit(save = 'no', status = ravemanager:::session_stop_command(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]]))"
+
+# Before every command but --help: the build is complete, R is there, and R's
+# minor is the build's. The probe runs with --vanilla, so nothing from
+# ~/.Rprofile gets into its answer; `rave session list` and `rave session
+# stop` run R with --no-init-file; every other R process reads ~/.Rprofile.
+check_build() {
+  local found pkg
+  if [ -z "$BUILD_ID" ] || [ -z "$R_MINOR" ]; then
+    fail "RAVE build ${BUILD_ID:-$(basename "$BUILD_DIR")} is incomplete. Run the RAVE installer again."
+  fi
+  if [ ! -f "$RSCRIPT" ] || [ ! -x "$RSCRIPT" ]; then
+    fail "R is not installed. Run the RAVE installer again; it installs R $R_MINOR."
+  fi
+  # No R process this script starts before `exec` reads its standard input:
+  # under `rave run` it belongs to the program
+  found=$("$RSCRIPT" --vanilla -e 'cat(R.version$major, ".", strsplit(R.version$minor, ".", fixed = TRUE)[[1]][[1]], "\n", sep = "")' </dev/null | tail -n 1)
+  case "$found" in
+    "$R_MINOR") ;;
+    [0-9]*.[0-9]*)
+      fail "RAVE build $BUILD_ID needs R $R_MINOR, but this Mac has R $found. Run the RAVE installer again; it installs R $R_MINOR."
+      ;;
+    *) fail "R could not run. Run the RAVE installer again; it installs R $R_MINOR." ;;
+  esac
+  for pkg in ravemanager rave docopt; do
+    [ -f "$LIBRARY/$pkg/DESCRIPTION" ] ||
+      fail "RAVE build $BUILD_ID is incomplete. Run the RAVE installer again."
+  done
+}
+
+# start, install and update apply the profile, which saves RAVE's settings and
+# unpacks snippets into this account's R folders. Under sudo, R runs as another
+# account (usually root) and may keep this account's HOME, so those files would
+# belong to that account, and this account's own RAVE could not change them
+# afterwards. The maintainer chose to refuse sudo; root without sudo (MDM
+# scripts) is not refused. Administrators need no sudo: they can write the
+# library.
+refuse_sudo() {
+  [ -z "${SUDO_USER:-}" ] ||
+    fail "RAVE doesn't run under sudo: files it saves in your home folder would belong to another account, and your own RAVE could not change them. Run it without sudo: rave $COMMAND_LINE"
+}
+
+# install and update of the build's library or the installer's Python change
+# RAVE for every account. Administrators can write the library; standard
+# accounts can't.
+require_admin() {
+  [ -w "$LIBRARY" ] ||
+    fail "Changing RAVE's packages changes RAVE for every account on this Mac, so it needs an administrator. Ask an administrator to run: rave $COMMAND_LINE"
+}
+
+# After a successful install or update of what every account shares, in an R
+# process of its own: UPDATED records the change ("rave <command and its
+# arguments>", without --profile; the first argument), and install adds its
+# package names (as given, for example r-foo) to profiles/additions.dcf. A
+# failure is a warning: the packages are changed either way. A profile's own
+# library or Python environment is not recorded: the build's records are
+# about the build.
+record_change() {
+  local change="$1" code name list=""
+  shift
+  code="$CODE_LIBRARY
+ravemanager:::write_updated_record($(r_string "$BUILD_DIR"), $(r_string "rave $change"))"
+  if [ "$COMMAND" = install ]; then
+    for name in "$@"; do
+      list="${list:+$list, }$(r_string "$name")"
+    done
+    code="$code
+ravemanager:::record_additions($(r_string "$ROOT_DIR/profiles/additions.dcf"), c($list), $(r_string "$BUILD_ID"))"
+  fi
+  "$RSCRIPT" -e "$code" </dev/null ||
+    warn "RAVE is updated, but the change could not be recorded in $BUILD_DIR/UPDATED or $ROOT_DIR/profiles/additions.dcf."
+}
+
+# The RAVEs of this build that run, as "<pid>, <pid>": every `rave start` of
+# this build has rave-pkg-start:<BuildId> on its command line. With $1 = yes,
+# those of every account; otherwise this account's.
+running_pids() {
+  if [ -n "${1:-}" ]; then
+    pgrep -d ', ' -f "rave-pkg-start:$BUILD_ID"
+  else
+    pgrep -d ', ' -U "$(id -u)" -f "rave-pkg-start:$BUILD_ID"
+  fi
+}
+
+# Whether packages may change under a running RAVE on this system. macOS and
+# Linux let a library file be replaced while a process has it loaded, so the
+# RAVE keeps what it has loaded. Windows locks the file: there the change
+# would fail part way.
+can_ignore_running() {
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN* | Windows*) return 1 ;;
+  esac
+  return 0
+}
+
+# Replacing packages under a running RAVE can make it fail until it is
+# restarted, and install can do that as well as update: pak upgrades the
+# dependencies of what it installs. So a RAVE of this build that runs refuses
+# the command: with $1 = yes one in any account (what every account shares
+# changes), otherwise one in this account (a profile's own library or Python
+# environment, which only this account is expected to use). The command goes
+# on when it was given (the maintainer's decision, 2026-12-23):
+# - --stop-running: the RAVEs are stopped first, each with the processes it
+#   started (ravemanager:::stop_build_sessions(), in an R of its own that
+#   reads no ~/.Rprofile; the code never names the session marker, as for
+#   CODE_SESSION_STOP). One that still runs afterwards (another account's:
+#   only that account or root can signal it) fails the command.
+# - --ignore-running: the RAVEs are left to run, where can_ignore_running().
+#   With --stop-running too, whatever still runs after the stop is ignored.
+# The messages repeat the command as it was given.
+check_running() {
+  local everyone="${1:-}" scope=FALSE pids
+  if [ -n "$IGNORE_RUNNING" ] && ! can_ignore_running; then
+    fail "--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be replaced there. Use --stop-running."
+  fi
+  pids=$(running_pids "$everyone")
+  [ -n "$pids" ] || return 0
+  if [ -n "$STOP_RUNNING" ]; then
+    [ -z "$everyone" ] || scope=TRUE
+    "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+quit(save = 'no', status = ravemanager:::stop_build_sessions($(r_string "$BUILD_ID"), everyone = $scope))" </dev/null
+    pids=$(running_pids "$everyone")
+    [ -n "$pids" ] || return 0
+    [ -n "$IGNORE_RUNNING" ] ||
+      fail "Could not stop RAVE (process $pids): it may run in another account. Quit RAVE there, or add --ignore-running: rave $COMMAND_LINE --ignore-running"
+    return 0
+  fi
+  [ -n "$IGNORE_RUNNING" ] ||
+    fail "RAVE is running (process $pids). Add --stop-running to stop it first, or --ignore-running to go on while it runs (open sessions keep the old packages until restarted): rave $COMMAND_LINE --stop-running"
+}
+
+# A profile's own library or Python environment ($1, named $2): this account
+# writes to it
+require_writable() {
+  [ -w "$1" ] ||
+    fail "This account cannot write to the profile's $2, $1. Use a profile whose $2 is your own, or ask whoever owns it to run: rave $COMMAND_LINE"
+}
+
+# Where install and update put packages: the library and the Python
+# environment of the profile the command uses (the one --profile names,
+# RAVE_PROFILE_PATH's or the installer's), which
+# ravemanager:::pkg_install_targets() prints from an R process of its own.
+# Sets TARGET_LIBRARY (and TARGET_LIBRARY_R, as an R string), TARGET_PYTHON
+# (empty when the profile has no Python environment), SHARED_LIBRARY ("yes"
+# for the build's library, which every account uses) and SHARED_PYTHON ("yes"
+# for an environment of the installer's conda). A profile that cannot be used
+# stops the command, and so, with $1 = yes (Python packages are to be
+# installed), does one without Python; R has said why.
+find_targets() {
+  local python=FALSE output status line ended="" physical library
+  [ "${1:-}" != yes ] || python=TRUE
+  output=$("$RSCRIPT" -e "$CODE_LIBRARY
+quit(save = 'no', status = ravemanager:::pkg_install_targets(python = $python))" </dev/null)
+  status=$?
+  [ "$status" -ne 3 ] || exit 1
+  [ "$status" -eq 0 ] || fail "rave $COMMAND: RAVE's profile could not be read."
+  TARGET_LIBRARY=""
+  TARGET_PYTHON=""
+  while IFS= read -r line; do
+    case "$line" in
+      RAVE_TARGET_LIBRARY=*) TARGET_LIBRARY="${line#RAVE_TARGET_LIBRARY=}" ;;
+      RAVE_TARGET_PYTHON=*) TARGET_PYTHON="${line#RAVE_TARGET_PYTHON=}" ;;
+      RAVE_TARGET_END) ended=yes ;;
+    esac
+  done <<TARGETS
+$output
+TARGETS
+  if [ -z "$ended" ] || [ -z "$TARGET_LIBRARY" ]; then
+    fail "rave $COMMAND: RAVE's profile could not be read."
+  fi
+  TARGET_LIBRARY_R=$(r_string "$TARGET_LIBRARY")
+  SHARED_LIBRARY=""
+  physical=$(cd -P "$TARGET_LIBRARY" 2>/dev/null && pwd -P) || physical="$TARGET_LIBRARY"
+  library=$(cd -P "$LIBRARY" 2>/dev/null && pwd -P) || library="$LIBRARY"
+  [ "$physical" != "$library" ] || SHARED_LIBRARY=yes
+  SHARED_PYTHON=""
+  case "$TARGET_PYTHON" in
+    "$ROOT_DIR/ExternBin/conda/"*) SHARED_PYTHON=yes ;;
+  esac
+}
+
+# Before install or update changes packages ($1 and $2 are "yes" when R
+# packages and when Python packages change). The build's library and the
+# installer's Python are every account's: they need an administrator, and no
+# RAVE of this build may run in any account. A profile's own library or Python
+# environment needs only an account that can write to it, and no RAVE of this
+# build running in this account. check_running() says what --stop-running and
+# --ignore-running do about a RAVE that runs; it comes last, so that nothing
+# is stopped for a command that is refused anyway.
+check_targets() {
+  local shared=""
+  if [ -n "$1" ] && [ -n "$SHARED_LIBRARY" ]; then shared=yes; fi
+  if [ -n "$2" ] && [ -n "$SHARED_PYTHON" ]; then shared=yes; fi
+  if [ -n "$shared" ]; then
+    require_admin
+  fi
+  if [ -n "$1" ] && [ -z "$SHARED_LIBRARY" ]; then
+    require_writable "$TARGET_LIBRARY" "R library"
+  fi
+  if [ -n "$2" ] && [ -n "$TARGET_PYTHON" ] && [ -z "$SHARED_PYTHON" ]; then
+    require_writable "$TARGET_PYTHON" "Python environment"
+  fi
+  check_running "$shared"
+}
+
+# The names among the arguments that went to what every account shares: r-
+# names when the library is the build's, py- and pip- names when the Python
+# environment is the installer's. Sets SHARED_NAMES.
+take_shared_names() {
+  local name
+  SHARED_NAMES=()
+  for name in "$@"; do
+    case "$name" in
+      r-*) [ -z "$SHARED_LIBRARY" ] || SHARED_NAMES+=("$name") ;;
+      *) [ -z "$SHARED_PYTHON" ] || SHARED_NAMES+=("$name") ;;
+    esac
+  done
+}
+
+# exec: R takes over this process id, which RAVE.app keeps, and the marker in
+# the code puts rave-pkg-start:<BuildId> on R's command line. The launcher
+# reads its options with commandArgs(TRUE), so they follow the code unchanged.
+start_rave() {
+  refuse_sudo
+  check_build
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+# rave-pkg-start:$BUILD_ID
+$CODE_PROFILE
+source($LAUNCHER_R)" start "$@"
+}
+
+# The commands that are R's: `rave <topic> <words...>`, run by
+# ravemanager:::cli_command() (CODE_CLI), also any word this script does not
+# know. -h and --help anywhere print the usage, with no R.
+cli_route() {
+  local arg args
+  for arg in "$@"; do
+    case "$arg" in -h | --help) usage; exit 0 ;; esac
+  done
+  refuse_sudo
+  check_build
+  args=("$@")
+  [ -z "$PROFILE_GIVEN" ] || args+=("--profile=$RAVE_PROFILE_PATH")
+  exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_CLI" cli "$ROOT_DIR" "$SCRIPT" ${args[@]+"${args[@]}"} </dev/null
+}
+
+# `rave launcher [--no-browser] [--exit-on-restart]`: runs launcher 2 strictly
+# from this installation's own bundle (R library, Python, Caddy and `rave`),
+# ignoring user profiles and caller environment variables that would redirect
+# them. --exit-on-restart is used by RAVE.app so an Admin Tools Restart exits
+# with status 75 instead of looping inside R, letting RAVE.app restart and
+# reload (including after a Port change).
+start_launcher() {
+  local arg launch_browser=TRUE restart=TRUE caddy=""
+  while [ $# -gt 0 ]; do
+    arg="$1"
+    shift
+    case "$arg" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --no-browser) launch_browser=FALSE ;;
+      --exit-on-restart) restart=FALSE ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
+  [ -z "$PROFILE_GIVEN" ] ||
+    fail "rave launcher does not take --profile; choose profiles inside the launcher."
+  refuse_sudo
+  check_build
+  [ -f "$PYTHON_PROGRAM" ] && [ -x "$PYTHON_PROGRAM" ] ||
+    fail "Python for RAVE isn't installed. Run the RAVE installer again and keep \"Python for RAVE\" ticked."
+  if [ -f "$CADDY_PROGRAM" ] && [ -x "$CADDY_PROGRAM" ]; then
+    caddy="$CADDY_PROGRAM"
+  fi
+  # Pin the launcher process to this bundle's profile and clear variables that
+  # could redirect R libraries, Python/rpymat, `rave`, Django settings or the
+  # ownership record. Test/debug hooks set above (RAVE_RSCRIPT, RAVE_BUILD_DIR,
+  # RAVE_LAUNCHER2_HOME) remain available when explicitly set.
+  export RAVE_PKG_PROFILE="$ROOT_DIR/profiles/rave.dcf"
+  unset R_LIBS_USER R_LIBS_SITE RAVE_CLI RAVE_PROFILE_PATH RAVE_PROFILE_STRICT \
+    DJANGO_SETTINGS_MODULE R_RPYMAT_CONDA_EXE R_RPYMAT_CONDA_PREFIX \
+    R_RPYMAT_CONDA_ENV R_RPYMAT_ROOT RETICULATE_PYTHON RETICULATE_PYTHON_FALLBACK \
+    RAVE_LAUNCHER2_RECORD RAVE_LAUNCHER2_OWNER_PID RAVE_LAUNCHER2_BUILD
+  exec "$RSCRIPT" --vanilla -e ".libPaths($LIBRARY_R, include.site = FALSE)
+# rave-pkg-launcher:$BUILD_ID
+quit(save = 'no', status = ravemanager:::pkg_start_launcher(
+  launch_browser = $launch_browser,
+  rave = $(r_string "$SCRIPT"),
+  python = $(r_string "$PYTHON_PROGRAM"),
+  caddy = $(r_string "$caddy"),
+  restart = $restart,
+  build_id = $(r_string "$BUILD_ID")
+))" </dev/null
+}
+
+# `rave session new | list | stop <id> | stop --all`
+session_command() {
+  local sub="${1:-}"
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    new)
+      [ $# -eq 0 ] || { usage >&2; exit 1; }
+      refuse_sudo
+      check_build
+      # The profile is applied: ravedash::new_session() needs the session
+      # root it sets. The id is the last line of standard output. With
+      # RAVE_SESSION_ID_FILE set (the launcher sets it), the id is also
+      # written to that file: the launcher reads it there, since the log the
+      # output goes to, launcher.log, is shared with other commands.
+      exec "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+.rave_session_id <- ravedash::new_session()\$session_id
+.rave_id_file <- Sys.getenv('RAVE_SESSION_ID_FILE')
+if (nzchar(.rave_id_file)) writeLines(.rave_session_id, .rave_id_file)
+cat(.rave_session_id, '\\n', sep = '')" </dev/null
+      ;;
+    list)
+      [ $# -eq 0 ] || cli_route session list "$@"
+      check_build
+      # Like stop, it reads no ~/.Rprofile (--no-init-file): RAVE.app and
+      # the launcher parse what it prints, and must work when it is broken
+      exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_SESSION_LIST" session-list </dev/null
+      ;;
+    stop)
+      [ $# -eq 1 ] || { usage >&2; exit 1; }
+      if [ "$1" != "--all" ] && ! [[ "$1" =~ $SESSION_ID_PATTERN ]]; then
+        fail "rave session stop: \`$1\` is not a session id."
+      fi
+      refuse_sudo
+      check_build
+      exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_SESSION_STOP" session-stop "$1" "$ROOT_DIR" </dev/null
+      ;;
+    "")
+      usage >&2
+      exit 1
+      ;;
+    *)
+      cli_route session "$sub" "$@"
+      ;;
+  esac
+}
+
+# `rave job log <job> [--follow]`, plain bash with no R: prints the output
+# of the job's runner (runner.log in the job's folder), when there is any (a
+# runner that failed before it could record why says it there), then the
+# job's start log (its record's StartLog), when it is there, then its log
+# (Log). With --follow it prints those two, then follows the log from its
+# first line with tail -f, exec'd so that no line falls between the two; a
+# job whose command has not begun has no log to follow yet. Every other word
+# of `rave job` is R's (cli_route()).
+job_log_command() {
+  local arg follow="" job="" ids=0 record runner_log start_log log
+  for arg in "$@"; do
+    case "$arg" in
+      -h | --help) usage; exit 0 ;;
+      --follow) follow=yes ;;
+      -?*) fail "rave: unknown option ${arg%%=*} for job log." ;;
+      *)
+        ids=$((ids + 1))
+        job="$arg"
+        ;;
+    esac
+  done
+  [ "$ids" -eq 1 ] || { usage >&2; exit 1; }
+  [[ "$job" =~ $JOB_ID_PATTERN ]] || fail "rave job log: \`$job\` is not a job id."
+  # The job's folder: the same folder as ravemanager:::rave_paths()$jobs
+  # (R/cli-state.R), with the file names R/cli-jobs.R and
+  # R/cli-job-runner.R give them
+  record="${HOME:-}/Library/Logs/RAVE/Jobs/$job/job.dcf"
+  [ -f "$record" ] || fail "rave job log: no job $job"
+  runner_log="${HOME:-}/Library/Logs/RAVE/Jobs/$job/runner.log"
+  start_log=$(sed -n 's/^StartLog:[[:space:]]*//p' "$record" | head -n 1)
+  log=$(sed -n 's/^Log:[[:space:]]*//p' "$record" | head -n 1)
+  if [ -s "$runner_log" ]; then
+    cat "$runner_log"
+  fi
+  if [ -n "$start_log" ] && [ -f "$start_log" ]; then
+    cat "$start_log"
+  fi
+  if [ -n "$follow" ]; then
+    { [ -n "$log" ] && [ -f "$log" ]; } || fail "rave job log: $job has no log yet."
+    exec tail -n +1 -f "$log"
+  fi
+  if [ -n "$log" ] && [ -f "$log" ]; then
+    cat "$log"
+  fi
+}
+
+show_version() {
+  local version
+  check_build
+  printf 'RAVE installer build %s (R %s)\n' "$BUILD_ID" "${R_VERSION:-$R_MINOR}"
+  # Python prints "Python <x.y.z>", Node.js "v<version>"
+  if [ -x "$PYTHON_PROGRAM" ] && version=$("$PYTHON_PROGRAM" --version 2>/dev/null </dev/null) &&
+    [ -n "$version" ]; then
+    printf "%s (RAVE's environment)\n" "$version"
+  fi
+  if [ -x "$NODE_PROGRAM" ] && version=$("$NODE_PROGRAM" --version 2>/dev/null </dev/null) &&
+    [ -n "$version" ]; then
+    printf 'Node.js %s\n' "${version#v}"
+  fi
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+source($LAUNCHER_R)" --version
+}
+
+# `rave run <program> [args...]`: the program becomes this process, with
+# R_LIBS and RAVE_PKG_PROFILE (exported above) and the variables the profile
+# sets, PATH included: RAVE's bin folder first, once. Its standard input,
+# output and error are this script's, and its exit status is this script's;
+# the script itself never writes to standard output. A record list without its
+# end means R stopped (it has said why on standard error), so the program
+# doesn't run.
+run_program() {
+  local record name ended=""
+  if [ $# -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+  esac
+
+  refuse_sudo
+  check_build
+
+  while IFS= read -r -d '' record; do
+    if [ -n "$ended" ]; then
+      ended=""
+      break
+    fi
+    name="${record%%=*}"
+    case "$name" in
+      "" | [!A-Za-z_]* | *[!A-Za-z0-9_]*)
+        break
+        ;;
+    esac
+    case "$record" in
+      RAVE_RUN_END) ended=yes ;;
+      *=*) export "$record" ;;
+      *) unset "$record" ;;
+    esac
+  done < <("$RSCRIPT" --vanilla -e "$CODE_RUN_ENV" </dev/null)
+  [ -n "$ended" ] || fail "rave run: RAVE's profile could not be applied."
+
+  # Only programs: not this script's functions, and not bash's builtins
+  if ! type -P -- "$1" >/dev/null 2>&1; then
+    printf 'rave run: %s: command not found\n' "$1" >&2
+    exit 127
+  fi
+  exec "$@"
+}
+
+# `rave configure python`: applies the profile, then checks the installer's
+# Python offline (ravemanager:::check_pkg_python()).
+check_python() {
+  refuse_sudo
+  check_build
+  exec "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+if (!ravemanager:::check_pkg_python()) { quit(save = 'no', status = 1L) }" </dev/null
+}
+
+# The profile is applied before the work, so the library, Python's
+# environment, the data folders and the templates folder are this profile's.
+# Exit status 3 from R means the profile has no Python environment (it has
+# already said so).
+install_packages() {
+  local name has_r="" has_python="" status installed done_names names=()
+  if [ $# -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  for name in "$@"; do
+    case "$name" in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --stop-running) STOP_RUNNING=yes ;;
+      --ignore-running) IGNORE_RUNNING=yes ;;
+      r-?*)
+        has_r=yes
+        names+=("$name")
+        ;;
+      py-?* | pip-?*)
+        has_python=yes
+        names+=("$name")
+        ;;
+      r- | py- | pip-) fail "\`$name\` needs a package name after it." ;;
+      *) fail "Package names start with r-, py- or pip-, as in r-$name, py-$name or pip-$name." ;;
+    esac
+  done
+  # The package names alone from here on: --stop-running and --ignore-running
+  # are not packages, and are not recorded
+  if [ ${#names[@]} -eq 0 ]; then
+    usage >&2
+    exit 1
+  fi
+  set -- "${names[@]}"
+
+  refuse_sudo
+  check_build
+  find_targets "$has_python"
+  check_targets "$has_r" "$has_python"
+
+  # Names reach R as arguments, so they can't run as R code. The word before
+  # them stops Rscript from reading a name as one of its own options. R
+  # strips the r- prefix here; py- and pip- names keep theirs (no R package
+  # name starts with them), and one R process installs them all: the Python
+  # check, then the R packages, then the conda ones, then the pip ones. Each
+  # name that is installed is appended, as given, to the file in
+  # RAVE_INSTALLED_FILE (the py- and pip- names after each batch), so a command
+  # that stops part way still records what it installed.
+  installed=$(mktemp "${TMPDIR:-/tmp}/rave-installed.XXXXXX") ||
+    fail "rave: cannot make a temporary file."
+  RAVE_INSTALLED_FILE="$installed" RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+# rave-pkg-change:$BUILD_ID
+$CODE_PROFILE
+.rave_names <- commandArgs(TRUE)[-1]
+.rave_conda <- startsWith(.rave_names, 'py-')
+.rave_pip <- startsWith(.rave_names, 'pip-')
+.rave_done <- function(names) cat(paste0(names, '\\n'), file = Sys.getenv('RAVE_INSTALLED_FILE'), sep = '', append = TRUE)
+.rave_python <- function(names, prefix, method) {
+  tryCatch(
+    ravemanager:::install_py_packages(sub(prefix, '', names), method = method),
+    rave_python_problem = function(e) { message(conditionMessage(e)); quit(save = 'no', status = 3L) }
+  )
+  .rave_done(names)
+}
+if (any(.rave_conda | .rave_pip) && !nzchar(ravemanager:::pkg_python_environment())) {
+  message(ravemanager:::no_pkg_python_message)
+  quit(save = 'no', status = 3L)
+}
+for (name in .rave_names[!(.rave_conda | .rave_pip)]) {
+  ravemanager::add_r_package(name, lib = $TARGET_LIBRARY_R)
+  .rave_done(paste0('r-', name))
+}
+if (any(.rave_conda)) { .rave_python(.rave_names[.rave_conda], '^py-', 'conda') }
+if (any(.rave_pip)) { .rave_python(.rave_names[.rave_pip], '^pip-', 'pip') }" \
+    names "${@#r-}"
+  status=$?
+  done_names=()
+  while IFS= read -r name; do
+    [ -z "$name" ] || done_names+=("$name")
+  done <"$installed"
+  rm -f "$installed"
+  if [ "$status" -eq 0 ]; then
+    take_shared_names "$@"
+    if [ ${#SHARED_NAMES[@]} -gt 0 ]; then
+      record_change "install ${SHARED_NAMES[*]}" "${SHARED_NAMES[@]}"
+      printf '%s\n' "$DONE_MESSAGE"
+    else
+      printf '%s\n' "$OWN_DONE_MESSAGE"
+    fi
+    return 0
+  fi
+  # A command that stops part way records the packages it installed
+  take_shared_names ${done_names[@]+"${done_names[@]}"}
+  [ ${#SHARED_NAMES[@]} -eq 0 ] || record_change "install ${SHARED_NAMES[*]}" "${SHARED_NAMES[@]}"
+  if [ "$status" -eq 3 ]; then
+    exit 1
+  elif [ -n "$has_python" ]; then
+    fail "rave install $* failed. Check the package names and your internet connection."
+  fi
+  fail "Could not install the R packages. Check the names and your internet connection."
+}
+
+# template, snippets and subject commands: any account, and they change no
+# packages, so nothing is recorded and no RAVE needs to be closed. $1 is the
+# command as the failure message names it, $2 the R code that runs once the
+# profile is applied, and the rest reach R as arguments after $1's leading word
+# (commandArgs(TRUE)[-1]), never as code.
+run_content() {
+  local label="$1" code="$2"
+  shift 2
+  refuse_sudo
+  check_build
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+$code" \
+    "$@" ||
+    fail "rave $label failed. Check the names and your internet connection."
+}
+
+template_command() {
+  case "${1:-}" in
+    add)
+      shift
+      if [ $# -eq 0 ]; then
+        usage >&2
+        exit 1
+      fi
+      run_content "template add $*" '
+for (name in commandArgs(TRUE)[-1]) {
+  if (startsWith(name, "ants-")) {
+    rpyANTs::ensure_template(substring(name, 6))
+  } else {
+    threeBrain::download_template_subject(name)
+  }
+}' names "$@"
+      ;;
+    -h | --help)
+      usage
+      ;;
+    "")
+      usage >&2
+      exit 1
+      ;;
+    *)
+      cli_route template "$@"
+      ;;
+  esac
+}
+
+snippets_command() {
+  case "${1:-}" in
+    update)
+      [ $# -eq 1 ] || { usage >&2; exit 1; }
+      run_content "snippets update" 'ravepipeline::update_local_snippet(force = TRUE)'
+      ;;
+    use-shared)
+      # The shared folder is in the root next to the build, as for the
+      # profile's build/root (<root>/current), which seed_build_profile() uses
+      [ $# -eq 1 ] || { usage >&2; exit 1; }
+      run_content "snippets use-shared" "ravemanager:::use_shared_snippets($(r_string "$BUILD_DIR"))"
+      ;;
+    -h | --help)
+      usage
+      ;;
+    "")
+      usage >&2
+      exit 1
+      ;;
+    *)
+      cli_route snippets "$@"
+      ;;
+  esac
+}
+
+# rave subject openneuro <accession> [--subjects a,b] [--tag <tag>]: the
+# options are read here; R gets the accession, the subjects and the tag (empty
+# when not given) and leaves the empty ones out of the call.
+subject_command() {
+  local accession="" subjects="" tag="" label
+  case "${1:-}" in
+    install)
+      shift
+      [ $# -eq 1 ] && [ -n "$1" ] || { usage >&2; exit 1; }
+      run_content "subject install $*" 'ravecore::install_subject(commandArgs(TRUE)[[2]], ask = FALSE)' install "$1"
+      ;;
+    openneuro)
+      shift
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --subjects)
+            [ $# -ge 2 ] || fail "rave: --subjects needs a comma separated list after it."
+            subjects="$2"
+            shift 2
+            ;;
+          --subjects=*)
+            subjects="${1#--subjects=}"
+            shift
+            ;;
+          --tag)
+            [ $# -ge 2 ] || fail "rave: --tag needs a tag after it."
+            tag="$2"
+            shift 2
+            ;;
+          --tag=*)
+            tag="${1#--tag=}"
+            shift
+            ;;
+          -*) fail "rave: unknown option $1 for subject openneuro." ;;
+          *)
+            [ -z "$accession" ] || fail "rave: subject openneuro takes one accession number."
+            accession="$1"
+            shift
+            ;;
+        esac
+      done
+      [ -n "$accession" ] || { usage >&2; exit 1; }
+      label="subject openneuro $accession"
+      run_content "$label" '
+.rave_args <- commandArgs(TRUE)[-1]
+.rave_call <- list(accession_number = .rave_args[[1]])
+if (nzchar(.rave_args[[2]])) {
+  .rave_call$subject_codes <- trimws(strsplit(.rave_args[[2]], ",", fixed = TRUE)[[1]])
+}
+if (nzchar(.rave_args[[3]])) {
+  .rave_call$tag <- .rave_args[[3]]
+}
+do.call(ravecore::install_openneuro, .rave_call)' openneuro "$accession" "$subjects" "$tag"
+      ;;
+    -h | --help)
+      usage
+      ;;
+    "")
+      usage >&2
+      exit 1
+      ;;
+    *)
+      cli_route subject "$@"
+      ;;
+  esac
+}
+
+# R's own library has a copy of ravemanager for plain R. Only a copy with the
+# marker file is the installer's: it is replaced with the build's, marked with
+# this build's id. Any other copy is left alone.
+refresh_r_library_copy() {
+  local target="$R_OWN_LIBRARY/ravemanager"
+  local new="$R_OWN_LIBRARY/.ravemanager-new-$$" old="$R_OWN_LIBRARY/.ravemanager-old-$$"
+  [ -f "$target/RAVE-INSTALLER" ] || return 0
+  rm -rf "$new" "$old"
+  if cp -RH "$LIBRARY/ravemanager" "$new" &&
+    printf '%s\n' "$BUILD_ID" >"$new/RAVE-INSTALLER" &&
+    chmod -R g+w "$new" &&
+    mv "$target" "$old"; then
+    if mv "$new" "$target"; then
+      rm -rf "$old"
+      return 0
+    fi
+    mv "$old" "$target"
+  fi
+  rm -rf "$new"
+  warn "RAVE is updated, but the copy of ravemanager in R's library could not be replaced: $target"
+}
+
+update_rave() {
+  local failed="RAVE did not finish updating. Check your internet connection and run rave update again." arg
+  for arg in "$@"; do
+    case "$arg" in
+      --stop-running) STOP_RUNNING=yes ;;
+      --ignore-running) IGNORE_RUNNING=yes ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  refuse_sudo
+  check_build
+  find_targets
+  check_targets yes ""
+
+  # As Homebrew's `rave update` does: first a newer ravemanager from
+  # r-universe into the profile's library, in an R process of its own, so the
+  # new one runs the update of the build's library. update_rave() leaves
+  # ravemanager as it is. (For a profile's own library, R loads the build's
+  # ravemanager first, so that one runs the update.) This also stops when
+  # r-universe can't be reached: install.packages() would only warn, so
+  # update_rave() would report success without updating anything. Every
+  # profile's library has ravemanager: pkg_install_targets() checks it.
+  /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+# rave-pkg-change:$BUILD_ID
+repo <- '$RAVE_REPO'
+available <- suppressWarnings(utils::available.packages(repos = repo, type = 'source'))
+if (!'ravemanager' %in% rownames(available)) { quit(save = 'no', status = 1L) }
+latest <- available['ravemanager', 'Version']
+if (utils::packageVersion('ravemanager', lib.loc = $TARGET_LIBRARY_R) < latest) { utils::install.packages('ravemanager', repos = repo, lib = $TARGET_LIBRARY_R) }
+quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = $TARGET_LIBRARY_R) >= latest) 0L else 1L)" ||
+    fail "$failed"
+
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+# rave-pkg-change:$BUILD_ID
+$CODE_PROFILE
+if (!isTRUE(ravemanager::update_rave(lib_path = $TARGET_LIBRARY_R, python = FALSE))) { quit(save = 'no', status = 1L) }" ||
+    fail "$failed"
+
+  if [ -n "$SHARED_LIBRARY" ]; then
+    refresh_r_library_copy
+    record_change update
+  fi
+
+  # The profile's snippets, as `rave snippets update` gets them: an update
+  # brings the whole profile up to date, its R packages, its pipelines (which
+  # update_rave() installs into the profile's R data folder) and its snippets.
+  # update_rave() downloads the snippets too, but into the folder of its own
+  # downloads, which it clears when it ends, so they never reach the folder
+  # RAVE reads. Here they go to the profile's R cache folder, in an R process
+  # of its own with the profile applied. It changes no package, so it carries
+  # no change marker, and when it fails the update still counts.
+  RETICULATE_USE_MANAGED_VENV=no /usr/bin/caffeinate -i "$RSCRIPT" -e "$CODE_LIBRARY
+$CODE_PROFILE
+ravepipeline::update_local_snippet(force = TRUE)" ||
+    warn "RAVE is updated, but its snippets could not be refreshed. Run rave snippets update to try again."
+
+  if [ -z "$SHARED_LIBRARY" ]; then
+    printf '%s\n' "$OWN_DONE_MESSAGE"
+  else
+    printf '%s\n' "$DONE_MESSAGE"
+  fi
+}
+
+# The options that come before the command (and --profile, also among its
+# arguments). Sets ARGS to the arguments without them, GIVEN to the arguments
+# without --log (the command as the user gave it, for messages, records and
+# the log header), LOG_FILE, and PROFILE_GIVEN.
+#
+# --profile <file> or --profile=<file>: the profile to use instead of the
+# installer's, for this command. It comes before the command or among the
+# command's own arguments; for `run`, only before the program, since what
+# follows the program is the program's. It becomes RAVE_PROFILE_PATH (an
+# absolute path), so every R process, and the program under `rave run`, gets
+# it, with RAVE_PROFILE_STRICT=true: a profile with problems then stops the
+# command instead of falling back to the installer's profile
+# (ravemanager:::pkg_profile_path()).
+#
+# --log <file> or --log=<file>: only before the command. The command's output
+# is appended to the file (see run_logged()). Given twice, the last one counts.
+take_global_options() {
+  local command="" in_program="" profile="" given="" log="" log_given=""
+  ARGS=()
+  GIVEN=()
+  LOG_FILE=""
+  PROFILE_GIVEN=""
+  while [ $# -gt 0 ]; do
+    if [ -z "$in_program" ]; then
+      case "$1" in
+        --profile)
+          [ $# -ge 2 ] || fail "rave: --profile needs a profile file after it."
+          given=yes
+          profile="$2"
+          GIVEN+=("$1" "$2")
+          shift 2
+          continue
+          ;;
+        --profile=*)
+          given=yes
+          profile="${1#--profile=}"
+          GIVEN+=("$1")
+          shift
+          continue
+          ;;
+      esac
+    fi
+    if [ -z "$command" ]; then
+      case "$1" in
+        --log)
+          [ $# -ge 2 ] || fail "rave: --log needs a file after it."
+          log_given=yes
+          log="$2"
+          shift 2
+          continue
+          ;;
+        --log=*)
+          log_given=yes
+          log="${1#--log=}"
+          shift
+          continue
+          ;;
+      esac
+      command="$1"
+      if [ "$command" = remote ]; then
+        in_program=yes
+      fi
+    elif [ "$command" = run ]; then
+      in_program=yes
+    fi
+    ARGS+=("$1")
+    GIVEN+=("$1")
+    shift
+  done
+  if [ -n "$log_given" ]; then
+    case "$log" in
+      "" | -*) fail "rave: --log needs a file after it." ;;
+      "~/"*) log="${HOME:-}/${log#"~/"}" ;;
+      /*) ;;
+      *) log="$PWD/$log" ;;
+    esac
+    LOG_FILE="$log"
+  fi
+  [ -n "$given" ] || return 0
+  case "$profile" in
+    "" | -*) fail "rave: --profile needs a profile file after it." ;;
+    "~/"*) profile="${HOME:-}/${profile#"~/"}" ;;
+    /*) ;;
+    *) profile="$PWD/$profile" ;;
+  esac
+  [ -f "$profile" ] || fail "rave: no profile file at $profile."
+  PROFILE_GIVEN=yes
+  export RAVE_PROFILE_PATH="$profile" RAVE_PROFILE_STRICT=true
+}
+
+# The time now as ISO 8601 with a colon in the offset, as ravemanager's
+# iso_time() writes it: 2026-12-14T15:31:02-05:00
+iso_now() {
+  local now
+  now=$(date +%Y-%m-%dT%H:%M:%S%z)
+  printf '%s:%s\n' "${now%??}" "${now: -2}"
+}
+
+# `rave --log <file> <command> [args...]`: appends a header (command,
+# profile, account, build, this process's id, start time) to the file, then
+# the command's output (standard output and error). The command is this
+# script run again as a child, without --log (a profile given with --profile
+# goes with it, as --profile=<absolute path>, so that the child knows it was
+# given), so a footer with its exit status and duration can follow even after
+# commands that exec; the exit status is the command's. `start` is the
+# exception: it gets this process's id (exec), which the launcher records, so
+# it stays the one running R, and nothing can follow its output.
+run_logged() {
+  local status profile=()
+  [ -z "$PROFILE_GIVEN" ] || profile=("--profile=$RAVE_PROFILE_PATH")
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+  {
+    printf '# command: rave %s\n' "$COMMAND_LINE"
+    if [ -n "$PROFILE_GIVEN" ]; then
+      printf '# profile: %s\n' "$RAVE_PROFILE_PATH"
+    else
+      printf '# profile: installer\n'
+    fi
+    printf '# account: %s\n' "$(id -un)"
+    printf '# build: %s\n' "$BUILD_ID"
+    printf '# pid: %s\n' "$$"
+    printf '# started: %s\n' "$(iso_now)"
+  } >>"$LOG_FILE" 2>/dev/null || fail "rave: cannot write to $LOG_FILE."
+  # An empty array is "unbound" to bash 3.2 under set -u
+  if [ "${1:-}" = start ]; then
+    exec "$SCRIPT" ${profile[@]+"${profile[@]}"} "$@" >>"$LOG_FILE" 2>&1
+  fi
+  SECONDS=0
+  "$SCRIPT" ${profile[@]+"${profile[@]}"} "$@" >>"$LOG_FILE" 2>&1
+  status=$?
+  # Some commands end their output without a newline; the footer is a line
+  [ -z "$(tail -c 1 "$LOG_FILE" 2>/dev/null)" ] || printf '\n' >>"$LOG_FILE"
+  printf '# finished %s, exit status %d, %d s\n' "$(iso_now)" "$status" "$SECONDS" >>"$LOG_FILE"
+  exit "$status"
+}
+
+take_global_options "$@"
+# An empty array is "unbound" to bash 3.2 under set -u
+COMMAND_LINE="${GIVEN[*]+${GIVEN[*]}}"
+set -- ${ARGS[@]+"${ARGS[@]}"}
+[ -z "$LOG_FILE" ] || run_logged "$@"
+command="${1:-}"
+COMMAND="$command"
+[ $# -eq 0 ] || shift
+
+case "$command" in
+  start)
+    start_rave "$@"
+    ;;
+  run)
+    run_program "$@"
+    ;;
+  --version)
+    show_version
+    ;;
+  install)
+    install_packages "$@"
+    ;;
+  update)
+    update_rave "$@"
+    ;;
+  template)
+    template_command "$@"
+    ;;
+  snippets)
+    snippets_command "$@"
+    ;;
+  subject)
+    subject_command "$@"
+    ;;
+  launcher)
+    start_launcher "$@"
+    ;;
+  session)
+    session_command "$@"
+    ;;
+  remote)
+    for arg in "$@"; do
+      case "$arg" in -h | --help) usage; exit 0 ;; esac
+    done
+    refuse_sudo
+    check_build
+    exec "$RSCRIPT" --no-init-file -e "$CODE_LIBRARY
+$CODE_CLI" cli "$ROOT_DIR" "$SCRIPT" remote "$@"
+    ;;
+  job)
+    if [ "${1:-}" = log ]; then
+      shift
+      job_log_command "$@"
+    else
+      cli_route job "$@"
+    fi
+    ;;
+  configure)
+    case "${1:-}" in
+      python)
+        check_python
+        ;;
+      *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  "" | -h | --help)
+    usage
+    ;;
+  *)
+    cli_route "$command" "$@"
+    ;;
+esac

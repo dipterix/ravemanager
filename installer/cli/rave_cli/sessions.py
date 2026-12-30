@@ -88,7 +88,7 @@ def launcher(rave, *arguments):
     rave.check()
     python = system.launcher_python(rave.root)
     if not system.is_program(python):
-        fail("Python for RAVE isn't installed. Run the RAVE installer again and keep \"Python for RAVE\" ticked.")
+        fail("Python for RAVE isn't installed. Run the RAVE installer again.")
     os.environ["RAVE_PKG_PROFILE"] = system.default_profile(rave.root)
     for name in _REDIRECTIONS:
         os.environ.pop(name, None)

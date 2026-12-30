@@ -70,7 +70,7 @@ function rave_installation_check() {
     <choice id="org.rave-ieeg.rave.pandoc" title="pandoc @PANDOC_VERSION@" description="pandoc, which RAVE uses to write reports, in /Applications/rave/ExternBin/pandoc." start_selected="true" selected="true" start_enabled="false" enabled="false">
         <pkg-ref id="org.rave-ieeg.rave.pandoc"/>
     </choice>
-    <choice id="org.rave-ieeg.rave.python" title="Python for RAVE (Python @PYTHON_VERSION@)" description="Python @PYTHON_VERSION@ with conda and the Python packages RAVE uses, in /Applications/rave/ExternBin/conda. RAVE uses it without the internet; in Terminal, 'rave run python' runs it. One already there is replaced. Untick it to leave it out: RAVE then uses each account's own Python." start_selected="true">
+    <choice id="org.rave-ieeg.rave.python" title="Python for RAVE (Python @PYTHON_VERSION@)" description="Python @PYTHON_VERSION@ with conda and the Python packages RAVE uses, in /Applications/rave/ExternBin/conda. RAVE uses it without the internet, and the rave command runs with it; in Terminal, 'rave run python' runs it. One already there is replaced." start_selected="true" selected="true" start_enabled="false" enabled="false">
         <pkg-ref id="org.rave-ieeg.rave.python"/>
     </choice>
     <choice id="org.rave-ieeg.rave.nodejs" title="Node.js @NODE_VERSION@" description="Node.js @NODE_VERSION@, for RAVE's AI agent tools and 3D viewer, in /Applications/rave/ExternBin/nodejs. In Terminal, 'rave run node' runs it; nothing is added to /usr/local/bin. One already there is replaced." start_selected="true">

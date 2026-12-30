@@ -2,8 +2,8 @@
 # are written, and the records that say what happened to a build.
 #
 # Everything here is internal and uses base R only. The files are DCF, like
-# BUILD and the profile, so the bash `rave` command and RAVE.app read them
-# alike. Where they live, rave_paths(), is in R/system-helpers.R: it differs
+# BUILD and the profile, so the `rave` command (installer/cli) and RAVE.app read
+# them alike. Where they live, rave_paths(), is in R/system-helpers.R: it differs
 # between macOS and Windows.
 
 # A time as ISO 8601 with a colon in the offset, for example

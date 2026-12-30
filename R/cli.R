@@ -121,9 +121,10 @@ cli_profile_path <- function(ctx) {
 # given --profile. Never stops: returns the exit status.
 #
 # Keep this contract stable, as for session_list_command() and
-# session_stop_command() (R/cli-session-commands.R): an installed
-# payload/bin/rave calls ravemanager:::cli_command(args, root, script) by
-# name, with positional arguments (CODE_CLI in cli_route()), for `rave job`,
+# session_stop_command() (R/cli-session-commands.R): an installed `rave`
+# command calls ravemanager:::cli_command(args, root, script) by name, with
+# positional arguments (CLI_CODE in installer/cli/rave_cli/sessions.py; CODE_CLI
+# in the soft-retired bash script), for `rave job`,
 # `rave status`, `rave info` and the other commands it hands to R, while
 # `rave update` replaces ravemanager under that bin/rave. A renamed function,
 # a reordered argument, or a change in what it prints and returns breaks

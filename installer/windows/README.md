@@ -34,7 +34,7 @@ These differ from macOS:
 | --- | --- | --- |
 | Installs for | every account, by an administrator | one account, by itself |
 | R | CRAN's, for the whole Mac | RAVE's own copy, inside RAVE's folder |
-| Behind `rave` | a bash script | the same commands in Python ([installer/cli](../cli)), run by the small Python |
+| Behind `rave` | the front in Python ([installer/cli](../cli)), run by a launcher file with the base Python of Python for RAVE | the same front, run by `rave.exe` with the small Python |
 | Default profile | `rave.dcf` | `default.dcf` |
 | Profile for another RAVE's data | `local.dcf` | `user.dcf` |
 | Window for the launcher | `RAVE.app` | `RAVE-launcher.exe` |

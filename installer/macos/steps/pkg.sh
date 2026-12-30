@@ -60,6 +60,8 @@ rcall() {
 [ -n "${RAVE_BUILD_DIR:-}" ] || fail "Run this step through installer/macos/build.sh."
 BUILD=$RAVE_BUILD_DIR
 INSTALLER=$RAVE_BUILD_INSTALLER
+# The front in Python that bin/rave runs
+CLI="$RAVE_BUILD_CHECKOUT/installer/cli"
 ID=$RAVE_BUILD_ID
 MINOR=$RAVE_BUILD_R_MINOR
 ROOTS="$BUILD/roots"
@@ -88,6 +90,17 @@ built=$(/usr/bin/sed -n 's/^BuildId:[[:space:]]*//p' "$ROOTS/build/BUILD" | /usr
 for file in bin/rave uninstall.sh; do
   /usr/bin/cmp -s "$INSTALLER/payload/$file" "$ROOTS/build/$file" ||
     fail "roots/build/$file differs from installer/macos/payload/$file: run stage info again."
+done
+/usr/bin/cmp -s "$CLI/rave-script.py" "$ROOTS/build/bin/rave-script.py" ||
+  fail "roots/build/bin/rave-script.py differs from installer/cli/rave-script.py: run stage info again."
+# roots/build/cli/rave_cli holds exactly the modules of installer/cli/rave_cli
+modules=$(cd "$CLI/rave_cli" 2>/dev/null && /bin/ls -1 -- *.py 2>/dev/null)
+built_modules=$(/bin/ls -1A "$ROOTS/build/cli/rave_cli" 2>/dev/null)
+[ -n "$modules" ] && [ "$built_modules" = "$modules" ] ||
+  fail "roots/build/cli/rave_cli differs from installer/cli/rave_cli: run stage info again."
+for module in $modules; do
+  /usr/bin/cmp -s "$CLI/rave_cli/$module" "$ROOTS/build/cli/rave_cli/$module" ||
+    fail "roots/build/cli/rave_cli/$module differs from installer/cli/rave_cli/$module: run stage info again."
 done
 [ -f "$ROOTS/build/library/ravemanager/DESCRIPTION" ] || fail "roots/build/library has no ravemanager: run stage library first."
 [ -d "$ROOTS/shared/R" ] || fail "roots/shared has no R folder: run stage assets first."

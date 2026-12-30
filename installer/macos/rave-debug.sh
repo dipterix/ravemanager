@@ -1,29 +1,36 @@
 #!/bin/bash
 
-# Runs this checkout's `rave` command (payload/bin/rave) on a vanilla RAVE
-# install: R from CRAN, RAVE installed with ravemanager::install(), and the
-# conda of ravemanager::configure_python(). No RAVE installer build is needed
-# and bin/rave is not copied. This script fills in the variables bin/rave reads
-# (RAVE_RSCRIPT, RAVE_BUILD_DIR, RAVE_RLIB, RAVE_PKG_PROFILE), keeps the few
-# files it needs under DEBUG_DIR, then runs bin/rave, through the link
-# DEBUG_DIR/rave, with the same arguments. The profile in RAVE_PKG_PROFILE
-# decides the rest (library, Python, PATH, folders), as the installer's profile
-# does for the installer's `rave`; --profile still names another one for a
-# command.
+# Runs this checkout's `rave` command (the front in Python, installer/cli) on a
+# vanilla RAVE install: R from CRAN, RAVE installed with
+# ravemanager::install(), and the conda of ravemanager::configure_python(). No
+# RAVE installer build is needed and nothing of the checkout is copied. This
+# script fills in the variables the front reads (RAVE_RSCRIPT, RAVE_BUILD_DIR,
+# RAVE_RLIB, RAVE_PKG_PROFILE), keeps the few files it needs under DEBUG_DIR,
+# then runs the front with PYTHON, through DEBUG_DIR/rave, with the same
+# arguments. The profile in RAVE_PKG_PROFILE decides the rest (library,
+# Python, PATH, folders), as the installer's profile does for the installer's
+# `rave`; --profile still names another one for a command.
 #
 # Usage:
 #   <checkout>/installer/macos/rave-debug.sh <rave arguments...>
 #   <checkout>/installer/macos/rave-debug.sh --env
-#       Prints the export lines, RAVE_CLI (the link) included, and runs
+#       Prints the export lines, RAVE_CLI (DEBUG_DIR/rave) included, and runs
 #       nothing else:
 #         eval "$(<checkout>/installer/macos/rave-debug.sh --env)"
 #         $RAVE_CLI info
-#         bash -x $RAVE_CLI info       (traces bin/rave)
+#         "$PYTHON" -m pdb <RAVE_SCRIPT> info   (the front in Python's
+#                                debugger: fill in PYTHON and RAVE_SCRIPT as
+#                                below)
+#         bash -x $RAVE_CLI info       (traces RAVE_SCRIPT when it names the
+#                                retired bash script)
 #       Every `rave` run in that shell afterwards uses these variables.
 #
-# What it keeps under DEBUG_DIR (bin/rave sees DEBUG_DIR as the installation
+# What it keeps under DEBUG_DIR (the front sees DEBUG_DIR as the installation
 # root, and DEBUG_DIR/cli as the build):
-#   rave -> RAVE_SCRIPT          bin/rave, at a path without spaces
+#   rave                         runs RAVE_SCRIPT, at a path without spaces: for
+#                                a Python RAVE_SCRIPT (the front) a bash file
+#                                that runs it with PYTHON, as the launcher file
+#                                does; otherwise a link to RAVE_SCRIPT
 #   cli/BUILD                    BuildId, Date, RVersion, RMinor, FrameworkDir, Arch
 #   cli/library -> R_LIBRARY     a link, so that `rave start` writes a library
 #                                path under the root into R's command line, as
@@ -36,9 +43,10 @@
 #                                vanilla one (R_DATA_HOME is made when missing)
 #   runtime/                     sessions and cache (use_profile() makes it)
 # Each file is rewritten only when it would change. A file or folder that is
-# not a link, where a link goes, stops the script: it never deletes anything.
+# not a link, where a link goes, stops the script: it never deletes anything
+# but its own links and the DEBUG_DIR/rave file it wrote.
 #
-# The vanilla library needs this checkout's ravemanager, since bin/rave calls
+# The vanilla library needs this checkout's ravemanager, since the front calls
 # its internal functions: devtools::install(), or R CMD build and then R CMD
 # INSTALL <tarball>. This script never installs anything. `rave update` first
 # installs r-universe's ravemanager when that one is newer, which replaces a
@@ -50,7 +58,8 @@
 # profile does. The read-only commands (info, profile show, session list, job
 # list) do not.
 #
-# Standalone bash 3.2, like bin/rave. The working folder is never used.
+# Standalone bash 3.2, like the launcher file bin/rave. The working folder is
+# never used.
 
 set -u
 unset CDPATH
@@ -88,8 +97,15 @@ PROFILE="${RAVE_PKG_PROFILE:-}"
 BUILD_ID="${RAVE_BUILD_ID:-2026.12.0}"
 # Where the build, the profile and the links go
 DEBUG_DIR="$HOME/Library/Caches/org.R-project.R/R/ravemanager/debug"
-# The rave command to debug. Empty: this checkout's payload/bin/rave
+# The rave command to debug: a Python file, run with PYTHON (the front's
+# rave-script.py), or a program, such as the retired bash script
+# installer/macos/retired/rave. Empty: this checkout's installer/cli/rave-script.py
 RAVE_SCRIPT=""
+# The Python that runs a Python RAVE_SCRIPT: 3.9 or newer (the front needs only
+# its standard library). Empty: the RAVE installer's,
+# /Applications/rave/ExternBin/conda/bin/python, when it is there, otherwise
+# python3 from PATH
+PYTHON=""
 # ----------------------------------------------------------------------------
 
 fail() {
@@ -173,14 +189,24 @@ build_field() {
 }
 
 SELF=$(resolve_path "${BASH_SOURCE[0]}") || fail "cannot find the folder of ${BASH_SOURCE[0]}."
-[ -n "$RAVE_SCRIPT" ] || RAVE_SCRIPT="$(dirname "$SELF")/payload/bin/rave"
+[ -n "$RAVE_SCRIPT" ] || RAVE_SCRIPT="$(dirname "$(dirname "$SELF")")/cli/rave-script.py"
+case "$RAVE_SCRIPT" in
+  *.py)
+    if [ -z "$PYTHON" ] && [ -x /Applications/rave/ExternBin/conda/bin/python ]; then
+      PYTHON=/Applications/rave/ExternBin/conda/bin/python
+    elif [ -z "$PYTHON" ]; then
+      PYTHON=$(type -P python3) || fail "No Python to run $RAVE_SCRIPT: fill in PYTHON."
+    fi
+    ;;
+  *) PYTHON="" ;;
+esac
 
 for name in RSCRIPT DATA_DIR RAW_DIR BIDS_DIR R_DATA_HOME DEBUG_DIR RAVE_SCRIPT; do
   eval "value=\$$name"
   require_absolute "$name" "$value"
   eval "$name=\$(strip_slash \"\$value\")"
 done
-for name in R_LIBRARY CONDA_ENV PANDOC_DIR BIN_DIR PROFILE; do
+for name in R_LIBRARY CONDA_ENV PANDOC_DIR BIN_DIR PROFILE PYTHON; do
   eval "value=\$$name"
   [ -n "$value" ] || continue
   require_absolute "$name" "$value"
@@ -193,7 +219,12 @@ case "$TEMPLATE_SUBJECT" in
   *[!A-Za-z0-9._-]*) fail "TEMPLATE_SUBJECT is not a template name: \`$TEMPLATE_SUBJECT\`." ;;
 esac
 
-[ -f "$RAVE_SCRIPT" ] && [ -x "$RAVE_SCRIPT" ] || fail "RAVE_SCRIPT is not a program: $RAVE_SCRIPT"
+if [ -n "$PYTHON" ]; then
+  [ -f "$RAVE_SCRIPT" ] || fail "RAVE_SCRIPT is not a file: $RAVE_SCRIPT"
+  [ -f "$PYTHON" ] && [ -x "$PYTHON" ] || fail "PYTHON is not a program: $PYTHON"
+else
+  [ -f "$RAVE_SCRIPT" ] && [ -x "$RAVE_SCRIPT" ] || fail "RAVE_SCRIPT is not a program: $RAVE_SCRIPT"
+fi
 
 # The R version, from Rscript itself without starting R:
 # "Rscript (R) version 4.6.2 (2026-10-29)"
@@ -233,10 +264,33 @@ fi
 mkdir -p "$DEBUG_DIR/cli" "$DEBUG_DIR/profiles" "$DEBUG_DIR/UserPreferences/shared" "$R_DATA_HOME" ||
   fail "cannot make the folders in $DEBUG_DIR."
 # The root without links: `rave session stop --all` finds this root's sessions
-# by it (bin/rave's ROOT_DIR, links resolved)
+# by it (the front's root, the folder above RAVE_BUILD_DIR)
 DEBUG_DIR=$(cd -P "$DEBUG_DIR" && pwd -P) || fail "cannot open $DEBUG_DIR."
 
-make_link "$DEBUG_DIR/rave" "$RAVE_SCRIPT"
+# The first lines of the files this script writes
+made_by() {
+  printf '# Made by %s; change that script, not this file\n' "$SELF"
+}
+
+if [ -n "$PYTHON" ]; then
+  # The front, run as the launcher file runs it (installer/macos/payload/bin/rave)
+  if [ -L "$DEBUG_DIR/rave" ]; then
+    rm -f "$DEBUG_DIR/rave" || fail "cannot replace the link $DEBUG_DIR/rave."
+  fi
+  write_if_changed "$DEBUG_DIR/rave" <<EOF
+#!/bin/bash
+$(made_by)
+exec $(shell_quote "$PYTHON") -I -S -B $(shell_quote "$RAVE_SCRIPT") "\$@"
+EOF
+  chmod 755 "$DEBUG_DIR/rave" || fail "cannot make $DEBUG_DIR/rave a program."
+else
+  # The file an earlier run wrote for a Python RAVE_SCRIPT gives way to the link
+  if [ ! -L "$DEBUG_DIR/rave" ] && [ -f "$DEBUG_DIR/rave" ] &&
+    [ "$(sed -n 2p "$DEBUG_DIR/rave")" = "$(made_by)" ]; then
+    rm -f "$DEBUG_DIR/rave" || fail "cannot replace $DEBUG_DIR/rave."
+  fi
+  make_link "$DEBUG_DIR/rave" "$RAVE_SCRIPT"
+fi
 make_link "$DEBUG_DIR/cli/library" "$R_LIBRARY"
 make_link "$DEBUG_DIR/UserPreferences/shared/data" "$R_DATA_HOME"
 
@@ -256,7 +310,7 @@ fi
 
 # Lines starting with # are comments in a profile
 profile_lines() {
-  printf '# Made by %s; change that script, not this file\n' "$SELF"
+  made_by
   printf 'paths/share_root: %s\n' "$DEBUG_DIR"
   printf 'paths/library: %s\n' "$R_LIBRARY"
   printf 'paths/data: %s\n' "$DATA_DIR"

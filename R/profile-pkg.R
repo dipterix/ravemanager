@@ -491,7 +491,7 @@ profile_targets <- function(path) {
 # cannot be used is an error. With `python = TRUE` (Python packages are to be
 # installed), a profile without a Python environment says so and prints
 # nothing. Returns the exit status for R: 0, or 3 for no Python, as `rave
-# install` uses it. payload/bin/rave calls it by name, as
+# install` uses it. The `rave` command (installer/cli) calls it by name, as
 # ravemanager:::pkg_install_targets(python = <TRUE or FALSE>): keep its name,
 # its argument and what it prints stable (see R/cli-session-commands.R).
 pkg_install_targets <- function(python = FALSE) {

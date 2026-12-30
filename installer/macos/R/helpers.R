@@ -404,7 +404,9 @@ clone_tree <- function(from, to) {
 # The smoke root, $BUILD/smoke/rave, laid out like /Applications/rave:
 # r<x.y> (a real folder: the rave command takes its root from its real path),
 # current -> r<x.y>, UserPreferences/shared/data, UserPreferences/shared/users
-# (empty, as the postinstall makes it), ExternBin/pandoc,
+# (empty, as the postinstall makes it), ExternBin/pandoc, ExternBin/conda (a
+# link to `conda_root`, roots/conda: the rave command runs with its Python;
+# smoke_snapshot() sees the link, not what is behind it),
 # data/{data_dir,raw_dir,bids_dir} and profiles/rave.dcf (the runtime folder
 # in $BUILD/smoke/runtime). Nothing in it is made read-only: RAVE copies
 # files out of the shared data with file.copy(), which keeps permission bits,
@@ -415,7 +417,7 @@ clone_tree <- function(from, to) {
 # not next to it: R refuses to start when its temporary folder's path has a
 # space or a tab, and the smoke folder is in the build folder, whose path may
 # have one. Any earlier smoke folder is replaced.
-smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_minor) {
+smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, conda_root, r_minor) {
   remove_tree(smoke_dir)
   dir.create(smoke_dir, recursive = TRUE)
   smoke_dir <- normalizePath(smoke_dir)
@@ -429,6 +431,9 @@ smoke_layout <- function(smoke_dir, build_root, shared_root, pandoc_root, r_mino
   file.symlink(basename(build), file.path(root, "current"))
   clone_tree(shared_root, shared)
   clone_tree(pandoc_root, file.path(root, "ExternBin", "pandoc"))
+  if (!file.symlink(normalizePath(conda_root, mustWork = TRUE), file.path(root, "ExternBin", "conda"))) {
+    stop(sprintf("Cannot link %s into the smoke root", conda_root), call. = FALSE)
+  }
   data_dirs <- file.path(root, "data", c("data_dir", "raw_dir", "bids_dir"))
   for (d in data_dirs) {
     dir.create(d, recursive = TRUE)

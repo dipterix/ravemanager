@@ -74,9 +74,11 @@ rm(.rave_warn)"""
 
     # ---- Checks before a command ------------------------------------------------
 
+    # NOTE: OS-specific
     def check(self):
         """Before every command but --help: the build is complete, R is there, and R's
-        minor version is the build's."""
+        minor version is the build's. The message names what has that R: this Mac
+        (CRAN's R) on macOS, RAVE's folder (its own R) on Windows."""
         if not self.build_id or not self.r_minor:
             fail(f"RAVE build {self.build_id or os.path.basename(self.build)} is incomplete. "
                  "Run the RAVE installer again.")

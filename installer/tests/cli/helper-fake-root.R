@@ -3,10 +3,13 @@
 # (/Applications/rave, or on Windows %LOCALAPPDATA%\\Programs\\RAVE with the
 # account's folders), and a way to run the `rave` in it.
 #
-# There are two `rave`s, which do the same: the bash script macOS has
-# (installer/macos/payload/bin/rave), and the front in Python (installer/cli),
-# which Windows has. RAVE_TEST_COMMAND says which one to test: "bash" (macOS
-# only, and what it is there without it) or "python".
+# The `rave` tested is the front in Python (installer/cli), which both
+# installers ship: on macOS as the pkg installs it (the launcher file
+# installer/macos/payload/bin/rave, which runs it with
+# <root>/ExternBin/conda/bin/python, here a link to the tests' Python), on
+# Windows as rave-script.py. On macOS, RAVE_TEST_COMMAND=bash tests the
+# soft-retired bash script, installer/macos/retired/rave, instead: by hand only,
+# with no promise that it passes.
 #
 # testthat sources every helper-*.R in this folder before the tests of any file
 # here, so this file only defines functions (and sources the builds' helpers.R
@@ -66,9 +69,10 @@ source(file.path(fake_root_state$installer, "..", "common", "R", "helpers.R"), l
 # test_on_windows(), home_vars(), test_python(), true_path(), lock_folder(), ...
 source(file.path(fake_root_state$installer, "..", "tests", "common", "helper-cli.R"), local = FALSE)
 
-# Which `rave` the tests run: "bash" or "python"
+# Which `rave` the tests run: "python", or on macOS "bash" when
+# RAVE_TEST_COMMAND is "bash"
 tested_rave <- function() {
-  if (test_on_windows() || identical(Sys.getenv("RAVE_TEST_COMMAND"), "python")) "python" else "bash"
+  if (!test_on_windows() && identical(Sys.getenv("RAVE_TEST_COMMAND"), "bash")) "bash" else "python"
 }
 
 # Skips a test of what only the bash script can show
@@ -238,52 +242,42 @@ fake_root_layout <- function(tmp, name, r_minor) {
   layout
 }
 
-# Puts the tested `rave` at fx$script. The front is two parts on Windows, as
-# in an installation: rave-script.py, and the build's cli/. On macOS, where no
-# installer ships it yet, a program that runs the checkout's stands in.
+# Puts the tested `rave` at fx$script, as an installation has it. The front is
+# rave-script.py, beside fx$script, and the build's cli/rave_cli. On Windows
+# fx$script is rave-script.py itself. On macOS it is the launcher file, which
+# runs the front with <root>/ExternBin/conda/bin/python: a link to the tests'
+# Python here.
 install_fake_rave <- function(fx) {
-  if (test_on_windows()) {
-    file.copy(file.path(fake_root_state$installer, "..", "cli", "rave-script.py"), fx$script)
-    front <- file.path(fx$build, "cli", "rave_cli")
-    dir.create(front, recursive = TRUE)
-    file.copy(Sys.glob(file.path(fake_root_state$installer, "..", "cli", "rave_cli", "*.py")), front)
-  } else if (tested_rave() == "python") {
-    write_front_command(fx$script)
-  } else {
-    script_source <- file.path(fake_root_state$installer, "payload", "bin", "rave")
-    if (!file.exists(script_source)) {
-      stop("The pkg's rave script is missing: ", script_source)
-    }
-    file.copy(script_source, fx$script)
+  cli <- file.path(fake_root_state$installer, "..", "cli")
+  if (tested_rave() == "bash") {
+    file.copy(file.path(fake_root_state$installer, "retired", "rave"), fx$script)
     Sys.chmod(fx$script, "0755", use_umask = FALSE)
+    return(invisible())
   }
-}
-
-# Writes a program at `path` (macOS) that runs the checkout's front
-write_front_command <- function(path) {
-  writeLines(c(
-    paste0("#!", test_python()), "import sys",
-    sprintf("sys.path.insert(0, %s)", deparse(normalizePath(file.path(fake_root_state$installer, "..", "cli")))),
-    "from rave_cli.main import main", "main(__file__)"
-  ), path)
-  Sys.chmod(path, "0755", use_umask = FALSE)
+  file.copy(file.path(cli, "rave-script.py"), file.path(dirname(fx$script), "rave-script.py"))
+  front <- file.path(fx$build, "cli", "rave_cli")
+  dir.create(front, recursive = TRUE)
+  file.copy(list.files(file.path(cli, "rave_cli"), pattern = "[.]py$", full.names = TRUE), front)
+  if (!test_on_windows()) {
+    file.copy(file.path(fake_root_state$installer, "payload", "bin", "rave"), fx$script)
+    Sys.chmod(fx$script, "0755", use_umask = FALSE)
+    python <- file.path(fx$root, "ExternBin", "conda", "bin", "python")
+    dir.create(dirname(python), recursive = TRUE)
+    file.symlink(test_python(), python)
+  }
 }
 
 # The checkout's own `rave`, as a developer runs it on another build
 # (RAVE_BUILD_DIR): its path, and the name of the folder it takes for its build
-# without that
+# without that. The front's rave-script.py has no program beside it in a
+# checkout, so run_rave() runs it with the tests' Python, and it takes the
+# folder above its own for its build (on Windows that folder's current/).
 checkout_rave <- function(fx) {
-  if (test_on_windows()) {
-    return(list(script = true_path(file.path(fake_root_state$installer, "..", "cli", "rave-script.py")),
-                build = "current"))
+  if (tested_rave() == "bash") {
+    return(list(script = file.path(fake_root_state$installer, "retired", "rave"), build = "macos"))
   }
-  script <- file.path(fake_root_state$installer, "payload", "bin", "rave")
-  if (tested_rave() == "python") {
-    script <- file.path(fx$tmp, "payload", "bin", "rave")
-    dir.create(dirname(script), recursive = TRUE)
-    write_front_command(script)
-  }
-  list(script = script, build = "payload")
+  list(script = true_path(file.path(fake_root_state$installer, "..", "cli", "rave-script.py")),
+       build = if (test_on_windows()) "current" else "installer")
 }
 
 # A temporary root laid out like an installation (fake_root_layout()):
@@ -294,7 +288,9 @@ checkout_rave <- function(fx) {
 #   and ExternBin/pandoc/, all empty, and the bin folder(s) of the profile
 # - the installer's profile, from write_installer_profile(), with the runtime
 #   folder <tmp>/runtime/tmp-rave-cache-{user_md5}
-# Python, Node.js and the pandoc program are not there; fake_root_python(),
+# On macOS ExternBin/conda/bin/python, the Python the launcher file runs, links
+# to the tests' Python (install_fake_rave()). The Python of RAVE's environment,
+# Node.js and the pandoc program are not there; fake_root_python(),
 # fake_root_node() and fake_root_pandoc() add stand-ins.
 # Next to the root: a scratch home, temporary folder and RAVE_RLIB, and a
 # `conda` that always fails (so use_profile() never looks for conda in /opt).
@@ -519,10 +515,12 @@ run_rave_within <- function(fx, args, env, command, timeout, split, stdin) {
   }
 
   pid_file <- tempfile("pid-", tmpdir = fx$tmp)
+  # A Python file (the checkout's rave-script.py) runs with the tests' Python
+  words <- if (endsWith(tolower(command), ".py")) c(test_python(), command) else command
   bash_args <- c(
     "-c", shQuote('echo "$$" > "$0"; exec "$@"'), shQuote(pid_file),
     "/usr/bin/env", "-i", shQuote(paste0(names(vars), "=", vars)),
-    shQuote(command), shQuote(args)
+    shQuote(words), shQuote(args)
   )
   read_pid <- function() {
     suppressWarnings(as.integer(readLines(pid_file, warn = FALSE)[1]))

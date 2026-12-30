@@ -19,8 +19,10 @@
 #               could not change in a real install (smoke_snapshot(): all but
 #               the inside of the subject data folders, of R/threeBrain and
 #               of UserPreferences/shared/users)
-#               (skipped when (a) to (d) did not pass; the smoke root has
-#               no Python or Node.js, so (f) to (h) do not decide it)
+#               (skipped when (a) to (d) did not pass; the smoke root links
+#               roots/conda as ExternBin/conda, because the rave command
+#               runs with its Python, and has no Node.js; (f) to (h) do not
+#               decide it)
 #   (f) python: roots/conda's environment, run isolated (python -I) and
 #               offline, imports every module in python_check_modules, `pip
 #               check` passes, and Jupyter's R kernel is registered inside it
@@ -98,8 +100,11 @@ local({
     smoke_log <- file.path(ctx$logs, "check-smoke.log")
     unlink(smoke_log)
     smoke <- tryCatch({
+      if (!file.exists(file.path(ctx$roots$conda, "bin", "python"))) {
+        stop("roots/conda has no bin/python: run stage python first.", call. = FALSE)
+      }
       layout <- smoke_layout(ctx$smoke, ctx$roots$build, ctx$roots$shared, ctx$roots$pandoc,
-                             r_minor = facts[["RMinor"]])
+                             conda_root = ctx$roots$conda, r_minor = facts[["RMinor"]])
       before <- smoke_snapshot(layout)
       res <- smoke_start(layout, rscript = ctx$rscript, log = smoke_log, port = 8799L,
                          timeout = 180)

@@ -98,6 +98,8 @@ program. --log comes before the command, and may be combined with --profile.
 Run `rave start --help` to see the options for `rave start`.
 """
 
+# NOTE: OS-specific
+# The parts of the usage that differ between macOS (_MACOS) and Windows (_WINDOWS)
 _MACOS = {
     "running": """\
   rave update|install [--stop-running] [--ignore-running]
@@ -142,7 +144,9 @@ profile, so this account must be able to write to them.""",
 }
 
 
+# NOTE: OS-specific
 def usage(windows=system.WINDOWS):
+    """The usage, with the parts for Windows, or else those for macOS."""
     return _USAGE.format(**(_WINDOWS if windows else _MACOS))
 
 

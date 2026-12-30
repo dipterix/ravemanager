@@ -505,7 +505,7 @@ remove_conda <- function(ask = TRUE) {
       return(invisible())
     }
     system2(
-      conda_bin(),
+      rpymat$conda_bin(),
       args = c(sprintf("remove --prefix %s --all --yes", shQuote(envpath)))
     )
   } else {

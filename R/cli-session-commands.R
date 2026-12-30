@@ -1,12 +1,14 @@
-# The R side of `rave session list` and `rave session stop` of installer/macos
-# (payload/bin/rave). The bash script runs R with --no-init-file and only calls
-# these functions, so the code on that R's command line never holds the
-# session marker prefix (session_marker_prefix): an R process with it would
+# The R side of `rave session list` and `rave session stop` of the `rave`
+# command (installer/cli, which bin/rave runs). The command runs R with
+# --no-init-file and only calls these functions, so the code on that R's
+# command line never holds the session marker prefix (session_marker_prefix):
+# an R process with it would
 # look like a RAVE session to pkg_session_pids(). Both read the profile
 # (pkg_profile_path() honors --profile) but never apply it, because
 # use_profile() rewrites the account's RAVE settings. Base R only; internal.
 #
-# Keep this contract stable: an installed payload/bin/rave calls
+# Keep this contract stable: an installed `rave` command (the front, or the
+# bash script that pkgs before 2026-12-29 installed as bin/rave) calls
 # ravemanager:::session_list_command() and
 # ravemanager:::session_stop_command(target, root) (positional arguments),
 # and ravemanager:::cli_command(args, root, script) (R/cli.R) for the

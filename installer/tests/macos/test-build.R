@@ -488,12 +488,16 @@ build_test_info_state <- function(b, r) {
   writeLines(c("Package: ravemanager", paste("Version:", version)), file.path(manager, "DESCRIPTION"))
 }
 
-test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state", {
+test_that("the info stage writes BUILD, profile.dcf, bin/rave and the front from the state", {
   r <- build_test_installed_r()
   tmp <- build_test_scratch()
   b <- file.path(tmp, "b")
   dir.create(file.path(b, "state"), recursive = TRUE)
   build_test_info_state(b, r)
+  # A module of the front that an earlier run copied and the checkout no longer has
+  stale <- file.path(b, "roots", "build", "cli", "rave_cli", "gone.py")
+  dir.create(dirname(stale), recursive = TRUE)
+  writeLines("# gone", stale)
 
   res <- run_build(tmp, c("--stages", "info", "--build-dir", b, "--build-id", "2026.12.5"))
   expect_identical(res$status, 0L, info = paste(c(res$stdout, res$stderr), collapse = "\n"))
@@ -521,6 +525,18 @@ test_that("the info stage writes BUILD, profile.dcf and bin/rave from the state"
     unname(tools::md5sum(file.path(build_test_installer, "payload", "bin", "rave")))
   )
   expect_identical(format(file.info(rave)$mode), "755")
+  # The front in Python that the launcher file runs: rave-script.py beside it,
+  # and exactly the modules of installer/cli/rave_cli in the build's cli/
+  cli <- file.path(build_test_checkout, "installer", "cli")
+  script <- file.path(b, "roots", "build", "bin", "rave-script.py")
+  expect_identical(unname(tools::md5sum(script)), unname(tools::md5sum(file.path(cli, "rave-script.py"))))
+  expect_identical(format(file.info(script)$mode), "644")
+  modules <- list.files(file.path(cli, "rave_cli"), pattern = "[.]py$")
+  front <- file.path(b, "roots", "build", "cli", "rave_cli")
+  expect_identical(list.files(front, all.files = TRUE, no.. = TRUE), modules)
+  expect_identical(unname(tools::md5sum(file.path(front, modules))),
+                   unname(tools::md5sum(file.path(cli, "rave_cli", modules))))
+  expect_true(all(format(file.info(file.path(front, modules))$mode) == "644"))
 
   uninstall <- file.path(build_test_installer, "payload", "uninstall.sh")
   log <- readLines(file.path(b, "logs", "info.log"))
@@ -734,7 +750,7 @@ test_that("the Mach-O finder reads magic bytes, not names", {
   expect_identical(found, file.path(normalizePath(dir), c("sub/no extension", "universal")))
 })
 
-# Small stand-ins for roots/build, roots/shared and roots/pandoc
+# Small stand-ins for roots/build, roots/shared, roots/pandoc and roots/conda
 build_test_smoke_roots <- function(tmp) {
   roots <- file.path(tmp, "roots")
   dir.create(file.path(roots, "build", "bin"), recursive = TRUE)
@@ -747,6 +763,8 @@ build_test_smoke_roots <- function(tmp) {
   }
   dir.create(file.path(roots, "pandoc"))
   writeLines("#!/bin/bash", file.path(roots, "pandoc", "pandoc"))
+  dir.create(file.path(roots, "conda", "bin"), recursive = TRUE)
+  writeLines("#!/bin/bash", file.path(roots, "conda", "bin", "python"))
   roots
 }
 
@@ -758,7 +776,7 @@ test_that("the smoke root is laid out like /Applications/rave, and RAVE's copies
 
   for (round in 1:2) {
     lay <- smoke_layout(smoke, file.path(roots, "build"), file.path(roots, "shared"),
-                        file.path(roots, "pandoc"), r_minor = "4.6")
+                        file.path(roots, "pandoc"), file.path(roots, "conda"), r_minor = "4.6")
     root <- file.path(normalizePath(smoke), "rave")
     expect_identical(lay$root, root)
     expect_identical(lay$script, file.path(root, "r4.6", "bin", "rave"))
@@ -766,6 +784,9 @@ test_that("the smoke root is laid out like /Applications/rave, and RAVE's copies
     expect_true(dir.exists(file.path(root, "r4.6", "library", "rave")))
     expect_identical(Sys.readlink(file.path(root, "current")), "r4.6")
     expect_true(file.exists(file.path(root, "ExternBin", "pandoc", "pandoc")))
+    # The rave command runs with conda's Python: a link to roots/conda
+    expect_identical(Sys.readlink(file.path(root, "ExternBin", "conda")), normalizePath(file.path(roots, "conda")))
+    expect_true(file.exists(file.path(root, "ExternBin", "conda", "bin", "python")))
     expect_true(file.exists(file.path(root, "UserPreferences", "shared", "data", "R", "threeBrain",
                                       "N27", "RAVE", "file.txt")))
     # The folder of the accounts' own settings and cache folders (the
@@ -803,22 +824,28 @@ test_that("the smoke root is laid out like /Applications/rave, and RAVE's copies
     expect_no_error(writeLines("x", file.path(copy, "R", "zzz.R")))
     expect_identical(unname(file.access(c(lay$home, lay$tmp, lay$runtime), 2L)), c(0L, 0L, 0L))
   }
-  # The roots are clones' sources: they stay writable
+  # The roots are clones' sources: they stay writable. The second round
+  # removed the first smoke root without following its link into roots/conda.
   expect_identical(unname(file.access(file.path(roots, "shared", "R", "raveio"), 2L)), 0L)
   expect_identical(unname(file.access(file.path(roots, "build", "library"), 2L)), 0L)
+  expect_true(file.exists(file.path(roots, "conda", "bin", "python")))
 })
 
 test_that("the smoke check lists changes in the smoke root's admin-controlled parts, and only there", {
   tmp <- build_test_scratch()
   roots <- build_test_smoke_roots(tmp)
   lay <- smoke_layout(file.path(tmp, "my builds (personal)", "smoke"), file.path(roots, "build"),
-                      file.path(roots, "shared"), file.path(roots, "pandoc"), r_minor = "4.6")
+                      file.path(roots, "shared"), file.path(roots, "pandoc"), file.path(roots, "conda"),
+                      r_minor = "4.6")
   before <- smoke_snapshot(lay)
   # Paths relative to the smoke root; "." is the root itself
   expect_true(all(c(".", "current", "r4.6/bin/rave", "profiles/rave.dcf", "data/data_dir",
                     "UserPreferences/shared/data/R/threeBrain", "UserPreferences/shared/users",
                     "UserPreferences/shared/data/R/shidashi/bslib-bare/file.txt") %in% names(before)))
   expect_false(any(startsWith(names(before), "UserPreferences/shared/data/R/threeBrain/")))
+  # The link to roots/conda is one entry: what is behind it is not the smoke root's
+  expect_true("ExternBin/conda" %in% names(before))
+  expect_false(any(startsWith(names(before), "ExternBin/conda/")))
   expect_identical(snapshot_changes(before, smoke_snapshot(lay)), character())
 
   # What any account may write at run time: subject data, the templates folder
@@ -1247,11 +1274,12 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
     "org.rave-ieeg.rave.python", "org.rave-ieeg.rave.nodejs", "org.rave-ieeg.rave.caddy",
     "org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.app", "org.rave-ieeg.rave.buildtools"
   ))
-  # Python, Node.js and Caddy: optional, and ticked
+  # Node.js and Caddy: optional, and ticked. Python is required (below): the
+  # rave command runs with it
   python <- build_test_choice_tag(text, "org.rave-ieeg.rave.python")
   node <- build_test_choice_tag(text, "org.rave-ieeg.rave.nodejs")
   caddy <- build_test_choice_tag(text, "org.rave-ieeg.rave.caddy")
-  for (tag in c(python, node, caddy)) {
+  for (tag in c(node, caddy)) {
     expect_match(tag, 'start_selected="true"', fixed = TRUE)
     expect_false(grepl("enabled=", tag, fixed = TRUE), info = tag)
   }
@@ -1270,9 +1298,9 @@ test_that("the Distribution has CRAN's choices first, the framework required, /o
   expect_match(build_test_choice_tag(text, "org.r-project.arm64.texinfo"), 'start_selected="false"', fixed = TRUE)
   expect_false(grepl("selected|enabled", build_test_choice_tag(text, "org.R-project.arm64.R.GUI.pkg")))
   expect_match(build_test_choice_tag(text, "org.rave-ieeg.rave.buildtools"), 'start_selected="false"', fixed = TRUE)
-  for (id in c("org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc", "org.rave-ieeg.rave.r4.6",
-               "org.rave-ieeg.rave.app")) {
-    expect_match(build_test_choice_tag(text, id), 'selected="true" start_enabled="false" enabled="false"',
+  for (id in c("org.rave-ieeg.rave.shared-data", "org.rave-ieeg.rave.pandoc", "org.rave-ieeg.rave.python",
+               "org.rave-ieeg.rave.r4.6", "org.rave-ieeg.rave.app")) {
+    expect_match(build_test_choice_tag(text, id), 'start_selected="true" selected="true" start_enabled="false" enabled="false"',
                  fixed = TRUE, info = id)
   }
   refs <- regmatches(text, gregexpr(">#[^<]+</pkg-ref>", text))[[1]]
@@ -1499,10 +1527,11 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
   expect_match(read("license.html"), "<pre>MIT &amp; more</pre>", fixed = TRUE)
   expect_match(read("license.html"), "https://mac.r-project.org/bin/darwin23/arm64", fixed = TRUE)
   expect_match(read("conclusion.html"), "<h1>RAVE 2026.12.5 is installed</h1>", fixed = TRUE)
-  # Python, Node.js and Caddy: optional items on the Welcome screen; where
-  # they are, `rave run` and how to remove them on the Read Me; their
-  # licenses. Caddy's first-start request to cert.dipterix.org is named on
-  # the Welcome screen and explained on the Read Me
+  # Python (required: the rave command runs with it), Node.js and Caddy
+  # (optional) on the Welcome screen; where they are, `rave run` and how to
+  # remove Node.js and Caddy on the Read Me; their licenses. Caddy's
+  # first-start request to cert.dipterix.org is named on the Welcome screen and
+  # explained on the Read Me
   expect_match(read("welcome.html"), "Python 3.11.18", fixed = TRUE)
   expect_match(read("welcome.html"), "Node.js 26.15.0", fixed = TRUE)
   expect_match(read("welcome.html"), "Caddy 2.11.9", fixed = TRUE)
@@ -1510,7 +1539,7 @@ test_that("the screens are filled from the build's facts: plain values escaped, 
   expect_match(read("welcome.html"), "optional", fixed = TRUE)
   for (text in c("/Applications/rave/ExternBin/conda", "/Applications/rave/ExternBin/nodejs",
                  "/Applications/rave/ExternBin/caddy", "/Applications/rave/bin", "rave run python", "rave run node",
-                 "sudo rm -rf /Applications/rave/ExternBin/conda", "sudo rm -rf /Applications/rave/ExternBin/nodejs",
+                 "sudo rm -rf /Applications/rave/ExternBin/nodejs",
                  "sudo rm -rf /Applications/rave/ExternBin/caddy", "https://cert.dipterix.org",
                  "<code>HTTPS: no</code>")) {
     expect_match(read("readme.html"), text, fixed = TRUE, info = text)
@@ -1995,6 +2024,14 @@ build_test_pkg_build <- function(tmp, b, r, gfortran = FALSE) {
   file.copy(file.path(build_test_installer, "payload", "bin", "rave"), file.path(build, "bin", "rave"))
   file.copy(file.path(build_test_installer, "payload", "uninstall.sh"), file.path(build, "uninstall.sh"))
   Sys.chmod(file.path(build, c("bin/rave", "uninstall.sh")), "0755", use_umask = FALSE)
+  # The front in Python that bin/rave runs, as stage info places it
+  cli <- file.path(build_test_checkout, "installer", "cli")
+  file.copy(file.path(cli, "rave-script.py"), file.path(build, "bin", "rave-script.py"))
+  dir.create(file.path(build, "cli", "rave_cli"), recursive = TRUE)
+  modules <- list.files(file.path(cli, "rave_cli"), pattern = "[.]py$")
+  file.copy(file.path(cli, "rave_cli", modules), file.path(build, "cli", "rave_cli"))
+  Sys.chmod(c(file.path(build, "bin", "rave-script.py"), file.path(build, "cli", "rave_cli", modules)), "0644",
+            use_umask = FALSE)
   dir.create(file.path(build, "library", "praise"), recursive = TRUE)
   writeLines(c("Package: praise", "Version: 1.0.0", "License: MIT + file LICENSE", "Repository: CRAN"),
              file.path(build, "library", "praise", "DESCRIPTION"))
@@ -2088,7 +2125,9 @@ test_that("the pkg stage wraps the roots and CRAN's components into one unsigned
     expect_setequal(payload, p)
   }
   build_file <- sprintf("rave-r%s.pkg", minor)
-  expect_true(all(c("./BUILD", "./profile.dcf", "./bin/rave", "./uninstall.sh", "./share/rave-gists.zip",
+  modules <- list.files(file.path(build_test_checkout, "installer", "cli", "rave_cli"), pattern = "[.]py$")
+  expect_true(all(c("./BUILD", "./profile.dcf", "./bin/rave", "./bin/rave-script.py", "./uninstall.sh",
+                    paste0("./cli/rave_cli/", modules), "./share/rave-gists.zip",
                     "./library/ravemanager/DESCRIPTION", "./library/praise/DESCRIPTION") %in% paths[[build_file]]))
   expect_true("./R/threeBrain/N27/surf/lh.pial" %in% paths[["rave-shared-data.pkg"]])
   expect_true("./pandoc" %in% paths[["rave-pandoc.pkg"]])
@@ -2240,8 +2279,8 @@ test_that("the pkg stage refuses roots from another build id or an older payload
   expect_match(ends_with(res), "Set RAVE_SIGN_INSTALLER to the Developer ID Installer identity, or build with --no-sign.",
                fixed = TRUE)
 
-  # Python, Node.js and Caddy ship in every pkg (optional to install, not to
-  # build)
+  # Python, Node.js and Caddy ship in every pkg (Node.js and Caddy are
+  # optional to install, not to build)
   for (item in list(c("conda/condabin/conda", "roots/conda has no conda: run stage python first."),
                     c("conda/LOCK", "roots/conda has no LOCK: run stage python first."),
                     c("nodejs/bin/node", "roots/nodejs has no node: run stage nodejs first."),
@@ -2254,11 +2293,43 @@ test_that("the pkg stage refuses roots from another build id or an older payload
     expect_true(file.rename(paste0(path, ".away"), path))
   }
 
-  cat("# changed\n", file = file.path(b, "roots", "build", "bin", "rave"), append = TRUE)
+  # The launcher file and the front in Python are those of this checkout
+  rave <- file.path(b, "roots", "build", "bin", "rave")
+  cat("# changed\n", file = rave, append = TRUE)
   res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
   expect_identical(res$status, 1L)
   expect_match(ends_with(res), "roots/build/bin/rave differs from installer/macos/payload/bin/rave: run stage info again.",
                fixed = TRUE)
+  expect_true(file.copy(file.path(build_test_installer, "payload", "bin", "rave"), rave, overwrite = TRUE))
+  front <- file.path(b, "roots", "build", "cli", "rave_cli")
+  module <- list.files(front)[[1]]
+  for (item in list(c("bin/rave-script.py",
+                      "roots/build/bin/rave-script.py differs from installer/cli/rave-script.py: run stage info again."),
+                    c(file.path("cli", "rave_cli", module),
+                      sprintf("roots/build/cli/rave_cli/%s differs from installer/cli/rave_cli/%s: run stage info again.",
+                              module, module)))) {
+    path <- file.path(b, "roots", "build", item[[1]])
+    kept <- readBin(path, "raw", file.size(path))
+    cat("# changed\n", file = path, append = TRUE)
+    res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+    expect_identical(res$status, 1L, info = item[[1]])
+    expect_match(ends_with(res), item[[2]], fixed = TRUE, info = item[[1]])
+    writeBin(kept, path)
+  }
+  # A module that installer/cli/rave_cli does not have, then a missing module
+  gone <- file.path(front, "gone.py")
+  for (step in c("extra", "missing")) {
+    if (step == "extra") {
+      writeLines("# not in installer/cli/rave_cli", gone)
+    } else {
+      expect_true(file.remove(gone))
+      expect_true(file.rename(file.path(front, module), file.path(tmp, module)))
+    }
+    res <- run_build(tmp, c("--stages", "pkg", "--build-dir", b, "--build-id", "2026.12.5", "--no-sign"))
+    expect_identical(res$status, 1L, info = step)
+    expect_match(ends_with(res), "roots/build/cli/rave_cli differs from installer/cli/rave_cli: run stage info again.",
+                 fixed = TRUE, info = step)
+  }
   expect_identical(list.files(file.path(b, "out")), character())
 })
 
@@ -2271,10 +2342,11 @@ test_that("the pkg stage stops when an install script of a component is missing,
   b <- file.path(tmp, "b")
   build_test_pkg_build(tmp, b, r)
   # A copy of installer/macos, in a checkout of its own (with
-  # installer/common, and the LICENSE.md the License screen shows), outside
-  # the build folder
+  # installer/common, installer/cli, the front that stage pkg compares with
+  # the build's, and the LICENSE.md the License screen shows), outside the
+  # build folder
   dir.create(file.path(tmp, "checkout", "installer"), recursive = TRUE)
-  expect_true(all(file.copy(file.path(build_test_checkout, "installer", c("macos", "common")),
+  expect_true(all(file.copy(file.path(build_test_checkout, "installer", c("macos", "common", "cli")),
                             file.path(tmp, "checkout", "installer"), recursive = TRUE)))
   expect_true(file.copy(file.path(build_test_checkout, "LICENSE.md"), file.path(tmp, "checkout")))
   copy <- file.path(tmp, "checkout", "installer", basename(build_test_installer))
