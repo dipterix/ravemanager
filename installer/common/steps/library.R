@@ -1,12 +1,15 @@
-# Stage library of the RAVE installer build, for macOS and Windows (build.sh or
-# build.py runs it through their own steps/library.R, with
+# Stage library of the RAVE installer build, for macOS, Windows and Linux
+# (build.sh or build.py runs it through their own steps/library.R, with
 # R_LIBS=$BUILD/tools-lib).
 #
-# 1. pak, from CRAN (binary), into $BUILD/tools-lib, the build's own library.
-# 2. roots/build/library: the one an earlier run left (the CI cache restores
-#    one), without its packages built for another R minor; else a new one.
-#    pak installs into it, from https://rave-ieeg.r-universe.dev then
-#    https://cloud.r-project.org (binaries when there are), what
+# 1. pak, from CRAN (binary), into $BUILD/tools-lib, the build's own library;
+#    on Linux from Posit Package Manager (install_build_pak()).
+# 2. roots/build/library (on Linux /opt/rave/r<x.y>/library, its final path):
+#    the one an earlier run left (the CI cache restores one), without its
+#    packages built for another R minor; else a new one. pak installs into
+#    it, from https://rave-ieeg.r-universe.dev then build_cran_mirror()
+#    (https://cloud.r-project.org, binaries when there are; on Linux Posit
+#    Package Manager's ready-made packages for the Ubuntu release), what
 #    ravemanager::install() installs: rave_depends, rave, rave_packages and
 #    rave_suggests of the checkout's R/aaa.R (not rave_devops), plus pak and
 #    docopt, with their hard dependencies, as install() does (upgrade = FALSE,
@@ -16,7 +19,9 @@
 #    builds them days after a release): one with compiled code links this Mac's
 #    own tools then, which stage check refuses, and its newest binary replaces
 #    it. On Windows pak gets binaries only, and sources just for a package that
-#    has nothing else (install_into_library()).
+#    has nothing else (install_into_library()). On Linux pak compiles what has
+#    no ready-made package (RAVE's packages from r-universe), and it stays
+#    (source_builds_to_replace()).
 # 3. ravemanager from this checkout: R CMD build (no vignettes, no manual) in
 #    $BUILD/tmp, then R CMD INSTALL of the tarball into the library. Then the
 #    packages outside the hard-dependency closure of what ships are removed,
@@ -35,15 +40,14 @@ local({
     stop("The first library must be ", ctx$tools_lib, " (R_LIBS); run this step through ",
          build_script(), ".", call. = FALSE)
   }
-  cran <- "https://cloud.r-project.org"
+  cran <- build_cran_mirror()
 
   # 1. pak for the build
   if (!requireNamespace("pak", lib.loc = ctx$tools_lib, quietly = TRUE)) {
     build_say("== pak from CRAN into ", ctx$tools_lib)
     destdir <- file.path(ctx$downloads, "pak")
     dir.create(destdir, recursive = TRUE, showWarnings = FALSE)
-    utils::install.packages("pak", lib = ctx$tools_lib, repos = c(CRAN = cran), type = "binary",
-                            destdir = destdir)
+    install_build_pak(ctx$tools_lib, destdir)
     for (f in list.files(destdir, full.names = TRUE)) {
       build_say("SHA-256 ", file_sha256(f), "  ", basename(f))
     }
@@ -78,8 +82,9 @@ local({
   # pak gives the packages named their newest versions, on macOS from source
   # when there is no binary of it yet. Compiled here, a package links this
   # Mac's own tools (CRAN's gfortran in /opt/gfortran, say), which users' Macs
-  # lack: its newest binary, one version older, replaces it.
-  built <- library_source_builds(ctx$library)
+  # lack: its newest binary, one version older, replaces it. Not on Linux
+  # (source_builds_to_replace()).
+  built <- source_builds_to_replace(ctx$library)
   if (length(built)) {
     build_say("== Built from source here, replaced by their newest binaries: ",
               paste(built, collapse = ", "))

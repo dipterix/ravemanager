@@ -1,11 +1,14 @@
 # Runs the offline tests of the RAVE installers and launchers (installer/tests, through
-# installer/tests/starter.R) and ravemanager's own tests, on macOS runners and on Windows runners:
-# when the installers, the code they ship, or these workflows change, and as jobs macos-unit-tests
-# and windows-unit-tests of installer.yaml, which publishes an installer only after the tests of its
-# system pass. The tests run the build scripts and their stages with stand-in tools, the rave
-# command, the install scripts and the setup program with small stand-in files. Nothing here builds,
-# signs or installs a real installer. installer/macos/README.md and installer/windows/README.md
-# ("Tests" and "CI") describe this workflow and installer.yaml.
+# installer/tests/starter.R) and ravemanager's own tests, on macOS, Windows and Linux runners:
+# when the installers, the code they ship, or these workflows change, and as jobs macos-unit-tests,
+# windows-unit-tests and linux-unit-tests of installer.yaml, which publishes an installer only after
+# the tests of its system pass. The tests run the build scripts and their stages with stand-in
+# tools, the rave command, the install scripts and the setup program with small stand-in files.
+# On Linux the part linux also runs launcher 2 as a systemd user service of the runner's account
+# (rave service).
+# Nothing here builds, signs or installs a real installer. installer/macos/README.md,
+# installer/windows/README.md ("Tests" and "CI") and installer/linux/README.md ("CI") describe
+# this workflow and installer.yaml.
 name: installer-tests
 
 on:
@@ -37,7 +40,7 @@ on:
         required: true
         type: string
       system:
-        description: "macos or windows for the tests of that system only; empty for both"
+        description: "macos, windows or linux for the tests of that system only; empty for all three"
         required: false
         default: ""
         type: string
@@ -47,7 +50,7 @@ permissions:
 
 # A push cancels the tests of an earlier push to the same branch. A called run has its caller's
 # run id and its system in the group, so no push cancels it (its caller would then not publish),
-# and the caller's two calls do not cancel each other.
+# and the caller's calls do not cancel each other.
 concurrency:
   group: installer-tests-${{ github.ref }}-${{ inputs.caller_run }}-${{ inputs.system }}
   cancel-in-progress: true
@@ -55,10 +58,12 @@ concurrency:
 jobs:
   # Each part on a runner of its own, so that they run at the same time and one that stops does
   # not keep the others from running. The parts are starter.R's: common, cli, launcher, then the
-  # system's own (macos or windows). The starter stops a part after 40 minutes, and names the test.
+  # system's own (macos, windows or linux). The starter stops a part after 40 minutes, and names
+  # the test. A push or pull request has no inputs: inputs.system is then null, which equals ''.
+  # NOTE: OS-specific
   macos:
     name: macos (${{ matrix.part }})
-    if: inputs.system != 'windows'
+    if: inputs.system == '' || inputs.system == 'macos'
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -127,9 +132,10 @@ jobs:
             exit 1
           fi
 
+  # NOTE: OS-specific
   windows:
     name: windows (${{ matrix.part }})
-    if: inputs.system != 'macos'
+    if: inputs.system == '' || inputs.system == 'windows'
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -191,6 +197,112 @@ jobs:
           all_proxy: http://127.0.0.1:9
         run: |
           set -uo pipefail
+          failed=""
+          run() {  # run <name> <command>...
+            echo "::group::$1"
+            if ! "${@:2}"; then
+              failed="$failed, $1"
+            fi
+            echo "::endgroup::"
+          }
+          run "$TEST_PART" Rscript installer/tests/starter.R "$TEST_PART"
+          if [ "$TEST_PART" = launcher ]; then
+            run tests/testthat Rscript -e 'testthat::test_local(stop_on_failure = TRUE)'
+          fi
+          if [ -n "$failed" ]; then
+            echo "::error::Failed: ${failed#, }"
+            exit 1
+          fi
+
+  # Ubuntu 24.04 (ubuntu-latest is a newer Ubuntu) with CRAN's R from CRAN's repository, in the
+  # form of installer/linux/INSTALL.md, and the R packages of installer/linux/docker/packages.R,
+  # as in the test image of installer/linux/docker.py. A virtual environment of Python 3.11, the
+  # version of RAVE's Python on Linux, has launcher 2's packages, for its Django tests and for the
+  # launcher service of the part linux. For that part, lingering is on for the runner's account,
+  # so that the account's systemd user manager runs.
+  # NOTE: OS-specific
+  linux:
+    name: linux (${{ matrix.part }})
+    if: inputs.system == '' || inputs.system == 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [common, cli, launcher, linux]
+    steps:
+      - uses: actions/checkout@v7
+
+      # CRAN's repository is added unless the runner has it already: a second entry for it with
+      # another key file would stop apt. The step stops when the key's fingerprint is not CRAN's.
+      - name: CRAN's R
+        run: |
+          set -euo pipefail
+          if ! grep -rqs "cloud.r-project.org/bin/linux/ubuntu" /etc/apt/sources.list /etc/apt/sources.list.d; then
+            sudo install -d -m 755 /etc/apt/keyrings
+            sudo curl -fsSL --retry 3 -o /etc/apt/keyrings/cran.asc \
+              https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc
+            found=$(gpg --show-keys --with-colons /etc/apt/keyrings/cran.asc 2>/dev/null | awk -F: '/^fpr/ {print $10; exit}')
+            if [ "$found" != E298A3A825C0D65DFD57CBB651716619E084DAB9 ]; then
+              echo "::error::CRAN's key has the fingerprint '$found', not E298A3A825C0D65DFD57CBB651716619E084DAB9."
+              exit 1
+            fi
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            printf '%s\n' "Types: deb" "URIs: https://cloud.r-project.org/bin/linux/ubuntu" \
+              "Suites: ${codename}-cran40/" "Signed-By: /etc/apt/keyrings/cran.asc" \
+              | sudo tee /etc/apt/sources.list.d/cran.sources
+          fi
+          sudo apt-get update
+          sudo apt-get install -y r-base-core acl libfftw3-double3 libglpk40 libuv1t64 libxml2 libzmq5 \
+            r-base-dev libfftw3-dev pkg-config xdg-utils lsof zip unzip dbus-user-session pandoc
+          R --version | head -n 1
+
+      # rave and docopt make the fake RAVE library of installer/tests/cli; the tests skip without
+      # them, so packages.R stops this step when a package does not load
+      - name: The R packages that the tests need
+        run: sudo Rscript installer/linux/docker/packages.R
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: The launcher's Python
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/python" -m pip install django waitress whitenoise psutil
+          echo "RAVE_TEST_PYTHON=$RUNNER_TEMP/python/bin/python" >> "$GITHUB_ENV"
+
+      # The tests of the part linux skip when the user manager does not answer, so this step fails
+      # instead. XDG_RUNTIME_DIR tells systemctl --user where the user manager is.
+      - name: The systemd user manager of the runner's account
+        if: matrix.part == 'linux'
+        run: |
+          set -euo pipefail
+          sudo loginctl enable-linger runner
+          folder="/run/user/$(id -u)"
+          for _ in $(seq 30); do
+            if [ -S "$folder/systemd/private" ] || [ -S "$folder/bus" ]; then
+              break
+            fi
+            sleep 1
+          done
+          XDG_RUNTIME_DIR="$folder" systemctl --user show-environment > /dev/null
+          echo "XDG_RUNTIME_DIR=$folder" >> "$GITHUB_ENV"
+
+      # Offline, as in job macos. The launcher service of the part linux runs in the user manager,
+      # which does not get these variables, and the tests reach it without a proxy.
+      - name: The tests, offline
+        env:
+          TEST_PART: ${{ matrix.part }}
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+        run: |
+          set -uo pipefail
+          export HTTP_PROXY="$http_proxy"
+          export HTTPS_PROXY="$https_proxy"
+          export ALL_PROXY="$all_proxy"
           failed=""
           run() {  # run <name> <command>...
             echo "::group::$1"

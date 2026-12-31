@@ -32,6 +32,7 @@
 NULL
 
 
+# NOTE: OS-specific
 #' @rdname RAVE-install
 #' @export
 add_shortcuts <- function() {
@@ -95,10 +96,24 @@ clear_uninstalled <- function() {
 }
 
 
+# With `check_system`, R used directly on Linux first prints which Ubuntu
+# packages `pkgs` need and are missing (report_system_requirements()).
+# install_internal() turns it off and prints them once for all its calls.
+# Nothing is printed with use_pak = FALSE, which installs pak itself and its
+# helpers.
 install_packages <- function(pkgs, lib = get_libpaths(check = TRUE),
                              repos = get_mirror(), type = getOption("pkgType"),
                              ..., INSTALL_opts = "--no-lock", force = TRUE,
-                             verbose = TRUE, use_pak = TRUE, newest = FALSE) {
+                             verbose = TRUE, use_pak = TRUE, newest = FALSE,
+                             check_system = TRUE) {
+
+  # NOTE: OS-specific
+  # On Linux, R's own installer (install.packages(), below) gets ready-made
+  # packages from Posit Package Manager only with this user agent
+  if (on_linux()) {
+    old <- options(HTTPUserAgent = p3m_user_agent())
+    on.exit(options(old), add = TRUE)
+  }
 
   if (!force) {
     pkgs <- pkgs[sapply(pkgs, function(pkg) {
@@ -117,6 +132,10 @@ install_packages <- function(pkgs, lib = get_libpaths(check = TRUE),
   }
 
   if (!length(pkgs)) { return() }
+  # NOTE: OS-specific
+  if (check_system && use_pak) {
+    report_system_requirements(pkgs, repos)
+  }
   pkgs2 <- pkgs
   installed <- FALSE
   tryCatch({
@@ -285,6 +304,7 @@ clear_cache <- function() {
 }
 
 
+# NOTE: OS-specific
 assert_r_version <- function(min = "4.0.0") {
   # check R version
   rversion <- R.Version()
@@ -376,6 +396,16 @@ installer_unload_packages <- function() {
   }
 }
 
+# The R packages that update_rave() installs: RAVE's, and those of
+# rave_suggests that are not installed yet. cli_system_requirements() checks
+# the same list for the `rave` command.
+update_rave_packages <- function() {
+  c(
+    rave_depends, "rave", rave_packages,
+    rave_suggests[!vapply(rave_suggests, is_installed, FALSE)]
+  )
+}
+
 install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
                              finalize = TRUE, force = FALSE, python = FALSE, ...) {
 
@@ -419,6 +449,7 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
 
   # ravemanager upgrade
   if ( upgrade_manager ) {
+    # NOTE: OS-specific
     if ( os_type == "windows" ) {
       # TODO: try pkgload
       message("Cannot upgrade RAVE installer on Windows. Please restart R and run the following command to upgrade ravemanager instead:\n  install.packages('ravemanager', repos = 'https://rave-ieeg.r-universe.dev')")
@@ -436,13 +467,13 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
 
   installer_unload_packages()
 
-  packages_to_install <- c(
-    rave_depends, "rave", rave_packages,
-    rave_suggests[!vapply(rave_suggests, is_installed, FALSE)]
-  )
+  packages_to_install <- update_rave_packages()
 
   repos <- get_mirror(nightly = nightly)
 
+  # NOTE: OS-specific
+  # R used directly on Linux: the Ubuntu packages that are missing, once
+  report_system_requirements(packages_to_install, repos)
 
   # Fast install binary deps
   message("Installing RAVE... This might take a while...")
@@ -454,7 +485,7 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
     tryCatch({
       install_packages(
         "raveio", lib = lib_path,
-        repos = repos, type = "binary", force = force
+        repos = repos, type = "binary", force = force, check_system = FALSE
       )
     }, error = function(e) {
       use_pak <<- FALSE
@@ -467,7 +498,7 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
       message("Installing pipelines")
       install_packages(
         packages_to_install, lib = lib_path,
-        repos = repos, type = "binary", force = force
+        repos = repos, type = "binary", force = force, check_system = FALSE
       )
     }, error = function(e) {
       message("Unable to install compiled packages. Trying to build from source (will take a while)...")
@@ -478,15 +509,12 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
   # Make sure the source package is compiled and updated for core packages. The
   # RAVE installer's build on Windows gets ready-made ones (update_package_type()),
   # with pak, which can replace those that a running R has loaded (pak_install())
-  packages_to_install <- c(
-    rave_depends, "rave", rave_packages,
-    rave_suggests[!vapply(rave_suggests, is_installed, FALSE)]
-  )
+  packages_to_install <- update_rave_packages()
   type <- update_package_type()
   install_packages(
     packages_to_install, lib = lib_path,
     repos = repos, type = type,  force = force,
-    use_pak = identical(type, "binary"), newest = TRUE
+    use_pak = identical(type, "binary"), newest = TRUE, check_system = FALSE
   )
 
   set_timestamp("ravemanager_install_internal", Sys.time())
@@ -496,7 +524,7 @@ install_internal <- function(nightly = FALSE, upgrade_manager = FALSE,
     try({
       message("Configuring python...")
       install_packages("rpymat", lib = lib_path,
-                       repos = repos, force = FALSE)
+                       repos = repos, force = FALSE, check_system = FALSE)
       configure_python()
     })
   }
@@ -599,6 +627,7 @@ install <- function(allow_cache = FALSE, upgrade_manager = FALSE,
 
     msg_troubleshoot <- NULL
 
+    # NOTE: OS-specific
     os <- get_os()
 
     tryCatch({
@@ -917,6 +946,13 @@ uninstall <- function(components = c("cache", "python", "all")) {
 add_r_package <- function(pkg, lib = get_libpaths(check = TRUE),
                           repos = get_mirror(), type = getOption("pkgType"),
                           ..., INSTALL_opts = "--no-lock") {
+  # NOTE: OS-specific
+  # On Linux, R's own installer (install.packages(), below) gets ready-made
+  # packages from Posit Package Manager only with this user agent
+  if (on_linux()) {
+    old <- options(HTTPUserAgent = p3m_user_agent())
+    on.exit(options(old), add = TRUE)
+  }
   if ( system.file(package = "pak") == "" ) {
     utils::install.packages("pak", repos = repos, lib = lib, type = type, INSTALL_opts = INSTALL_opts)
   }
@@ -933,6 +969,16 @@ add_r_package <- function(pkg, lib = get_libpaths(check = TRUE),
 add_py_package <- function(pkg, method = c("pip", "conda")) {
   method <- match.arg(method)
   rpymat <- asNamespace("rpymat")
+  # An environment without conda (the RAVE installer's on Linux): rpymat's
+  # add_packages() needs conda, so conda stops and pip is the environment's own
+  environment <- rpymat$env_path()
+  if (dir.exists(environment) && !is_conda_environment(environment)) {
+    if (method == "conda") {
+      stop(python_problem(no_conda_python_message))
+    }
+    pip_install_packages(environment, pkg, python_pins(environment, "pip"))
+    return(invisible())
+  }
   if ( method == "pip" ) {
     rpymat$add_packages(pkg, pip = TRUE)
   } else {

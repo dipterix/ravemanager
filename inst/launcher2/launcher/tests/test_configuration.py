@@ -24,7 +24,7 @@ from launcher import poller as poller_module
 from launcher.actions import ActionRunner, action_toast, set_runner
 from launcher.auth import owner_user
 from launcher.config_views import (
-    CONTROL, DASH, NO_NAMES, NO_PROFILE, NO_RESTART, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED,
+    CONTROL, DASH, NO_CONDA, NO_NAMES, NO_PROFILE, NO_RESTART, NO_SECTION, NO_TEMPLATE, NOT_ALLOWED,
     NOT_FAILED, NOT_SAVED, OTHER_PROFILE, PROFILE_TEXT, RUNNING_CHOICE, SESSION_JOB,
     running_choices,
 )
@@ -303,11 +303,48 @@ class ConfigurationTests(TestCase):
         self.assertIn('aria-disabled="true" title="RAVE has no Python environment."', html)
 
     def test_python_packages_name_their_installer(self):
-        html = self.html(self.client.get(section_url("python", LAB)))
+        # conda is the first choice where RAVE has it (not on Linux, below)
+        with mock.patch("launcher.system._linux", return_value=False):
+            html = self.html(self.client.get(section_url("python", LAB)))
         self.assertIn("2 packages in <code>/Applications/rave/ExternBin/conda/envs/rave</code>",
                       html)
         self.assertIn("<tr><td>antspyx</td><td>0.6.3</td><td>pip</td></tr>", html)
         self.assertIn('<option value="conda" selected>conda</option>', html)
+
+    def test_python_packages_come_from_pypi_alone_on_linux(self):
+        def installs(fields, names="nibabel pip-x"):
+            return self.client.post("/configuration/run/",
+                                    {"action": "install_python", "names": names, "path": LAB,
+                                     **fields})
+
+        # RAVE has no conda on Linux (system.python_sources())
+        with mock.patch("launcher.system._linux", return_value=True):
+            html = self.html(self.client.get(section_url("python", LAB)))
+            via = re.search(r'<select name="via".*?</select>', html, re.S).group(0)
+            self.assertEqual(re.findall(r'<option value="([^"]*)"', via), ["pip"])
+            self.assertIn('<option value="pip" selected>pip</option>', via)
+            for fields in ({}, {"via": ""}, {"via": "pip"}, {"via": "something"}):
+                with self.subTest(fields=fields):
+                    response = installs(fields)
+                    self.assertEqual(response.status_code, 202, response.content)
+                    self.assertEqual(self.words(response)[3:6],
+                                     ["--type=install", "pip-nibabel", "pip-x"])
+            refused = installs({"via": "conda"})
+            self.assertEqual((refused.status_code, refused.json()), (400, {"error": NO_CONDA}))
+            # New job (Apps) offers the same
+            page = self.client.get("/apps/").content.decode()
+            via = re.search(r'<select id="launcher_job_py_via".*?</select>', page, re.S).group(0)
+            self.assertEqual(re.findall(r'<option value="([^"]*)"', via), ["pip"])
+        # elsewhere conda first, as before
+        with mock.patch("launcher.system._linux", return_value=False):
+            html = self.html(self.client.get(section_url("python", LAB)))
+            via = re.search(r'<select name="via".*?</select>', html, re.S).group(0)
+            self.assertEqual(re.findall(r'<option value="([^"]*)"', via), ["conda", "pip"])
+            self.assertEqual(self.words(installs({}, "nibabel"))[3:5],
+                             ["--type=install", "py-nibabel"])
+            page = self.client.get("/apps/").content.decode()
+            via = re.search(r'<select id="launcher_job_py_via".*?</select>', page, re.S).group(0)
+            self.assertEqual(re.findall(r'<option value="([^"]*)"', via), ["conda", "pip"])
 
     def test_what_a_list_could_not_read_is_a_note_not_part_of_the_card(self):
         listed = canned("template-list")
@@ -353,6 +390,11 @@ class ConfigurationTests(TestCase):
     # ---- the buttons ------------------------------------------------------------------------
 
     def test_each_action_starts_its_job_for_the_profile_with_its_owner_and_client(self):
+        # via=conda is a choice where RAVE has conda (not on Linux,
+        # test_python_packages_come_from_pypi_alone_on_linux)
+        not_linux = mock.patch("launcher.system._linux", return_value=False)
+        not_linux.start()
+        self.addCleanup(not_linux.stop)
         tail = [f"--owner={self.owner.username}", "--client=127.0.0.1", "--json"]
         cases = [
             ({"action": "add_subject", "method": "sample", "what": " DemoSubject "},

@@ -71,6 +71,15 @@ change the limit, and work not saved in them is lost. To keep them, write
 the line \code{SessionMaxDays: 0} into the file \file{settings.dcf} in
 \code{home} before the first start.
 
+Each person who uses the launcher may have at most \code{SessionLimit}
+'RAVE' sessions at a time (4 by default; 0 means no limit); sessions
+started with \code{rave start} in the terminal do not count. When a start
+goes beyond the limit, \code{SessionLimitAction} decides what happens:
+\code{stop-oldest} (the default) starts the new session and then stops
+that person's sessions with the earliest launch time, while \code{refuse}
+refuses the new session; both settings apply from the next start, without
+a restart of the launcher.
+
 \verb{HTTPS} is off by default (\code{HTTPS: no} in \file{settings.dcf}),
 because some browsers with Secure DNS enabled block private-network DNS
 answers. When turned on in Admin Tools (or with \code{HTTPS: auto} to

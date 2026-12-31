@@ -1,0 +1,21 @@
+[Unit]
+Description=RAVE launcher 2 (rave service status prints its address)
+Documentation=https://rave.wiki
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/opt/rave/current/bin/rave launcher --no-browser --exit-on-restart
+Environment=RAVE_LAUNCHER_SERVICE=systemd
+SyslogIdentifier=rave-launcher
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStopSec=20
+SuccessExitStatus=75
+RestartForceExitStatus=75
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

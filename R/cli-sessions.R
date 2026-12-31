@@ -163,6 +163,7 @@ port_answers <- function(port, host = "127.0.0.1", timeout = 2, pid = NULL) {
   if (length(port) != 1 || is.na(port)) {
     return(FALSE)
   }
+  # NOTE: OS-specific
   listens <- if (length(pid) && on_windows()) process_listens(pid, port) else NA
   if (isFALSE(listens) || (is.na(listens) && port_is_closed(port))) {
     return(FALSE)

@@ -99,6 +99,9 @@ _HOST_NAME = re.compile(
     r"\.?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"
 )
 DEFAULT_HTTPS_PREFIX = "lab"
+# What a start beyond SessionLimit does (launcher/limits.py): start it, then
+# stop the person's sessions with the earliest launch time; or refuse it
+SESSION_LIMIT_ACTIONS = ("stop-oldest", "refuse")
 _HTTPS_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,52}[a-z0-9])?")
 
 
@@ -186,6 +189,16 @@ _FIELDS = {
         int,
         "SessionMaxDays must be a whole number of days, 0 for never.",
     ),
+    "SessionLimit": (
+        lambda v: _is_number(v, 0),
+        int,
+        "SessionLimit must be a whole number, 0 for no limit.",
+    ),
+    "SessionLimitAction": (
+        lambda v: v.lower() in SESSION_LIMIT_ACTIONS,
+        lambda v: v.lower(),
+        "SessionLimitAction must be stop-oldest or refuse.",
+    ),
     "LogKeepDays": (
         lambda v: _is_number(v, 0),
         int,
@@ -233,6 +246,8 @@ _ATTRIBUTES = {
     "AllowedHosts": "allowed_hosts",
     "Threads": "threads",
     "SessionMaxDays": "session_max_days",
+    "SessionLimit": "session_limit",
+    "SessionLimitAction": "session_limit_action",
     "LogKeepDays": "log_keep_days",
     "OpenBrowser": "open_browser",
     "Debug": "debug",
@@ -259,6 +274,8 @@ class LauncherSettings:
         "AllowedHosts": "",
         "Threads": "8",
         "SessionMaxDays": "2",
+        "SessionLimit": "4",
+        "SessionLimitAction": "stop-oldest",
         "LogKeepDays": "30",
         "OpenBrowser": "yes",
         "Debug": "no",
@@ -274,6 +291,8 @@ class LauncherSettings:
     allowed_hosts: list[str]
     threads: int
     session_max_days: int
+    session_limit: int
+    session_limit_action: str
     log_keep_days: int
     open_browser: bool
     debug: bool
@@ -342,6 +361,7 @@ def free_port(host: str = "127.0.0.1") -> int:
         return sock.getsockname()[1]
 
 
+# NOTE: OS-specific
 def prepare_data_dir(folder: Path, *, broker_timeout: float = 10.0) -> LauncherSettings:
     """Make the data folder; write SecretKey, Port and CertBroker when they are
     missing.
@@ -353,7 +373,9 @@ def prepare_data_dir(folder: Path, *, broker_timeout: float = 10.0) -> LauncherS
     CertBroker is missing (and no certificate exists yet), checks
     https://cert.rave.wiki/health with a max `broker_timeout` seconds timeout
     and falls back to https://cert.dipterix.org; an existing CertBroker (such
-    as a user's own cert server) is left untouched.
+    as a user's own cert server) is left untouched. Where the launcher serves
+    no HTTPS (https_supported(): Windows and Linux), CertBroker is not
+    written and nothing is asked of the network.
     """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)

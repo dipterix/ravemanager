@@ -29,13 +29,14 @@ a list.
   POST comments/<c>/edit/        {comment, tags}: its text and tags
   POST comments/<c>/reply/       {text, reply}: a reply, or a change of one
   POST comments/<c>/reproduce/   {profile}: a new session with its settings, 202 job;
-                                 409 {error, choices} when a profile is to be chosen
+                                 409 {error, choices} when a profile is to be chosen,
+                                 409 {error} when the session limit refuses it
 """
 from django.core.paginator import Paginator
 from django.http import JsonResponse, QueryDict
 from django.views.decorators.http import require_GET, require_POST
 
-from . import comments
+from . import comments, limits
 from .actions import action_toast, start_words
 from .api_views import _api_session_host, _body, _error, _serialize_rave_job, api_token_required
 from .auth import can_edit_comment
@@ -306,7 +307,9 @@ def comment_reproduce(request, ident):
     session the API starts does. 202 with the job, as
     /api/v1/sessions/start/ gives it, and `text`, `module`, `comment_id` and
     `profile` (the label of the profile); 409 {error, choices} when the
-    profile is to be chosen."""
+    profile is to be chosen, and 409 {error} when the session limit refuses
+    the start (limits.start_session_json(), whose stops of older sessions
+    run after the answer)."""
     user = request.user
     try:
         # `rave remote` before profiles sent an empty JSON list: no fields
@@ -324,7 +327,10 @@ def comment_reproduce(request, ident):
                         client=normal_address(request.META.get("REMOTE_ADDR", "")),
                         open_browser=False, from_comment=str(folder))
     try:
-        payload = rave_command().json(words)
+        payload = limits.start_session_json(rave_command(), words)
+    except limits.LimitReached as error:
+        # no `choices`: they would open the profile dialog
+        return _error(str(error), 409)
     except RaveError as error:
         return _error(error.message, 502)
     if not isinstance(payload, dict) or not payload.get("job"):

@@ -1,3 +1,4 @@
+# NOTE: OS-specific
 guess_libpath <- function(if_not_found = .libPaths()[[1]]) {
   lib_path <- Sys.getenv("RAVE_LIB_PATH", unset = Sys.getenv("R_LIBS_USER", unset = ""))
 

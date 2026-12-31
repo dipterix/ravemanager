@@ -201,6 +201,9 @@ class PollerDatabaseTests(TestCase):
             (install_job(), "failed", ("danger", "job-261216-120000-EEEE failed.")),
             (session_job(stopped_by="age limit"), "stopped",
              ("info", "session-261216-150000-EST-AAAA was stopped by the age limit.")),
+            # the session limit (launcher/limits.py) stopped it for a newer one
+            (session_job(stopped_by="session limit"), "stopped",
+             ("info", "session-261216-150000-EST-AAAA was stopped by the session limit.")),
             (session_job(stopped_by="you"), "stopped",
              ("info", "session-261216-150000-EST-AAAA was stopped.")),
             (install_job(title="Install py-numpy"), "stopped",

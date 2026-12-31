@@ -1139,7 +1139,7 @@ class ViewTests(TestCase):
         Session.objects.filter(id=S1).update(path=str(folder))
         Session.objects.filter(id=S2).update(path=str(folder))
         root = User.objects.create_superuser("root", password="pw")
-        with mock.patch("launcher.views.open_folder") as opened:
+        with mock.patch("launcher.views.open_folder", return_value=None) as opened:
             response = self.client.post("/apps/reveal/", {"session": S1})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(response.json(), {"text": f"Opened {folder}."})
@@ -1159,6 +1159,11 @@ class ViewTests(TestCase):
             response = self.client.post("/apps/reveal/", {"session": S3})
             self.assertEqual(response.status_code, 404)
             self.assertEqual(opened.call_count, 1)
+        # no file browser can open it (Linux without a desktop): where it is
+        with mock.patch("launcher.views.open_folder", return_value=str(folder)):
+            response = self.client.post("/apps/reveal/", {"session": S1})
+        self.assertEqual((response.status_code, response.json()), (200, {
+            "text": f"No file browser can open folders here. The folder of {S1} is {folder}."}))
 
     def test_pages_load_nothing_from_outside_the_launcher(self):
         Session.objects.all().delete()

@@ -9,16 +9,12 @@ RAVE command-line interface (RAVE installer)
 
 Usage:
   rave start [options]          Open RAVE
-  rave launcher [--no-browser]  Open the RAVE launcher
+{launcher}
   rave run <program> [args...]  Run a program with RAVE's settings: RAVE's
                                 R, Python, Node.js and pandoc come first
   rave update                   Update the profile's RAVE: its R packages,
                                 pipelines and snippets (needs the internet)
-  rave install r-<name> | py-<name> | pip-<name>...
-                                Add R packages to the profile's library, or
-                                Python packages (py- with conda, pip- with
-                                pip) to its Python environment; numpy and
-                                scipy stay as they are (needs the internet)
+{install}
 {running}
   rave template add <name>...   Download brain templates: a threeBrain
                                 template such as N27, or ants-<name> for an
@@ -99,8 +95,20 @@ Run `rave start --help` to see the options for `rave start`.
 """
 
 # NOTE: OS-specific
-# The parts of the usage that differ between macOS (_MACOS) and Windows (_WINDOWS)
+# The parts of the usage that differ between macOS (_MACOS), Windows (_WINDOWS) and
+# Linux (_LINUX)
+_LAUNCHER = "  rave launcher [--no-browser]  Open the RAVE launcher"
+# macOS and Windows install Python packages with conda (py-) or pip (pip-)
+_INSTALL = """\
+  rave install r-<name> | py-<name> | pip-<name>...
+                                Add R packages to the profile's library, or
+                                Python packages (py- with conda, pip- with
+                                pip) to its Python environment; numpy and
+                                scipy stay as they are (needs the internet)"""
+
 _MACOS = {
+    "launcher": _LAUNCHER,
+    "install": _INSTALL,
     "running": """\
   rave update|install [--stop-running] [--ignore-running]
                                 While RAVE runs, both refuse, unless told to
@@ -124,6 +132,8 @@ administrator; a profile's own need an account that can write to them.""",
 }
 
 _WINDOWS = {
+    "launcher": _LAUNCHER,
+    "install": _INSTALL,
     "running": """\
   rave update|install [--stop-running]
                                 While RAVE runs, both refuse, unless told to
@@ -145,9 +155,31 @@ profile, so this account must be able to write to them.""",
 
 
 # NOTE: OS-specific
-def usage(windows=system.WINDOWS):
-    """The usage, with the parts for Windows, or else those for macOS."""
-    return _USAGE.format(**(_WINDOWS if windows else _MACOS))
+# Linux has the layout of macOS, with `rave service` for the launcher. Its Python has
+# no conda, so Python packages come only with pip (pip-).
+_LINUX = dict(_MACOS, launcher=_LAUNCHER + """
+  rave service enable [--port <number>] [--host <address>]
+                                Keep the RAVE launcher running for your
+                                account, also after the computer restarts,
+                                and print its address; --port and --host
+                                change where it listens
+  rave service disable|restart|status|log
+                                Stop that service, restart it, show its
+                                state and address, or show what it printed""", install="""\
+  rave install r-<name> | pip-<name>...
+                                Add R packages to the profile's library, or
+                                Python packages (with pip) to its Python
+                                environment; numpy and scipy stay as they
+                                are (needs the internet)""", permission="""\
+update and install change the library and the Python environment of the
+profile. The installer's, which every account on this computer uses, need an
+administrator; a profile's own need an account that can write to them.""")
+
+
+# NOTE: OS-specific
+def usage(windows=system.WINDOWS, linux=system.LINUX):
+    """The usage, with the parts for Windows, for Linux, or else those for macOS."""
+    return _USAGE.format(**(_WINDOWS if windows else _LINUX if linux else _MACOS))
 
 
 def show_usage():

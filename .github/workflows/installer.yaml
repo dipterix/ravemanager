@@ -1,22 +1,24 @@
-# Builds the two RAVE installers in one run: the pkg for macOS (Apple silicon), which installs
-# CRAN's R and a prebuilt RAVE, and the setup program for Windows (x64), which installs RAVE for
-# one account with an R of its own. Each installer is tested on fresh runners while the unit tests
-# of its system run (installer-tests.yaml). The jobs of one system start with its name and need
-# nothing of the other system, so a failure on one does not hold back the other.
+# Builds the three RAVE installers in one run: the pkg for macOS (Apple silicon), which installs
+# CRAN's R and a prebuilt RAVE, the setup program for Windows (x64), which installs RAVE for one
+# account with an R of its own, and the .deb for Ubuntu 24.04 (amd64), which installs RAVE into
+# /opt/rave for the R of CRAN's Ubuntu repository. Each installer is tested on fresh runners while
+# the unit tests of its system run (installer-tests.yaml). The jobs of one system start with its
+# name and need nothing of the other systems, so a failure on one does not hold back the others.
 #
 # It asks four things: the R version, the RAVE installer version, whether to use the build cache,
 # and whether to publish.
-#   - publish unchecked: both installers are built unsigned and tested. Nothing goes to Apple or
+#   - publish unchecked: the installers are built unsigned and tested. Nothing goes to Apple or
 #     to the Releases page; the installers are artifacts of the run.
 #   - publish checked: the macOS pkg is signed with the Developer ID certificates, tested, and
 #     notarized by Apple only once every macOS test passed; then each installer goes to a draft
 #     GitHub release of its own once the tests of its system passed. The setup program for
-#     Windows is not signed: RAVE has no certificate for Windows yet.
-# Each build job starts from a cache of its R version (downloads, the R library, the Python
-# environment) and saves a new one, and the purge-cache jobs remove the older ones of that R
-# version; with use_cache unchecked a build starts from nothing.
-# installer/macos/README.md and installer/windows/README.md ("CI") describe the jobs and the
-# secrets. Start it from the Actions tab: installer, Run workflow.
+#     Windows is not signed: RAVE has no certificate for Windows yet. The .deb is not signed
+#     either: apt does not check a signature of a .deb file that it installs from a folder.
+# Each build job starts from a cache of its R version (downloads, the R library, and on macOS and
+# Windows the Python environment) and saves a new one, and the purge-cache jobs remove the older
+# ones of that R version; with use_cache unchecked a build starts from nothing.
+# installer/macos/README.md, installer/windows/README.md and installer/linux/README.md ("CI")
+# describe the jobs and the secrets. Start it from the Actions tab: installer, Run workflow.
 name: installer
 
 on:
@@ -37,7 +39,7 @@ on:
         default: true
         type: boolean
       publish:
-        description: "Publish: sign and notarize the macOS pkg, and put both installers on draft GitHub releases once their tests pass"
+        description: "Publish: sign and notarize the macOS pkg, and put each installer on a draft GitHub release once its tests pass"
         required: true
         default: false
         type: boolean
@@ -50,9 +52,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The two text inputs, checked once for both systems before a build runner starts: the
+  # The two text inputs, checked once for every system before a build runner starts: the
   # installer version (a test version only while publish is unchecked), and the R version, where
-  # "release" becomes CRAN's current release, so that both installers get the same R.
+  # "release" becomes CRAN's current release, so that the installers get the same R (the .deb:
+  # the same minor version of R, as CRAN's Ubuntu repository decides the rest).
   inputs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -895,4 +898,306 @@ jobs:
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "RAVE installer $BUILD_ID for Windows (R $R_VERSION, x64)" --notes-file notes.md \
             "dist/$SETUP" "dist/$SETUP.sha256" "dist/$lock"
+          echo "Draft release $tag: publish it on the Releases page when ready."
+
+  # ---------------------------------------------------------------------------------------------
+  # Linux (Ubuntu 24.04, amd64)
+  # ---------------------------------------------------------------------------------------------
+
+  # installer/linux/build.py with every stage, as root in a container of ubuntu:24.04, as build.py
+  # asks: a clean Ubuntu 24.04, without the software of the runner image, in which the build
+  # installs Ubuntu packages and writes /opt/rave. Stage r adds CRAN's Ubuntu repository and
+  # installs its newest R, which must have the minor version of the input's R (--r-minor; the
+  # repository decides the patch version). The files of RAVE are made at their final paths under
+  # /opt/rave, and the build folder is /rave-installer. Both are paths of the container: the
+  # steps that use an action (checkout, cache, artifacts) run in the container too, so their
+  # paths are fixed ones of the container, not runner.temp. Stage nodejs, and with it the build,
+  # stops while the Node.js pins of installer/linux/pins.dcf (NodeSHA256-amd64) are empty: they
+  # are filled once downloads from nodejs.org are approved.
+  # NOTE: OS-specific
+  linux-build:
+    needs: inputs
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      R_VERSION: ${{ needs.inputs.outputs.r_version }}
+      BUILD_DIR: /rave-installer
+      DEBIAN_FRONTEND: noninteractive
+      LANG: C.UTF-8
+    outputs:
+      deb: ${{ steps.keep.outputs.deb }}
+    steps:
+      # python3 runs build.py. git (with ca-certificates for HTTPS) comes before the checkout,
+      # so that the checkout is a git repository (stage library records its commit), and zstd
+      # before the cache: actions/cache compresses with zstd when the program is there, and a
+      # restore finds only what was saved the same way (stage r installs zstd before the save).
+      - name: Python, git and zstd
+        id: folder
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends python3 git zstd ca-certificates
+          python3 --version
+          echo "r_minor=${R_VERSION%.*}" >> "$GITHUB_OUTPUT"
+          echo "Build $BUILD_ID for R ${R_VERSION%.*} (input: R $R_VERSION; CRAN's Ubuntu repository gives its newest R ${R_VERSION%.*}.x)"
+          df -h /
+
+      - uses: actions/checkout@v7
+
+      # The build cache (installer/linux/README.md, "CI"): the newest entry of this R version. The
+      # stages use again what it holds and update RAVE's packages. The paths must be the same as
+      # in the save step.
+      - name: Restore the build cache
+        if: inputs.use_cache
+        uses: actions/cache/restore@v6
+        with:
+          key: linux-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          restore-keys: linux-installer-${{ needs.inputs.outputs.r_version }}-
+          path: |
+            /rave-installer/downloads/pandoc-*-linux-*.tar.gz
+            /rave-installer/downloads/cpython-*-unknown-linux-gnu-install_only.tar.gz
+            /rave-installer/downloads/node-v*-linux-*.tar.gz
+            /rave-installer/downloads/templates
+            /rave-installer/tools-lib
+            /opt/rave/r${{ steps.folder.outputs.r_minor }}/library
+
+      # Every stage, nodejs included
+      - name: Build
+        run: python3 installer/linux/build.py --r-minor "${R_VERSION%.*}" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR"
+
+      # The build's logs (logs/<stage>.log, and logs/check-*.log of stage check), also when it
+      # fails
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-build-logs
+          path: /rave-installer/logs/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # A new entry of the build cache, when the build passed (an entry cannot change, so each run
+      # saves its own). Also when the run did not use the cache.
+      - name: Save the build cache
+        uses: actions/cache/save@v6
+        with:
+          key: linux-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+          path: |
+            /rave-installer/downloads/pandoc-*-linux-*.tar.gz
+            /rave-installer/downloads/cpython-*-unknown-linux-gnu-install_only.tar.gz
+            /rave-installer/downloads/node-v*-linux-*.tar.gz
+            /rave-installer/downloads/templates
+            /rave-installer/tools-lib
+            /opt/rave/r${{ steps.folder.outputs.r_minor }}/library
+
+      # The .deb that stage deb names in state/deb.dcf, with its SHA-256; the facts: BUILD and
+      # LOCK of the build, and state/*.dcf
+      - name: Keep build ${{ inputs.build_id }}
+        id: keep
+        run: |
+          set -euo pipefail
+          deb=$(sed -n 's/^Deb:[[:space:]]*//p' "$BUILD_DIR/state/deb.dcf")
+          minor=$(sed -n 's/^RMinor:[[:space:]]*//p' "$BUILD_DIR/state/r.dcf")
+          build="/opt/rave/r$minor"
+          mkdir -p /rave-artifacts/deb /rave-artifacts/facts
+          mv "$BUILD_DIR/out/$deb" "/rave-artifacts/deb/$deb"
+          (cd /rave-artifacts/deb && sha256sum "$deb" > "$deb.sha256")
+          cp "$build/BUILD" "$build/LOCK" "$BUILD_DIR"/state/*.dcf /rave-artifacts/facts/
+          cat "/rave-artifacts/deb/$deb.sha256" "$build/BUILD"
+          echo "deb=$deb" >> "$GITHUB_OUTPUT"
+          df -h /
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-deb
+          path: /rave-artifacts/deb/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-facts
+          path: /rave-artifacts/facts/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The installer's and ravemanager's own tests on Linux (the .deb ships this checkout's
+  # ravemanager), beside the build. The run id keeps a push's tests from cancelling them (the
+  # tests workflow's concurrency group).
+  # NOTE: OS-specific
+  linux-unit-tests:
+    needs: inputs
+    uses: ./.github/workflows/installer-tests.yaml
+    with:
+      caller_run: ${{ github.run_id }}
+      system: linux
+
+  # On a fresh ubuntu-24.04 runner, which has no R: CRAN's repository with the commands of
+  # installer/linux/INSTALL.md, then installer/linux/install_test.py as root for the runner's
+  # account, which it puts into the group sudo, as RAVE's administrators are, and for an ordinary
+  # account outside that group. It copies the .deb into the runner's ~/Downloads and installs it
+  # there with apt install, as INSTALL.md says, loads every R package of the build, turns on the
+  # accounts' launcher services, starts a real session and one through the launcher, checks that
+  # apt refuses to install again or remove while the session runs, restarts the service, installs
+  # again while the launchers run, installs Python and R packages with rave install, removes and
+  # purges RAVE (installer/linux/README.md, "The install test").
+  # NOTE: OS-specific
+  linux-install-test:
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-deb
+          path: ${{ runner.temp }}/deb
+
+      # The commands of installer/linux/INSTALL.md, "1. Add CRAN's R repository", as they are
+      # there. apt asks before it installs more than the packages named (a newer curl can bring a
+      # newer library), and a step has no keyboard: the "y" after <<< is the user's answer. The
+      # step also makes the check of the key that INSTALL.md leaves to the reader, against
+      # CranKeyFingerprint of installer/linux/pins.dcf.
+      - name: CRAN's R repository, with the commands of INSTALL.md
+        run: |
+          set -euo pipefail
+          sudo apt update
+          sudo apt install --no-install-recommends ca-certificates curl <<< y
+          sudo install -d -m 755 /etc/apt/keyrings
+          sudo curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o /etc/apt/keyrings/cran.asc
+          gpg --show-keys /etc/apt/keyrings/cran.asc
+          pinned=$(sed -n 's/^CranKeyFingerprint:[[:space:]]*//p' installer/linux/pins.dcf)
+          found=$(gpg --show-keys --with-colons /etc/apt/keyrings/cran.asc | awk -F: '/^fpr/ && !seen {print $10; seen = 1}')
+          if [ -z "$pinned" ] || [ "$found" != "$pinned" ]; then
+            echo "::error::CRAN's key has the fingerprint '$found', not '$pinned' (CranKeyFingerprint in installer/linux/pins.dcf)."
+            exit 1
+          fi
+          sudo tee /etc/apt/sources.list.d/cran.sources > /dev/null <<'EOF'
+          Types: deb
+          URIs: https://cloud.r-project.org/bin/linux/ubuntu
+          Suites: noble-cran40/
+          Signed-By: /etc/apt/keyrings/cran.asc
+          EOF
+          sudo apt update
+
+      # The ordinary account of the install test (--other-account): it must not write in the
+      # build's library (Decision 10), and it shares the data folders with the runner's account
+      # (Decision 12)
+      - name: An ordinary account, outside the group sudo
+        run: sudo useradd -m ordinary
+
+      - name: Install, use as the runner's account and the ordinary one, install again, remove and purge
+        env:
+          DEB: ${{ runner.temp }}/deb/${{ needs.linux-build.outputs.deb }}
+        run: sudo python3 installer/linux/install_test.py --deb "$DEB" --account runner --other-account ordinary
+
+      - name: The install log
+        if: always()
+        run: sudo tail -n 300 /var/log/rave-install.log || true
+
+  # One build cache per R version, as for macOS: once linux-build passed and saved this run's
+  # entry, the older entries of its R version (this branch's) are removed. This job may change the
+  # repository's caches (actions: write), and runs nothing from the checkout. A failure only
+  # warns: GitHub drops the least recently used entries past the repository's limit. There is no
+  # Linux counterpart of macos-remove-next: the Linux build makes no build B+1.
+  linux-purge-cache:
+    needs: [inputs, linux-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the older build caches of this R version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: linux-installer-${{ needs.inputs.outputs.r_version }}-
+          KEY: linux-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! entries=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$PREFIX" \
+            -f ref="$GITHUB_REF" -f per_page=100 --paginate --jq '.actions_caches[] | "\(.id) \(.key)"'); then
+            echo "::warning::Could not list the build caches $PREFIX*; the older ones stay until GitHub drops them."
+            exit 0
+          fi
+          if ! printf '%s\n' "$entries" | awk -v key="$KEY" '$2 == key { found = 1 } END { exit !found }'; then
+            echo "::warning::This run's build cache $KEY is not listed; the older ones of this R version stay."
+            exit 0
+          fi
+          printf '%s\n' "$entries" | while read -r id key; do
+            case "$key" in
+              "$KEY" | "") continue ;;
+              "$PREFIX"*) ;;
+              *) continue ;;
+            esac
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null; then
+              echo "Removed build cache $key ($id): this run saved a newer one."
+            else
+              echo "::warning::Could not remove build cache $key ($id); GitHub drops it once unused."
+            fi
+          done
+
+  # Only in a run that publishes, and only a .deb that passed every Linux test. The status
+  # functions in "if" decide, as in macos-notarize: linux-unit-tests skips the jobs of the other
+  # systems. The .deb, its .sha256 and LOCK go on a draft release, linux-installer-<BuildId>.
+  # NOTE: OS-specific
+  linux-release:
+    needs: [inputs, linux-build, linux-unit-tests, linux-install-test]
+    if: ${{ !cancelled() && !failure() && inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-deb
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-facts
+          path: facts
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          DEB: ${{ needs.linux-build.outputs.deb }}
+        run: |
+          set -euo pipefail
+          tag="linux-installer-$BUILD_ID"
+          lock="${DEB%.deb}-LOCK.dcf"
+          cp facts/LOCK "dist/$lock"
+          (cd dist && sha256sum -c "$DEB.sha256")
+          fact() {  # fact <field> <file>: the first value of the field
+            sed -n "/^$1:/{s/^$1:[[:space:]]*//p;q;}" "$2"
+          }
+          r_minor=$(fact RMinor facts/BUILD)
+          r_version=$(fact RVersion facts/BUILD)
+          arch=$(fact Arch facts/BUILD)
+          ubuntu=$(fact UbuntuVersion facts/r.dcf)
+          {
+            echo "RAVE installer for Ubuntu $ubuntu ($arch), build $BUILD_ID: a .deb that installs RAVE into /opt/rave, for R $r_minor from CRAN's Ubuntu repository (built with R $r_version)."
+            echo "Add CRAN's R repository first, then install the file with: sudo apt install ./$DEB"
+            echo "installer/linux/INSTALL.md in this repository describes it."
+            echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the template brain has FreeSurfer's: /usr/share/doc/rave/copyright, which the .deb installs, has them all."
+            echo
+            echo "SHA-256:"
+            echo
+            echo '```'
+            cat "dist/$DEB.sha256"
+            echo '```'
+            echo
+            echo "BUILD:"
+            echo
+            echo '```'
+            cat facts/BUILD
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "RAVE installer $BUILD_ID for Ubuntu $ubuntu (R $r_minor, $arch)" --notes-file notes.md \
+            "dist/$DEB" "dist/$DEB.sha256" "dist/$lock"
           echo "Draft release $tag: publish it on the Releases page when ready."

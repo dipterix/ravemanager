@@ -12,6 +12,7 @@ file_path <- function(...) {
   single_slashes(file.path(...))
 }
 
+# NOTE: OS-specific
 default_config_home <- function() {
   p <- Sys.getenv("XDG_CONFIG_HOME")
   if (nzchar(p)) { return(p) }
@@ -30,18 +31,13 @@ default_config_home <- function() {
   normalize_path(path, mustWork = FALSE)
 }
 
+# NOTE: OS-specific
 shared_profile <- function(python = "", share_root = NA) {
 
   if (is_installed("rpymat")) {
     conda_bin <- asNamespace("rpymat")$conda_bin()
   } else {
     conda_bin <- Sys.which("conda")
-  }
-
-  if (is_installed("rpymat")) {
-    quarto_bin <- asNamespace("quarto")$quarto_path()
-  } else {
-    quarto_bin <- Sys.which("quarto")
   }
 
   if (is.na(share_root)) {
@@ -70,8 +66,7 @@ shared_profile <- function(python = "", share_root = NA) {
       raw = file_path(share_root, "data", "raw_dir"),
       bids = file_path(share_root, "data", "bids_dir"),
 
-      conda = file_path(conda_bin),
-      quarto = file_path(quarto_bin)
+      conda = file_path(conda_bin)
     ),
     conda = list(
       python = python
@@ -434,19 +429,13 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
 
   conda <- profile_conda(config, profile_name)
 
-  quarto_path <- paths$quarto
-  if (length(quarto_path) != 1 || !file.exists(quarto_path)) {
-    quarto_path <- Sys.which("quarto")
-  } else {
-    quarto_path <- normalizePath(quarto_path, winslash = "/")
-  }
-
   # A profile with `paths/library` names the only RAVE library
   library_path <- paths$library
   if (length(library_path)) {
     rave_lib_path <- normalizePath(library_path, winslash = "/", mustWork = TRUE)
   } else {
     version <- sprintf("%s.%s", R.version$major, gsub("\\..*$", "", R.version$minor))
+    # NOTE: OS-specific
     lib_name <- sprintf("%s-%s-%s", get_os(), version, R.version$arch)
     rave_lib_path <- file.path(rave_root, "Library", lib_name, "R")
   }
@@ -458,8 +447,7 @@ profile_env <- function(config, profile_name, set_config_dir, set_cache_dir, use
     RAVE_LIB_PATH = value(rave_lib_path),
     R_USER_DATA_DIR = value(r_data_path),
     R_RPYMAT_CONDA_EXE = value(conda$exe),
-    R_RPYMAT_CONDA_PREFIX = value(conda$prefix),
-    QUARTO_PATH = value(quarto_path)
+    R_RPYMAT_CONDA_PREFIX = value(conda$prefix)
   )
   # The folder is noted as the profile's, unless the account has it anyway
   note <- function(kind, folder) {
@@ -608,7 +596,7 @@ use_profile <- function(profile_name = "default", auto_install = TRUE,
   # cannot be used is left out, with a warning
   config <- ensure_profile_r_dirs(config)
 
-  # R's folders, the library, conda, quarto, pandoc and PATH: all in one place,
+  # R's folders, the library, conda, pandoc and PATH: all in one place,
   # so that `rave run` (pkg_profile_env()) gets the same values
   profile_vars <- profile_env(
     config, profile_name = profile_name, set_config_dir = set_config_dir,

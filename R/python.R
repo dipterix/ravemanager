@@ -11,6 +11,7 @@ get_python_package_name <- function(lib) {
   }))
 }
 
+# NOTE: OS-specific
 # What conda installs together with numpy, for the linear algebra of RAVE's
 # Python: OpenBLAS, which works in one process with R's own library. conda-forge
 # gives it by itself on macOS and Linux, and Intel's MKL on Windows.
@@ -163,7 +164,12 @@ validate_python <- function(verbose = TRUE, env_name = NA) {
         )
 
       }, error = function(e) {
-        verb({ message("  ", package, ": N/A") })
+        # The first line of the reason, such as a library that does not load
+        reason <- trimws(strsplit(conditionMessage(e), "\n", fixed = TRUE)[[1]])
+        reason <- reason[nzchar(reason)]
+        verb({
+          message("  ", package, ": N/A", if (length(reason)) sprintf(" (%s)", reason[[1]]))
+        })
         package_missing <<- c(package_missing, package)
       })
     }
@@ -203,6 +209,11 @@ configure_antspynet <- function() {
   }
 
   rpymat <- asNamespace("rpymat")
+  # The RAVE installer's Python on Linux has no conda, which this function needs
+  main_env_path <- rpymat$env_path()
+  if (dir.exists(main_env_path) && !is_conda_environment(main_env_path)) {
+    stop("configure_antspynet() needs conda, which this RAVE installation does not have.", call. = FALSE)
+  }
   support_custom_env <- tryCatch({ isTRUE(rpymat$custom_env_support()) }, error = { FALSE })
   if (!support_custom_env) { return(invisible(FALSE)) }
 
@@ -267,6 +278,7 @@ configure_antspynet <- function() {
   }
 
   if (!configured) {
+    # NOTE: OS-specific
     if (identical(get_os(), "darwin")) {
       try({
         rpymat$add_packages(
@@ -371,6 +383,19 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
   }
   rpymat <- asNamespace("rpymat")
 
+  # An environment without conda comes from the RAVE installer (on Linux),
+  # with every package of the list below: it is only checked, and Miniforge is
+  # never installed there
+  env_path <- rpymat$env_path()
+  if (dir.exists(env_path) && !is_conda_environment(env_path)) {
+    if ( verbose ) {
+      message(sprintf(
+        "The Python environment %s comes from the RAVE installer and has no conda, so configure_python() only checks it.",
+        env_path
+      ))
+    }
+    return(invisible(validate_python(verbose = verbose)))
+  }
 
   # Install conda and create a conda environment
   # current_env <- Sys.getenv("R_RPYMAT_CONDA_PREFIX", unset = "")
@@ -448,6 +473,7 @@ configure_python <- function(python_ver = "3.11", verbose = TRUE) {
     # wheels: PyPI scipy<1.16 for macOS arm64 fails to load on macOS 27, and on
     # Windows conda no longer knows of the numpy and scipy its packages need.
     # Get the pinned versions from conda-forge first so pip keeps them.
+    # NOTE: OS-specific
     if (get_os() %in% c("darwin", "windows")) {
       try({
         rpymat$add_packages(packages = c("numpy<2.4", "scipy<1.16"))

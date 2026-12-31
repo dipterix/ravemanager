@@ -1,0 +1,28 @@
+# NOTE: OS-specific
+# The image in which `python3 installer/linux/docker.py build` runs
+# installer/linux/build.py: Ubuntu 24.04 with CRAN's apt repository and the
+# Ubuntu packages of installer/linux/steps/ubuntu-packages.txt, R from CRAN
+# among them. They are installed by prepare_ubuntu() of installer/linux/helpers.py,
+# the function that stage r runs too, so the image and stage r cannot differ;
+# stage r then installs only updates that came out since the image was made.
+# With the image, a run can start at any stage after r. Without it (GitHub's
+# container ubuntu:24.04), stage r installs everything itself.
+#
+# Built with the folder installer/linux as its context, and with the build
+# argument CRAN_FINGERPRINT (CranKeyFingerprint of installer/linux/pins.dcf),
+# which CRAN's key must have. Downloads from Ubuntu's package servers and
+# cloud.r-project.org.
+FROM ubuntu:24.04
+
+ARG CRAN_FINGERPRINT
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+
+COPY helpers.py /tmp/rave-build/helpers.py
+COPY steps/ubuntu-packages.txt /tmp/rave-build/steps/ubuntu-packages.txt
+RUN test -n "$CRAN_FINGERPRINT" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && python3 -I -B -c "import sys; sys.path.insert(0, '/tmp/rave-build'); import helpers; helpers.prepare_ubuntu(sys.argv[1])" "$CRAN_FINGERPRINT" \
+ && rm -rf /tmp/rave-build /var/lib/apt/lists/*
+
+CMD ["/bin/bash"]

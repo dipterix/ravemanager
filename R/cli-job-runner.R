@@ -28,16 +28,22 @@ job_runner_default_code <- paste(
 # knows it by. Not tied to this R (cleanup = FALSE): it runs on after `rave
 # job start` has ended. On Windows it must not keep that command's output open
 # (keep_output_private()), and it gets a console nobody sees: without one,
-# each program it starts would open a window of its own.
+# each program it starts would open a window of its own. On Linux, when
+# launcher 2 runs as a systemd user service, the runner starts in a systemd
+# scope of its own (detached_command()), so that a restart of the service does
+# not stop it; the pid stays the runner's.
 job_spawn_runner <- function(job, root, script, paths = rave_paths()) {
   dir <- job_dir(job, paths)
   code <- getOption("ravemanager.job_runner_code", job_runner_default_code)
   lib <- dirname(getNamespaceInfo("ravemanager", "path"))
   processx <- asNamespace("processx")
   keep_output_private()
-  runner <- processx$process$new(
+  words <- detached_command(
     rscript_program(),
-    c("--no-init-file", "-e", code, "job-runner", job, root, script, lib),
+    c("--no-init-file", "-e", code, "job-runner", job, root, script, lib)
+  )
+  runner <- processx$process$new(
+    words[[1]], words[-1],
     stdin = NULL, stdout = file.path(dir, "runner.log"), stderr = "2>&1",
     cleanup = FALSE, cleanup_tree = FALSE,
     windows_hide_window = TRUE, windows_detached_process = FALSE

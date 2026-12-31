@@ -4,7 +4,8 @@ through `rave`; the HTTPS requests of Admin Tools (kind "https") through
 frontend.https_action(); and the waits for a remote server's comments
 (launcher/remote_comment_views.py): until its report is ready (kind
 remote_report) or the session its Reproduce started runs (kind
-remote_reproduce), through its REST API."""
+remote_reproduce), through its REST API. A start (Start, Reproduce) runs
+under the session limit (launcher/limits.py)."""
 import json
 import logging
 import threading
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from django.utils import timezone
 
-from . import comments
+from . import comments, limits
 from .models import Action, PendingSessionGroup, Toast
 from .rave import RaveError, rave_command
 from .remote_client import RemoteError, client_for_user_remote
@@ -233,7 +234,8 @@ def _keep_comments(rave):
 def run_action(action_id, rave=None):
     """Run one Action; whatever happens, it ends "done" or "failed" with
     `finished` set. Delete and Stop keep the sessions' comments first and
-    afterwards (_keep_comments())."""
+    afterwards (_keep_comments()). A start runs under the session limit
+    (limits.start_session()), which may refuse it."""
     action = Action.objects.get(pk=action_id)
     action.status = "running"
     action.save(update_fields=["status"])
@@ -248,11 +250,17 @@ def run_action(action_id, rave=None):
             if action.kind == "delete":
                 _keep_comments(rave)
             try:
-                action.output = rave.run(json.loads(action.words))
+                if action.kind == "start":
+                    action.output = limits.start_session(rave, json.loads(action.words))
+                else:
+                    action.output = rave.run(json.loads(action.words))
             finally:
                 if action.kind == "stop":
                     _keep_comments(rave)
         action.status = "done"
+    except limits.LimitReached as error:
+        action.output = str(error)
+        action.status = "failed"
     except RaveError as error:
         action.output = error.message
         action.status = "failed"
@@ -336,6 +344,24 @@ class ActionRunner:
             # a database error in Action.objects.get() or a save, say: the
             # Future that keeps it is never read, so it is logged here
             logger.exception("The worker of action %s failed.", action_id)
+        finally:
+            if self.close_connections:
+                from django.db import connections
+                connections.close_all()
+
+    def submit_work(self, work, *args):
+        """Run `work(*args)`, which is no Action, in the workers that start,
+        stop and delete sessions: the stops of the session limit after a
+        start of the REST API (limits.start_session())."""
+        return self.executor.submit(self._run_work, work, args)
+
+    def _run_work(self, work, args):
+        try:
+            work(*args)
+        except Exception:
+            # as in _work(): no one reads the Future
+            logger.exception("The work %s of the launcher failed.",
+                             getattr(work, "__name__", work))
         finally:
             if self.close_connections:
                 from django.db import connections

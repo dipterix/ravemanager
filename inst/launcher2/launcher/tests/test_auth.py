@@ -439,10 +439,33 @@ class AddressTests(SimpleTestCase):
                 self.assertIs(is_local(factory.get("/", REMOTE_ADDR=address)), False)
 
     def test_host_names_and_normal_addresses(self):
-        with mock.patch.object(net.socket, "gethostname", return_value="labmac"):
+        # getfqdn() gives the name back when DNS knows no other
+        def same():
+            return mock.patch.object(net.socket, "getfqdn", side_effect=lambda name="": name)
+        with mock.patch.object(net.socket, "gethostname", return_value="labmac"), same():
             self.assertEqual(net.host_names(), ["labmac", "labmac.local"])
-        with mock.patch.object(net.socket, "gethostname", return_value="labmac.example.org"):
+        with mock.patch.object(net.socket, "gethostname", return_value="labmac.example.org"), \
+                same():
             self.assertEqual(net.host_names(), ["labmac.example.org"])
+        # a Linux server's short host name, and the full name DNS gives it
+        with mock.patch.object(net.socket, "gethostname", return_value="labserver"), \
+                mock.patch.object(net.socket, "getfqdn",
+                                  return_value="labserver.example.org") as full:
+            self.assertEqual(net.host_names(),
+                             ["labserver", "labserver.local", "labserver.example.org"])
+        full.assert_called_once_with("labserver")
+        # a full name already listed is listed once, whatever its letter case
+        with mock.patch.object(net.socket, "gethostname", return_value="labmac"), \
+                mock.patch.object(net.socket, "getfqdn", return_value="labmac.local"):
+            self.assertEqual(net.host_names(), ["labmac", "labmac.local"])
+        with mock.patch.object(net.socket, "gethostname", return_value="Mac.lan"), \
+                mock.patch.object(net.socket, "getfqdn", return_value="mac.lan"):
+            self.assertEqual(net.host_names(), ["Mac.lan"])
+        # a name that DNS cannot encode has no full name, and the launcher still starts
+        with mock.patch.object(net.socket, "gethostname", return_value="a" * 70), \
+                mock.patch.object(net.socket, "getfqdn",
+                                  side_effect=UnicodeError("label too long")):
+            self.assertEqual(net.host_names(), ["a" * 70, "a" * 70 + ".local"])
         self.assertEqual(net.normal_address("::ffff:127.0.0.1"), "127.0.0.1")
         self.assertEqual(net.normal_address("::ffff:192.168.1.20"), "192.168.1.20")
         self.assertEqual(net.normal_address(REMOTE), REMOTE)

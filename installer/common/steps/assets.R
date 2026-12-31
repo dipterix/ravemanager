@@ -1,11 +1,12 @@
-# Stage assets of the RAVE installer build, for macOS and Windows (build.sh or
-# build.py runs it through their own steps/assets.R, with
+# Stage assets of the RAVE installer build, for macOS, Windows and Linux
+# (build.sh or build.py runs it through their own steps/assets.R, with
 # R_LIBS=roots/build/library and R_USER_DATA_DIR=roots/shared).
 #
 # Makes roots/shared, the folder the installer puts at
 # UserPreferences/shared/data (macOS: in /Applications/rave, every account's R
-# data folder; Windows: in %LOCALAPPDATA%\RAVE), from scratch, plus
-# roots/build/share/rave-gists.zip:
+# data folder; Windows: in %LOCALAPPDATA%\RAVE; Linux: the build makes it at
+# /opt/rave/UserPreferences/shared/data itself, and roots/build is
+# /opt/rave/r<x.y>), from scratch, plus roots/build/share/rave-gists.zip:
 #   R/raveio/rave-pipelines, R/raveio/pipelines, R/raveio/shidashi_modules
 #       rave-pipelines (PipelinesRepo in pins.dcf) at one commit, installed
 #       with ravepipeline::pipeline_install_local(set_default = TRUE); the

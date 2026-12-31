@@ -160,9 +160,8 @@
         </div>
         <label class="form-label" for="launcher_job_py_via">Install with</label>
         <select id="launcher_job_py_via" name="via" class="form-select">
-          <option value="conda" selected>conda</option>
-          <option value="pip">pip</option>
-        </select>
+          {% for source in python_sources %}<option value="{{ source }}"{% if forloop.first %} selected{% endif %}>{{ source }}</option>
+          {% endfor %}</select>
       </fieldset>
       <fieldset class="launcher-job-fields" data-launcher-job-fields="add_template" hidden disabled>
         <div class="mb-3">

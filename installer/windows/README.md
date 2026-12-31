@@ -222,16 +222,16 @@ what to do for a template brain of another origin. The texts of both licenses ar
 
 ## CI
 
-Two workflows, which this installer shares with the one for macOS. "CI" in the
+Two workflows, which this installer shares with the ones for macOS and Ubuntu. "CI" in the
 [macOS README](../macos/README.md) describes their macOS jobs.
 
-[installer.yaml](../../.github/workflows/installer.yaml) builds both installers in one run. It is started
+[installer.yaml](../../.github/workflows/installer.yaml) builds the installers for macOS, Windows and Ubuntu in one run. It is started
 by hand (Actions > installer > Run workflow). GitHub offers this once the file is on `main`; from then on
 it can build any branch. It asks four things:
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| r_version | release | the R version, for both installers: release, or a full version such as 4.6.2 |
+| r_version | release | the R version, for every installer: release, or a full version such as 4.6.2 |
 | build_id | (required) | the RAVE installer version, which is the build id: YYYY.MM.N. A test id, 0000.0.N, is taken only without publish |
 | use_cache | true | start from the build cache. Unchecked, the build starts from nothing |
 | publish | false | put the setup program on a draft GitHub release when every Windows test passed (and sign, notarize and release the macOS pkg) |
@@ -242,7 +242,7 @@ does not hold back the setup program.
 
 | Job | What it does |
 | --- | --- |
-| inputs | for both systems, before a build starts: checks the build id (a test id with publish stops the run), and turns release into CRAN's current R version |
+| inputs | for every system, before a build starts: checks the build id (a test id with publish stops the run), and turns release into CRAN's current R version |
 | windows-build | every stage; then build B+1 with `--quick`, for windows-test-replace |
 | windows-unit-tests | job windows of the workflow below |
 | windows-test-install | [as_account.ps1](ci/as_account.ps1) makes a new account that is no administrator and has no network, with a space and an "ë" in its name. In it, [test_install.py](ci/test_install.py) installs RAVE silently, runs every part of it, and removes it |

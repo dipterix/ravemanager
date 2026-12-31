@@ -1,0 +1,62 @@
+# NOTE: OS-specific
+# The image of the install test of the RAVE .deb (P2.4): a clean Ubuntu 24.04 with systemd
+# and CRAN's R repository, without R, which the .deb's Depends bring.
+# installer/linux/docker.py install-test builds it as rave-linux-install:<arch>, starts
+# systemd in it, copies the .deb in and runs installer/linux/install_test.py as root.
+#
+# systemd runs as in installer/linux/docker/Dockerfile: as the container's first process,
+# in a container started with --privileged, its own control group namespace and a tmpfs on
+# /run, with polkitd, as on a standard Ubuntu installation. Besides that, the image has only
+# what such an installation has and the test uses: sudo, python3 (install_test.py), procps
+# (ps, pgrep) and gpg (to check CRAN's key). acl, lsof and xdg-utils are not there: the
+# .deb's Depends and Recommends must bring them. curl (which the CRAN step needs) and
+# dbus-user-session (the message bus of each account) are removed at the end, because the
+# .deb's Depends must bring them back; install_test.py checks that they are installed after
+# the installation. Nothing in the image turns lingering on, so no user manager of the
+# accounts runs before the test installs the .deb: one that ran before dbus-user-session
+# came back would have no user bus.
+#
+# Accounts: tester, an administrator (group sudo, password "tester"), and ordinary, an
+# account outside the group sudo.
+FROM ubuntu:24.04
+
+ENV container=docker \
+    DEBIAN_FRONTEND=noninteractive \
+    TZ=Etc/UTC \
+    LANG=C.UTF-8
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus dbus-user-session libpam-systemd polkitd \
+      sudo python3 procps gpg tzdata \
+ && systemctl mask systemd-binfmt.service proc-sys-fs-binfmt_misc.automount \
+ && useradd -m -s /bin/bash -G sudo tester \
+ && echo 'tester:tester' | chpasswd \
+ && useradd -m -s /bin/bash ordinary
+
+# CRAN's repository, with the commands of INSTALL.md ("Add CRAN's R repository"), as root
+# and without questions. The build stops when the key's fingerprint is not the one that
+# INSTALL.md names. apt's package lists stay, as on an installed Ubuntu.
+ARG CRAN_KEY_FINGERPRINT=E298A3A825C0D65DFD57CBB651716619E084DAB9
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    install -d -m 755 /etc/apt/keyrings; \
+    curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o /etc/apt/keyrings/cran.asc; \
+    found=$(gpg --show-keys --with-colons /etc/apt/keyrings/cran.asc 2>/dev/null \
+      | awk -F: '/^fpr/ {print $10; exit}'); \
+    if [ "$found" != "$CRAN_KEY_FINGERPRINT" ]; then \
+      echo "CRAN's key has the fingerprint '$found', not $CRAN_KEY_FINGERPRINT." >&2; exit 1; \
+    fi; \
+    printf '%s\n' "Types: deb" "URIs: https://cloud.r-project.org/bin/linux/ubuntu" \
+      "Suites: noble-cran40/" "Signed-By: /etc/apt/keyrings/cran.asc" \
+      | tee /etc/apt/sources.list.d/cran.sources > /dev/null; \
+    apt-get update
+
+# NOTE: OS-specific
+# curl and dbus-user-session go again, which the .deb's Depends must bring back (Decision
+# 14). Without --auto-remove: the libraries that came with curl stay. procps stays.
+RUN apt-get purge -y curl dbus-user-session
+
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

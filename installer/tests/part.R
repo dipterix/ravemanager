@@ -5,11 +5,12 @@
 #                                                         whose file names start with
 #                                                         test-<start>, with this checkout's
 #                                                         ravemanager loaded
-#   Rscript installer/tests/part.R <file>                 one file, of cli/ or macos/
+#   Rscript installer/tests/part.R <file>                 one file, of cli/, macos/ or linux/
 #
 # The tests of a folder get the helpers of common/ (its helper-*.R), and not those of their own
-# folder, which are for the files run one by one: the tests of `rave` (cli/test-rave.R) and of
-# macOS. On Windows they also get a scratch user folder (below).
+# folder, which are for the files run one by one: the tests of `rave` (cli/test-rave.R), of
+# macOS, and of `rave service` on Linux (linux/test-service.R). On Windows they also get a
+# scratch user folder (below).
 #
 # Ends with status 1 when a test failed, and then writes the ones that did into the file
 # RAVE_TEST_FAILED names: for each its place and name, and below that what it says first. Until

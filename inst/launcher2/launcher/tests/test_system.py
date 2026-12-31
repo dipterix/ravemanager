@@ -1,6 +1,8 @@
 """The helpers that differ between systems (launcher/system.py). Each test
-runs on both; what one system does alone is behind ON_WINDOWS, needs_mac or
-needs_windows."""
+runs on every system; what one system does alone is behind ON_WINDOWS,
+needs_mac or needs_windows (needs_mac: macOS and Linux). What Linux does is
+also tested on the others, with _linux() made true (as_linux())."""
+import contextlib
 import os
 import signal
 import socket
@@ -21,19 +23,21 @@ from launcher.management.commands.runlauncher import serve_options
 from launcher.tests.fakes import link_folder
 
 ON_WINDOWS = os.name == "nt"
+ON_LINUX = sys.platform.startswith("linux")
 needs_mac = unittest.skipIf(ON_WINDOWS, "not on Windows")
 needs_windows = unittest.skipUnless(ON_WINDOWS, "only on Windows")
 
 # A program that says "ready", then waits as the launcher's server does, a
 # short while at a time; asked to stop, it says "stopped" and ends with
-# status 5
+# status 5. It says "ready" inside the try: a test asks it to stop as soon
+# as it reads that line, which can be before print() has returned.
 WAITS = """
 import sys, time
 sys.path.insert(0, sys.argv[1])
 from launcher.system import catch_stop
 restore = catch_stop()
-print("ready", flush=True)
 try:
+    print("ready", flush=True)
     for _ in range(200):
         time.sleep(0.1)
 except KeyboardInterrupt:
@@ -42,6 +46,14 @@ except KeyboardInterrupt:
     sys.exit(5)
 """
 LAUNCHER2_DIR = str(Path(__file__).resolve().parents[2])
+
+
+@contextlib.contextmanager
+def as_linux():
+    """The helpers of system.py as on Linux, on any system."""
+    with mock.patch.object(system, "_windows", return_value=False), \
+            mock.patch.object(system, "_linux", return_value=True):
+        yield
 
 
 def wait_until(check, within=10.0):
@@ -160,11 +172,20 @@ class SystemHelperTests(unittest.TestCase):
         self.assertEqual(system.local_time_zone({variable: "Not/AZone"}), "UTC")
         self.assertEqual(system.local_time_zone({}), "UTC")
 
-    def test_https_and_loaded_packages_are_off_on_windows_only(self):
-        self.assertEqual((system.https_supported("posix"), system.https_supported("nt")),
-                         (True, False))
+    def test_https_is_off_on_windows_and_linux_and_loaded_packages_on_windows(self):
+        self.assertEqual((system.https_supported("posix", "darwin"),
+                          system.https_supported("nt", "win32"),
+                          system.https_supported("posix", "linux")), (True, False, False))
+        self.assertIs(system.https_supported(), not (ON_WINDOWS or ON_LINUX))
         self.assertEqual((system.can_replace_loaded_packages("posix"),
                           system.can_replace_loaded_packages("nt")), (True, False))
+        self.assertEqual((system._linux("linux"), system._linux("darwin"),
+                          system._linux("win32")), (True, False, False))
+
+    def test_python_packages_come_from_pypi_alone_on_linux(self):
+        self.assertEqual(system.python_sources("linux"), ("pip",))
+        self.assertEqual(system.python_sources("darwin"), ("conda", "pip"))
+        self.assertEqual(system.python_sources("win32"), ("conda", "pip"))
 
     def test_own_ports_refuses_a_port_in_use_and_gives_waitress_what_it_takes(self):
         from waitress.server import create_server
@@ -221,10 +242,41 @@ class SystemHelperTests(unittest.TestCase):
 
     @needs_mac
     def test_open_folder_starts_open_without_waiting(self):
-        with mock.patch("launcher.system.subprocess.Popen") as popen:
-            system.open_folder(self.tmp)
+        with mock.patch.object(system, "_linux", return_value=False), \
+                mock.patch("launcher.system.subprocess.Popen") as popen:
+            self.assertIsNone(system.open_folder(self.tmp))
         self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", str(self.tmp)])
         popen.return_value.wait.assert_not_called()
+
+    def linux_open_folder(self, variables, program="/usr/bin/xdg-open"):
+        """open_folder(self.tmp) as on Linux, with only these of the display
+        variables set and xdg-open at `program` (None: there is none): what
+        it gave, and the mock of Popen."""
+        environ = {name: value for name, value in os.environ.items()
+                   if name not in system.DISPLAY_VARIABLES}
+        with as_linux(), mock.patch.dict(os.environ, {**environ, **variables}, clear=True), \
+                mock.patch("launcher.system.shutil.which", return_value=program) as which, \
+                mock.patch("launcher.system.subprocess.Popen") as popen:
+            given = system.open_folder(self.tmp)
+        which.assert_called_once_with("xdg-open")
+        return given, popen
+
+    def test_open_folder_on_linux_needs_a_desktop_and_xdg_open(self):
+        for variables in ({"DISPLAY": ":0"}, {"WAYLAND_DISPLAY": "wayland-0"}):
+            with self.subTest(variables=variables):
+                given, popen = self.linux_open_folder(variables)
+                self.assertIsNone(given)
+                self.assertEqual(popen.call_args.args[0], ["/usr/bin/xdg-open", str(self.tmp)])
+                popen.return_value.wait.assert_not_called()
+        # a server, the launcher's service, or no xdg-open: the path, for the
+        # page to show
+        for variables, program in (({}, "/usr/bin/xdg-open"),
+                                   ({"DISPLAY": " ", "WAYLAND_DISPLAY": ""}, "/usr/bin/xdg-open"),
+                                   ({"DISPLAY": ":0"}, None)):
+            with self.subTest(variables=variables, program=program):
+                given, popen = self.linux_open_folder(variables, program)
+                self.assertEqual(given, str(self.tmp))
+                popen.assert_not_called()
 
     @needs_windows
     def test_open_folder_shows_a_folder_and_never_starts_a_program(self):
@@ -338,14 +390,32 @@ class SystemHelperTests(unittest.TestCase):
         if ON_WINDOWS:
             self.assertEqual((known["command"], unknown["command"]), ("", ""))
             self.assertIn("Installed apps", known["how"])
+        elif ON_LINUX:
+            self.assertEqual((known["command"], unknown["command"]),
+                             (system.LINUX_UNINSTALL, system.LINUX_UNINSTALL))
         else:
             self.assertEqual(known["command"], "sudo '/A b/uninstall.sh'")
             self.assertEqual(unknown["command"], system.UNINSTALL_EXAMPLE)
             self.assertIn("Terminal", known["how"])
         self.assertIn("profiles", known["keeps"])
 
+    def test_uninstall_hint_on_linux_names_the_package(self):
+        with as_linux():
+            known = system.uninstall_hint("/A b/uninstall.sh")
+            unknown = system.uninstall_hint("")
+        self.assertEqual((known["command"], unknown["command"]),
+                         ("sudo apt remove rave", "sudo apt remove rave"))
+        self.assertIn("profiles", known["keeps"])
+
     def test_the_launchers_data_folder_is_in_the_support_folder(self):
         self.assertEqual(default_data_dir(), system.support_dir() / "launcher2")
+
+    def test_the_support_folder_on_linux_is_rs_whatever_xdg_says(self):
+        # R's rave_paths()$support: ~/.local/share/RAVE
+        with as_linux(), mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.tmp)}):
+            self.assertEqual(system.support_dir(), Path.home() / ".local" / "share" / "RAVE")
+            self.assertEqual(default_data_dir(),
+                             Path.home() / ".local" / "share" / "RAVE" / "launcher2")
 
     @needs_windows
     def test_the_support_folder_is_local_and_never_in_documents(self):

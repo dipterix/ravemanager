@@ -1,13 +1,14 @@
 # Helpers for the tests of the `rave` command (test-rave.R), which test-scripts.R
 # of macos/ uses too: a temporary folder laid out like an installation
-# (/Applications/rave, or on Windows %LOCALAPPDATA%\\Programs\\RAVE with the
-# account's folders), and a way to run the `rave` in it.
+# (/Applications/rave, on Linux /opt/rave with the account's folders in ~/.local,
+# or on Windows %LOCALAPPDATA%\\Programs\\RAVE with the account's folders), and a
+# way to run the `rave` in it.
 #
-# The `rave` tested is the front in Python (installer/cli), which both
-# installers ship: on macOS as the pkg installs it (the launcher file
-# installer/macos/payload/bin/rave, which runs it with
-# <root>/ExternBin/conda/bin/python, here a link to the tests' Python), on
-# Windows as rave-script.py. On macOS, RAVE_TEST_COMMAND=bash tests the
+# The `rave` tested is the front in Python (installer/cli), which the
+# installers of all three systems ship: on macOS and Linux as the pkg and the
+# RAVE .deb install it (the launcher file installer/macos/payload/bin/rave, which
+# runs it with <root>/ExternBin/conda/bin/python, here a link to the tests'
+# Python), on Windows as rave-script.py. On macOS, RAVE_TEST_COMMAND=bash tests the
 # soft-retired bash script, installer/macos/retired/rave, instead: by hand only,
 # with no promise that it passes.
 #
@@ -69,6 +70,11 @@ source(file.path(fake_root_state$installer, "..", "common", "R", "helpers.R"), l
 # test_on_windows(), home_vars(), test_python(), true_path(), lock_folder(), ...
 source(file.path(fake_root_state$installer, "..", "tests", "common", "helper-cli.R"), local = FALSE)
 
+# Whether the tests run on Linux, which .Platform does not tell from macOS
+fake_root_linux <- function() {
+  identical(Sys.info()[["sysname"]], "Linux")
+}
+
 # Which `rave` the tests run: "python", or on macOS "bash" when
 # RAVE_TEST_COMMAND is "bash"
 tested_rave <- function() {
@@ -110,9 +116,10 @@ fake_root_next_build_id <- function() {
 # may name a ravemanager that was built this way before. Skips when rave or
 # docopt is missing, because then `rave` has nothing to start.
 fake_root_sources <- function() {
+  # NOTE: OS-specific
   testthat::skip_if_not(
-    test_on_windows() || identical(Sys.info()[["sysname"]], "Darwin"),
-    "the rave command is for macOS and Windows"
+    test_on_windows() || Sys.info()[["sysname"]] %in% c("Darwin", "Linux"),
+    "the rave command is for macOS, Linux and Windows"
   )
   for (pkg in c("rave", "docopt")) {
     if (!length(find.package(pkg, quiet = TRUE))) {
@@ -190,8 +197,9 @@ build_ravemanager <- function() {
 
 # Where a fake installation in the folder `tmp`, with its root called `name`,
 # has everything. On macOS one root has the programs and the files, as
-# /Applications/rave does; on Windows the files are the account's, in the
-# scratch home's %LOCALAPPDATA% and %APPDATA%. The fields:
+# /Applications/rave does, and so on Linux, as /opt/rave does, with the
+# account's own folders in the scratch home's ~/.local; on Windows the files are
+# the account's, in the scratch home's %LOCALAPPDATA% and %APPDATA%. The fields:
 # - root, build, lib, script (the `rave` to run): the programs
 # - bin: the folders `rave run` puts first on PATH
 # - files: the root of what RAVE writes (data/, UserPreferences/)
@@ -200,6 +208,7 @@ build_ravemanager <- function() {
 # - home, r_home (R's "~", where it reads .Rprofile), tmpdir, rlib, stub_bin
 #   (first on PATH), runtime (the profile's runtime folder)
 # - running: on Windows, the RAVEs the stand-in Rscript says run
+# NOTE: OS-specific
 fake_root_layout <- function(tmp, name, r_minor) {
   root <- file.path(tmp, name)
   home <- file.path(tmp, "scratch home")
@@ -232,11 +241,17 @@ fake_root_layout <- function(tmp, name, r_minor) {
     layout$script <- file.path(layout$build, "bin", "rave")
     layout$bin <- file.path(root, "bin")
     layout$files <- root
-    layout$profiles <- file.path(home, "Library", "Application Support", "RAVE", "profiles")
     layout$profile <- file.path(root, "profiles", "rave.dcf")
     layout$additions <- file.path(root, "profiles", "additions.dcf")
-    layout$logs <- file.path(home, "Library", "Logs", "RAVE")
-    layout$comments <- "~/Library/Application Support/RAVE/comments"
+    if (fake_root_linux()) {
+      layout$profiles <- file.path(home, ".local", "share", "RAVE", "profiles")
+      layout$logs <- file.path(home, ".local", "state", "RAVE", "Logs")
+      layout$comments <- "~/.local/share/RAVE/comments"
+    } else {
+      layout$profiles <- file.path(home, "Library", "Application Support", "RAVE", "profiles")
+      layout$logs <- file.path(home, "Library", "Logs", "RAVE")
+      layout$comments <- "~/Library/Application Support/RAVE/comments"
+    }
   }
   layout$lib <- file.path(layout$build, "library")
   layout
@@ -288,8 +303,10 @@ checkout_rave <- function(fx) {
 #   and ExternBin/pandoc/, all empty, and the bin folder(s) of the profile
 # - the installer's profile, from write_installer_profile(), with the runtime
 #   folder <tmp>/runtime/tmp-rave-cache-{user_md5}
-# On macOS ExternBin/conda/bin/python, the Python the launcher file runs, links
-# to the tests' Python (install_fake_rave()). The Python of RAVE's environment,
+# On macOS and Linux ExternBin/conda/bin/python, the Python the launcher file
+# runs, links to the tests' Python (install_fake_rave()). On Linux ExternBin/R
+# links to the folder of this R, as /opt/rave/ExternBin/R links to /usr/lib/R,
+# so the front finds its Rscript there. The Python of RAVE's environment,
 # Node.js and the pandoc program are not there; fake_root_python(),
 # fake_root_node() and fake_root_pandoc() add stand-ins.
 # Next to the root: a scratch home, temporary folder and RAVE_RLIB, and a
@@ -318,6 +335,10 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
   }
 
   running_minor <- identical(r_minor, fake_root_r_minor())
+  # NOTE: OS-specific
+  # The BUILD fields of this system, as .build_fields of
+  # installer/common/R/helpers.R has them: MiniforgeVersion everywhere but
+  # Linux, FrameworkDir and MinMacOS on macOS only
   write_build(file.path(fx$build, "BUILD"), c(list(
     BuildId = fx$build_id,
     Date = format(Sys.Date()),
@@ -333,10 +354,10 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     GistsCommit = "test",
     PandocVersion = "0",
     PythonVersion = "0",
-    MiniforgeVersion = "0",
     NodeVersion = "0",
     Templates = "cvs_avg35_inMNI152,fsaverage,N27"
-  ), if (!test_on_windows()) list(FrameworkDir = r_minor, MinMacOS = "14.0")))
+  ), if (!test_on_linux()) list(MiniforgeVersion = "0"),
+  if (!test_on_windows() && !test_on_linux()) list(FrameworkDir = r_minor, MinMacOS = "14.0")))
   install_fake_rave(fx)
 
   if ("ravemanager" %in% packages) {
@@ -354,6 +375,10 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
 
   if (!test_on_windows()) {
     file.symlink(basename(fx$build), file.path(fx$root, "current"))
+  }
+  # NOTE: OS-specific
+  if (fake_root_linux()) {
+    file.symlink(R.home(), file.path(fx$root, "ExternBin", "R"))
   }
   write_installer_profile(
     fx$profile, root = fx$root, files = fx$files, comments = fx$comments, bin = fx$bin,
@@ -468,9 +493,13 @@ fake_root_path <- function(fx) {
 # for its standard input. A run that takes more than `timeout` seconds is
 # stopped, with status 124; without a `timeout` of its own that is an error,
 # which names the programs that ran then (on Windows) and what it printed last.
+# With `terminal` (not on Windows), `rave` runs in a terminal (in_terminal.py),
+# and each element of `terminal` is typed, with Enter, when `rave` asks a
+# question ending in [I/s/c]; once none is left, the terminal's input ends.
+# What it printed then reads "\n" at the end of each line.
 run_rave <- function(fx, args = character(), env = character(),
-                     command = fx$script, timeout = 180, split = FALSE, stdin = "") {
-  res <- run_rave_within(fx, args, env, command, timeout, split, stdin)
+                     command = fx$script, timeout = 180, split = FALSE, stdin = "", terminal = NULL) {
+  res <- run_rave_within(fx, args, env, command, timeout, split, stdin, terminal)
   if (missing(timeout) && res$status == 124L) {
     printed <- strsplit(res$output, "\n", fixed = TRUE)[[1]]
     stop(paste(c(
@@ -482,7 +511,7 @@ run_rave <- function(fx, args = character(), env = character(),
   res
 }
 
-run_rave_within <- function(fx, args, env, command, timeout, split, stdin) {
+run_rave_within <- function(fx, args, env, command, timeout, split, stdin, terminal = NULL) {
   user <- Sys.info()[["user"]]
   vars <- c(
     home_vars(fx$home),
@@ -517,8 +546,11 @@ run_rave_within <- function(fx, args, env, command, timeout, split, stdin) {
   pid_file <- tempfile("pid-", tmpdir = fx$tmp)
   # A Python file (the checkout's rave-script.py) runs with the tests' Python
   words <- if (endsWith(tolower(command), ".py")) c(test_python(), command) else command
+  in_terminal <- if (!is.null(terminal)) {
+    c(test_python(), "-I", file.path(fake_root_state$installer, "..", "tests", "cli", "in_terminal.py"), terminal, "--")
+  }
   bash_args <- c(
-    "-c", shQuote('echo "$$" > "$0"; exec "$@"'), shQuote(pid_file),
+    "-c", shQuote('echo "$$" > "$0"; exec "$@"'), shQuote(pid_file), shQuote(in_terminal),
     "/usr/bin/env", "-i", shQuote(paste0(names(vars), "=", vars)),
     shQuote(words), shQuote(args)
   )
@@ -663,6 +695,7 @@ start_own_rscript <- function(args) {
   ), intern = TRUE))
 }
 
+# NOTE: OS-specific
 # A stand-in for a running RAVE: a process that sleeps, with
 # rave-pkg-start:<BuildId> among its arguments. It is stopped when the calling
 # test ends. `own_group` is for tests that stop it by process group (rave
@@ -677,12 +710,15 @@ start_fake_rave <- function(fx, env = parent.frame(), own_group = FALSE) {
     sleeper <- file.path(fx$tmp, "fake-rave.sh")
     writeLines(c("#!/bin/bash", sprintf('exec -a "sleep %s" /bin/sleep 300', marker)), sleeper)
     Sys.chmod(sleeper, "0755", use_umask = FALSE)
-    # With `own_group`, the process leads a process group of its own (job
-    # control), so stopping its group can't reach the test's own processes
+    # With `own_group`, the process leads a process group of its own (perl's
+    # setpgrp, as in start_own_rscript()), so stopping its group can't reach
+    # the test's own processes. Not `set -m`: without a terminal, dash
+    # (Ubuntu's /bin/sh) turns on no job control.
     pid <- as.integer(system(
       sprintf(
         "%s%s >/dev/null 2>&1 </dev/null & echo $!",
-        if (own_group) "set -m; " else "", shQuote(sleeper)
+        if (own_group) paste("/usr/bin/perl -e", shQuote("setpgrp(0,0); exec @ARGV"), "/bin/bash ") else "",
+        shQuote(sleeper)
       ),
       intern = TRUE
     ))
@@ -773,6 +809,11 @@ fake_root_foreign_library <- function(fx) {
 #   Python environment, or the library in FAKE_RSCRIPT_LIBRARY and the
 #   environment in FAKE_RSCRIPT_PYTHON when they are set (an empty
 #   FAKE_RSCRIPT_PYTHON: no Python);
+# - for the check of the Ubuntu packages that install and update make on Linux
+#   (a call of cli_system_requirements()) prints the answer in
+#   FAKE_RSCRIPT_SYSREQS, as R does, by default one with nothing missing (an
+#   empty FAKE_RSCRIPT_SYSREQS: no answer), and the default once the file named
+#   in FAKE_RSCRIPT_SYSREQS_DONE exists;
 # - prints `output` for every other call, when it is given;
 # - on Windows says which RAVEs run (a call of list_build_sessions()), those of
 #   start_fake_rave() and start_fake_rave_elsewhere(), and does not record that:

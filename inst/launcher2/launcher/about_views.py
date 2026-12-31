@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .auth import allowed_profile
 from .models import Fact, Profile, UserSettings
 from .rave import RaveError, rave_command
-from .system import open_folder, uninstall_hint
+from .system import NO_FILE_BROWSER, open_folder, uninstall_hint
 
 NO_BUILD = "The launcher has not read RAVE's build yet (rave info); it shows here once it has."
 NO_MODULE = "There is no module {ident}."
@@ -198,10 +198,13 @@ def module(request, ident):
     return JsonResponse({"html": render_to_string("launcher/_about_module.html", data)})
 
 
+# NOTE: OS-specific
 @require_POST
 def open_logs(request):
     """Open of Logs: the logs folder in the system's file browser (made when it
-    is missing), for the owner on this computer; not waited for (open_folder())."""
+    is missing), for the owner on this computer; not waited for (open_folder()).
+    Where no file browser can open it (Linux without a desktop), the answer
+    says where the folder is."""
     if not (request.user.is_superuser and _local(request)):
         return _error(ONLY_OWNER_HERE, 403)
     info = Fact.read("info")
@@ -213,5 +216,7 @@ def open_logs(request):
         os.makedirs(logs, exist_ok=True)
     except OSError as error:
         return _error(f"The logs folder cannot be made: {error}", 400)
-    open_folder(logs)
+    shown = open_folder(logs)
+    if shown:
+        return JsonResponse({"text": NO_FILE_BROWSER.format(what="The logs folder", path=shown)})
     return JsonResponse({"text": f"Opened {logs}."}, status=202)

@@ -22,7 +22,7 @@ rave_suggests <- c(
   "SparseM", "Rvcg", "visNetwork", "clustermq", "quantreg", "mvtnorm",
   "nloptr", "minqa", "lme4", "circular", "learnr", "RcppEigen", "zoo",
   "lmtest", "distill", "shinychat", "ellmer", "btw", "BH", "RcppDate",
-  "RcppTOML", "RcppArmadillo", "quarto", "httr", "plotly", "htmltools",
+  "RcppTOML", "RcppArmadillo", "httr", "plotly", "htmltools",
   "startup", "servr", "DT", "r3js", "svglite", "reshape2", "car", "emmeans", "lmerTest",
   "docopt", "withr", "yaml", "jsonlite", "processx", "httpuv", "ps", "R6",
   "rmarkdown")
@@ -38,6 +38,7 @@ rspm_install <- c("abind", "anytime", "askpass", "assertthat", "backports", "bas
 
 rspm_install_compile <- ""
 
+# NOTE: OS-specific
 get_os <- function() {
   if ("windows" %in% tolower(.Platform$OS.type)) {
     return("windows")
@@ -67,6 +68,24 @@ get_arch <- function() {
 }
 
 
+# NOTE: OS-specific
+# The fields of the Linux file /etc/os-release (`path` in tests), as a named
+# character vector such as c(ID = "ubuntu", VERSION_CODENAME = "noble"): one
+# for each line KEY=value, without the quotes around the value. Empty when
+# the file is missing, as on macOS and Windows.
+os_release <- function(path = "/etc/os-release") {
+  if (!file.exists(path)) {
+    return(character())
+  }
+  lines <- trimws(tryCatch(readLines(path, warn = FALSE), error = function(e) character()))
+  pattern <- "^([A-Za-z0-9_]+)=(.*)$"
+  lines <- lines[grepl(pattern, lines)]
+  values <- gsub("^[\"']|[\"']$", "", sub(pattern, "\\2", lines))
+  names(values) <- sub(pattern, "\\1", lines)
+  values
+}
+
+# NOTE: OS-specific
 get_mirror <- function(nightly = FALSE) {
 
   if (nightly) {
@@ -88,8 +107,18 @@ get_mirror <- function(nightly = FALSE) {
       mirrors[["RSPM"]] <- "https://packagemanager.posit.co/cran/latest"
     },
     "linux" = {
-      lsb <- getOption("ravemanager.os.release", default = NULL)
-      lsb <- lsb[lsb %in% c("opensuse153", "centos7", "centos8", "bionic", "focal", "jammy")]
+      # The codename of the Ubuntu release (noble for 24.04): the option
+      # ravemanager.os.release (any codename), else /etc/os-release on
+      # Ubuntu, else the release that sessionInfo() names
+      lsb <- as.character(getOption("ravemanager.os.release", default = NULL))
+      lsb <- lsb[!is.na(lsb) & nzchar(lsb)]
+      if (!length(lsb)) {
+        release <- os_release()
+        codename <- unname(release["VERSION_CODENAME"])
+        if (identical(unname(release["ID"]), "ubuntu") && !is.na(codename) && nzchar(codename)) {
+          lsb <- codename
+        }
+      }
       if (!length(lsb)) {
         info <- utils::sessionInfo()
         if (grepl("Ubuntu 22", info$running)) {

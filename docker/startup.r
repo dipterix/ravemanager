@@ -25,7 +25,6 @@ local({
       data = file.path(rave_root, "data", "data_dir"),
       raw = file.path(rave_root, "data", "raw_dir"),
       bids = file.path(rave_root, "data", "bids_dir")
-      # quarto = "/Applications/RStudio.app/Contents/Resources/app/quarto/bin/quarto"
     )
   )
 

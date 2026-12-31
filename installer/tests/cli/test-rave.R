@@ -13,7 +13,11 @@
 library(testthat)
 
 # ---- what `rave` says, which differs in a few words on Windows: there the
-# installation is this account's alone, and no RAVE runs while packages change
+# installation is this account's alone, and no RAVE runs while packages change.
+# Linux says "this computer" where macOS says "this Mac".
+
+# NOTE: OS-specific
+this_computer <- if (fake_root_linux()) "this computer" else "this Mac"
 
 # When this account cannot write to the installer's library
 message_admin <- function(fx, command) {
@@ -23,7 +27,7 @@ message_admin <- function(fx, command) {
     ))
   }
   paste(
-    "Changing RAVE's packages changes RAVE for every account on this Mac, so it",
+    "Changing RAVE's packages changes RAVE for every account on", paste0(this_computer, ", so it"),
     "needs an administrator. Ask an administrator to run:", command
   )
 }
@@ -31,7 +35,7 @@ message_done <- if (test_on_windows()) {
   "Done. RAVE now uses the updated packages."
 } else {
   paste(
-    "Done. Every account on this Mac now uses the updated packages; RAVE sessions",
+    "Done. Every account on", this_computer, "now uses the updated packages; RAVE sessions",
     "already open keep the old ones until restarted."
   )
 }
@@ -85,6 +89,11 @@ stop_calls <- function(rscript, seen = 0L) {
   calls <- fake_rscript_calls(rscript)
   calls <- calls[seq_along(calls) > seen]
   calls[vapply(calls, function(call) any(grepl("stop_build_sessions", call, fixed = TRUE)), NA)]
+}
+# The calls of the stand-in Rscript without those that ask which Ubuntu packages
+# the R packages need, which install and update make on Linux only
+without_requirements <- function(calls) {
+  calls[!vapply(calls, function(call) any(grepl("cli_system_requirements", call, fixed = TRUE)), NA)]
 }
 
 # A ~/.Rprofile that replaces ravemanager's validate_python() with a stand-in
@@ -286,9 +295,16 @@ test_that("start stops when R's minor isn't the build's", {
   res <- run_rave(fx, "start")
   expect_false(res$status == 0L)
   expect_match(res$output, "needs R 9.9", fixed = TRUE)
+  # NOTE: OS-specific
+  # On Linux R is the computer's, and each RAVE .deb is built for one R
+  fix <- if (fake_root_linux()) {
+    sprintf("Install the RAVE .deb built for R %s.", fake_root_r_minor())
+  } else {
+    "Run the RAVE installer again; it installs R 9.9."
+  }
   expect_match(res$output, sprintf(
-    "RAVE build %s needs R 9.9, but %s has R %s. Run the RAVE installer again; it installs R 9.9.",
-    fx$build_id, if (test_on_windows()) "its folder" else "this Mac", fake_root_r_minor()
+    "RAVE build %s needs R 9.9, but %s has R %s. %s",
+    fx$build_id, if (test_on_windows()) "its folder" else this_computer, fake_root_r_minor(), fix
   ), fixed = TRUE)
 })
 
@@ -309,11 +325,13 @@ test_that("the script stops when R isn't there", {
   res <- run_rave(fx, "start", env = c(RAVE_RSCRIPT = "/nonexistent"))
   expect_false(res$status == 0L)
   expect_match(res$output, "R is not installed", fixed = TRUE)
-  expect_match(
-    res$output,
-    sprintf("R is not installed. Run the RAVE installer again; it installs R %s.", fx$r_minor),
-    fixed = TRUE
-  )
+  # NOTE: OS-specific
+  fix <- if (fake_root_linux()) {
+    "Install the RAVE .deb again."
+  } else {
+    sprintf("Run the RAVE installer again; it installs R %s.", fx$r_minor)
+  }
+  expect_match(res$output, paste("R is not installed.", fix), fixed = TRUE)
 })
 
 test_that("configure python checks RAVE's Python and names its version and folder", {
@@ -395,7 +413,7 @@ test_that("a mixed install runs one R process with the names as arguments", {
   rscript <- fake_rscript(fx)
   res <- run_rave(fx, c("install", "r-a", "py-b", "pip-c", "r-d"), env = c(RAVE_RSCRIPT = rscript))
   expect_identical(res$status, 0L, info = res$output)
-  calls <- fake_rscript_calls(rscript)
+  calls <- without_requirements(fake_rscript_calls(rscript))
   # The R-minor probe, the targets probe, the install, and the recording
   expect_length(calls, 4L)
   expect_identical(calls[[3]][-(1:2)], c("names", "a", "py-b", "pip-c", "d"))
@@ -419,7 +437,7 @@ test_that("install py- without Python for RAVE fails with the Python message onl
   expect_identical(library_listing(fx), before)
 })
 
-test_that("install py- and pip- need a package name, and other names name all three prefixes", {
+test_that("install py- and pip- need a package name, and other names name the prefixes, on Linux without py-", {
   fx <- new_fake_root()
   rscript <- fake_rscript(fx)
   env <- c(RAVE_RSCRIPT = rscript)
@@ -430,9 +448,15 @@ test_that("install py- and pip- need a package name, and other names name all th
   }
   res <- run_rave(fx, c("install", "praise"), env = env)
   expect_identical(res$status, 1L, info = res$output)
-  expect_match(res$output, "r-praise", fixed = TRUE)
-  expect_match(res$output, "py-praise", fixed = TRUE)
-  expect_match(res$output, "pip-praise", fixed = TRUE)
+  # NOTE: OS-specific
+  # Linux's Python has no conda, so there the message offers r- and pip- only
+  if (fake_root_linux()) {
+    expect_identical(res$output, "Package names start with r- or pip-, as in r-praise or pip-praise.")
+  } else {
+    expect_match(res$output, "r-praise", fixed = TRUE)
+    expect_match(res$output, "py-praise", fixed = TRUE)
+    expect_match(res$output, "pip-praise", fixed = TRUE)
+  }
   expect_length(fake_rscript_calls(rscript), 0L)
 })
 
@@ -628,7 +652,14 @@ stand_in_content_functions <- function(fx) {
     ".swap('rpyANTs', 'ensure_template', function(...) .rec(.call_line('ensure_template', list(...))))",
     ".swap('ravepipeline', 'update_local_snippet', function(...) .rec(.call_line('update_local_snippet', list(...))))",
     ".swap('ravecore', 'install_subject', function(...) .rec(.call_line('install_subject', list(...))))",
-    ".swap('ravecore', 'install_openneuro', function(...) .rec(.call_line('install_openneuro', list(...))))"
+    ".swap('ravecore', 'install_openneuro', function(...) .rec(.call_line('install_openneuro', list(...))))",
+    # NOTE: OS-specific
+    # On Linux install and update first ask pak which Ubuntu packages are
+    # missing, which these tests leave out: nothing is
+    if (fake_root_linux()) paste0(
+      ".swap('ravemanager', 'cli_system_requirements', function(...) cat('{\"missing\": [], \"command\": \"\", ",
+      "\"by_package\": {}, \"rust\": false, \"note\": \"\"}\\n'))"
+    )
   ), file.path(fx$r_home, ".Rprofile"))
   c(RAVE_TEST_CALLS = calls, RAVE_TEST_LIBS = file.path(fx$tmp, "recorded libraries.txt"))
 }
@@ -750,8 +781,11 @@ test_that("snippets use-shared links the profile's snippet folder to the shared 
   writeLines("# mine", file.path(own, "mine.R"))
   kept <- function() list.files(cache, pattern = "^rave-gists-main[.]own-", full.names = TRUE)
   # R's own cache folder in the scratch home, which plain R uses too
+  # NOTE: OS-specific
   home_cache <- if (test_on_windows()) {
     file.path(fx$home, "AppData", "Local", "R", "cache")
+  } else if (fake_root_linux()) {
+    file.path(fx$home, ".cache")
   } else {
     file.path(fx$home, "Library", "Caches", "org.R-project.R")
   }
@@ -915,7 +949,13 @@ test_that("a program that the system does not start is named, and stops only a c
 
   res <- run_rave(fx, "start", env = c(RAVE_RSCRIPT = no_program(file.path(fx$tmp, "Rscript"))), split = TRUE)
   expect_identical(res$status, 1L, info = res$output)
-  expect_match(res$stderr, "R could not run. Run the RAVE installer again", fixed = TRUE)
+  # NOTE: OS-specific
+  broken <- if (fake_root_linux()) {
+    "R could not run. Reinstall it with `sudo apt install --reinstall r-base-core`."
+  } else {
+    "R could not run. Run the RAVE installer again"
+  }
+  expect_match(res$stderr, broken, fixed = TRUE)
   expect_no_match(res$stderr, "Traceback", fixed = TRUE)
 })
 
@@ -1297,7 +1337,7 @@ test_that("each command's R code starts with RAVE's library, and arguments reach
   res <- run_rave(fx, c("install", "r-praise", "r-foo"), env = env)
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$output, message_done, fixed = TRUE)
-  calls <- new_calls(0)
+  calls <- without_requirements(new_calls(0))
   expect_length(calls, 4)
   # The R-minor probe, the targets probe, then the install with the names as
   # arguments, then the record
@@ -1312,9 +1352,10 @@ test_that("each command's R code starts with RAVE's library, and arguments reach
   expect_true(any(grepl(sprintf('add_r_package(name, lib = "%s")', true_path(fx$lib)), lines, fixed = TRUE)))
   expect_identical(calls[[3]][-(1:2)], c("names", "praise", "foo"))
 
+  seen <- length(fake_rscript_calls(rscript))
   res <- run_rave(fx, c("start", "--port=8799", "--no-browser"), env = env)
   expect_identical(res$status, 0L, info = res$output)
-  calls <- new_calls(4)
+  calls <- new_calls(seen)
   expect_length(calls, 2)
   lines <- code_lines(calls[[2]])
   expect_identical(lines[[1]], libpaths_line(fx))
@@ -1322,9 +1363,10 @@ test_that("each command's R code starts with RAVE's library, and arguments reach
   expect_identical(lines[[length(lines)]], launcher)
   expect_identical(calls[[2]][-(1:2)], c("start", "--port=8799", "--no-browser"))
 
+  seen <- length(fake_rscript_calls(rscript))
   res <- run_rave(fx, "--version", env = env)
   expect_identical(res$status, 0L, info = res$output)
-  calls <- new_calls(6)
+  calls <- new_calls(seen)
   expect_length(calls, 2)
   expect_identical(code_lines(calls[[2]]), c(libpaths_line(fx), launcher))
   expect_identical(calls[[2]][-(1:2)], "--version")
@@ -1375,7 +1417,7 @@ test_that("after update, a marked ravemanager in R's library is refreshed; an un
 
   # update's R code, after the two probes: ravemanager first, then
   # update_rave() with the profile
-  calls <- fake_rscript_calls(rscript)
+  calls <- without_requirements(fake_rscript_calls(rscript))
   # then one that records the change, and a last one for the snippets
   expect_length(calls, 6)
   expect_true(any(grepl("write_updated_record", calls[[5]], fixed = TRUE)))
@@ -1915,7 +1957,7 @@ test_that("install records UPDATED and additions after success", {
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$output, message_done, fixed = TRUE)
 
-  calls <- fake_rscript_calls(rscript)
+  calls <- without_requirements(fake_rscript_calls(rscript))
   expect_length(calls, 4)
   code <- calls[[4]][[2]]
   lines <- strsplit(code, "\n", fixed = TRUE)[[1]]
@@ -2504,12 +2546,12 @@ test_that("rave profile vanilla --dry-run finds a RAVE in the account's own R li
   res <- run_rave(fx, c("profile", "vanilla", "--dry-run"), env = c(R_LIBS_USER = own))
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$output, paste("Found RAVE in the R library", true_path(own)), fixed = TRUE)
-  target <- file.path(gsub("/+", "/", fx$home), "Library", "Application Support", "RAVE", "profiles", "local.dcf")
+  target <- file.path(gsub("/+", "/", fx$profiles), "local.dcf")
   expect_match(res$output, paste("Would save", target), fixed = TRUE)
   expect_match(res$output, paste0("  paths/library: ", true_path(own)), fixed = TRUE)
   # The installer's own library is not taken for the account's
   expect_false(grepl(paste("Found RAVE in the R library", true_path(fx$lib)), res$output, fixed = TRUE))
-  expect_false(dir.exists(file.path(fx$home, "Library", "Application Support", "RAVE")))
+  expect_false(dir.exists(dirname(fx$profiles)))
 
   # Without a RAVE of the account's own in sight, the installer's library
   # alone is no vanilla RAVE... unless R's own library has one, which a test
@@ -2732,7 +2774,7 @@ front_says <- function(code) {
 }
 
 test_that("the front's usage differs on Windows only in what Windows has not", {
-  macos <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=False), end='')"))
+  macos <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=False, linux=False), end='')"))
   # The soft-retired bash script is compared only when it is tested
   if (tested_rave() == "bash") {
     script <- readLines(file.path(fake_root_state$installer, "retired", "rave"))
@@ -2742,7 +2784,7 @@ test_that("the front's usage differs on Windows only in what Windows has not", {
     expect_identical(macos, script[(first + 2L):(last - 1L)])
   }
 
-  windows <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=True), end='')"))
+  windows <- front_says(c("from rave_cli.messages import usage", "print(usage(windows=True, linux=False), end='')"))
   # A command's line begins after two spaces, and what it does follows after more
   commands <- function(lines) sub("  .*$", "", sub("^  ", "", grep("^  rave ", lines, value = TRUE)))
   expect_identical(setdiff(commands(macos), commands(windows)),
@@ -2854,4 +2896,564 @@ test_that("killing `rave start` on Windows ends R and what R started; a job goes
   both <- started()
   expect_true(script_process_alive(both[[2]]))
   expect_false(script_process_alive(both[[1]]))
+})
+
+test_that("long commands keep the computer awake only with RAVE_KEEP_AWAKE=1", {
+  # What the front's awake() makes of a command's words, twice in one process,
+  # and what it printed on standard error meanwhile. With `linux`, the front
+  # takes this system for Linux (on Linux it is), which only changes awake()'s
+  # branch: systemd-inhibit, found on `path`. The tests' Python is named, since
+  # `path` may not lead to it.
+  awake <- function(keep, linux = FALSE, path = Sys.getenv("PATH")) {
+    withr::with_envvar(c(RAVE_KEEP_AWAKE = keep, PATH = path, RAVE_TEST_PYTHON = test_python()), front_says(c(
+      "import contextlib, io",
+      "from rave_cli import system",
+      if (linux) "system.LINUX = True",
+      "said = io.StringIO()",
+      "with contextlib.redirect_stderr(said):",
+      "    first = system.awake(['long', 'command'])",
+      "    second = system.awake(['long', 'command'])",
+      "print(first)",
+      "print(second)",
+      "print(repr(said.getvalue()))"
+    )))
+  }
+  unchanged <- c(rep("['long', 'command']", 2L), "''")
+  expect_identical(awake(NA), unchanged)
+  expect_identical(awake("0"), unchanged)
+  if (test_on_windows()) {
+    # Windows keeps this process awake, and the command runs as it is
+    expect_identical(awake("1"), unchanged)
+    return(invisible())
+  }
+  # NOTE: OS-specific
+  if (!fake_root_linux()) {
+    expect_identical(awake("1"), c(rep("['/usr/bin/caffeinate', '-i', 'long', 'command']", 2L), "''"))
+  }
+
+  # Linux: systemd-inhibit, when a test call shows that the system allows it
+  folder <- temp_path("rave-inhibit-")
+  dir.create(folder)
+  withr::defer(unlink(folder, recursive = TRUE))
+  inhibit <- file.path(folder, "systemd-inhibit")
+  stand_in <- function(status) {
+    writeLines(c("#!/bin/sh", paste("exit", status)), inhibit)
+    Sys.chmod(inhibit, "0755", use_umask = FALSE)
+  }
+  path <- paste(folder, Sys.getenv("PATH"), sep = .Platform$path.sep)
+  stand_in(0)
+  expect_identical(awake(NA, linux = TRUE, path = path), unchanged)
+  expect_identical(awake("1", linux = TRUE, path = path), c(
+    rep(sprintf("['%s', '--what=idle:sleep', 'long', 'command']", inhibit), 2L), "''"
+  ))
+  # Refused, as for a program without a login session, or without the
+  # program: the command runs as it is, and the front says so once
+  refused <- c(rep("['long', 'command']", 2L),
+               "'The system refused keep-awake (it needs a login session), so the computer may sleep.\\n'")
+  stand_in(1)
+  expect_identical(awake("1", linux = TRUE, path = path), refused)
+  unlink(inhibit)
+  expect_identical(awake("1", linux = TRUE, path = folder), refused)
+})
+
+# NOTE: OS-specific
+# What install and update (`command`) say when pgrep, which looks for running
+# RAVEs on macOS and Linux, did not work; on Linux it names Ubuntu's package
+message_pgrep_failed <- function(command) {
+  paste0(
+    "rave ", command, ": could not find out whether RAVE is running, because pgrep did not work.",
+    if (fake_root_linux()) " pgrep comes with the Ubuntu package procps; install it with `sudo apt install procps`."
+  )
+}
+
+test_that("install and update stop when pgrep fails or is missing, and change nothing; with --ignore-running alone they warn and go on", {
+  skip_if(test_on_windows(), "R looks for running RAVEs on Windows")
+  skip_if(tested_rave() == "bash", "the soft-retired bash script goes on when pgrep fails")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  # The front runs pgrep by its name, so a stand-in first on PATH takes its
+  # place: it fails as pgrep does on an error (exit status 2, or 3 for an
+  # internal one), or a signal ends it (`end` is its last line)
+  pgrep <- file.path(fx$stub_bin, "pgrep")
+  stand_in <- function(end) {
+    writeLines(c("#!/bin/sh", "echo 'pgrep: a stand-in error' >&2", end), pgrep)
+    Sys.chmod(pgrep, "0755", use_umask = FALSE)
+  }
+  for (run in list(list("exit 2", c("install", "r-praise")), list("exit 2", "update"),
+                   list("exit 2", c("update", "--stop-running")),
+                   list("exit 3", c("install", "r-praise", "--stop-running", "--ignore-running")),
+                   list("kill -TERM $$", c("install", "r-praise")))) {
+    stand_in(run[[1]])
+    label <- paste(c(run[[2]], "with a pgrep that ends with", run[[1]]), collapse = " ")
+    res <- run_rave(fx, run[[2]], env = c(RAVE_RSCRIPT = rscript))
+    expect_identical(res$status, 1L, info = res$output, label = label)
+    expect_match(res$output, message_pgrep_failed(run[[2]][[1]]), fixed = TRUE, label = label)
+    expect_match(res$output, "pgrep: a stand-in error", fixed = TRUE, label = label)
+  }
+  # R only checked R's minor version and found the targets: it neither stopped
+  # a RAVE nor changed a package, and nothing was recorded
+  said <- unlist(fake_rscript_calls(rscript))
+  expect_false(any(grepl("stop_build_sessions|cli_system_requirements|available.packages|add_r_package|update_rave",
+                         said)))
+  expect_false(file.exists(file.path(fx$build, "UPDATED")))
+
+  # With --ignore-running and without --stop-running, the command goes on
+  # whether RAVE runs or not, so a pgrep that fails only gives a warning, on
+  # standard error; update reaches the same check as install
+  stand_in("exit 3")
+  for (args in list(c("install", "r-praise", "--ignore-running"), c("update", "--ignore-running"))) {
+    label <- paste(c(args, "with a pgrep that ends with exit 3"), collapse = " ")
+    warning_text <- paste(message_pgrep_failed(args[[1]]),
+                          sprintf("rave %s goes on, as --ignore-running asks.", args[[1]]))
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript), split = TRUE)
+    expect_identical(res$status, 0L, info = res$output, label = label)
+    expect_match(res$stderr, warning_text, fixed = TRUE, label = label)
+    expect_false(grepl(warning_text, res$stdout, fixed = TRUE), label = label)
+    expect_match(res$stderr, "pgrep: a stand-in error", fixed = TRUE, label = label)
+    expect_match(res$stdout, message_done, fixed = TRUE, label = label)
+  }
+  # install added r-praise and update ran update_rave(); no RAVE was stopped
+  said <- unlist(fake_rscript_calls(rscript))
+  expect_identical(sum(grepl("add_r_package", said, fixed = TRUE)), 1L)
+  expect_identical(sum(grepl("update_rave(", said, fixed = TRUE)), 1L)
+  expect_false(any(grepl("stop_build_sessions", said, fixed = TRUE)))
+
+  # Without pgrep on PATH, as on an Ubuntu without procps, the program does not
+  # start: the front's look for running RAVEs gives no answer (None), and says why
+  empty <- temp_path("rave-no-pgrep-")
+  dir.create(empty)
+  withr::defer(unlink(empty, recursive = TRUE))
+  said <- withr::with_envvar(c(PATH = empty, RAVE_TEST_PYTHON = test_python()), front_says(c(
+    "import contextlib, io",
+    "from rave_cli import system",
+    "class Rave:",
+    sprintf("    build_id = '%s'", fx$build_id),
+    "errors = io.StringIO()",
+    "with contextlib.redirect_stderr(errors):",
+    "    everyone, own = system.running_pids(Rave(), True), system.running_pids(Rave(), False)",
+    "print(everyone, own)",
+    "print(repr(errors.getvalue()))"
+  )))
+  expect_identical(said, c("None None", "'pgrep: No such file or directory\\npgrep: No such file or directory\\n'"))
+})
+
+# ---- Linux: the Ubuntu packages that R packages need --------------------------
+
+# What R's cli_system_requirements() answers when xml2 needs libxml2-dev, which
+# is not installed
+missing_xml2 <- paste0(
+  '{"missing": ["libxml2-dev"], "command": "sudo apt-get install -y libxml2-dev", ',
+  '"by_package": {"libxml2-dev": ["xml2"]}, "rust": false, "note": ""}'
+)
+# What the front says about it, and asks in a terminal
+said_missing_xml2 <- "The R packages need these Ubuntu packages, which are not installed:\n  libxml2-dev (for xml2)\n"
+asked_missing <- "Install them now with sudo (asks for your password), show the command, or continue? [I/s/c]"
+
+# A stand-in for sudo, first on PATH, that records each call in the file it
+# returns, as one line: its arguments, then "(tty)" when its standard input is a
+# terminal, where the real sudo asks for the password, or "(no-tty)". When it
+# `works`, it makes the file `done`, as if apt-get had installed the packages
+# (the stand-in Rscript then finds nothing missing), and exits 0; otherwise it
+# exits 1, as for a wrong password.
+fake_sudo <- function(fx, done, works = TRUE) {
+  log <- file.path(fx$tmp, "sudo calls.txt")
+  sudo <- file.path(fx$stub_bin, "sudo")
+  writeLines(c(
+    "#!/bin/sh",
+    "if [ -t 0 ]; then input=tty; else input=no-tty; fi",
+    sprintf('printf "%%s (%%s)\\n" "$*" "$input" >> %s', shQuote(log)),
+    if (works) c(sprintf(": > %s", shQuote(done)), "exit 0") else "exit 1"
+  ), sudo)
+  Sys.chmod(sudo, "0755", use_umask = FALSE)
+  log
+}
+
+sudo_calls <- function(log) {
+  if (file.exists(log)) readLines(log) else character()
+}
+
+# The calls of the stand-in Rscript after its first `seen` that hold `text`
+calls_with <- function(rscript, text, seen = 0L) {
+  calls <- fake_rscript_calls(rscript)
+  calls <- calls[seq_along(calls) > seen]
+  calls[vapply(calls, function(call) any(grepl(text, call, fixed = TRUE)), NA)]
+}
+
+test_that("on Linux, install asks in a terminal what to do about missing Ubuntu packages", {
+  skip_if_not(fake_root_linux(), "only Linux checks Ubuntu packages")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  done <- file.path(fx$tmp, "apt-get done")
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_SYSREQS = missing_xml2, FAKE_RSCRIPT_SYSREQS_DONE = done)
+
+  # Enter, the default answer: sudo installs them, the check finds nothing
+  # missing then, and the R packages are installed. sudo reads the terminal,
+  # where it asks for the password.
+  sudo <- fake_sudo(fx, done)
+  res <- run_rave(fx, c("install", "r-xml2"), env = env, terminal = "")
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, said_missing_xml2, fixed = TRUE)
+  expect_match(res$output, asked_missing, fixed = TRUE)
+  expect_identical(sudo_calls(sudo), "apt-get install -y libxml2-dev (tty)")
+  expect_match(res$output, message_done, fixed = TRUE)
+  asked <- calls_with(rscript, "cli_system_requirements")
+  expect_length(asked, 2L)
+  # The names reach R as arguments, without r-
+  expect_identical(asked[[1]][-(1:2)], c("packages", "xml2"))
+  expect_false(grepl("xml2", asked[[1]][[2]], fixed = TRUE))
+  expect_length(calls_with(rscript, "add_r_package"), 1L)
+
+  # "I", the default typed out: sudo fails, so the packages are still missing;
+  # nothing is installed
+  unlink(c(done, sudo))
+  sudo <- fake_sudo(fx, done, works = FALSE)
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, c("install", "r-xml2"), env = env, terminal = "I")
+  expect_identical(res$status, 1L, info = res$output)
+  expect_identical(sudo_calls(sudo), "apt-get install -y libxml2-dev (tty)")
+  expect_match(res$output, "Ask an administrator to run: sudo apt-get install -y libxml2-dev", fixed = TRUE)
+  expect_length(calls_with(rscript, "add_r_package", seen), 0L)
+
+  # "s", and the end of input: the command to run, then the RAVE command
+  # again; no sudo, nothing installed
+  unlink(sudo)
+  shown <- paste(
+    "Run this command, or ask an administrator to run it:", "  sudo apt-get install -y libxml2-dev",
+    "Then run rave install r-xml2 again.", sep = "\n"
+  )
+  for (answers in list("s", character())) {
+    seen <- length(fake_rscript_calls(rscript))
+    res <- run_rave(fx, c("install", "r-xml2"), env = env, terminal = answers)
+    expect_identical(res$status, 1L, info = res$output)
+    expect_match(res$output, shown, fixed = TRUE)
+    expect_identical(sudo_calls(sudo), character())
+    expect_length(calls_with(rscript, "add_r_package", seen), 0L)
+  }
+
+  # An answer it does not know asks again; "c" goes on without them
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, c("install", "r-xml2"), env = env, terminal = c("x", "c"))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_identical(count_matches(res$output, asked_missing), 2L)
+  expect_match(res$output, message_done, fixed = TRUE)
+  expect_length(calls_with(rscript, "add_r_package", seen), 1L)
+  expect_length(calls_with(rscript, "cli_system_requirements", seen), 1L)
+})
+
+test_that("on Linux, install and update without a terminal list the missing Ubuntu packages and go on", {
+  skip_if_not(fake_root_linux(), "only Linux checks Ubuntu packages")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  sudo <- fake_sudo(fx, file.path(fx$tmp, "apt-get done"))
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_SYSREQS = missing_xml2)
+  reported <- paste0(
+    said_missing_xml2, "To install them, an administrator can run: sudo apt-get install -y libxml2-dev\n",
+    "RAVE goes on without them; R packages that need them may fail to install."
+  )
+
+  res <- run_rave(fx, c("install", "r-xml2", "py-b"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, reported, fixed = TRUE)
+  expect_false(grepl("[I/s/c]", res$output, fixed = TRUE))
+  expect_match(res$output, message_done, fixed = TRUE)
+  # Only the R names are checked
+  asked <- calls_with(rscript, "cli_system_requirements")
+  expect_length(asked, 1L)
+  expect_identical(asked[[1]][-(1:2)], c("packages", "xml2"))
+
+  # update checks what update_rave() installs: no names; after the new
+  # ravemanager, before update_rave()
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, "update", env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, reported, fixed = TRUE)
+  calls <- fake_rscript_calls(rscript)[-seq_len(seen)]
+  steps <- vapply(calls, function(call) {
+    code <- call[[2]]
+    if (grepl("available.packages", code, fixed = TRUE)) "ravemanager"
+    else if (grepl("cli_system_requirements", code, fixed = TRUE)) "check"
+    else if (grepl("update_rave", code, fixed = TRUE)) "update_rave"
+    else ""
+  }, "")
+  expect_identical(steps[nzchar(steps)], c("ravemanager", "check", "update_rave"))
+  expect_identical(calls[[which(steps == "check")]][-(1:2)], "packages")
+  # Without a terminal, sudo never runs
+  expect_identical(sudo_calls(sudo), character())
+
+  # A Python package alone needs no check
+  seen <- length(fake_rscript_calls(rscript))
+  res <- run_rave(fx, c("install", "pip-c"), env = env)
+  expect_identical(res$status, 0L, info = res$output)
+  expect_length(calls_with(rscript, "cli_system_requirements", seen), 0L)
+})
+
+test_that("on Linux, the check says when Rust may be needed, passes on R's note, and goes on without an answer", {
+  skip_if_not(fake_root_linux(), "only Linux checks Ubuntu packages")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  answer <- paste0(
+    '{"missing": [], "command": "", "by_package": {}, "rust": true, ',
+    '"note": "pak could not look up the system requirements: no internet"}'
+  )
+  res <- run_rave(fx, c("install", "r-tomledit"), env = c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_SYSREQS = answer))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(res$output, paste(
+    "The R packages tomledit and yaml12 need Rust only when they must be compiled, and RAVE does not",
+    "install Rust."
+  ), fixed = TRUE)
+  expect_match(res$output, "pak could not look up the system requirements: no internet", fixed = TRUE)
+  expect_false(grepl("Ubuntu packages, which are not installed", res$output, fixed = TRUE))
+  expect_match(res$output, message_done, fixed = TRUE)
+
+  # No answer, as from a ravemanager older than the check
+  res <- run_rave(fx, c("install", "r-tomledit"), env = c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_SYSREQS = ""))
+  expect_identical(res$status, 0L, info = res$output)
+  expect_match(
+    res$output,
+    "Could not find out which Ubuntu packages the R packages need, so RAVE goes on without checking.",
+    fixed = TRUE
+  )
+  expect_match(res$output, message_done, fixed = TRUE)
+})
+
+test_that("on macOS and Windows, install and update never check Ubuntu packages", {
+  skip_if(fake_root_linux(), "Linux checks them")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  env <- c(RAVE_RSCRIPT = rscript, FAKE_RSCRIPT_SYSREQS = missing_xml2)
+  for (args in list(c("install", "r-xml2"), "update")) {
+    res <- run_rave(fx, args, env = env)
+    expect_identical(res$status, 0L, info = res$output)
+    expect_false(grepl("Ubuntu", res$output, fixed = TRUE), label = paste(args, collapse = " "))
+  }
+  expect_length(calls_with(rscript, "cli_system_requirements"), 0L)
+})
+
+# ---- rave service: launcher 2 as a service of the account (Linux) -------------
+
+test_that("rave service says it is for Linux on macOS and Windows, and starts no R", {
+  skip_if(fake_root_linux(), "rave service is for Linux")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  for (args in list("service", c("service", "status"), c("service", "enable", "--port", "8080"),
+                    c("service", "--help"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript), split = TRUE)
+    label <- paste(args, collapse = " ")
+    expect_identical(res$status, 1L, label = label)
+    expect_identical(res$stdout, "", label = label)
+    expect_identical(res$stderr, "rave service is for Linux.\n", label = label)
+  }
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("rave service refuses to run under sudo, and runs nothing", {
+  skip_if_not(fake_root_linux(), "rave service is for Linux")
+  fx <- new_fake_root()
+  rscript <- fake_rscript(fx)
+  # Stand-ins for systemd's programs, first on PATH, that record each call
+  ran <- file.path(fx$tmp, "systemd calls.txt")
+  for (program in c("systemctl", "loginctl", "journalctl")) {
+    writeLines(c("#!/bin/sh", sprintf('echo "%s $*" >> %s', program, shQuote(ran))), file.path(fx$stub_bin, program))
+    Sys.chmod(file.path(fx$stub_bin, program), "0755", use_umask = FALSE)
+  }
+  for (args in list(c("service", "enable"), c("service", "enable", "--port", "8080"), c("service", "status"),
+                    c("service", "restart"), c("service", "disable"), c("service", "log"))) {
+    res <- run_rave(fx, args, env = c(RAVE_RSCRIPT = rscript, SUDO_USER = "someone"))
+    label <- paste(args, collapse = " ")
+    expect_identical(res$status, 1L, info = res$output, label = label)
+    expect_match(res$output, paste(
+      "rave service turns on the RAVE launcher of your own account, so it doesn't run as root or under sudo.",
+      "Run it without sudo: rave", label
+    ), fixed = TRUE, label = label)
+    expect_match(res$output, "sudo loginctl enable-linger <account>", fixed = TRUE, label = label)
+  }
+  expect_false(file.exists(ran))
+  expect_length(fake_rscript_calls(rscript), 0L)
+})
+
+test_that("rave service enable writes --port and --host into the launcher's settings, and restarts a running service only for a change", {
+  skip_if(test_on_windows(), "rave service is for Linux, and the stand-ins for systemd's programs are shell scripts")
+  skip_if(identical(unname(Sys.info()[["effective_user"]]), "root"), "rave service does not run as root")
+  # The front's own code runs with system.LINUX set (on Linux it is), which
+  # lets rave service run, and with a scratch home: the launcher's settings are
+  # ~/.local/share/RAVE/launcher2/settings.dcf there, and the record of the
+  # running launcher ~/.local/state/RAVE/Logs/Launcher/launcher.dcf
+  folder <- temp_path("rave-service-")
+  home <- file.path(folder, "home")
+  bin <- file.path(folder, "bin")
+  runtime <- file.path(folder, "runtime")
+  for (each in c(home, bin, runtime)) dir.create(each, recursive = TRUE)
+  withr::defer(unlink(folder, recursive = TRUE))
+  # The account's service manager answers at the file bus of its runtime folder
+  file.create(file.path(runtime, "bus"))
+  settings <- file.path(home, ".local", "share", "RAVE", "launcher2", "settings.dcf")
+  record <- file.path(home, ".local", "state", "RAVE", "Logs", "Launcher", "launcher.dcf")
+  dir.create(dirname(settings), recursive = TRUE)
+  dir.create(dirname(record), recursive = TRUE)
+  # The service's main process, R, wrote the record
+  writeLines(c("Pid: 4242", "Port: 8080", "URL: http://127.0.0.1:8080/"), record)
+
+  # Stand-ins for systemd's programs, first on PATH, that record each call.
+  # systemctl gives the state in the file `state` as the service's, and enable
+  # --now and restart make it "active"; loginctl says lingering is on.
+  ran <- file.path(folder, "systemd calls.txt")
+  state <- file.path(folder, "state.txt")
+  writeLines(c(
+    "#!/bin/sh",
+    sprintf('echo "systemctl $*" >> %s', shQuote(ran)),
+    'case " $* " in',
+    sprintf('  *" show "*) echo "ActiveState=$(cat %s)"; echo UnitFileState=enabled; echo MainPID=4242 ;;',
+            shQuote(state)),
+    sprintf('  *" enable --now "* | *" restart "*) echo active > %s ;;', shQuote(state)),
+    "esac"
+  ), file.path(bin, "systemctl"))
+  writeLines(c("#!/bin/sh", sprintf('echo "loginctl $*" >> %s', shQuote(ran)), "echo yes"), file.path(bin, "loginctl"))
+  Sys.chmod(file.path(bin, c("systemctl", "loginctl")), "0755", use_umask = FALSE)
+
+  # Runs `rave service <words>` in the front's code, with a stand-in for the
+  # installation, whose check passes. Returns what it printed, standard error
+  # included, and then its exit status.
+  service <- function(...) {
+    vars <- c(home_vars(home), PATH = paste(bin, Sys.getenv("PATH"), sep = .Platform$path.sep),
+              XDG_RUNTIME_DIR = runtime, SUDO_USER = NA, RAVE_TEST_PYTHON = test_python())
+    withr::with_envvar(vars, front_says(c(
+      "from rave_cli import service, system",
+      "system.LINUX = True",
+      "sys.stderr = sys.stdout",
+      "class Rave:",
+      "    profile, given, footer_follows = '', 'service', False",
+      "    def check(self): pass",
+      "try:",
+      sprintf("    service.main(Rave(), %s)", paste(encodeString(c(...), quote = "'"), collapse = ", ")),
+      "    status = 0",
+      "except SystemExit as end:",
+      "    status = end.code",
+      "print('exit status', status)"
+    )))
+  }
+  calls <- function() if (file.exists(ran)) readLines(ran) else character()
+  # What the stand-ins did after their first `seen` calls, without the
+  # questions about the service's state and about lingering
+  actions <- function(seen) {
+    done <- calls()
+    done <- done[seq_along(done) > seen]
+    done[!grepl("^(systemctl --user show|loginctl show-user) ", done)]
+  }
+  systemctl <- function(...) paste("systemctl --user", c(...))
+  started <- systemctl("daemon-reload", "reset-failed rave-launcher.service", "enable --now rave-launcher.service")
+  restarted <- c(started, systemctl("restart rave-launcher.service"))
+  runs_at <- "The RAVE launcher runs at http://127.0.0.1:8080/"
+  # The settings as they are, given an old time, so that a rewrite shows
+  old_time <- as.POSIXct("2020-01-02 03:04:05", tz = "UTC")
+  mark <- function() {
+    Sys.setFileTime(settings, old_time)
+    readLines(settings)
+  }
+  rewritten <- function() file.mtime(settings) != old_time
+
+  # Port has a continuation line, and a second line further down, which the
+  # launcher takes
+  given <- c(
+    "# The launcher's settings",
+    "Name: Lab launcher",
+    "SecretKey: not-a-real-key",
+    "",
+    "Port: 9000",
+    "  9001",
+    "AllowedHosts: rave.example.org,",
+    "  10.0.0.5",
+    "# Port again",
+    "Port: 9002",
+    "SessionLimit: 6"
+  )
+  writeLines(given, settings)
+  writeLines("active", state)
+
+  # Values the launcher cannot use stop the command before anything runs, and
+  # the settings stay as they were, also when another value was good
+  refused_port <- "rave service: --port must be a number from 1024 to 65535."
+  refused_host <- "rave service: --host must be an IP address, such as 127.0.0.1 or 0.0.0.0."
+  before <- mark()
+  for (words in list(c("--port", "1023"), c("--port", "65536"), "--port=80a0", c("--host", "localhost"),
+                     c("--port", "8080", "--host", "localhost"))) {
+    label <- paste(words, collapse = " ")
+    expect_identical(service("enable", words), c(if (grepl("host", label)) refused_host else refused_port,
+                                                 "exit status 1"), label = label)
+  }
+  # So do an option without its value and a word that enable does not take,
+  # which gets the usage
+  expect_identical(service("enable", "--port"), c("rave service: --port needs a number after it.", "exit status 1"))
+  expect_identical(service("enable", "--host"), c("rave service: --host needs an address after it.", "exit status 1"))
+  said <- service("enable", "--bogus")
+  expect_identical(said[[1]], "RAVE command-line interface (RAVE installer)")
+  expect_identical(said[[length(said)]], "exit status 1")
+  expect_identical(readLines(settings), before)
+  expect_false(rewritten())
+  expect_identical(calls(), character())
+
+  # A new port while the service runs: the field's first line gets it, its
+  # continuation line and its second line go, all else stays, and the service
+  # restarts
+  said <- service("enable", "--port", "8080")
+  expect_identical(said, c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), c(given[1:4], "Port: 8080", given[7:9], "SessionLimit: 6"))
+  expect_identical(actions(0L), restarted)
+
+  # The same port again, also as --port=<number>: nothing is written, and the
+  # service does not restart
+  before <- mark()
+  seen <- length(calls())
+  expect_identical(service("enable", "--port=8080"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), before)
+  expect_false(rewritten())
+  expect_identical(actions(seen), started)
+
+  # A host that is not there yet goes at the end, as the short form of the
+  # address
+  seen <- length(calls())
+  expect_identical(service("enable", "--host", "0:0:0:0:0:0:0:1", "--port", "8081"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), c(given[1:4], "Port: 8081", given[7:9], "SessionLimit: 6", "Host: ::1"))
+  expect_identical(actions(seen), restarted)
+  # The same address in its short form is no change
+  before <- mark()
+  seen <- length(calls())
+  expect_identical(service("enable", "--host", "::1"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), before)
+  expect_false(rewritten())
+  expect_identical(actions(seen), started)
+
+  # A service that does not run starts with the new value: no restart
+  writeLines("inactive", state)
+  seen <- length(calls())
+  expect_identical(service("enable", "--port", "8082"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), c(given[1:4], "Port: 8082", given[7:9], "SessionLimit: 6", "Host: ::1"))
+  expect_identical(actions(seen), started)
+
+  # Without settings, a file with the new value is made
+  unlink(dirname(settings), recursive = TRUE)
+  expect_identical(service("enable", "--port", "8083"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), "Port: 8083")
+
+  # Fields whose first line has the value given, but which have a
+  # continuation line: the launcher reads the two lines as one value, which
+  # it cannot use, so each field is written again without that line, and the
+  # running service restarts
+  writeLines(c("Port: 8084", "  9001", "Host: ::1", "\t0.0.0.0"), settings)
+  writeLines("active", state)
+  seen <- length(calls())
+  expect_identical(service("enable", "--port", "8084", "--host", "::1"), c(runs_at, "exit status 0"))
+  expect_identical(readLines(settings), c("Port: 8084", "Host: ::1"))
+  expect_identical(actions(seen), restarted)
+
+  # Other computers reach the launcher only at a Host that it can use: with a
+  # continuation line it listens on 127.0.0.1 instead, and no other address
+  # is printed
+  writeLines(c("Host: 0.0.0.0", "  10.0.0.5"), settings)
+  expect_identical(service("enable"), c(runs_at, "exit status 0"))
+  writeLines("Host: 0.0.0.0", settings)
+  said <- service("enable")
+  expect_length(said, 3L)
+  expect_identical(said[[1]], runs_at)
+  expect_match(said[[2]], "^Other computers reach it at http://[^/]+:8080/$")
+  expect_identical(said[[3]], "exit status 0")
 })

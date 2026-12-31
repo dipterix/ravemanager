@@ -1,0 +1,197 @@
+#!/bin/sh
+# NOTE: OS-specific
+# The postinst of the RAVE .deb (Decisions 10, 11 and 12). dpkg runs it as root:
+#   postinst configure [<last configured version>]     after it unpacked RAVE
+#   postinst abort-upgrade | abort-remove | abort-deconfigure ...   dpkg gives up
+# On configure, the steps 1-4, 8 and 9 of the macOS postinstall
+# (installer/macos/scripts/build/postinstall), with GNU commands:
+#   1. /opt/rave and profiles/ are admin-controlled; data/{data_dir,raw_dir,
+#      bids_dir} are made writable by every account when they are missing
+#      (folders already there keep their owner, mode and contents)
+#   2. the build, UserPreferences, ExternBin and site-library are
+#      admin-controlled, then all of UserPreferences/shared (the pipelines,
+#      templates and snippets, and users/, where each account's own RAVE
+#      settings go) is made writable by every account. This runs at every
+#      configure, because dpkg resets the owner and mode of each file it
+#      replaces.
+#   3. current, a link in the .deb, must lead to a build: r<x.y> with BUILD
+#   4. profiles/rave.dcf is copied from the build's profile.dcf when missing;
+#      otherwise ravemanager adds the fields it lacks, and if that fails, the
+#      file stays as it was
+#   8. the build's record of changes, <build>/UPDATED, is written by the
+#      build's ravemanager (who: root, change: RAVE installer <BuildId>)
+#   9. the other builds are removed: folders r<a.b> beside the build that hold
+#      BUILD or UPDATED, such as what an upgrade to another R minor leaves
+# Then every running systemd user manager reads the unit files again, and the
+# launchers that the preinst stopped start again. The links /usr/bin/rave,
+# /opt/rave/bin/* and /usr/lib/R/site-library/ravemanager are in the .deb.
+# Only what RAVE cannot start without fails the configure (exit 1): the build,
+# the root, and the profile when there is none. The stopped launchers then
+# stay stopped until a configure succeeds (sudo dpkg --configure -a). Any
+# other step that goes wrong is logged, and the configure goes on.
+#
+# Admin-controlled (Decision 10): owner root, group sudo, group-writable, and
+# a default ACL on every folder that gives the group sudo write access to
+# what is made in it later, so that what one administrator makes (for example
+# with `rave update`) stays changeable by the others. Writable by every
+# account: readable and writable by everyone, and a default ACL on every
+# folder that makes what is made in it later writable by everyone too.
+set -u
+SCRIPT=postinst
+ACTION=${1:-}
+
+# @COMMON@
+
+RSCRIPT=/usr/bin/Rscript
+
+# A folder RAVE's administrators control: made when missing, then owner
+# root:sudo, mode 775 and the default ACL for the group sudo
+admin_folder() {
+  mkdir -p "$1" && chown root:sudo "$1" && chmod 775 "$1" && setfacl -m d:g:sudo:rwx "$1"
+}
+
+# A tree RAVE's administrators control: owner root:sudo and group-writable
+# throughout, and the default ACL for the group sudo on every folder. Links
+# are never followed: chown -R and find without -L, and chmod -R skips them.
+admin_tree() {
+  [ -d "$1" ] || return 0
+  chown -R root:sudo "$1" && chmod -R g+w "$1" &&
+    find "$1" -type d -exec setfacl -m d:g:sudo:rwx {} +
+}
+
+# A tree every account can write in: readable and writable by everyone
+# throughout, and a default ACL on every folder that makes new files and
+# folders in it writable by everyone (Linux has no group of every account,
+# as macOS has staff)
+everyone_tree() {
+  [ -d "$1" ] || return 0
+  chmod -R a+rwX "$1" &&
+    find "$1" -type d -exec setfacl -m d:u::rwx,d:g::rwx,d:o::rwx {} +
+}
+
+# A field of the build's BUILD file (DCF, one record), or nothing
+build_field() {
+  sed -n "s/^$1:[[:space:]]*//p" "$BUILD/BUILD" | head -n 1 | sed 's/[[:space:]]*$//'
+}
+
+configure() {
+  local name folder tree shared profile template new_profile said other
+
+  # ---- 3. current leads to the build (checked first: every step needs it)
+  [ -L "$ROOT/current" ] || fail "$ROOT/current is missing: the package is incomplete."
+  name=$(readlink "$ROOT/current")
+  printf '%s\n' "$name" | grep -Eq '^r[0-9]+[.][0-9]+$' ||
+    fail "$ROOT/current leads to $name, not to a build r<x.y>."
+  BUILD="$ROOT/$name"
+  [ -f "$BUILD/BUILD" ] || fail "The build is incomplete: $BUILD/BUILD is missing."
+  BUILD_ID=$(build_field BuildId)
+  [ -n "$BUILD_ID" ] || fail "The build is incomplete: $BUILD/BUILD has no BuildId."
+  log "build $BUILD_ID in $BUILD ($ROOT/current -> $name)"
+
+  # ---- 1. The root, profiles and the subject data folders
+  admin_folder "$ROOT" || fail "Cannot set up $ROOT."
+  admin_folder "$ROOT/profiles" || fail "Cannot set up $ROOT/profiles."
+  if [ ! -d "$ROOT/data" ]; then
+    admin_folder "$ROOT/data" || log "cannot set up $ROOT/data"
+  fi
+  for folder in data_dir raw_dir bids_dir; do
+    folder="$ROOT/data/$folder"
+    if [ -e "$folder" ] || [ -L "$folder" ]; then
+      continue
+    fi
+    if mkdir -p "$folder" && everyone_tree "$folder"; then
+      log "made $folder, writable by every account"
+    else
+      log "cannot make $folder, writable by every account"
+    fi
+  done
+
+  # ---- 2. Access
+  shared="$ROOT/UserPreferences/shared"
+  mkdir -p "$shared/data/R/threeBrain" "$shared/users" || log "cannot make the folders of $shared"
+  for tree in "$BUILD" "$ROOT/UserPreferences" "$ROOT/ExternBin" "$ROOT/site-library"; do
+    admin_tree "$tree" || log "cannot make $tree admin-controlled"
+  done
+  if everyone_tree "$shared"; then
+    log "$shared is writable by every account"
+  else
+    log "cannot make $shared writable by every account"
+  fi
+
+  # ---- 4. The profile
+  profile="$ROOT/profiles/rave.dcf"
+  template="$BUILD/profile.dcf"
+  [ -f "$template" ] || fail "The build is incomplete: $template is missing."
+  if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
+    new_profile="$profile.new-$$"
+    if cp "$template" "$new_profile" && chown root:sudo "$new_profile" && chmod 664 "$new_profile" &&
+      mv -f "$new_profile" "$profile"; then
+      log "made $profile from $template"
+    else
+      rm -f "$new_profile"
+      fail "Cannot make $profile."
+    fi
+  else
+    # merge_profile_fields() never changes a value that is there, and leaves
+    # the file as it was when anything goes wrong
+    if said=$("$RSCRIPT" --vanilla -e '
+args <- commandArgs(TRUE)
+ns <- loadNamespace("ravemanager", lib.loc = args[[1]])
+added <- ns$merge_profile_fields(args[[2]], args[[3]])
+cat(if (length(added)) paste("added", paste(added, collapse = ", ")) else "it has every field", "\n")' \
+      "$BUILD/library" "$template" "$profile" 2>&1); then
+      log "kept $profile; $(printf '%s' "$said" | tail -n 1)"
+    else
+      log "kept $profile as it was: the fields it lacks could not be added. R said: $said"
+    fi
+  fi
+
+  # ---- 8. UPDATED: the build's library only, R's own, nothing of the site.
+  # Administrators rewrite it later (rave install, rave update).
+  if said=$("$RSCRIPT" --vanilla -e '
+args <- commandArgs(TRUE)
+.libPaths(args[[1]], include.site = FALSE)
+ravemanager:::write_updated_record(args[[2]], paste("RAVE installer", args[[3]]), user = "root")' \
+    "$BUILD/library" "$BUILD" "$BUILD_ID" 2>&1) &&
+    [ -f "$BUILD/UPDATED" ] && chown root:sudo "$BUILD/UPDATED" && chmod 664 "$BUILD/UPDATED"; then
+    log "wrote $BUILD/UPDATED"
+  else
+    log "cannot write $BUILD/UPDATED. R said: $said"
+  fi
+
+  # ---- 9. Other builds
+  for other in "$ROOT"/r*; do
+    [ "$other" != "$BUILD" ] || continue
+    printf '%s\n' "${other##*/}" | grep -Eq '^r[0-9]+[.][0-9]+$' || continue
+    [ -d "$other" ] && [ ! -L "$other" ] || continue
+    [ -f "$other/BUILD" ] || [ -f "$other/UPDATED" ] || continue
+    if rm -rf "$other"; then
+      log "removed the build for another R minor: $other"
+    else
+      log "cannot remove the build for another R minor: $other"
+    fi
+  done
+}
+
+# Makes every running systemd user manager read the unit files again, so that
+# it knows the launcher's unit file as this version installed it
+reload_managers() {
+  local account
+  for account in $(running_accounts); do
+    user_systemctl "$account" daemon-reload > /dev/null 2>&1 || log "could not reload the user manager of $account"
+  done
+}
+
+log "start (${2:-})"
+case "$ACTION" in
+  configure)
+    configure
+    reload_managers
+    start_remembered
+    log "done"
+    ;;
+  abort-upgrade | abort-remove | abort-deconfigure)
+    start_remembered
+    ;;
+esac
+exit 0

@@ -63,12 +63,24 @@ vanilla_world <- function(ravemanager = TRUE, rave = TRUE) {
     profiles <- file.path(roaming, "RAVE", "profiles")
   } else {
     library <- file.path(home, "Library", "R", "arm64", "4.6", "library")
-    own <- c(
-      data = file.path(home, "Library", "Application Support", "org.R-project.R"),
-      config = file.path(home, "Library", "Preferences", "org.R-project.R"),
-      cache = file.path(home, "Library", "Caches", "org.R-project.R")
-    )
-    profiles <- file.path(home, "Library", "Application Support", "RAVE", "profiles")
+    # NOTE: OS-specific
+    # R's own folders, as tools::R_user_dir() has them without R/<package>: the
+    # XDG folders on Linux
+    own <- if (test_on_linux()) {
+      c(data = file.path(home, ".local", "share"), config = file.path(home, ".config"),
+        cache = file.path(home, ".cache"))
+    } else {
+      c(
+        data = file.path(home, "Library", "Application Support", "org.R-project.R"),
+        config = file.path(home, "Library", "Preferences", "org.R-project.R"),
+        cache = file.path(home, "Library", "Caches", "org.R-project.R")
+      )
+    }
+    profiles <- if (test_on_linux()) {
+      file.path(home, ".local", "share", "RAVE", "profiles")
+    } else {
+      file.path(home, "Library", "Application Support", "RAVE", "profiles")
+    }
   }
   dir.create(library, recursive = TRUE)
   if (rave) fake_package(library, "rave")
@@ -557,6 +569,30 @@ test_that("copy_tree() copies a folder or a file under a temporary name, and rep
   expect_identical(sort(list.files(dirname(to), all.files = TRUE, no.. = TRUE)), c("bert", "linked", "one.json"))
 })
 
+test_that("on Linux copy_tree() copies with cp -RH at once, since GNU cp has no -c", {
+  skip_if(test_on_windows(), "Windows copies without cp")
+  world <- vanilla_world()
+  from <- fake_brain(file.path(world$base, "from"), "bert")
+  asked <- file.path(world$base, "asked")
+  # A cp that writes its flags down, refuses -c as GNU cp does, and copies with /bin/cp
+  cp <- file.path(world$base, "fake-cp")
+  writeLines(c(
+    "#!/bin/sh",
+    sprintf("printf '%%s\\n' \"$1\" >> '%s'", asked),
+    'if [ "$1" = "-RHc" ]; then exit 1; fi',
+    'exec /bin/cp "$@"'
+  ), cp)
+  Sys.chmod(cp, "0755", use_umask = FALSE)
+  to <- file.path(world$base, "to", "bert")
+  expect_identical(as_linux(ravemanager:::copy_tree(from, to, cp = cp)), "")
+  expect_identical(readLines(file.path(to, "mri", "T1.mgz")), "bert")
+  expect_identical(readLines(asked), "-RH")
+  # macOS tries the clone first, then the plain copy
+  unlink(asked)
+  expect_identical(as_macos(ravemanager:::copy_tree(from, file.path(world$base, "to", "bert2"), cp = cp)), "")
+  expect_identical(readLines(asked), c("-RHc", "-RH"))
+})
+
 test_that("copy_tree() gives up when the time is over, and leaves nothing half-made", {
   world <- vanilla_world()
   from <- fake_brain(file.path(world$base, "from"), "bert")
@@ -696,7 +732,6 @@ test_that("half-made copies of an hour ago are removed, newer ones and other fil
 
 test_that("plain_r_facts() asks a plain R of the account, without the folders a profile gave", {
   skip_on_cran()
-  skip_if_not(test_on_windows() || identical(Sys.info()[["sysname"]], "Darwin"), "R's own folders are elsewhere on Linux")
   world <- vanilla_world()
   given <- file.path(world$base, "profile data")
   dir.create(given)
@@ -707,7 +742,10 @@ test_that("plain_r_facts() asks a plain R of the account, without the folders a 
     R_USER_DATA_DIR = given, RAVE_PROFILE_R_USER_DATA_DIR = given,
     # The account's own setting, which no profile gave
     R_USER_CACHE_DIR = file.path(world$base, "my cache"), RAVE_PROFILE_R_USER_CACHE_DIR = NA,
-    R_USER_CONFIG_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA
+    R_USER_CONFIG_DIR = NA, RAVE_PROFILE_R_USER_CONFIG_DIR = NA,
+    # R's own folders follow these variables when they are set
+    # (tools::R_user_dir()); the test expects R's defaults
+    XDG_DATA_HOME = NA, XDG_CONFIG_HOME = NA, XDG_CACHE_HOME = NA
   )
   facts <- ravemanager:::plain_r_facts()
   expect_identical(names(facts), c("lib_paths", "data", "config", "cache"))

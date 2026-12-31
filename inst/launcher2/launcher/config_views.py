@@ -40,7 +40,7 @@ from .models import SESSION_BUSY, Profile, Session, UserSettings
 from .net import normal_address
 from .permissions import Rights
 from .rave import RaveError, rave_command
-from .system import can_replace_loaded_packages
+from .system import can_replace_loaded_packages, python_sources
 
 # The cards whose content comes from `rave`: the permission item each shows,
 # and whether it is about the chosen profile
@@ -75,7 +75,11 @@ CHANGES_PACKAGES = ("install_r", "install_python", "reinstall", "update_rave")
 # request, and the option `rave job start` gets for it
 RUNNING_OPTIONS = {"stop": "--stop-running", "ignore": "--ignore-running"}
 RUNNING_CHOICE = "Choose what to do about the RAVE sessions that run: stop them, or go on."
+# How Install Python packages installs (the field `via`): the prefix of the
+# names for `rave install`; python_sources() says which this installation has
 VIA = {"conda": "py-", "pip": "pip-"}
+NO_CONDA = ("This RAVE installation has no conda. Install Python packages from PyPI "
+            "with rave install pip-<name>.")
 INSTALL_NAME = re.compile(r"(r|py|pip)-\S+")
 # a template's name starts with a letter: the other folders of the templates'
 # folder (__MACOSX from an unzipped archive, .DS_Store) are not templates
@@ -238,7 +242,12 @@ def _r(rave, path):
 
 
 def _python(rave, path):
-    return _packages(_object(rave, [*_profile_words(path), "package", "list", "--python", "--json"]))
+    """The Python packages card: the packages, and `sources`, how the card's
+    form may install (python_sources(), the first chosen)."""
+    listed = _packages(_object(rave, [*_profile_words(path), "package", "list", "--python",
+                                      "--json"]))
+    listed["sources"] = list(python_sources())
+    return listed
 
 
 READERS = {"subjects": _subjects, "snippets": _snippets, "templates": _templates,
@@ -295,6 +304,7 @@ def _subject_job(source):
     return ["--type=add_subject", "--method=native", _value(source, "what", "The subject")]
 
 
+# NOTE: OS-specific
 def running_choices(system: str | None = None) -> list[str]:
     """What a job that changes packages may do about the RAVE sessions that
     run: stop them first, or go on while they run. Not the latter where a
@@ -319,6 +329,21 @@ def _template_job(source):
     return ["--type=add_template", f"ants-{name}" if source.get("kind") == "ants" else name]
 
 
+# NOTE: OS-specific
+def _python_prefix(source) -> str:
+    """The prefix of the names of Install Python packages: py- (conda) or
+    pip- (PyPI), by the field `via`, among the ways this installation has
+    (python_sources()); the first of them when `via` is empty or not a way.
+    Refused (NO_CONDA) for conda where there is none (Linux)."""
+    sources = python_sources()
+    via = source.get("via", "") or sources[0]
+    if via not in sources:
+        if via in VIA:
+            raise Refused(NO_CONDA)
+        via = sources[0]
+    return VIA[via]
+
+
 def _install_names(text: str, prefix: str) -> list[str]:
     names = []
     for word in _names(text):
@@ -341,7 +366,7 @@ JOBS = {
         "--type=install", *_install_names(_value(source, "names", "The names", False), "r-")]),
     "install_python": ("config.python_packages", True, lambda source: [
         "--type=install", *_install_names(_value(source, "names", "The names", False),
-                                          VIA.get(source.get("via", "conda"), "py-"))]),
+                                          _python_prefix(source))]),
     "reinstall": ("config.r_packages", True, None),
     "update_rave": ("config.update_rave", True, lambda source: ["--type=update"]),
 }

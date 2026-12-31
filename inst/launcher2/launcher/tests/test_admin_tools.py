@@ -590,7 +590,8 @@ class AdminToolsTests(TestCase):
     def settings_values(self, **changes):
         values = {"Name": "Lab Launcher", "Host": "0.0.0.0", "Port": "18765",
                   "AllowedHosts": "lab.example.org, 10.0.0.5", "Threads": "4",
-                  "SessionMaxDays": "3", "LogKeepDays": "10", "OpenBrowser": "no",
+                  "SessionMaxDays": "3", "SessionLimit": "6", "SessionLimitAction": "refuse",
+                  "LogKeepDays": "10", "OpenBrowser": "no",
                   "Debug": "no", "HTTPS": "no", "HttpsPort": "8443", "HttpsPrefix": "lab",
                   "CertBroker": "https://cert.dipterix.org", "default_profile": LAB}
         values.update(changes)
@@ -724,6 +725,28 @@ class AdminToolsTests(TestCase):
         select = re.search(r'<select name="HTTPS".*?</select>', text, re.S).group(0)
         self.assertEqual(re.findall(r'<option value="([^"]+)"', select), ["yes", "no", "auto"])
         self.assertIn('value="auto" selected', select)
+
+    def test_session_limit_action_is_chosen_from_its_two_choices(self):
+        def options():
+            text = card(self.page(), "launcher_settings")
+            select = re.search(r'<select name="SessionLimitAction".*?</select>', text,
+                               re.S).group(0)
+            return (re.findall(r'<option value="([^"]+)"', select),
+                    re.findall(r'<option value="([^"]+)" selected', select))
+
+        self.assertEqual(options(), (["stop-oldest", "refuse"], ["stop-oldest"]))
+        # a value the launcher does not use shows, and Save names its problem
+        DcfFile(self.data / "settings.dcf").write({"SessionLimitAction": "never"})
+        self.assertEqual(options(), (["stop-oldest", "refuse", "never"], ["never"]))
+        response = self.client.post("/admin-tools/settings/", self.settings_values(
+            SessionLimit="-1", SessionLimitAction="never"))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["errors"], {
+            "SessionLimit": ["SessionLimit must be a whole number, 0 for no limit."],
+            "SessionLimitAction": ["SessionLimitAction must be stop-oldest or refuse."]})
+        response = self.client.post("/admin-tools/settings/", self.settings_values())
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(options(), (["stop-oldest", "refuse"], ["refuse"]))
 
     # ---- HTTPS ----------------------------------------------------------------------------
 

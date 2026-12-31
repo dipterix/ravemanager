@@ -1,12 +1,16 @@
 #!/bin/bash
 # NOTE: OS-specific
-# The launcher file of the `rave` command of the RAVE installer for macOS (the pkg).
-# The pkg installs it as <build>/bin/rave, for example /Applications/rave/r4.6/bin/rave,
-# and /usr/local/bin/rave and RAVE.app reach it through /Applications/rave/current.
+# The launcher file of the `rave` command of the RAVE installers for macOS (the pkg)
+# and Linux (the RAVE .deb). The pkg installs it as <build>/bin/rave, for example
+# /Applications/rave/r4.6/bin/rave, and /usr/local/bin/rave and RAVE.app reach it
+# through /Applications/rave/current. The .deb installs it as /opt/rave/r4.6/bin/rave,
+# and /usr/bin/rave and the launcher service (rave-launcher.service) reach it through
+# /opt/rave/current.
 # It has no commands of its own: it runs the `rave` front in Python, installer/cli,
-# which the pkg installs as <build>/bin/rave-script.py and <build>/cli/rave_cli, with
-# the base Python of "Python for RAVE", <root>/ExternBin/conda/bin/python. Windows runs
-# the same front through rave.exe. installer/macos/README.md ("The `rave` command")
+# which both install as <build>/bin/rave-script.py and <build>/cli/rave_cli, with
+# the base Python of "Python for RAVE", <root>/ExternBin/conda/bin/python. On Linux
+# that path is a link to RAVE's Python, which has no conda there. Windows runs the
+# same front through rave.exe. installer/macos/README.md ("The `rave` command")
 # describes the command.
 #
 # exec keeps the process id: RAVE.app and launcher 2 record the id of `rave start`,

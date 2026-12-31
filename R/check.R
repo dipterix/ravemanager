@@ -5,6 +5,7 @@ is_installed <- function(pkg) {
   return(isTRUE(re))
 }
 
+# NOTE: OS-specific
 #' Print out 'RAVE' version information
 #' @param vanilla whether to use vanilla packages in this function
 #' @param auto_restart whether to automatically install \code{ravemanager}

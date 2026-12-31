@@ -51,7 +51,7 @@ from .models import JOB_ACTIVE, JOB_STOPPABLE, SESSION_BUSY, Job, Profile, Toast
 from .net import ipv4_addresses, local_addresses, normal_address
 from .poller import get_poller
 from .remote_client import RemoteError, client_for_user_remote, get_remote_cache
-from .system import open_folder, owner_username
+from .system import NO_FILE_BROWSER, open_folder, owner_username, python_sources
 
 PORT_TEXT = "The port must be a number from 1024 to 65535, or empty (or 0) for a random free one."
 HOST_TEXT = "Choose a host from the list."
@@ -526,12 +526,13 @@ def apps(request):
         profiles = {row.path: row for row in Profile.objects.all()}
         context.update(allowed_label=profile_cell(allowed, profiles)["text"] if allowed else "",
                        remote_host=remote_host(request))
-    # New job: the types the person may run, and the profiles it may change
+    # New job: the types the person may run, the profiles it may change, and
+    # how Install Python packages may install (the first chosen)
     types = job_types(user)
     choices, chosen = job_profile(user)
     context.update(job_types=types, job_profiles=choices, job_profile=chosen,
                    job_profile_label=dict(choices).get(chosen, ""), no_profile=NO_PROFILE,
-                   no_job_types=NO_JOB_TYPES)
+                   no_job_types=NO_JOB_TYPES, python_sources=list(python_sources()))
     context["page"] = "apps"
     return render(request, "launcher/apps.html", context)
 
@@ -894,10 +895,13 @@ def delete(request):
     return _stop_or_delete(request, "delete")
 
 
+# NOTE: OS-specific
 @require_POST
 def reveal(request):
     """Open folder: the session's folder in the system's file browser, for a
-    superuser on this computer; not waited for (open_folder())."""
+    superuser on this computer; not waited for (open_folder()). Where no
+    file browser can open it (Linux without a desktop), the answer says
+    where the folder is."""
     if not (request.user.is_superuser and _local(request)):
         return _error(ONLY_HERE, 403)
     ident = request.POST.get("session", "")
@@ -908,7 +912,10 @@ def reveal(request):
         return _error(f"The folder of {ident} is not known.", 404)
     if not os.path.isdir(session.path):
         return _error(f"The folder of {ident} is not there: {session.path}", 404)
-    open_folder(session.path)
+    shown = open_folder(session.path)
+    if shown:
+        return JsonResponse({"text": NO_FILE_BROWSER.format(what=f"The folder of {ident}",
+                                                            path=shown)})
     return JsonResponse({"text": f"Opened {session.path}."}, status=202)
 
 

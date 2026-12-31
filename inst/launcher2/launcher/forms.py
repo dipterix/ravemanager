@@ -14,7 +14,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import Group
 
 from .admin import OctalField, profile_choices
-from .dcf import LauncherSettings
+from .dcf import SESSION_LIMIT_ACTIONS, LauncherSettings
 from .models import GroupPermission, GroupSettings, UserPermission, UserSettings
 from .permissions import GROUP_UMASK, ITEMS, USER_MODE, mode_text
 from .system import https_supported
@@ -37,6 +37,12 @@ HELP = {
     "Threads": "How many requests the launcher answers at the same time, from 1 to 64.",
     "SessionMaxDays": ("RAVE sessions older than this many days are stopped at the sweep "
                        "(every 10 minutes); 0 for never."),
+    "SessionLimit": ("How many RAVE sessions each person may have at a time; 0 for no limit. "
+                     "It applies from the next start, without a restart."),
+    "SessionLimitAction": ("What a start beyond SessionLimit does: stop-oldest starts the new "
+                           "session, then stops that person's sessions with the earliest launch "
+                           "time; refuse refuses the new session. It applies from the next "
+                           "start, without a restart."),
     "LogKeepDays": ("The folders of jobs that ended more than this many days ago are deleted "
                     "at the sweep; 0 for never."),
     "OpenBrowser": "Open this page in the browser when the launcher starts.",
@@ -56,11 +62,18 @@ HELP = {
                    "the name and this computer's address become public in DNS."),
 }
 
-YES_NO = ("OpenBrowser", "Debug", "HTTPS")
+# The fields that are a list to choose from, with their choices
+CHOICES = {
+    "OpenBrowser": ("yes", "no"),
+    "Debug": ("yes", "no"),
+    "HTTPS": ("yes", "no"),
+    "SessionLimitAction": SESSION_LIMIT_ACTIONS,
+}
 # HTTPS's fields: they do nothing where the launcher serves no HTTPS
 HTTPS_FIELDS = ("HTTPS", "HttpsPort", "HttpsPrefix", "CertBroker")
 
 
+# NOTE: OS-specific
 def setting_names() -> list[str]:
     """The fields of settings.dcf that the card shows and saves; the file's
     other fields stay as they are."""
@@ -68,6 +81,7 @@ def setting_names() -> list[str]:
             if name not in HTTPS_FIELDS or https_supported()]
 
 
+# NOTE: OS-specific
 def saved_text() -> str:
     """What Save of the card says."""
     return SAVED if https_supported() else SAVED_HTTP
@@ -78,8 +92,9 @@ class SettingsForm(forms.Form):
     `default_profile`.
 
     The fields start with what the file holds (LauncherSettings.fields), so
-    a value the launcher does not use shows, and Save names its problem. A
-    field's errors are LauncherSettings.problems()'s texts.
+    a value the launcher does not use shows, and Save names its problem (a
+    list of CHOICES offers that value too). A field's errors are
+    LauncherSettings.problems()'s texts.
     """
 
     def __init__(self, *args, user=None, **kwargs):
@@ -90,10 +105,10 @@ class SettingsForm(forms.Form):
         kwargs.setdefault("initial", {**current, "default_profile": default_profile})
         super().__init__(*args, **kwargs)
         for name in setting_names():
-            if name in YES_NO:
+            if name in CHOICES:
                 text = current[name].lower()
-                choices = [("yes", "yes"), ("no", "no")]
-                if text not in ("yes", "no"):
+                choices = [(choice, choice) for choice in CHOICES[name]]
+                if text not in CHOICES[name]:
                     choices.append((current[name], current[name]))
                 else:
                     self.initial[name] = text

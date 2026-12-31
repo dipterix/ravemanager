@@ -1,7 +1,7 @@
 # The helpers in R/system-helpers.R. A helper that only puts text together is
-# tested for both systems on each of them (as_macos(), as_windows() in
-# helper-cli.R); one that works with files or processes, on the system it runs
-# on. The helpers that moved there keep their tests where they were:
+# tested for every system on each of them (as_macos(), as_windows() and
+# as_linux() in helper-cli.R); one that works with files or processes, on the
+# system it runs on. The helpers that moved there keep their tests where they were:
 # copy_tree() in test-profile-vanilla.R, link_shared_dir() (link_folder()) in
 # test-profile-pkg.R, the process helpers of macOS in test-cli-sessions.R.
 
@@ -43,6 +43,31 @@ test_that("rave_paths() puts them in the account's local application data on Win
   withr$local_envvar(LOCALAPPDATA = NA, APPDATA = "")
   expect_identical(as_windows(rave_paths()$support), "C:/Users/Al Ice/AppData/Local/RAVE")
   expect_identical(as_windows(rave_paths()$profiles), "C:/Users/Al Ice/AppData/Roaming/RAVE/profiles")
+})
+
+test_that("rave_paths() puts them in the account's XDG folders on Linux, whatever the XDG variables say", {
+  withr$local_envvar(XDG_DATA_HOME = "/elsewhere/data", XDG_STATE_HOME = "/elsewhere/state")
+  expect_identical(as_linux(rave_paths("/h/with space")), list(
+    logs = "/h/with space/.local/state/RAVE/Logs",
+    jobs = "/h/with space/.local/state/RAVE/Logs/Jobs",
+    support = "/h/with space/.local/share/RAVE",
+    profiles = "/h/with space/.local/share/RAVE/profiles"
+  ))
+  # The launcher's folders follow them
+  withr$local_envvar(HOME = "/h/me", RAVE_LAUNCHER2_HOME = NA, RAVE_LAUNCHER2_COMMENTS = NA)
+  expect_identical(as_linux(launcher2_home()), "/h/me/.local/share/RAVE/launcher2")
+  expect_identical(as_linux(launcher2_comment_dirs("/h/me"))[["launcher"]], "/h/me/.local/share/RAVE/comments")
+  # and so does the comments folder of an installer's profile without paths/comments
+  config <- list(paths = list(), build = list(root = "/opt/rave/current"))
+  expect_identical(as_linux(profile_default_comments()), "~/.local/share/RAVE/comments")
+  expect_identical(as_linux(profile_comment_dir(config, home = "/h/me")), "/h/me/.local/share/RAVE/comments")
+})
+
+test_that("on Linux the account's temporary folder is TMPDIR, else /tmp", {
+  withr$local_envvar(TMPDIR = "/scratch/me")
+  expect_identical(as_linux(account_temp_dir()), "/scratch/me")
+  withr$local_envvar(TMPDIR = NA)
+  expect_identical(as_linux(account_temp_dir()), "/tmp")
 })
 
 test_that("profile_default_comments() is the comments folder that an installer's profile without one uses", {
@@ -209,6 +234,15 @@ test_that("the uninstaller and a folder on PATH are named as each system has the
   expect_identical(as_windows(search_path_entry(c("C:/a b/c", "D:\\x"))), c("C:\\a b\\c", "D:\\x"))
 })
 
+test_that("on Linux the launcher runs the .deb's rave and Caddy, and the uninstaller is apt's command", {
+  withr$local_envvar(RAVE_CLI = NA)
+  expect_identical(as_linux(launcher2_default_rave()), "/opt/rave/current/bin/rave")
+  installer <- "/opt/rave/ExternBin/caddy/caddy"
+  expect_identical(as_linux(launcher2_default_caddy()),
+                   if (file.exists(installer)) installer else unname(Sys.which("caddy")))
+  expect_identical(as_linux(uninstall_program("/opt/rave", "/opt/rave/current")), "sudo apt remove rave")
+})
+
 test_that("is_program() tells a program from another file", {
   home <- cli_test_home()
   expect_false(is_program(home))
@@ -234,6 +268,46 @@ test_that("rscript_program() runs this R, and is R itself on Windows", {
   expect_identical(process$read_all_output(), as.character(process$get_pid()))
 })
 
+# A stand-in for systemd-run in a folder of its own: it prints `version` as
+# `systemd-run --version` does, and writes a line to the file `asked` next to
+# it each time it runs
+fake_systemd_run <- function(version) {
+  folder <- file.path(cli_test_home(), "bin")
+  dir.create(folder)
+  program <- file.path(folder, "systemd-run")
+  writeLines(c(
+    "#!/bin/sh",
+    sprintf("printf 'asked\\n' >> '%s'", file.path(folder, "asked")),
+    sprintf("printf 'systemd %d (%d.4-1ubuntu1)\\n+PAM +AUDIT +SELINUX\\n'", version, version)
+  ), program)
+  Sys.chmod(program, "0755", use_umask = FALSE)
+  program
+}
+
+test_that("detached_command() starts a job runner in a systemd scope of its own only on Linux under the launcher's service", {
+  skip_if(test_on_windows(), "systemd-run is for Linux")
+  runner <- c("/r/bin/Rscript", "--no-init-file", "-e", "x <- '$HOME'", "job-runner")
+  withr$local_envvar(RAVE_LAUNCHER_SERVICE = NA)
+  expect_identical(as_linux(detached_command(runner[[1]], runner[-1])), runner)
+  withr$local_envvar(RAVE_LAUNCHER_SERVICE = "systemd")
+  expect_identical(as_macos(detached_command(runner[[1]], runner[-1])), runner)
+  for (version in c(249L, 255L, 259L)) {
+    program <- fake_systemd_run(version)
+    withr$local_envvar(PATH = dirname(program))
+    expect_identical(as_linux(detached_command(runner[[1]], runner[-1])), c(
+      program, "--user", "--scope", "--quiet", "--collect",
+      if (version >= 254L) "--expand-environment=no",
+      "--", runner
+    ))
+    # The version is read once
+    as_linux(detached_command(runner[[1]], runner[-1]))
+    expect_identical(readLines(file.path(dirname(program), "asked")), "asked")
+  }
+  # Without systemd-run the words stay as they are
+  withr$local_envvar(PATH = cli_test_home())
+  expect_identical(as_linux(detached_command(runner[[1]], runner[-1])), runner)
+})
+
 test_that("run_plain_r() runs R without the variables named, for that call only", {
   withr$local_envvar(RAVE_TEST_PLAIN_GONE = "here", RAVE_TEST_PLAIN_KEPT = "kept")
   code <- "cat(Sys.getenv('RAVE_TEST_PLAIN_GONE', 'unset'), Sys.getenv('RAVE_TEST_PLAIN_KEPT'))"
@@ -244,11 +318,12 @@ test_that("run_plain_r() runs R without the variables named, for that call only"
   expect_length(run_plain_r(file.path(cli_test_home(), "no R here"), "--version"), 0L)
 })
 
-test_that("openssl_program() runs on macOS; Windows has none, and saves tokens in the format that needs none", {
+test_that("openssl_program() runs on macOS and Linux; Windows has none, and saves tokens in the format that needs none", {
   expect_identical(as_windows(openssl_program()), "")
   expect_identical(as_windows(remote_token_format()), "v2")
   expect_identical(as_macos(remote_token_format()), "v1")
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no openssl program")
   out <- system2(openssl_program(), "version", stdout = TRUE)
   expect_match(out[[1]], "SSL", fixed = TRUE)
 })
@@ -315,6 +390,219 @@ test_that("can_replace_loaded_packages() is TRUE except on Windows", {
   expect_false(can_replace_loaded_packages("windows"))
   expect_error(as_windows(job_running_words(c("ignore-running" = "true"), os = "windows")),
                "--ignore-running is not available on Windows", fixed = TRUE)
+})
+
+# ---- Packages on Linux ---------------------------------------------------------
+
+test_that("p3m_user_agent() is the user agent in the form that Posit Package Manager documents", {
+  agent <- p3m_user_agent()
+  expect_true(startsWith(agent, sprintf("R/%s R (", getRversion())))
+  expect_match(agent, R.version$platform, fixed = TRUE)
+  expect_true(endsWith(agent, ")"))
+})
+
+test_that("on Linux pak_install() lets pak plan LinkingTo packages and never run sudo, for that call only", {
+  seen <- list()
+  pak <- list(pkg_install = function(pkg, ...) {
+    seen[[length(seen) + 1L]] <<- list(getOption("pkg.include_linkingto"), getOption("pkg.sysreqs"))
+  })
+  installs <- function(code) {
+    seen <<- list()
+    code
+    seen
+  }
+  withr$local_options(pkg.include_linkingto = NULL, pkg.sysreqs = NULL)
+  withr$local_envvar(RAVE_PKG_PROFILE = NA)
+  expect_identical(installs(as_linux(pak_install("xml2", "/lib", upgrade = TRUE, pak = pak))), list(list(TRUE, FALSE)))
+  expect_null(getOption("pkg.include_linkingto"))
+  expect_null(getOption("pkg.sysreqs"))
+  expect_identical(installs(as_macos(pak_install("xml2", "/lib", upgrade = TRUE, pak = pak))), list(list(NULL, NULL)))
+  expect_identical(installs(as_windows(pak_install("xml2", "/lib", upgrade = TRUE, pak = pak))), list(list(NULL, NULL)))
+  # A value that was set before is put back
+  withr$local_options(pkg.sysreqs = TRUE)
+  as_linux(pak_install("xml2", "/lib", upgrade = TRUE, pak = pak))
+  expect_true(getOption("pkg.sysreqs"))
+})
+
+test_that("os_release() reads /etc/os-release, and get_mirror() takes Posit Package Manager's packages for any Ubuntu release", {
+  folder <- cli_test_home()
+  ubuntu <- file.path(folder, "ubuntu")
+  writeLines(c(
+    'PRETTY_NAME="Ubuntu Resolute Raccoon"', 'NAME="Ubuntu"', 'VERSION_ID="26.04"', "ID=ubuntu",
+    "ID_LIKE=debian", "VERSION_CODENAME=resolute", "# a comment", ""
+  ), ubuntu)
+  release <- os_release(ubuntu)
+  expect_identical(release[["ID"]], "ubuntu")
+  expect_identical(release[["VERSION_CODENAME"]], "resolute")
+  expect_identical(release[["NAME"]], "Ubuntu")
+  expect_identical(os_release(file.path(folder, "none")), character())
+  debian <- file.path(folder, "debian")
+  writeLines(c('NAME="Debian GNU/Linux"', "ID=debian", "VERSION_CODENAME=trixie"), debian)
+
+  read <- os_release
+  file <- ubuntu
+  local_mocked_bindings(get_os = function() "linux", os_release = function(path = "/etc/os-release") read(file))
+  withr$local_options(ravemanager.os.release = NULL)
+  p3m <- "https://packagemanager.posit.co/cran/__linux__/%s/latest"
+  mirrors <- get_mirror()
+  expect_identical(mirrors[["RSPM"]], sprintf(p3m, "resolute"))
+  expect_identical(mirrors[["raveieeg"]], "https://rave-ieeg.r-universe.dev")
+  expect_identical(mirrors[["CRAN"]], "https://cloud.r-project.org")
+  # The codename of another system is no Ubuntu release
+  file <- debian
+  expect_false(any(grepl("trixie", get_mirror(), fixed = TRUE)))
+  # The option takes any codename, before the file
+  withr$local_options(ravemanager.os.release = "noble")
+  expect_identical(get_mirror()[["RSPM"]], sprintf(p3m, "noble"))
+})
+
+# A stand-in for pak's functions about Ubuntu packages: the R packages need
+# libfftw3-dev (ravetools), libxml2-dev (xml2, ravecore), pkg-config and
+# libcurl4-openssl-dev, and tomledit and yaml12 need Rust. pkg-config is
+# installed, libxml2-dev was removed (status "rc"), and another installed
+# package provides libcurl4-openssl-dev, in the column `column`.
+fake_sysreqs_pak <- function(column = "provides", rust = TRUE, fails = FALSE) {
+  rustup <- "[ $(which cargo) ] || (curl https://sh.rustup.rs -sSf | sh -s -- -y)"
+  list(
+    pkg_sysreqs = function(pkg, ...) {
+      if (fails) {
+        stop("Could not resolve host:\n  cloud.r-project.org")
+      }
+      list(
+        os = "linux", distribution = "ubuntu", version = "24.04",
+        pre_install = c("apt-get -y update", if (rust) rustup),
+        install_scripts = "apt-get -y install libfftw3-dev libxml2-dev pkg-config libcurl4-openssl-dev",
+        post_install = character(),
+        packages = data.frame(
+          sysreq = c("fftw3", "libxml2", "pkgconfig", "libcurl", "rust"),
+          packages = I(list("ravetools", c("xml2", "ravecore"), c("ravetools", "xml2"), "curl",
+                            c("tomledit", "yaml12"))),
+          pre_install = I(list(character(), character(), character(), character(), if (rust) rustup else character())),
+          system_packages = I(list("libfftw3-dev", "libxml2-dev", "pkg-config", "libcurl4-openssl-dev", character())),
+          post_install = I(list(character(), character(), character(), character(), character()))
+        )
+      )
+    },
+    sysreqs_list_system_packages = function() {
+      table <- data.frame(
+        status = c("ii", "ii", "rc", "ii"),
+        package = c("pkg-config", "libcurl-alt-dev", "libxml2-dev", "zlib1g"),
+        version = "1"
+      )
+      table[[column]] <- I(list(character(), "libcurl4-openssl-dev", character(), character()))
+      table
+    }
+  )
+}
+
+test_that("pak_system_requirements() lists the Ubuntu packages that are missing, and for which R packages", {
+  for (column in c("provides", "capabilities")) {
+    found <- pak_system_requirements(c("ravetools", "xml2"), pak = fake_sysreqs_pak(column))
+    expect_identical(found, list(
+      missing = c("libfftw3-dev", "libxml2-dev"),
+      command = "sudo apt-get install -y libfftw3-dev libxml2-dev",
+      by_package = list(`libfftw3-dev` = "ravetools", `libxml2-dev` = c("ravecore", "xml2")),
+      rust = TRUE, note = ""
+    ))
+  }
+  expect_false(pak_system_requirements("xml2", pak = fake_sysreqs_pak(rust = FALSE))$rust)
+  # Nothing missing: no command
+  pak <- fake_sysreqs_pak()
+  listed <- pak$sysreqs_list_system_packages()
+  listed$status <- "ii"
+  pak$sysreqs_list_system_packages <- function() rbind(listed, data.frame(
+    status = "ii", package = "libfftw3-dev", version = "1", provides = I(list(character()))
+  ))
+  none <- pak_system_requirements("ravetools", pak = pak)
+  expect_identical(none$missing, character())
+  expect_identical(none$command, "")
+  expect_length(none$by_package, 0L)
+})
+
+test_that("pak_system_requirements() gives an empty list and the reason when pak fails", {
+  found <- pak_system_requirements("xml2", pak = fake_sysreqs_pak(fails = TRUE))
+  expect_identical(found$missing, character())
+  expect_identical(found$command, "")
+  expect_false(found$rust)
+  expect_identical(
+    found$note,
+    "RAVE could not check which Ubuntu packages the R packages need: Could not resolve host: cloud.r-project.org"
+  )
+})
+
+test_that("cli_system_requirements() writes its answer as the last line of standard output, and pak's words to standard error", {
+  skip_if_not_installed("jsonlite")
+  json <- asNamespace("jsonlite")
+  asked <- NULL
+  local_mocked_bindings(
+    update_rave_packages = function() c("ravetools", "xml2"),
+    get_mirror = function(...) c(CRAN = "https://cran.example.org"),
+    pak_system_requirements = function(packages, ...) {
+      asked <<- list(packages = packages, repos = getOption("repos"))
+      cat("pak prints this\n")
+      list(missing = c("libfftw3-dev", "libxml2-dev"), command = "sudo apt-get install -y libfftw3-dev libxml2-dev",
+           by_package = list(`libfftw3-dev` = "ravetools", `libxml2-dev` = c("ravecore", "xml2")), rust = TRUE, note = "")
+    }
+  )
+  withr$local_options(repos = c(CRAN = "https://before.example.org"))
+  err <- utils::capture.output(out <- utils::capture.output(status <- as_linux(cli_system_requirements())), type = "message")
+  expect_identical(status, 0L)
+  expect_length(out, 1L)
+  answer <- json$fromJSON(out[[1]], simplifyVector = FALSE)
+  expect_identical(answer, list(
+    missing = list("libfftw3-dev", "libxml2-dev"),
+    command = "sudo apt-get install -y libfftw3-dev libxml2-dev",
+    by_package = list(`libfftw3-dev` = list("ravetools"), `libxml2-dev` = list("ravecore", "xml2")),
+    rust = TRUE, note = ""
+  ))
+  expect_true("pak prints this" %in% err)
+  # Without packages, those update_rave() installs, with its repositories, for that call only
+  expect_identical(asked, list(packages = c("ravetools", "xml2"), repos = c(CRAN = "https://cran.example.org")))
+  expect_identical(getOption("repos"), c(CRAN = "https://before.example.org"))
+  utils::capture.output(as_linux(cli_system_requirements("rpymat")))
+  expect_identical(asked$packages, "rpymat")
+
+  # A failure is a note, and the command still succeeds
+  local_mocked_bindings(get_mirror = function(...) stop("no network"))
+  out <- utils::capture.output(status <- as_linux(cli_system_requirements("xml2")))
+  expect_identical(status, 0L)
+  answer <- json$fromJSON(out[[length(out)]], simplifyVector = FALSE)
+  expect_identical(answer$missing, list())
+  expect_identical(answer$note, "RAVE could not check which Ubuntu packages the R packages need: no network")
+
+  # macOS and Windows have no Ubuntu packages
+  empty <- '{"missing":[],"command":"","by_package":{},"rust":false,"note":""}'
+  expect_identical(utils::capture.output(as_macos(cli_system_requirements("xml2"))), empty)
+  expect_identical(utils::capture.output(as_windows(cli_system_requirements())), empty)
+})
+
+test_that("R used directly on Linux prints the missing Ubuntu packages and the command, and asks nothing", {
+  found <- list(missing = c("libfftw3-dev", "libxml2-dev"), command = "sudo apt-get install -y libfftw3-dev libxml2-dev",
+                by_package = list(`libfftw3-dev` = "ravetools", `libxml2-dev` = c("ravecore", "xml2")), rust = TRUE, note = "")
+  asked <- NULL
+  local_mocked_bindings(
+    is_installed = function(pkg) TRUE,
+    pak_system_requirements = function(packages, ...) {
+      asked <<- list(packages = packages, repos = getOption("repos"))
+      found
+    }
+  )
+  withr$local_options(repos = c(CRAN = "https://before.example.org"))
+  withr$local_envvar(RAVE_PKG_PROFILE = NA)
+  said <- paste(capture_messages(as_linux(report_system_requirements(c("ravetools", "xml2"), c(CRAN = "/repo")))),
+                collapse = "")
+  expect_match(said, "  libfftw3-dev (for ravetools)\n", fixed = TRUE)
+  expect_match(said, "  libxml2-dev (for ravecore, xml2)\n", fixed = TRUE)
+  expect_match(said, "  sudo apt-get install -y libfftw3-dev libxml2-dev\n", fixed = TRUE)
+  expect_match(said, "tomledit and yaml12 need the Rust compiler", fixed = TRUE)
+  expect_identical(asked, list(packages = c("ravetools", "xml2"), repos = c(CRAN = "/repo")))
+  expect_identical(getOption("repos"), c(CRAN = "https://before.example.org"))
+  # Under the `rave` command, which checks by itself, and on other systems: nothing
+  asked <- NULL
+  expect_silent(as_macos(report_system_requirements("xml2", c(CRAN = "/repo"))))
+  withr$local_envvar(RAVE_PKG_PROFILE = "/opt/rave/profiles/default.dcf")
+  expect_silent(as_linux(report_system_requirements("xml2", c(CRAN = "/repo"))))
+  expect_null(asked)
 })
 
 # ---- Files ---------------------------------------------------------------------
@@ -446,7 +734,8 @@ test_that("remove_folder() removes a folder with what is in it, never what a lin
 # ---- Processes -----------------------------------------------------------------
 
 test_that("stop_launcher() stops a process with SIGTERM, and a process that has ended is no error", {
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no SIGTERM; the next test is Windows's")
   processx <- asNamespace("processx")
   process <- processx$process$new("/bin/sleep", "30")
   on.exit(process$kill(), add = TRUE)
@@ -542,6 +831,35 @@ test_that("on Windows port_owner() names the program that listens on a port, and
   expect_no_error(send_signal("KILL", c(process$get_pid(), -5L, NA)))
 })
 
+test_that("on macOS and Linux port_owner() names this R when it listens on a port, with the system's own lsof", {
+  skip_on_cran()
+  # NOTE: OS-specific
+  # The lsof that port_owner() runs: /usr/sbin/lsof on macOS; on Linux
+  # /usr/bin/lsof (Ubuntu's), else the one on PATH
+  skip_if(test_on_windows(), "Windows asks the package ps")
+  lsof <- if (test_on_linux()) c("/usr/bin/lsof", unname(Sys.which("lsof"))) else "/usr/sbin/lsof"
+  skip_if_not(any(nzchar(lsof) & file.exists(lsof)), "no lsof")
+  port <- free_port()
+  expect_null(port_owner(port))
+  server <- serverSocket(port)
+  on.exit(close(server), add = TRUE)
+  expect_identical(port_owner(port)[["pid"]], as.character(Sys.getpid()))
+})
+
+test_that("on Linux port_owner() asks Ubuntu's lsof, else the one on PATH", {
+  skip_if(test_on_windows(), "Windows asks the package ps")
+  skip_if(file.exists("/usr/bin/lsof"), "Ubuntu's lsof is there, and it comes first")
+  folder <- cli_test_home()
+  writeLines(c("#!/bin/sh", 'if [ "$2" = "-iTCP:8080" ]; then printf "p4242\\ncfake-server\\n"; fi'),
+             file.path(folder, "lsof"))
+  Sys.chmod(file.path(folder, "lsof"), "0755", use_umask = FALSE)
+  withr$local_envvar(PATH = folder)
+  expect_identical(as_linux(port_owner(8080L)), c(pid = "4242", command = "fake-server"))
+  expect_null(as_linux(port_owner(8081L)))
+  withr$local_envvar(PATH = cli_test_home())
+  expect_null(as_linux(port_owner(8080L)))
+})
+
 test_that("a port that nothing listens on is known at once", {
   skip_on_cran()
   port <- free_port()
@@ -613,4 +931,141 @@ test_that("keep_output_private() lets an R print on, and a program that runs on 
   on.exit(send_signal("KILL", pid), add = TRUE)
   expect_true(process_alive(pid))
   expect_true(took < 19)
+})
+
+# ---- Python without conda ------------------------------------------------------
+
+# A Python environment without conda, as the RAVE installer makes it on
+# Linux: no conda-meta, and a stand-in for its Python that prints `pip` as
+# `python -m pip list --format=freeze` does. For `python -m pip install` it
+# writes its arguments to pip-args.txt, one per line, and the constraints file
+# it was given to pip-constraints.txt; with `install_fails` it ends with
+# status 1 there. Windows runs python.cmd in the place of python.exe.
+pip_only_environment <- function(pip = c("numpy==1.26.4", "scipy==1.15.3"), install_fails = FALSE,
+                                 env = parent.frame()) {
+  environment <- file.path(cli_test_home(), "envs", "rave-rpymat-conda-env")
+  dir.create(environment, recursive = TRUE)
+  if (test_on_windows()) {
+    testthat::local_mocked_bindings(conda_env_python = function(env) file.path(env, "python.cmd"),
+                                    .package = "ravemanager", .env = env)
+  }
+  program <- conda_env_python(environment)
+  args <- file.path(environment, "pip-args.txt")
+  constraints <- file.path(environment, "pip-constraints.txt")
+  if (test_on_windows()) {
+    code <- c(
+      "@echo off",
+      'if "%~3"=="install" goto install',
+      'if not "%*"=="-m pip list --format=freeze" exit /b 1',
+      paste("echo", pip),
+      "exit /b 0",
+      ":install",
+      if (install_fails) "exit /b 1",
+      sprintf('(for %%%%a in (%%*) do @echo %%%%~a) > "%s"', args),
+      sprintf('if "%%~4"=="-c" type "%%~5" > "%s"', constraints),
+      "exit /b 0"
+    )
+  } else {
+    code <- c(
+      "#!/bin/sh",
+      'if [ "$1 $2 $3" = "-m pip install" ]; then',
+      if (install_fails) "  exit 1",
+      sprintf("  printf '%%s\\n' \"$@\" > '%s'", args),
+      sprintf("  if [ \"$4\" = \"-c\" ]; then cat \"$5\" > '%s'; fi", constraints),
+      "  exit 0",
+      "fi",
+      'if [ "$1 $2 $3 $4" = "-m pip list --format=freeze" ]; then',
+      sprintf("  printf '%%s\\n' %s", paste(shQuote(pip), collapse = " ")),
+      "  exit 0",
+      "fi",
+      "exit 1"
+    )
+  }
+  dir.create(dirname(program), showWarnings = FALSE)
+  writeLines(code, program)
+  Sys.chmod(program, "0755", use_umask = FALSE)
+  list(environment = environment, args = args, constraints = constraints)
+}
+
+no_conda <- "This RAVE installation has no conda. Install Python packages from PyPI with rave install pip-<name>."
+
+test_that("validate_python() says why a module cannot be imported: the first line of the error", {
+  skip_if_not_installed("callr")
+  skip_if_not_installed("rpymat")
+  skip_if_not_installed("reticulate")
+  # The check runs in this R, with a Python whose h5py does not load
+  local_mocked_bindings(r = function(func, ...) func(), .package = "callr")
+  local_mocked_bindings(custom_env_support = function() FALSE, CONDAENV_NAME = function() "rave-test-env",
+                        ensure_rpymat = function(...) invisible(), .package = "rpymat")
+  local_mocked_bindings(import = function(module, ...) {
+    if (identical(module, "h5py")) {
+      stop("ImportError: /x/libssl.so.3: version `OPENSSL_3.4.0' not found\nRun `reticulate::py_last_error()` for details.")
+    }
+    list(`__version__` = "1.0", core = list(`__version__` = "1.0"))
+  }, .package = "reticulate")
+  said <- capture_messages(missing <- validate_python())
+  expect_identical(missing, "h5py")
+  expect_true(any(grepl("h5py: N/A (ImportError: /x/libssl.so.3: version `OPENSSL_3.4.0' not found)", said, fixed = TRUE)))
+  expect_false(any(grepl("py_last_error", said, fixed = TRUE)))
+})
+
+test_that("install_py_packages() in an environment without conda: conda stops, pip is the environment's own, with the pins", {
+  fake <- pip_only_environment()
+  local_mocked_bindings(pkg_python_environment = function() fake$environment,
+                        rpymat_add_packages = function(...) stop("rpymat must not be called"))
+  error <- expect_error(install_py_packages("fftw", method = "conda"), no_conda, fixed = TRUE)
+  expect_s3_class(error, "rave_python_problem")
+  expect_false(file.exists(fake$args))
+  install_py_packages(c("threebrainpy", "mne"), method = "pip")
+  args <- readLines(fake$args)
+  expect_identical(args[-5], c("-m", "pip", "install", "-c", "threebrainpy", "mne"))
+  expect_identical(readLines(fake$constraints), c("numpy==1.26.4", "scipy==1.15.3"))
+  # Without numpy and scipy there is nothing to pin
+  fake <- pip_only_environment(pip = "requests==2.32.0")
+  install_py_packages("threebrainpy", method = "pip")
+  expect_identical(readLines(fake$args), c("-m", "pip", "install", "threebrainpy"))
+  # pip's failure is an ordinary error (the name or the internet)
+  fake <- pip_only_environment(install_fails = TRUE)
+  error <- expect_error(install_py_packages("nosuchpackage", method = "pip"), "pip could not install nosuchpackage", fixed = TRUE)
+  expect_false(inherits(error, "rave_python_problem"))
+})
+
+test_that("add_py_package() in an environment without conda: conda stops, pip is the environment's own", {
+  skip_if_not_installed("rpymat")
+  fake <- pip_only_environment()
+  local_mocked_bindings(env_path = function(...) fake$environment,
+                        add_packages = function(...) stop("conda must not run"), .package = "rpymat")
+  expect_error(add_py_package("fftw", method = "conda"), no_conda, fixed = TRUE)
+  add_py_package("threebrainpy")
+  expect_identical(readLines(fake$args)[-5], c("-m", "pip", "install", "-c", "threebrainpy"))
+})
+
+test_that("configure_python() only checks an environment without conda", {
+  skip_if_not_installed("rpymat")
+  fake <- pip_only_environment()
+  checked <- 0L
+  local_mocked_bindings(env_path = function(...) fake$environment,
+                        configure_conda = function(...) stop("Miniforge must not be installed"),
+                        add_packages = function(...) stop("conda must not run"), .package = "rpymat")
+  local_mocked_bindings(validate_python = function(verbose = TRUE, ...) {
+    checked <<- checked + 1L
+    character()
+  })
+  expect_message(missing <- configure_python(), "comes from the RAVE installer and has no conda", fixed = TRUE)
+  expect_identical(missing, character())
+  expect_identical(checked, 1L)
+  expect_false(file.exists(fake$args))
+})
+
+test_that("configure_antspynet() stops at once in an environment without conda", {
+  skip_if_not_installed("rpymat")
+  fake <- pip_only_environment()
+  local_mocked_bindings(is_installed = function(pkg) TRUE)
+  local_mocked_bindings(env_path = function(...) fake$environment, custom_env_support = function() FALSE,
+                        .package = "rpymat")
+  expect_error(configure_antspynet(), "configure_antspynet() needs conda, which this RAVE installation does not have.",
+               fixed = TRUE)
+  # A conda environment goes on (here to the end, since rpymat has no environments of its own)
+  dir.create(file.path(fake$environment, "conda-meta"))
+  expect_false(configure_antspynet())
 })

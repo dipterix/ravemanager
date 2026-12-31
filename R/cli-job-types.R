@@ -76,6 +76,7 @@ job_check <- function(type, words, options, ctx) {
   types[[type]]$check(as.character(words), options, ctx)
 }
 
+# NOTE: OS-specific
 # What install and update do about a RAVE that runs, as words for `rave`
 # (bin/rave's check_running()): "--stop-running" and "--ignore-running", each
 # when its option is given; without them `rave` refuses while RAVE runs.

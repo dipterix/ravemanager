@@ -1,0 +1,91 @@
+#!/bin/sh
+# NOTE: OS-specific
+# The prerm of the RAVE .deb (Decision 11). dpkg runs it as root:
+#   prerm remove                       apt remove, and apt purge of an installed RAVE
+#   prerm upgrade <new version>        the installed version's prerm, before an upgrade
+#   prerm failed-upgrade | deconfigure ...
+# On remove: ends with status 1 while a session or job of RAVE runs (dpkg then
+# keeps RAVE installed); otherwise it stops and disables the launcher service
+# of every account that runs or enabled it: through the account's systemd
+# user manager when that runs, otherwise by removing the account's link that
+# enables the service. Then it removes /run/rave-launchers, so that no later
+# installation starts the launchers that this removal disabled. On upgrade it
+# does nothing, because the new preinst stops the launchers and refuses while
+# sessions or jobs run.
+set -u
+SCRIPT=prerm
+ACTION=${1:-}
+
+# @COMMON@
+
+# NOTE: OS-specific
+# Stops and disables the launcher service of every account that runs or
+# enabled it. When root cannot reach an account's user manager, is-active
+# prints no state (see stop_launchers() in common.sh): that is logged, the
+# account's launcher is not stopped, and the second loop below removes the
+# link that enables it, if the account has one.
+disable_launchers() {
+  local account state
+  for account in $(running_accounts); do
+    state=$(user_systemctl "$account" is-active "$UNIT" 2>/dev/null)
+    case "$state" in
+      active | activating | reloading) ;;
+      *)
+        [ -n "$state" ] || log "could not reach the user manager of $account"
+        user_systemctl "$account" is-enabled "$UNIT" > /dev/null 2>&1 || continue
+        ;;
+    esac
+    if user_systemctl "$account" disable --now "$UNIT" > /dev/null 2>&1; then
+      log "stopped and disabled the launcher of $account"
+    else
+      log "could not stop and disable the launcher of $account"
+    fi
+  done
+  # Accounts without a running user manager: the link that
+  # `systemctl --user enable` made in the account's home
+  getent passwd | while IFS=: read -r account password uid gid gecos home shell; do
+    link="$home/.config/systemd/user/default.target.wants/$UNIT"
+    [ -L "$link" ] || continue
+    if rm -f "$link"; then
+      log "disabled the launcher of $account: removed $link"
+    else
+      log "could not remove $link"
+    fi
+  done
+}
+
+# NOTE: OS-specific
+# Removes $REMEMBERED once disable_launchers() has run. The file is still
+# there only when an installation stopped launchers and ended before its
+# postinst started them again; the removal disabled those launchers, and a
+# later installation's postinst must not start them (no service starts
+# during an installation). The file can be empty, because the preinst makes
+# it also when no launcher ran; the log line says so. A refused removal never
+# gets here:
+# refuse_while_running() starts those launchers again and removes the file
+# itself before it ends the prerm with status 1, so the postinst
+# abort-remove that dpkg then runs finds nothing left to start.
+forget_remembered() {
+  local listed
+  [ -e "$REMEMBERED" ] || return 0
+  listed=$(sort -u "$REMEMBERED" 2> /dev/null | tr '\n' ' ')
+  listed=${listed% }
+  if ! rm -f "$REMEMBERED"; then
+    log "cannot remove $REMEMBERED"
+  elif [ -n "$listed" ]; then
+    log "removed $REMEMBERED: no later installation starts the launchers of $listed"
+  else
+    log "removed $REMEMBERED, which listed no launcher"
+  fi
+}
+
+log "start (${2:-})"
+# NOTE: OS-specific
+case "$ACTION" in
+  remove)
+    refuse_while_running
+    disable_launchers
+    forget_remembered
+    ;;
+esac
+exit 0

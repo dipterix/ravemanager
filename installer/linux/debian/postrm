@@ -1,0 +1,82 @@
+#!/bin/sh
+# NOTE: OS-specific
+# The postrm of the RAVE .deb. dpkg runs it as root, after it removed the
+# files of the package:
+#   postrm remove | upgrade | failed-upgrade | abort-install | abort-upgrade | disappear ...
+#   postrm purge                       apt purge
+# purge removes, with all that is in them, the entries that RAVE adds directly
+# under /opt/rave (added_by_rave(): the build r<x.y>, with its UPDATED and the
+# packages that rave update added, the builds of other R minors, current, bin,
+# ExternBin, site-library and profiles). It keeps data/ and UserPreferences/,
+# which hold the subjects and the shared settings of every account, and says
+# where those are. It keeps every other entry there too, such as a folder or
+# file that an administrator made or a hidden entry, and says so for each.
+# Links are removed, never followed. Every other action only logs. The files
+# of each account in its home stay.
+set -u
+SCRIPT=postrm
+ACTION=${1:-}
+
+# @COMMON@
+
+# NOTE: OS-specific
+# Whether the entry named $1 directly under $ROOT is one that RAVE adds there:
+# what the .deb ships (the build r<x.y>, current, bin, ExternBin and
+# site-library), profiles (the postinst makes it with rave.dcf; rave install
+# adds additions.dcf, and administrators add profiles), and the builds
+# r<x.y> of other R minors that an upgrade left. What RAVE writes later is
+# inside these (the build's UPDATED, the temporary copies of ravemanager in
+# site-library, Python packages in ExternBin) or inside data and
+# UserPreferences, which purge keeps. A build is r<digits>.<digits>, as the
+# postinst's step 9 has it.
+added_by_rave() {
+  case "$1" in
+    bin | current | ExternBin | profiles | site-library) return 0 ;;
+    r[0-9]*.[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  case "${1#r}" in
+    *[!0-9.]* | *.*.*) return 1 ;;
+  esac
+  return 0
+}
+
+log "start (${2:-})"
+# NOTE: OS-specific
+if [ "$ACTION" = purge ] && [ -d "$ROOT" ]; then
+  others=""
+  for entry in "$ROOT"/* "$ROOT"/.[!.]* "$ROOT"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=${entry##*/}
+    if added_by_rave "$name"; then
+      if rm -rf "$entry"; then
+        log "removed $entry"
+      else
+        log "cannot remove $entry"
+      fi
+    elif [ "$name" = data ] || [ "$name" = UserPreferences ]; then
+      log "kept $entry"
+    else
+      say "kept $entry, which RAVE did not add"
+      others=yes
+    fi
+  done
+  rm -f "$REMEMBERED"
+  kept=""
+  folders=""
+  for entry in "$ROOT/data" "$ROOT/UserPreferences"; do
+    if [ -e "$entry" ]; then
+      kept="${kept:+$kept and }$entry"
+      folders="${folders:+$folders }$entry"
+    fi
+  done
+  # The command for the kept folders removes $ROOT itself only when nothing
+  # else is left in it
+  [ -n "$others" ] || folders=$ROOT
+  if [ -n "$kept" ]; then
+    say "kept $kept, the subjects and shared settings of RAVE. When nobody needs them any more: sudo rm -rf $folders"
+  elif rmdir "$ROOT" 2> /dev/null; then
+    log "removed $ROOT"
+  fi
+fi
+exit 0

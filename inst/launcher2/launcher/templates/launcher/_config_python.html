@@ -12,8 +12,7 @@
 <form class="launcher-config-add" data-launcher-config-form="install_python" novalidate>
   <input name="names" type="text" class="form-control" placeholder="Add Python packages: nibabel" aria-label="Add Python packages" autocomplete="off" spellcheck="false">
   <select name="via" class="form-select launcher-config-via" aria-label="Install with">
-    <option value="conda" selected>conda</option>
-    <option value="pip">pip</option>
-  </select>
+    {% for source in sources %}<option value="{{ source }}"{% if forloop.first %} selected{% endif %}>{{ source }}</option>
+    {% endfor %}</select>
   <button type="submit" class="btn btn-primary"{% if not rights.config_python_packages.run %} aria-disabled="true" title="{{ not_allowed }}"{% elif locked %} aria-disabled="true" title="{{ lock_reason }}"{% endif %}>Add</button>
 </form>

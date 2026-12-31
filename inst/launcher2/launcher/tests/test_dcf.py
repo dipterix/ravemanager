@@ -6,12 +6,13 @@ folder named "home with space".
 """
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from launcher import dcf
+from launcher import dcf, system
 from launcher.dcf import (
     DcfFile,
     LauncherSettings,
@@ -97,6 +98,8 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(settings.allowed_hosts, [])
         self.assertEqual(settings.threads, 8)
         self.assertEqual(settings.session_max_days, 2)
+        self.assertEqual(settings.session_limit, 4)
+        self.assertEqual(settings.session_limit_action, "stop-oldest")
         self.assertEqual(settings.log_keep_days, 30)
         self.assertIs(settings.open_browser, True)
         self.assertIs(settings.debug, False)
@@ -114,6 +117,8 @@ class DcfTests(unittest.TestCase):
                 "AllowedHosts": "",
                 "Threads": "8",
                 "SessionMaxDays": "2",
+                "SessionLimit": "4",
+                "SessionLimitAction": "stop-oldest",
                 "LogKeepDays": "30",
                 "OpenBrowser": "yes",
                 "Debug": "no",
@@ -134,11 +139,14 @@ class DcfTests(unittest.TestCase):
             "Threads": "4",
             "OpenBrowser": "no",
             "Debug": "Yes",
+            "SessionLimit": "2",
+            "SessionLimitAction": "Refuse",
             "SecretKey": "k" * 60,
             "Colour": "blue",
         })
         settings = LauncherSettings(self.folder).load()
         self.assertEqual(settings.name, "Lab")
+        self.assertEqual((settings.session_limit, settings.session_limit_action), (2, "refuse"))
         self.assertEqual(settings.port, 18765)
         self.assertEqual(settings.allowed_hosts, ["lab.example.org", "10.0.0.5"])
         self.assertEqual(settings.threads, 4)
@@ -150,10 +158,13 @@ class DcfTests(unittest.TestCase):
         self.assertNotIn("Colour", settings.fields)
         # a value the Settings page would refuse: the default is used, and
         # `fields` keeps the file's text so the page can show it
-        DcfFile(self.path).write({"Port": "80", "Threads": "0", "Host": "nowhere", "Debug": "maybe"})
+        DcfFile(self.path).write({"Port": "80", "Threads": "0", "Host": "nowhere", "Debug": "maybe",
+                                  "SessionLimit": "four", "SessionLimitAction": "never"})
         settings = LauncherSettings(self.folder).load()
         self.assertIsNone(settings.port)
         self.assertEqual(settings.threads, 8)
+        self.assertEqual((settings.session_limit, settings.session_limit_action),
+                         (4, "stop-oldest"))
         self.assertEqual(settings.host, "127.0.0.1")
         self.assertIs(settings.debug, False)
         self.assertEqual(settings.fields["Threads"], "0")
@@ -170,6 +181,9 @@ class DcfTests(unittest.TestCase):
             ),
             "Threads": ("0", "Threads must be a number from 1 to 64."),
             "SessionMaxDays": ("-1", "SessionMaxDays must be a whole number of days, 0 for never."),
+            "SessionLimit": ("-1", "SessionLimit must be a whole number, 0 for no limit."),
+            "SessionLimitAction": ("stop-newest",
+                                   "SessionLimitAction must be stop-oldest or refuse."),
             "LogKeepDays": ("1.5", "LogKeepDays must be a whole number of days, 0 for never."),
             "OpenBrowser": ("maybe", "OpenBrowser must be yes or no."),
             "Debug": ("maybe", "Debug must be yes or no."),
@@ -203,6 +217,8 @@ class DcfTests(unittest.TestCase):
             "AllowedHosts": "lab.example.org, 10.0.0.5, [::1], .example.com",
             "Threads": "64",
             "SessionMaxDays": "0",
+            "SessionLimit": "0",
+            "SessionLimitAction": "refuse",
             "LogKeepDays": "30",
             "OpenBrowser": "no",
             "Debug": "yes",
@@ -216,6 +232,7 @@ class DcfTests(unittest.TestCase):
                              ("AllowedHosts", "*"), ("Threads", "1"), ("HTTPS", "auto"),
                              ("HTTPS", "YES"), ("HttpsPort", "443"), ("HttpsPrefix", "a"),
                              ("HttpsPrefix", "a" * 54), ("CertBroker", "http://127.0.0.1:8000"),
+                             ("SessionLimit", "12"), ("SessionLimitAction", "Stop-Oldest"),
                              ("CertBroker", "https://10.0.0.1:8443")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(settings.problems({field: value}), [])
@@ -299,6 +316,23 @@ class DcfTests(unittest.TestCase):
                 self.assertEqual(free_port.call_args_list, calls)
                 self.assertEqual(settings.port, effects[-1])
 
+    def test_prepare_data_dir_asks_no_broker_on_linux(self):
+        # no HTTPS on Linux (https_supported()): no CertBroker, and the first
+        # start asks nothing of the network
+        from launcher import tls
+
+        folder = self.folder / "linux"
+        with mock.patch.object(system, "_windows", return_value=False), \
+                mock.patch.object(system, "_linux", return_value=True), \
+                mock.patch.object(dcf, "free_port", return_value=18765), \
+                mock.patch.object(tls, "choose_default_broker") as choose:
+            settings = prepare_data_dir(folder)
+            prepare_data_dir(folder)
+        choose.assert_not_called()
+        self.assertEqual(list(DcfFile(folder / "settings.dcf").read()), ["Port", "SecretKey"])
+        self.assertEqual(settings.port, 18765)
+        self.assertFalse((folder / "tls").exists())
+
     @needs_https
     def test_prepare_data_dir_picks_primary_broker_once_and_keeps_custom(self):
         from launcher import tls
@@ -334,10 +368,18 @@ class DcfTests(unittest.TestCase):
         self.assertEqual(loaded.cert_broker, tls.DEFAULT_BROKER)
 
     def test_data_dir_follows_the_environment(self):
-        support = (Path(os.environ["LOCALAPPDATA"]) if os.name == "nt"
-                   else Path.home() / "Library" / "Application Support")
+        if os.name == "nt":
+            support = Path(os.environ["LOCALAPPDATA"])
+        elif sys.platform.startswith("linux"):
+            support = Path.home() / ".local" / "share"
+        else:
+            support = Path.home() / "Library" / "Application Support"
         default = support / "RAVE" / "launcher2"
         self.assertEqual(default_data_dir(), default)
+        with mock.patch.object(system, "_windows", return_value=False), \
+                mock.patch.object(system, "_linux", return_value=True):
+            self.assertEqual(default_data_dir(),
+                             Path.home() / ".local" / "share" / "RAVE" / "launcher2")
         with mock.patch.dict(os.environ, {"RAVE_LAUNCHER2_HOME": str(self.folder)}):
             self.assertEqual(data_dir(), self.folder)
         with mock.patch.dict(os.environ, {"RAVE_LAUNCHER2_HOME": "~/scratch launcher"}):

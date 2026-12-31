@@ -6,7 +6,7 @@ import time
 import traceback
 from datetime import datetime
 
-from . import content, packages, sessions, system
+from . import content, packages, service, sessions, system
 from .installation import Rave
 from .messages import fail, show_usage
 
@@ -25,6 +25,7 @@ COMMANDS = {
     "snippets": content.snippets,
     "subject": content.subject,
     "configure": content.configure,
+    "service": service.main,
 }
 
 
@@ -102,8 +103,9 @@ def take_global_options(rave, words):
 def run_logged(rave, words, path):
     """`rave --log <file> <command>`: adds what the command prints to the file, between a
     header and a footer with the exit status and the duration. `start` is the exception:
-    on macOS R takes this process's id, which the launcher records, so nothing can
-    follow its output. R/cli-jobs.R and R/cli-job-session.R read these lines."""
+    on macOS and Linux R takes this process's id, which the launcher records, so
+    nothing can follow its output. R/cli-jobs.R and R/cli-job-session.R read these
+    lines."""
     def now():
         return datetime.now().astimezone().isoformat(timespec="seconds")
 

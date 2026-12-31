@@ -1,5 +1,5 @@
-# Build helpers that the RAVE installers for macOS (installer/macos) and for
-# Windows (installer/windows) share.
+# Build helpers that the RAVE installers for macOS (installer/macos), for
+# Windows (installer/windows) and for Ubuntu (installer/linux, the .deb) share.
 #
 # This is a plain script of functions that the build steps source(), on macOS
 # through installer/macos/R/helpers.R, which adds macOS's own. It is not part
@@ -8,15 +8,35 @@
 # ravemanager.
 #
 # Where a system needs a way of its own, the helper checks for it
-# (build_on_windows()); the steps never ask which system they run on.
+# (build_on_windows(), build_on_linux(), build_on_macos()); the steps never
+# ask which system they run on.
 
 build_on_windows <- function() {
   .Platform$OS.type == "windows"
 }
 
+# NOTE: OS-specific
+# Whether this is Linux, which .Platform$OS.type does not tell from macOS
+build_on_linux <- function() {
+  identical(Sys.info()[["sysname"]], "Linux")
+}
+
+# NOTE: OS-specific
+# Whether this is macOS: neither Windows nor Linux
+build_on_macos <- function() {
+  !build_on_windows() && !build_on_linux()
+}
+
+# NOTE: OS-specific
 # The program that runs the steps, for messages
 build_script <- function() {
-  if (build_on_windows()) "installer/windows/build.py" else "installer/macos/build.sh"
+  if (build_on_windows()) {
+    "installer/windows/build.py"
+  } else if (build_on_linux()) {
+    "installer/linux/build.py"
+  } else {
+    "installer/macos/build.sh"
+  }
 }
 
 # ---- The files that say what a build is -------------------------------------
@@ -33,12 +53,14 @@ build_script <- function() {
   invisible(path)
 }
 
+# NOTE: OS-specific
 # The fields of BUILD, in order. The framework folder of R and the oldest macOS
-# are for macOS only.
-.build_fields <- c("BuildId", "Date", "RVersion", "RMinor", if (!build_on_windows()) "FrameworkDir",
-                   "Arch", if (!build_on_windows()) "MinMacOS", "RavemanagerCommit",
+# are for macOS only; Linux has no Miniforge (its Python is
+# python-build-standalone).
+.build_fields <- c("BuildId", "Date", "RVersion", "RMinor", if (build_on_macos()) "FrameworkDir",
+                   "Arch", if (build_on_macos()) "MinMacOS", "RavemanagerCommit",
                    "PipelinesCommit", "GistsCommit", "PandocVersion", "PythonVersion",
-                   "MiniforgeVersion", "NodeVersion", "Templates")
+                   if (!build_on_linux()) "MiniforgeVersion", "NodeVersion", "Templates")
 
 # Write the BUILD file: one DCF record with exactly the BUILD fields.
 # `fields` is a named list or character vector.
@@ -93,10 +115,14 @@ write_lock <- function(path, lock) {
 #
 # `root` holds the programs. On Windows the files RAVE writes have a root of
 # their own, `files`, and paths/bin names several folders, separated by ";".
+# `conda_env`, when given, adds paths/conda_env after paths/conda: the folder
+# of RAVE's Python environment itself, which sets rpymat's variables although
+# there is no conda program (Linux, where the environment is
+# python-build-standalone).
 write_installer_profile <- function(path, root = "/Applications/rave",
                                     runtime_root = "/tmp/tmp-rave-cache-{user_md5}", files = root,
                                     comments = "~/Library/Application Support/RAVE/comments",
-                                    bin = paste0(root, "/bin")) {
+                                    bin = paste0(root, "/bin"), conda_env = NULL) {
   vals <- c(
     "paths/share_root" = files,
     "paths/library" = paste0(root, "/current/library"),
@@ -110,6 +136,7 @@ write_installer_profile <- function(path, root = "/Applications/rave",
     "paths/comments" = comments,
     "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
     "paths/conda" = paste0(root, "/ExternBin/conda"),
+    "paths/conda_env" = conda_env,
     "paths/bin" = paste(bin, collapse = ";"),
     "conda/env_prefix" = "rave",
     "threeBrain/template_subject" = "cvs_avg35_inMNI152",
@@ -120,9 +147,10 @@ write_installer_profile <- function(path, root = "/Applications/rave",
 
 # ---- The build --------------------------------------------------------------
 #
-# build.sh (macOS) and build.py (Windows) run every step in a clean environment
-# and pass the build's facts as RAVE_BUILD_* variables (build_context() reads
-# them). Stages pass facts to later stages through $BUILD/state/<stage>.dcf.
+# build.sh (macOS) and build.py (Windows, Linux) run every step in a clean
+# environment and pass the build's facts as RAVE_BUILD_* variables
+# (build_context() reads them). Stages pass facts to later stages through
+# $BUILD/state/<stage>.dcf.
 
 .build_dead_proxy <- "http://127.0.0.1:9"
 
@@ -136,8 +164,10 @@ build_say <- function(...) {
   invisible()
 }
 
+# NOTE: OS-specific
 # The build's facts and the folders of $BUILD. macOS has no roots r, python and
-# bin; Windows has no caddy, app and buildtools.
+# bin; Windows has no caddy, app and buildtools. Linux makes its roots at their
+# final paths instead (.build_linux_layout()).
 build_context <- function() {
   get <- function(name, required = TRUE) {
     value <- Sys.getenv(name, unset = "")
@@ -149,7 +179,7 @@ build_context <- function() {
   }
   dir <- get("RAVE_BUILD_DIR")
   roots <- file.path(dir, "roots")
-  list(
+  ctx <- list(
     dir = dir,
     id = get("RAVE_BUILD_ID"),
     r_version = get("RAVE_BUILD_R_VERSION"),
@@ -185,8 +215,36 @@ build_context <- function() {
     home = file.path(dir, "home"),
     tmp = file.path(dir, "tmp")
   )
+  if (build_on_linux()) {
+    ctx <- .build_linux_layout(ctx, get("RAVE_BUILD_ROOT"))
+  }
+  ctx
 }
 
+# NOTE: OS-specific
+# build_context() on Linux, where the .deb ships the files from where the build
+# makes them: each root at its final path under `root` (/opt/rave), in the
+# layout of /Applications/rave on macOS. The build is r<x.y>, the shared data
+# UserPreferences/shared/data, and pandoc, conda (RAVE's Python), Node.js and
+# the link to R (r) are in ExternBin. Adds `root` and `site_library`, the
+# folder of the ravemanager copy that R started without `rave` finds.
+# installer/linux/helpers.py, final_folders(), gives the Python steps the same.
+.build_linux_layout <- function(ctx, root) {
+  extern <- file.path(root, "ExternBin")
+  ctx$root <- root
+  ctx$roots$build <- file.path(root, paste0("r", ctx$r_minor))
+  ctx$roots$shared <- file.path(root, "UserPreferences", "shared", "data")
+  ctx$roots$pandoc <- file.path(extern, "pandoc")
+  ctx$roots$conda <- file.path(extern, "conda")
+  ctx$roots$nodejs <- file.path(extern, "nodejs")
+  ctx$roots$r <- file.path(extern, "R")
+  ctx$roots$bin <- file.path(root, "bin")
+  ctx$library <- file.path(ctx$roots$build, "library")
+  ctx$site_library <- file.path(root, "site-library")
+  ctx
+}
+
+# NOTE: OS-specific
 # Which stage records each fact in $BUILD/state
 .build_fact_stages <- c(
   RVersion = "r", RMinor = "r", RavemanagerCommit = "library",
@@ -194,6 +252,9 @@ build_context <- function() {
   PandocVersion = "pandoc", NodeVersion = "nodejs",
   if (build_on_windows()) {
     c(PythonVersion = "conda", MiniforgeVersion = "conda", SmallPythonVersion = "python")
+  } else if (build_on_linux()) {
+    c(Arch = "r", RPackage = "r", UbuntuVersion = "r", UbuntuCodename = "r", PythonVersion = "python",
+      PythonLeftOut = "python")
   } else {
     c(FrameworkDir = "r", MinMacOS = "r", RPkg = "r", RPkgSHA256 = "r", RPkgSigner = "r",
       PythonVersion = "python", MiniforgeVersion = "python", CaddyVersion = "caddy",
@@ -253,6 +314,7 @@ build_now <- function() {
   format(floor(as.numeric(Sys.time())), scientific = FALSE, trim = TRUE)
 }
 
+# NOTE: OS-specific
 # The installer's pins.dcf: one record; Templates and (macOS)
 # BuildtoolsLibraries are split on commas
 read_pins <- function(path) {
@@ -261,7 +323,7 @@ read_pins <- function(path) {
     stop(sprintf("%s must hold one record.", path), call. = FALSE)
   }
   need <- c("PandocVersion", "PipelinesRepo", "GistsRepo", "Templates",
-            if (!build_on_windows()) c("BuildtoolsLibraries", "GfortranPkg"))
+            if (build_on_macos()) c("BuildtoolsLibraries", "GfortranPkg"))
   missing <- setdiff(need, colnames(x))
   if (length(missing)) {
     stop(sprintf("%s lacks %s.", path, paste(missing, collapse = ", ")), call. = FALSE)
@@ -284,9 +346,11 @@ r_minor_of <- function(version) {
 
 # ---- Programs, files and downloads ------------------------------------------
 
-# A program of the system that the steps run. macOS: its own, by its full path.
-# Windows: its own curl and tar (Windows 10 and later have them), and the git
-# on PATH.
+# NOTE: OS-specific
+# A program of the system that the steps run. macOS and Linux: its own, by its
+# full path (Linux: the Ubuntu packages of installer/linux/steps/
+# ubuntu-packages.txt). Windows: its own curl and tar (Windows 10 and later
+# have them), and the git on PATH.
 build_program <- function(name) {
   path <- if (!build_on_windows()) {
     file.path("/usr/bin", name)
@@ -357,11 +421,13 @@ remove_tree <- function(path) {
   invisible(path)
 }
 
+# NOTE: OS-specific
 # A line "<SHA-256>  <path>" for each file, as macOS's shasum prints it. On
-# Windows R itself works them out (tools::sha256sum() came with R 4.5, which
-# the Mac that builds need not have).
+# Windows and Linux R itself works them out (tools::sha256sum() came with R
+# 4.5, which the Mac that builds need not have; Ubuntu has shasum only with its
+# package perl).
 .sha256_lines <- function(paths) {
-  if (build_on_windows()) {
+  if (build_on_windows() || build_on_linux()) {
     sums <- tools::sha256sum(paths)
     if (anyNA(sums)) {
       stop(sprintf("Cannot read %s", paste(paths[is.na(sums)], collapse = ", ")), call. = FALSE)
@@ -523,15 +589,28 @@ changes_made_by <- function(root, action, skip = character()) {
 
 # ---- The library ------------------------------------------------------------
 
+# NOTE: OS-specific
 # Stops unless the R that runs the steps is the one the packages are for.
 # macOS: the one CRAN's pkg installs, since the packages link
-# R.framework/Versions/<FrameworkDir> (check_installed_r()). Windows: any R of
-# the build's version for x64, since packages do not name the R they are for.
+# R.framework/Versions/<FrameworkDir> (check_installed_r()). Linux: CRAN's R of
+# the version that stage r recorded, in the folder that the link
+# <root>/ExternBin/R names (/usr/lib/R). Windows: any R of the build's version
+# for x64, since packages do not name the R they are for.
 check_building_r <- function(ctx) {
   state <- build_state_read(ctx$dir)
-  if (!build_on_windows()) {
+  if (build_on_macos()) {
     facts <- build_state_need(state, "FrameworkDir")
     return(check_installed_r(facts[["FrameworkDir"]]))
+  }
+  if (build_on_linux()) {
+    version <- build_state_need(state, "RVersion")[["RVersion"]]
+    home <- normalizePath(R.home(), mustWork = FALSE)
+    linked <- normalizePath(ctx$roots$r, mustWork = FALSE)
+    if (getRversion() != version || !identical(home, linked)) {
+      stop(sprintf("The build is for R %s in %s (stage r), but R %s in %s runs this step.", version, linked,
+                   getRversion(), home), call. = FALSE)
+    }
+    return(invisible(TRUE))
   }
   version <- build_state_need(state, "RVersion")[["RVersion"]]
   if (getRversion() != version || !identical(R.version$arch, "x86_64")) {
@@ -551,12 +630,22 @@ r_program <- function() {
 # others are upgraded only when a package needs a newer one. On Windows only
 # packages ready made for Windows ("*" is what an installed package without
 # compiled code has for a platform); a package that is there as source only
-# comes from source.
+# comes from source. On Linux, as in ravemanager's pak_install(), pak also
+# plans the LinkingTo packages, which it needs when Posit Package Manager
+# sends a source package in place of a ready-made one, and never runs sudo to
+# install Ubuntu packages (pkg.sysreqs = FALSE); it installs with 4 parallel
+# jobs (pak takes their number from the option Ncpus, else it uses every
+# processor). All three for the time of this call.
 install_into_library <- function(pkgs, lib, pak = asNamespace("pak")) {
   install <- function(pkgs) {
     if (length(pkgs)) {
       pak$pkg_install(pkgs, lib = lib, upgrade = FALSE, ask = FALSE, dependencies = NA)
     }
+  }
+  # NOTE: OS-specific
+  if (build_on_linux()) {
+    linux_options <- options(pkg.include_linkingto = TRUE, pkg.sysreqs = FALSE, Ncpus = 4L)
+    on.exit(options(linux_options), add = TRUE)
   }
   if (!build_on_windows()) {
     return(install(pkgs))
@@ -567,6 +656,66 @@ install_into_library <- function(pkgs, lib, pak = asNamespace("pak")) {
   install(pkgs[ready_made])
   options(old)
   install(pkgs[!ready_made])
+}
+
+# NOTE: OS-specific
+# The CRAN repository that stage library installs from. macOS and Windows:
+# CRAN's binaries at cloud.r-project.org. Linux: the ready-made packages of
+# Posit Package Manager for this Ubuntu release (its codename from
+# /etc/os-release, `os_release` in tests), the address that ravemanager's
+# get_mirror() gives.
+build_cran_mirror <- function(os_release = "/etc/os-release") {
+  if (!build_on_linux()) {
+    return("https://cloud.r-project.org")
+  }
+  lines <- if (file.exists(os_release)) readLines(os_release, warn = FALSE) else character()
+  found <- grep("^VERSION_CODENAME=", trimws(lines), value = TRUE)
+  codename <- gsub("^VERSION_CODENAME=|[\"']", "", found)
+  if (length(codename) != 1L || !nzchar(codename)) {
+    stop(sprintf("%s names no VERSION_CODENAME, which the address of Posit Package Manager needs.", os_release),
+         call. = FALSE)
+  }
+  sprintf("https://packagemanager.posit.co/cran/__linux__/%s/latest", codename)
+}
+
+# The user agent of ravemanager's p3m_user_agent() (R/system-helpers.R), which
+# these helpers do not load: with it, Posit Package Manager sends R's
+# install.packages() its ready-made package instead of the source package
+build_p3m_user_agent <- function() {
+  sprintf("R/%s R (%s)", getRversion(), paste(getRversion(), R.version$platform, R.version$arch, R.version$os))
+}
+
+# NOTE: OS-specific
+# Installs pak into `lib`, the build's own library, from build_cran_mirror(),
+# with the file it downloads kept in `destdir`. macOS and Windows: CRAN's
+# binary. Linux: Posit Package Manager's ready-made package, which R gets only
+# with build_p3m_user_agent() (issue I7); R has no type "binary" there.
+# `install` is install.packages(), another function in tests.
+install_build_pak <- function(lib, destdir, install = utils::install.packages) {
+  repos <- c(CRAN = build_cran_mirror())
+  if (!build_on_linux()) {
+    return(install("pak", lib = lib, repos = repos, type = "binary", destdir = destdir))
+  }
+  old <- options(HTTPUserAgent = build_p3m_user_agent())
+  on.exit(options(old), add = TRUE)
+  install("pak", lib = lib, repos = repos, destdir = destdir)
+}
+
+# NOTE: OS-specific
+# The packages that pak built from source here and that their newest binaries
+# replace (library_source_builds()). On Linux none: R has no binaries of its
+# own there, and pak builds only what Posit Package Manager has no ready-made
+# package of (RAVE's packages from r-universe), against the Ubuntu libraries
+# that the .deb depends on; the log lists them.
+source_builds_to_replace <- function(lib) {
+  built <- library_source_builds(lib)
+  if (!build_on_linux()) {
+    return(built)
+  }
+  if (length(built)) {
+    build_say("Built from source here, against Ubuntu's libraries: ", paste(built, collapse = ", "))
+  }
+  character()
 }
 
 # What to do about packages with compiled code that have no binary at all. On
@@ -881,10 +1030,29 @@ install_shared_snippets <- function(zip, shared, tmpdir = tempfile("gists-")) {
   target <- file.path(shared, "R", "raveio", "rave-gists-main")
   remove_tree(target)
   dir.create(dirname(target), recursive = TRUE, showWarnings = FALSE)
-  if (!file.rename(inner, target)) {
+  # NOTE: OS-specific
+  # On Linux `shared` is at its final path under /opt/rave, which may be on
+  # another file system than `tmpdir` in the build folder; a folder that
+  # cannot be renamed there is copied
+  moved <- if (build_on_linux()) {
+    suppressWarnings(file.rename(inner, target)) || .copy_folder(inner, target)
+  } else {
+    file.rename(inner, target)
+  }
+  if (!moved) {
     stop(sprintf("Cannot move %s to %s", inner, target), call. = FALSE)
   }
   target
+}
+
+# Copies the folder `from` as `to`, which must not exist: its files and
+# folders, hidden ones too. TRUE when every one was copied.
+.copy_folder <- function(from, to) {
+  if (!dir.create(to, showWarnings = FALSE)) {
+    return(FALSE)
+  }
+  entries <- list.files(from, all.files = TRUE, no.. = TRUE, full.names = TRUE)
+  all(file.copy(entries, to, recursive = TRUE, copy.mode = TRUE, copy.date = TRUE))
 }
 
 # Where a template's zip is downloaded: named by its URL too, so a new
@@ -1013,8 +1181,11 @@ remove_stale_template_zips <- function(downloads, keep) {
       next
     }
     h <- .metadata_headers(file.path(info, "METADATA"))
-    name <- h$values[h$keys == "Name"][1]
-    version <- h$values[h$keys == "Version"][1]
+    # Without the names that the headers carry: c(Package = name) would name the
+    # field "Package.2", and a lock whose first record is pip's (Linux, which
+    # has no conda records) would lack the column Package
+    name <- unname(h$values[h$keys == "Name"][1])
+    version <- unname(h$values[h$keys == "Version"][1])
     if (is.na(name) || is.na(version)) {
       stop(sprintf("Cannot read the package name and version in %s", info), call. = FALSE)
     }
@@ -1033,14 +1204,17 @@ remove_stale_template_zips <- function(downloads, keep) {
   rows
 }
 
+# NOTE: OS-specific
 # Every package in a conda root (Miniforge's base and each environment in
 # envs/): a data frame with Environment ("base" or the environment's folder
 # name), Package, Version, Repository ("conda-forge", "PyPI", or where else
-# it came from) and License, base first, then by environment and package
+# it came from) and License, base first, then by environment and package. On
+# Linux the root has no conda: its environment is python-build-standalone with
+# packages from PyPI, which has no conda-meta folder, and its base has none.
 python_lock <- function(conda_root) {
   rows <- .python_prefix_lock(conda_root, "base")
   envs <- list.dirs(file.path(conda_root, "envs"), full.names = TRUE, recursive = FALSE)
-  for (env in envs[dir.exists(file.path(envs, "conda-meta"))]) {
+  for (env in envs[dir.exists(file.path(envs, "conda-meta")) | build_on_linux()]) {
     rows <- c(rows, .python_prefix_lock(env, basename(env)))
   }
   fields <- c("Environment", "Package", "Version", "Repository", "License")
@@ -1275,10 +1449,11 @@ check_pandoc <- function(pandoc, version) {
                                   paste(utils::head(reported, 1L), collapse = "")))
 }
 
-# RAVE's Python environment has no python_env_problems()
-check_python_env <- function(conda_root, version, env) {
+# RAVE's Python environment has no python_env_problems(); it imports
+# `modules` (a Linux build for arm64 has no ANTsPy, ants)
+check_python_env <- function(conda_root, version, env, modules = python_check_modules) {
   build_say("== Python: ", file.path(conda_root, "envs", "rave-rpymat-conda-env"))
-  problems <- python_env_problems(conda_root, env = env)
+  problems <- python_env_problems(conda_root, modules = modules, env = env)
   for (problem in problems) {
     build_say(problem)
   }
@@ -1286,7 +1461,7 @@ check_python_env <- function(conda_root, version, env) {
     sprintf("python: %d problems, see above", length(problems))
   } else {
     sprintf("python: %s, %d modules import, pip check passes, R kernel registered", version,
-            length(python_check_modules))
+            length(modules))
   })
 }
 

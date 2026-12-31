@@ -35,6 +35,20 @@ if "--vanilla" in arguments:
 fail = os.environ.get("FAKE_RSCRIPT_FAIL")
 if fail and fail in text:
     sys.exit(1)
+# On Linux, install and update ask which Ubuntu packages are missing: R prints its
+# answer as JSON on its last line. Nothing is missing, unless FAKE_RSCRIPT_SYSREQS
+# holds another answer (empty: no answer at all); once the file named in
+# FAKE_RSCRIPT_SYSREQS_DONE exists, as after a successful sudo, nothing is.
+if "cli_system_requirements" in text:
+    nothing = '{"missing": [], "command": "", "by_package": {}, "rust": false, "note": ""}'
+    answer = os.environ.get("FAKE_RSCRIPT_SYSREQS", nothing)
+    done = os.environ.get("FAKE_RSCRIPT_SYSREQS_DONE")
+    if done and os.path.exists(done):
+        answer = nothing
+    if answer:
+        print("Checking the system requirements of the R packages")
+        print(answer)
+    sys.exit(0)
 if "pkg_install_targets" in text:
     print("RAVE_TARGET_LIBRARY=" + os.environ.get("FAKE_RSCRIPT_LIBRARY", settings["library"]))
     print("RAVE_TARGET_PYTHON=" + os.environ.get("FAKE_RSCRIPT_PYTHON", settings["python"]))

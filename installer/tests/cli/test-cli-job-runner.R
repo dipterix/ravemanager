@@ -597,8 +597,9 @@ test_that("job_spawn_runner() starts Rscript with the runner's code and the job'
   expect_true(wait_for(function() file.exists(out) && identical(readLines(runner_log), "runner output"), 30))
   expect_identical(readLines(out), c("job-runner", job, "/apps rave", out,
                                      dirname(getNamespaceInfo("ravemanager", "path"))))
-  # Its command line holds the job id, and on macOS it leads a process group
-  # of its own: it outlives `rave job start` (the next test)
+  # NOTE: OS-specific
+  # Its command line holds the job id, and on macOS and Linux it leads a
+  # process group of its own: it outlives `rave job start` (the next test)
   expect_true(ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table()))
   if (!test_on_windows()) {
     expect_identical(as.integer(ravemanager:::ps_value(pid, "pgid")), as.integer(pid))
@@ -611,6 +612,44 @@ test_that("job_spawn_runner() starts Rscript with the runner's code and the job'
     "ravemanager:::job_runner_main(commandArgs(TRUE)[[2]], commandArgs(TRUE)[[3]], commandArgs(TRUE)[[4]])"
   ))
   expect_false(grepl(ravemanager:::session_marker_prefix, ravemanager:::job_runner_default_code, fixed = TRUE))
+})
+
+test_that("job_spawn_runner() starts the words that detached_command() gives, and returns the runner's pid", {
+  skip_on_cran()
+  skip_if_no_processes()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "the stand-in for systemd-run is a sh script")
+  skip_if_not_installed("processx")
+  base <- cli_test_home()
+  paths <- runner_test_paths(base)
+  job <- ravemanager:::job_create("install", paths = paths)
+  # A stand-in for `systemd-run ... --`: it writes its pid to a marker file,
+  # then turns into the program it was given, as systemd-run does
+  marker <- file.path(base, "wrapper pid.txt")
+  wrapper <- file.path(base, "detach wrapper")
+  writeLines(c("#!/bin/sh", sprintf("printf '%%s\\n' \"$$\" > %s", shQuote(marker)), 'exec "$@"'), wrapper)
+  Sys.chmod(wrapper, "0755", use_umask = FALSE)
+  given <- NULL
+  testthat::local_mocked_bindings(detached_command = function(command, args) {
+    given <<- c(command, args)
+    c(wrapper, command, args)
+  })
+  out <- file.path(base, "runner pid.txt")
+  code <- "writeLines(c(Sys.getpid(), commandArgs(TRUE)), commandArgs(TRUE)[[4]]); Sys.sleep(30)"
+  asNamespace("withr")$local_options(list(ravemanager.job_runner_code = code))
+  pid <- ravemanager:::job_spawn_runner(job, "/apps rave", out, paths)
+  on.exit(if (ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table())) {
+    kill_process_group(pid)
+  }, add = TRUE)
+  lib <- dirname(getNamespaceInfo("ravemanager", "path"))
+  expect_identical(given, c(ravemanager:::rscript_program(), "--no-init-file", "-e", code, "job-runner", job,
+                            "/apps rave", out, lib))
+  expect_true(wait_for(function() file.exists(out) && length(readLines(out, warn = FALSE)) == 6L, 30))
+  # The wrapper ran first and turned into the runner: one process, whose pid
+  # job_spawn_runner() returned, with the runner's words
+  expect_identical(readLines(marker), as.character(pid))
+  expect_identical(readLines(out), c(as.character(pid), "job-runner", job, "/apps rave", out, lib))
+  expect_true(ravemanager:::job_process_alive(pid, job, ravemanager:::process_command_table()))
 })
 
 test_that("a runner outlives the R that started it, and whoever reads that R's output is not kept waiting", {

@@ -1,0 +1,35 @@
+# NOTE: OS-specific
+# The Ubuntu packages that the Linux build needs, one or more per line. Stage r
+# installs them (prepare_ubuntu() in installer/linux/helpers.py), and
+# installer/linux/docker/Dockerfile.build installs the same list ahead of time,
+# through the same function. apt installs their Recommends too, as it does for
+# users. r-base-core and r-base-dev come from CRAN's repository, never from
+# Ubuntu's own (R 4.3.3 on Ubuntu 24.04).
+#
+# R, with the compilers; fftw and pkg-config for compiling ravetools, which
+# comes from r-universe as source
+r-base-core
+r-base-dev
+libfftw3-dev
+pkg-config
+# Libraries that the ready-made packages of Posit Package Manager link to and
+# that R does not bring (the .deb depends on them too)
+libfftw3-double3
+libglpk40
+libuv1t64
+libxml2
+libzmq5
+# The build's own tools: https, downloads, git (the commits of the checkout and
+# of rave-pipelines and rave-gists), Python for build.py, archives, lsof (the
+# launcher looks up who holds a port), and dpkg-shlibdeps with objdump for the
+# .deb
+ca-certificates
+curl
+git
+python3
+xz-utils
+zstd
+file
+lsof
+binutils
+dpkg-dev

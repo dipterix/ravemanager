@@ -78,18 +78,21 @@ rm(.rave_warn)"""
     def check(self):
         """Before every command but --help: the build is complete, R is there, and R's
         minor version is the build's. The message names what has that R: this Mac
-        (CRAN's R) on macOS, RAVE's folder (its own R) on Windows."""
+        (CRAN's R) on macOS, this computer (CRAN's Ubuntu R) on Linux, RAVE's folder
+        (its own R) on Windows; and what to do (system.FIX_THE_R, R_MISSING and
+        R_BROKEN): on Linux install the RAVE .deb built for that R, elsewhere run the
+        RAVE installer again."""
         if not self.build_id or not self.r_minor:
             fail(f"RAVE build {self.build_id or os.path.basename(self.build)} is incomplete. "
                  "Run the RAVE installer again.")
-        again = f"Run the RAVE installer again; it installs R {self.r_minor}."
         if not system.is_program(self.rscript):
-            fail(f"R is not installed. {again}")
+            fail(system.R_MISSING.format(minor=self.r_minor))
         found = system.installed_r_minor(self.rscript) or self._ask_r_minor()
         if not re.match(r"[0-9].*\.[0-9]", found):
-            fail(f"R could not run. {again}")
+            fail(system.R_BROKEN.format(minor=self.r_minor))
         if found != self.r_minor:
-            fail(f"RAVE build {self.build_id} needs R {self.r_minor}, but {system.HAS_THE_R} has R {found}. {again}")
+            fail(f"RAVE build {self.build_id} needs R {self.r_minor}, but {system.HAS_THE_R} has R {found}. "
+                 + system.FIX_THE_R.format(found=found, minor=self.r_minor))
         for package in ("ravemanager", "rave", "docopt"):
             if not os.path.isfile(f"{self.library}/{package}/DESCRIPTION"):
                 fail(f"RAVE build {self.build_id} is incomplete. Run the RAVE installer again.")

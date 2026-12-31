@@ -1,16 +1,16 @@
 # Shared fixtures for the `rave` command tests: nothing here touches the
 # account's real RAVE folders (~/Library/Logs/RAVE and ~/Library/Application
-# Support/RAVE on macOS, %LOCALAPPDATA%\RAVE and %APPDATA%\RAVE on Windows);
-# every root is a temporary folder.
+# Support/RAVE on macOS, ~/.local/state/RAVE and ~/.local/share/RAVE on Linux,
+# %LOCALAPPDATA%\RAVE and %APPDATA%\RAVE on Windows); every root is a
+# temporary folder.
 
 test_on_windows <- function() {
   identical(.Platform$OS.type, "windows")
 }
 
-# Skips a test of what only macOS has: its folders, /bin/ps, /usr/sbin/lsof,
-# signals and process groups
-skip_if_not_macos <- function() {
-  testthat::skip_if_not(identical(Sys.info()[["sysname"]], "Darwin"), "this is about macOS only")
+# Whether the tests run on Linux, where RAVE's folders are the XDG ones
+test_on_linux <- function() {
+  identical(Sys.info()[["sysname"]], "Linux")
 }
 
 # Skips a test of what only Windows has
@@ -18,11 +18,14 @@ skip_if_not_windows <- function() {
   testthat::skip_if_not(test_on_windows(), "this is about Windows only")
 }
 
+# NOTE: OS-specific
 # Skips a test that looks up, starts or stops processes on a system whose
-# processes ravemanager's helpers do not know (Linux)
+# processes ravemanager's helpers do not know: they know macOS, Windows and
+# Linux (R/system-helpers.R, "16. Processes")
 skip_if_no_processes <- function() {
   testthat::skip_if_not(
-    test_on_windows() || identical(Sys.info()[["sysname"]], "Darwin"), "the process helpers are for macOS and Windows"
+    test_on_windows() || test_on_linux() || identical(Sys.info()[["sysname"]], "Darwin"),
+    "the process helpers are for macOS, Windows and Linux"
   )
 }
 
@@ -56,15 +59,20 @@ home_vars <- function(home) {
   c(USERPROFILE = home, LOCALAPPDATA = paste0(home, "\\AppData\\Local"), APPDATA = paste0(home, "\\AppData\\Roaming"))
 }
 
-# `code`, run by helpers that take this system for Windows or for macOS. Only
-# for helpers that put text together: the system itself stays what it is.
+# `code`, run by helpers that take this system for Windows, for macOS or for
+# Linux. Only for helpers that put text together: the system itself stays what
+# it is.
 as_windows <- function(code) {
   testthat::with_mocked_bindings(code, on_windows = function(os = "windows") identical(os, "windows"),
-                                 .package = "ravemanager")
+                                 on_linux = function() FALSE, .package = "ravemanager")
 }
 as_macos <- function(code) {
   testthat::with_mocked_bindings(code, on_windows = function(os = "unix") identical(os, "windows"),
-                                 .package = "ravemanager")
+                                 on_linux = function() FALSE, .package = "ravemanager")
+}
+as_linux <- function(code) {
+  testthat::with_mocked_bindings(code, on_windows = function(os = "unix") identical(os, "windows"),
+                                 on_linux = function() TRUE, .package = "ravemanager")
 }
 
 # A Python that runs, which the stand-ins of `rave` need on Windows: the one

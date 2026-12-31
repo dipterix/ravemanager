@@ -11,7 +11,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import Client, TestCase, override_settings
 
-from launcher import tokens
+from launcher import actions, tokens
+from launcher.actions import ActionRunner, set_runner
 from launcher.models import ApiToken, GroupSettings, Job, Profile, Session, UserSettings
 from launcher.remote_client import RemoteCache, RemoteError, set_remote_cache, validate_remote_url
 from launcher.system import openssl_program, token_format
@@ -26,6 +27,7 @@ from launcher.tokens import (
 )
 
 from .fakes import make_fake_rave
+from .test_views import RecordingExecutor
 
 # A token in format v2, made outside launcher/tokens.py from the description
 # there: key 00..1f, nonce 00..0f, user alice, server lab
@@ -150,6 +152,11 @@ class HostRestApiTests(TestCase):
         env = mock.patch.dict(os.environ, self.fake.env)
         env.start()
         self.addCleanup(env.stop)
+        # what a start leaves to the Action worker pool (the session limit's
+        # stops) is kept, not run: no thread calls the fake rave later
+        self.addCleanup(set_runner, actions._runner)
+        self.executor = RecordingExecutor()
+        set_runner(ActionRunner(executor=self.executor, on_done=lambda action: None))
 
         User = get_user_model()
         self.alice = User.objects.create_user(username="alice", password="pw")

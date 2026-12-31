@@ -300,7 +300,8 @@ Done on macOS with the helpers, nothing more needed there:
 Item 15, the front, has helpers of its own, in `installer/cli/rave_cli/system.py`: the folders
 and programs of an installation, handing over to R (`exec` on macOS; on Windows a job object that
 ends R with the front), starting batch files such as `npm.cmd`, finding running RAVEs, keeping the
-computer awake, and UTF-8 output.
+computer awake (only when `RAVE_KEEP_AWAKE=1` is set, since 2026-12-30, on every system), and
+UTF-8 output.
 
 The builds share their steps `library` and `assets` and most helpers (`installer/common/`), with the
 system check in the helpers (`build_on_windows()`).
@@ -592,7 +593,8 @@ Done with the Windows sides (2026-12-26):
           SetThreadExecutionState, or skipped; the admin check stays "can write the library".
     - Where: `installer/macos/payload/bin/rave:24-27,161-197,297-390,482-610,618-650`;
       caffeinate at 786, 848, 1025, 1035, 1054; `1158-1200` (`run_logged()`).
-    - Done (2026-12-26): neither route; see Decisions 5.
+    - Done (2026-12-26): neither route; see Decisions 5. Since 2026-12-30 the front keeps the
+      computer awake only when `RAVE_KEEP_AWAKE=1` is set (Windows: SetThreadExecutionState).
 
 ### R code behind `rave`
 
@@ -677,7 +679,9 @@ Django, waitress, whitenoise, psutil (`net.py`), the remote client (`remote_clie
 the log reader (`logs.py`), opening the browser (`webbrowser`), Caddy itself (it has a Windows
 build), R's lock folders (`with_file_lock()`). `--ignore-running` is already refused on Windows
 in the launcher (`config_views.py:300`), in R (`R/cli-job-types.R:82-100`) and in the bash
-`rave` (`installer/macos/payload/bin/rave:348-354`).
+`rave` (`installer/macos/payload/bin/rave:348-354`). The session limit of launcher 2
+(`SessionLimit`, `SessionLimitAction`, 2026-12-30; `inst/launcher2/launcher/limits.py`) has no
+system-specific code; `installer/macos/README.md` ("Session limit in the launcher") describes it.
 
 ## To verify on Windows
 

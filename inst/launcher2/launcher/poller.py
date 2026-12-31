@@ -41,6 +41,9 @@ PROFILE_WORDS = ("profile", "list", "--json")
 INFO_WORDS = ("info", "--json")
 NOT_A_STATUS = ("rave status --json printed something without the lists of "
                 "sessions and jobs.")
+# The StoppedBy of the sessions that the session limit stopped
+# (launcher/limits.py)
+SESSION_LIMIT_BY = "session limit"
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +177,8 @@ def toast_text(job: Job, status: str) -> tuple[str, str] | None:
     if status == "stopped":
         if job.stopped_by == "age limit":
             return ("info", f"{label} was stopped by the age limit.")
+        if job.stopped_by == SESSION_LIMIT_BY:
+            return ("info", f"{label} was stopped by the session limit.")
         return ("info", f"{label} was stopped.")
     return None
 
@@ -500,6 +505,7 @@ class Poller:
             logger.info("rave job sweep: %s", line)
         return True
 
+    # NOTE: OS-specific
     def https_once(self) -> bool:
         """The HTTPS chore; what it reports, or its error, is kept as
         state()["https_error"]. None where the launcher serves no HTTPS."""

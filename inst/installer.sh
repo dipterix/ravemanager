@@ -53,7 +53,7 @@ fi
 
 
 # Create a temporary directory
-tmpdir=$(mktemp -d -t "rave-installer")
+tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/rave-installer.XXXXXX")
 cd "${tmpdir}"
 
 ohai "Current directory: ${tmpdir}"

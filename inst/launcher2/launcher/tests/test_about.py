@@ -26,7 +26,7 @@ from launcher.about_views import (
 from launcher.auth import owner_user
 from launcher.models import Fact, GroupSettings, Profile, UserSettings
 from launcher.poller import set_poller
-from launcher.system import uninstall_hint
+from launcher.system import LINUX_UNINSTALL, _linux, uninstall_hint
 from launcher.tests.fakes import canned, make_fake_rave
 from launcher.tests.test_views import FakePoller
 
@@ -103,6 +103,7 @@ class AboutTests(TestCase):
         self.assertIn("<code>/Users/someone/Library/Logs/RAVE</code>", text)
         hint = uninstall_hint("/Applications/rave/builds/2026.12.1/uninstall.sh")
         self.assertEqual(hint["command"], "" if os.name == "nt" else
+                         LINUX_UNINSTALL if _linux() else
                          "sudo /Applications/rave/builds/2026.12.1/uninstall.sh")
         self.assert_uninstall(text, hint)
         # the nav names the page; the page itself runs no `rave`
@@ -266,7 +267,7 @@ class AboutTests(TestCase):
         info = canned("info")
         info["paths"]["logs"] = str(logs)
         Fact.write("info", info)
-        with mock.patch("launcher.about_views.open_folder") as opened:
+        with mock.patch("launcher.about_views.open_folder", return_value=None) as opened:
             response = self.client.post("/about/open-logs/")
             self.assertEqual((response.status_code, response.json()),
                              (202, {"text": f"Opened {logs}."}))
@@ -290,3 +291,10 @@ class AboutTests(TestCase):
             self.assertEqual(response.status_code, 400)
             self.assertTrue(response.json()["error"].startswith("The logs folder cannot be made: "))
             self.assertEqual(opened.call_count, 1)
+        # no file browser can open it (Linux without a desktop): where it is
+        info["paths"]["logs"] = str(logs)
+        Fact.write("info", info)
+        with mock.patch("launcher.about_views.open_folder", return_value=str(logs)):
+            response = self.client.post("/about/open-logs/")
+        self.assertEqual((response.status_code, response.json()), (200, {
+            "text": f"No file browser can open folders here. The logs folder is {logs}."}))

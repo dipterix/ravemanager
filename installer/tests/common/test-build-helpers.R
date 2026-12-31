@@ -23,10 +23,14 @@ build_test_dead_env <- stats::setNames(rep(.build_dead_proxy, length(.build_prox
 
 # ---- The files that say what a build is ---------------------------------------
 
-build_test_fields <- c("BuildId", "Date", "RVersion", "RMinor", if (!test_on_windows()) "FrameworkDir",
-                       "Arch", if (!test_on_windows()) "MinMacOS", "RavemanagerCommit", "PipelinesCommit",
-                       "GistsCommit", "PandocVersion", "PythonVersion", "MiniforgeVersion", "NodeVersion",
-                       "Templates")
+# NOTE: OS-specific
+# The fields of BUILD on this system: FrameworkDir and MinMacOS on macOS only,
+# MiniforgeVersion everywhere but Linux
+build_test_on_macos <- !test_on_windows() && !test_on_linux()
+build_test_fields <- c("BuildId", "Date", "RVersion", "RMinor", if (build_test_on_macos) "FrameworkDir",
+                       "Arch", if (build_test_on_macos) "MinMacOS", "RavemanagerCommit", "PipelinesCommit",
+                       "GistsCommit", "PandocVersion", "PythonVersion", if (!test_on_linux()) "MiniforgeVersion",
+                       "NodeVersion", "Templates")
 
 test_that("write_build", {
   f <- tempfile(fileext = ".dcf")
@@ -410,6 +414,33 @@ test_that("library_stale() names the packages built for another R minor, or neve
   expect_identical(library_stale(file.path(tmp, "no library"), "4.6"), character())
 })
 
+test_that("on Linux install_into_library() lets pak plan LinkingTo packages, never run sudo and run 4 jobs, for that call only", {
+  # build_on_linux() of the sourced helpers says Linux, then not
+  helpers <- environment(install_into_library)
+  real <- helpers$build_on_linux
+  on.exit(assign("build_on_linux", real, envir = helpers), add = TRUE)
+  old <- options(pkg.include_linkingto = NULL, pkg.sysreqs = NULL, Ncpus = NULL)
+  on.exit(options(old), add = TRUE)
+  seen <- list()
+  pak <- list(
+    meta_list = function(pkg) data.frame(package = pkg),
+    pkg_install = function(pkgs, ...) {
+      seen[[length(seen) + 1L]] <<- list(getOption("pkg.include_linkingto"), getOption("pkg.sysreqs"),
+                                         getOption("Ncpus"))
+    }
+  )
+  assign("build_on_linux", function() TRUE, envir = helpers)
+  install_into_library("xml2", "/lib", pak = pak)
+  expect_identical(seen, list(list(TRUE, FALSE, 4L)))
+  expect_null(getOption("pkg.include_linkingto"))
+  expect_null(getOption("pkg.sysreqs"))
+  expect_null(getOption("Ncpus"))
+  seen <- list()
+  assign("build_on_linux", function() FALSE, envir = helpers)
+  install_into_library("xml2", "/lib", pak = pak)
+  expect_identical(seen, list(list(NULL, NULL, NULL)))
+})
+
 test_that("library_source_builds() names the packages with compiled code that pak built from source", {
   tmp <- build_test_scratch()
   lib <- file.path(tmp, "lib")
@@ -603,4 +634,193 @@ test_that("gate (g): node --version must report the pinned version", {
   expect_match(node_version_problem(file.path(tmp, "none"), "26.15.0"), "run stage nodejs first", fixed = TRUE)
   expect_identical(check_node(node, "26.15.0"), list(ok = TRUE, line = "node: v26.15.0"))
   expect_identical(check_node(node, "24.11.1"), list(ok = FALSE, line = sprintf("node: failed (%s)", p)))
+})
+
+# ---- Linux (installer/linux, the .deb) ----------------------------------------
+
+# NOTE: OS-specific
+# installer/common/R/helpers.R as a build on `system` ("Linux" or "Darwin")
+# sources it, here on any system: its build_on_*() see that system, also in
+# what the file works out when it is sourced (.build_fields,
+# .build_fact_stages)
+build_test_helpers_on <- function(system) {
+  env <- new.env(parent = globalenv())
+  env$Sys.info <- function() {
+    c(sysname = system, release = "", version = "", nodename = "test", machine = "", login = "", user = "",
+      effective_user = "")
+  }
+  env$.Platform <- utils::modifyList(.Platform, list(OS.type = "unix", file.sep = "/"))
+  source(file.path(build_test_installers, "common", "R", "helpers.R"), local = env)
+  env
+}
+
+test_that("on Linux BUILD has no FrameworkDir, MinMacOS or MiniforgeVersion, and stage r and python record the rest", {
+  linux <- build_test_helpers_on("Linux")
+  fields <- c("BuildId", "Date", "RVersion", "RMinor", "Arch", "RavemanagerCommit", "PipelinesCommit",
+              "GistsCommit", "PandocVersion", "PythonVersion", "NodeVersion", "Templates")
+  expect_identical(linux$.build_fields, fields)
+  expect_identical(build_test_helpers_on("Darwin")$.build_fields[c(5L, 7L)], c("FrameworkDir", "MinMacOS"))
+  f <- tempfile(fileext = ".dcf")
+  on.exit(unlink(f))
+  vals <- as.list(setNames(paste("v", seq_along(fields)), fields))
+  vals$NodeVersion <- "none"
+  linux$write_build(f, vals)
+  expect_identical(colnames(read.dcf(f)), fields)
+  expect_identical(read.dcf(f)[1, "NodeVersion"], c(NodeVersion = "none"))
+  expect_error(linux$write_build(f, c(vals, list(MiniforgeVersion = "1"))), "Unknown: MiniforgeVersion")
+  expect_error(linux$build_state_need(c(RVersion = "4.6.2"), c("RVersion", "PythonLeftOut", "UbuntuCodename")),
+               paste("The build has no PythonLeftOut yet: run stage python first.",
+                     "The build has no UbuntuCodename yet: run stage r first.", sep = "\n"), fixed = TRUE)
+  expect_identical(linux$build_script(), "installer/linux/build.py")
+  expect_identical(build_test_helpers_on("Darwin")$build_script(), "installer/macos/build.sh")
+})
+
+test_that("on Linux build_context() puts every root at its final path under RAVE_BUILD_ROOT", {
+  linux <- build_test_helpers_on("Linux")
+  withr::local_envvar(
+    RAVE_BUILD_DIR = "/rave-build/2026.12.0", RAVE_BUILD_ID = "2026.12.0", RAVE_BUILD_R_VERSION = "4.6.2",
+    RAVE_BUILD_R_MINOR = "4.6", RAVE_BUILD_INSTALLER = "/co/installer/linux", RAVE_BUILD_PINS = "/co/installer/linux/pins.dcf",
+    RAVE_BUILD_CHECKOUT = "/co", RAVE_BUILD_RSCRIPT = "/opt/rave/ExternBin/R/bin/Rscript", RAVE_BUILD_ROOT = "/opt/rave"
+  )
+  ctx <- linux$build_context()
+  expect_identical(ctx$root, "/opt/rave")
+  expect_identical(ctx$roots[c("build", "shared", "pandoc", "conda", "nodejs", "r", "bin")], list(
+    build = "/opt/rave/r4.6", shared = "/opt/rave/UserPreferences/shared/data", pandoc = "/opt/rave/ExternBin/pandoc",
+    conda = "/opt/rave/ExternBin/conda", nodejs = "/opt/rave/ExternBin/nodejs", r = "/opt/rave/ExternBin/R",
+    bin = "/opt/rave/bin"
+  ))
+  expect_identical(ctx$library, "/opt/rave/r4.6/library")
+  expect_identical(ctx$site_library, "/opt/rave/site-library")
+  # The build folder keeps what is not shipped
+  expect_identical(ctx$tools_lib, "/rave-build/2026.12.0/tools-lib")
+  withr::local_envvar(RAVE_BUILD_ROOT = NA)
+  expect_error(linux$build_context(), "RAVE_BUILD_ROOT is not set: run this step through installer/linux/build.py.",
+               fixed = TRUE)
+})
+
+test_that("on Linux read_pins() needs no macOS pins, and reads installer/linux/pins.dcf with its comments and empty pins", {
+  linux <- build_test_helpers_on("Linux")
+  path <- file.path(build_test_installers, "linux", "pins.dcf")
+  pins <- linux$read_pins(path)
+  expect_true(length(pins$Templates) >= 1L && all(nzchar(pins$Templates)))
+  for (arch in c("amd64", "arm64")) {
+    expect_match(pins[[paste0("PythonSHA256-", arch)]], "^[0-9a-f]{64}$")
+    expect_match(pins[[paste0("PandocSHA256-", arch)]], "^[0-9a-f]{64}$")
+    # Empty until downloads from nodejs.org are approved, or a SHA-256
+    expect_match(pins[[paste0("NodeSHA256-", arch)]], "^([0-9a-f]{64})?$")
+  }
+  expect_error(build_test_helpers_on("Darwin")$read_pins(path), "BuildtoolsLibraries")
+})
+
+test_that("the Linux profile template names RAVE's Python environment with paths/conda_env, after paths/conda", {
+  f <- tempfile(fileext = ".dcf")
+  on.exit(unlink(f))
+  env <- "/opt/rave/ExternBin/conda/envs/rave-rpymat-conda-env"
+  write_installer_profile(f, root = "/opt/rave", comments = "~/.local/share/RAVE/comments", conda_env = env)
+  expected <- design_profile("/opt/rave")
+  expected[["paths/comments"]] <- "~/.local/share/RAVE/comments"
+  at <- seq_len(match("paths/conda", names(expected)))
+  expect_identical(read.dcf(f)[1, ], c(expected[at], "paths/conda_env" = env, expected[-at]))
+})
+
+test_that("on Linux pak comes from Posit Package Manager for the Ubuntu release, with ravemanager's user agent (I7)", {
+  linux <- build_test_helpers_on("Linux")
+  mac <- build_test_helpers_on("Darwin")
+  release <- file.path(build_test_scratch(), "os-release")
+  writeLines(c('NAME="Ubuntu"', 'VERSION_ID="24.04"', "VERSION_CODENAME=noble"), release)
+  expect_identical(linux$build_cran_mirror(release), "https://packagemanager.posit.co/cran/__linux__/noble/latest")
+  writeLines('VERSION_CODENAME="resolute"', release)
+  expect_identical(linux$build_cran_mirror(release), "https://packagemanager.posit.co/cran/__linux__/resolute/latest")
+  writeLines("ID=ubuntu", release)
+  expect_error(linux$build_cran_mirror(release), "names no VERSION_CODENAME")
+  expect_identical(mac$build_cran_mirror(release), "https://cloud.r-project.org")
+  expect_identical(linux$build_p3m_user_agent(), ravemanager:::p3m_user_agent())
+
+  seen <- NULL
+  install <- function(pkgs, ...) {
+    seen <<- list(pkgs = pkgs, args = list(...), agent = getOption("HTTPUserAgent"))
+  }
+  agent <- getOption("HTTPUserAgent")
+  linux$build_cran_mirror <- function(...) "https://p3m.example/noble"
+  linux$install_build_pak("/lib", "/downloads", install = install)
+  expect_identical(seen, list(pkgs = "pak", args = list(lib = "/lib", repos = c(CRAN = "https://p3m.example/noble"),
+                                                         destdir = "/downloads"),
+                              agent = linux$build_p3m_user_agent()))
+  expect_identical(getOption("HTTPUserAgent"), agent)
+  mac$install_build_pak("/lib", "/downloads", install = install)
+  expect_identical(seen$args, list(lib = "/lib", repos = c(CRAN = "https://cloud.r-project.org"), type = "binary",
+                                   destdir = "/downloads"))
+  expect_identical(seen$agent, agent)
+})
+
+test_that("on Linux the packages that pak built from source stay, and the log names them", {
+  lib <- file.path(build_test_scratch(), "lib")
+  build_test_description(lib, "compiled", NeedsCompilation = "yes", RemotePkgPlatform = "source")
+  build_test_description(lib, "binary", NeedsCompilation = "yes",
+                         RemotePkgPlatform = "aarch64-unknown-linux-gnu-ubuntu-24.04")
+  expect_output(kept <- build_test_helpers_on("Linux")$source_builds_to_replace(lib),
+                "Built from source here, against Ubuntu's libraries: compiled", fixed = TRUE)
+  expect_identical(kept, character())
+  expect_identical(build_test_helpers_on("Darwin")$source_builds_to_replace(lib), "compiled")
+})
+
+# NOTE: OS-specific
+test_that("on Linux stage library runs only in the R of stage r, through the link ExternBin/R", {
+  skip_if(test_on_windows(), "the link to R is Linux's")
+  linux <- build_test_helpers_on("Linux")
+  tmp <- build_test_scratch()
+  ctx <- list(dir = tmp, roots = list(r = file.path(tmp, "R")))
+  file.symlink(R.home(), ctx$roots$r)
+  linux$build_state_write(tmp, "r", list(RVersion = format(getRversion())))
+  expect_true(linux$check_building_r(ctx))
+  linux$build_state_write(tmp, "r", list(RVersion = "4.0.0"))
+  expect_error(linux$check_building_r(ctx), sprintf("The build is for R 4.0.0 in %s (stage r), but R %s",
+                                                     normalizePath(R.home()), getRversion()), fixed = TRUE)
+  linux$build_state_write(tmp, "r", list(RVersion = format(getRversion())))
+  ctx$roots$r <- file.path(tmp, "another R")
+  dir.create(ctx$roots$r)
+  expect_error(linux$check_building_r(ctx), "runs this step", fixed = TRUE)
+})
+
+# NOTE: OS-specific
+test_that("on Linux the Python LOCK lists the environment without conda: pip's records only", {
+  skip_if(test_on_windows(), "the environment is laid out as on Linux")
+  root <- file.path(build_test_scratch(), "conda")
+  env <- file.path(root, "envs", "rave-rpymat-conda-env")
+  build_test_dist_info(env, "numpy", "2.3.5", headers = "License-Expression: BSD-3-Clause")
+  build_test_dist_info(env, "django", "5.2.20", headers = "License-Expression: BSD-3-Clause")
+  lock <- build_test_helpers_on("Linux")$python_lock(root)
+  expect_identical(lock, data.frame(Environment = "rave-rpymat-conda-env", Package = c("django", "numpy"),
+                                    Version = c("5.2.20", "2.3.5"), Repository = "PyPI", License = "BSD-3-Clause"))
+  expect_identical(python_lock_problems(lock), character())
+  # Elsewhere an environment without conda-meta is not conda's, and is left out
+  expect_identical(nrow(build_test_helpers_on("Darwin")$python_lock(root)), 0L)
+})
+
+test_that("stage check of a build without antspyx leaves ants out of the Python check", {
+  conda <- file.path(build_test_scratch(), "conda")
+  build_test_fake_python(conda)
+  modules <- setdiff(python_check_modules, "ants")
+  expect_output(check <- check_python_env(conda, "3.11.18", env = c(RAVE_TEST_MISSING = "ants"), modules = modules),
+                "== Python: ")
+  expect_identical(check, list(ok = TRUE, line = paste(
+    "python: 3.11.18,", length(modules), "modules import, pip check passes, R kernel registered"
+  )))
+  expect_output(check <- check_python_env(conda, "3.11.18", env = c(RAVE_TEST_MISSING = "ants")), "No module named ants")
+  expect_false(check$ok)
+})
+
+test_that("on Linux the snippets reach the shared data folder by a copy when a rename cannot", {
+  tmp <- build_test_scratch()
+  from <- file.path(tmp, "from")
+  dir.create(file.path(from, "sub", "deeper"), recursive = TRUE)
+  writeLines("a", file.path(from, "a.R"))
+  writeLines("h", file.path(from, ".hidden"))
+  writeLines("d", file.path(from, "sub", "deeper", "d.R"))
+  to <- file.path(tmp, "to")
+  expect_true(.copy_folder(from, to))
+  expect_setequal(list.files(to, recursive = TRUE, all.files = TRUE), c("a.R", ".hidden", "sub/deeper/d.R"))
+  expect_identical(readLines(file.path(to, "sub", "deeper", "d.R")), "d")
+  # `to` must not exist yet
+  expect_false(.copy_folder(from, to))
 })

@@ -88,9 +88,22 @@ def ipv4_addresses() -> list[str]:
     return sorted(found, key=ipaddress.IPv4Address)
 
 
+# NOTE: OS-specific
 def host_names() -> list[str]:
-    """This Mac's host name, and <name>.local when the name has no dot."""
+    """This computer's host name, <name>.local when the name has no dot (the
+    name macOS answers to on the local network), and the full name
+    (socket.getfqdn()) when it differs from the name: a Linux server's host
+    name is normally the short one, and people reach it at the full one."""
     name = socket.gethostname()
     if not name:
         return []
-    return [name] if "." in name else [name, f"{name}.local"]
+    names = [name] if "." in name else [name, f"{name}.local"]
+    # A name that DNS cannot encode (a part longer than 63 characters, or an
+    # empty part) has no full name; host names do not depend on letter case
+    try:
+        full = socket.getfqdn(name)
+    except (UnicodeError, ValueError, OSError):
+        full = ""
+    if full and full.lower() not in (known.lower() for known in names):
+        names.append(full)
+    return names

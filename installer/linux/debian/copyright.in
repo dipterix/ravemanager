@@ -1,0 +1,71 @@
+RAVE @BUILD_ID@ for Ubuntu: licenses
+
+RAVE @BUILD_ID@ for Ubuntu is free software. As a whole it is released under the
+GNU General Public License, version 3, whose text Ubuntu keeps in
+/usr/share/common-licenses/GPL-3. It comes without any warranty.
+
+It brings together software from several projects. Each part keeps its own
+license as well, listed below with where its source is. The brain templates
+are data beside the programs: FreeSurfer's license, also below, applies to
+them, and not the GNU General Public License.
+
+== ravemanager @RAVEMANAGER_VERSION@ (installs and sets up RAVE)
+
+@RAVEMANAGER_LICENSE@
+
+Source: https://github.com/dipterix/ravemanager
+
+== R
+
+RAVE runs with the R of CRAN's Ubuntu repository (the package r-base-core;
+this build was made with R @R_VERSION@), which is not part of this package. R is
+distributed under the GNU General Public License, version 2 or 3. Source:
+https://cran.r-project.org
+
+== R packages
+
+The @PACKAGE_COUNT@ packages in /opt/rave/r@R_MINOR@/library, each under the license
+its DESCRIPTION file states. Sources: CRAN (https://cran.r-project.org, with
+its archive for earlier versions), whose packages Posit Package Manager builds
+for Ubuntu (https://packagemanager.posit.co), and RAVE's R-universe
+(https://rave-ieeg.r-universe.dev, built from GitHub).
+
+@PACKAGES@
+
+== RAVE pipelines and snippets
+
+Pipelines: https://github.com/rave-ieeg/rave-pipelines at commit
+@PIPELINES_COMMIT@. Snippets: https://github.com/rave-ieeg/rave-gists at commit
+@GISTS_COMMIT@. Each is under the license its repository states or, where it
+states none, under the GNU General Public License, version 3.
+
+== Brain templates (@TEMPLATES@)
+
+@FREESURFER_LICENSE@
+
+== pandoc @PANDOC_VERSION@
+
+GNU General Public License, version 2 or later. Source:
+https://github.com/jgm/pandoc, release @PANDOC_VERSION@.
+
+== Python for RAVE
+
+Python @PYTHON_VERSION@ of python-build-standalone, release @PYTHON_RELEASE@
+(https://github.com/astral-sh/python-build-standalone), in
+/opt/rave/ExternBin/conda/envs/rave-rpymat-conda-env. Python is under the
+Python Software Foundation License (https://www.python.org); the libraries that
+python-build-standalone builds into it keep their own licenses, which its
+distribution lists.
+
+The @PYTHON_PACKAGE_COUNT@ packages installed into it from PyPI (https://pypi.org), each
+under the license it states:
+
+@PYTHON_PACKAGES@
+
+== Node.js @NODE_VERSION@
+
+The Node.js project's release for Linux, unchanged. Node.js is under the MIT
+License; the code it includes keeps its own licenses, all in its LICENSE file,
+below. Source: https://nodejs.org/dist/v@NODE_VERSION@/
+
+@NODE_LICENSE@

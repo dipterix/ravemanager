@@ -20,6 +20,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
+from . import limits
 from .actions import delete_words, start_words, stop_words
 from .auth import (
     can_manage_session,
@@ -329,7 +330,9 @@ def session_start(request):
     """Non-blocking session start via `rave job start --type=rave_session --json`.
 
     Returns 202 with `{job, status, session_id, url}` immediately so the client
-    can poll `/api/v1/jobs/<job_id>/` (with optional `?timeout=...`).
+    can poll `/api/v1/jobs/<job_id>/` (with optional `?timeout=...`). The
+    session limit applies (limits.start_session_json()): 409 `{error}` when it
+    refuses the start; its stops of older sessions run after the answer.
     """
     user = request.user
     try:
@@ -395,7 +398,10 @@ def session_start(request):
         open_browser=False,
     )
     try:
-        payload = rave_command().json(words)
+        payload = limits.start_session_json(rave_command(), words)
+    except limits.LimitReached as error:
+        # no `choices`: they would open the Comments profile dialog
+        return _error(str(error), 409)
     except RaveError as error:
         return _error(error.message, 502)
     if not isinstance(payload, dict) or not payload.get("job"):

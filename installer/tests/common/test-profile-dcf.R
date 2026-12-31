@@ -506,7 +506,7 @@ test_that("pkg_profile_env() puts an existing paths/bin first on PATH, once, and
   # that R's data folder is the profile's
   expect_setequal(names(env), c(
     "RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER", "R_USER_DATA_DIR", "RAVE_PROFILE_R_USER_DATA_DIR",
-    "R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
+    "R_RPYMAT_CONDA_EXE", "R_RPYMAT_CONDA_PREFIX", "RSTUDIO_PANDOC", "PATH", "TAR_ASK"
   ))
   library_path <- true_path(file.path(fx$build, "library"))
   expect_identical(unname(env[c("RAVE_LIB_PATH", "R_LIBS", "R_LIBS_USER")]), rep(library_path, 3))

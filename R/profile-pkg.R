@@ -141,6 +141,7 @@ expand_profile_paths <- function(config, user = Sys.info()[["user"]]) {
   config
 }
 
+# NOTE: OS-specific
 share_root_missing_message <- function(share_root) {
   if (get_os() != "linux") {
     return(paste(
@@ -163,8 +164,8 @@ share_root_missing_message <- function(share_root) {
       sprintf("  sudo chown root:raveusers %s\n", shQuote(share_root)),
       sprintf("  sudo chmod 2775 %s\n", shQuote(share_root)),
       "\nAlso remember to add users to user group `raveusers`\n",
-      "  sudo usermod -aG shared alice         # add users to the group\n",
-      "  sudo usermod -aG shared bob"
+      "  sudo usermod -aG raveusers alice      # add users to the group\n",
+      "  sudo usermod -aG raveusers bob"
     ),
     collapse = ""
   )
@@ -432,6 +433,44 @@ no_pkg_python_message <- paste0(
   "and keep \"Python for RAVE\" ticked."
 )
 
+# The message when conda is asked to install into a Python environment that
+# has no conda, as the RAVE installer's on Linux
+no_conda_python_message <- paste(
+  "This RAVE installation has no conda.",
+  "Install Python packages from PyPI with rave install pip-<name>."
+)
+
+# Whether the Python environment folder `environment` is a conda environment:
+# conda keeps its record in conda-meta. The RAVE installer's environment on
+# Linux has none, since it has no conda; this works the same on every system.
+is_conda_environment <- function(environment) {
+  dir.exists(file.path(environment, "conda-meta"))
+}
+
+# Installs the Python packages `packages` into `environment` with the
+# environment's own pip: `<environment>/bin/python -m pip install [-c
+# <constraints>] <packages>`, with the Python that conda_env_python() names.
+# This is for an environment without conda, since rpymat's add_packages()
+# runs reticulate's conda_install(), which needs a conda program. `pins`
+# (python_pins()) go into a constraints file (-c). Stops when pip fails.
+pip_install_packages <- function(environment, packages, pins = character()) {
+  args <- c("-m", "pip", "install")
+  if (length(pins)) {
+    constraints <- tempfile("rave-pip-constraints-", fileext = ".txt")
+    on.exit(unlink(constraints), add = TRUE)
+    writeLines(pins, constraints)
+    args <- c(args, "-c", constraints)
+  }
+  status <- system2(conda_env_python(environment), shQuote(c(args, packages)))
+  if (!identical(as.integer(status), 0L)) {
+    stop(sprintf(
+      "pip could not install %s into %s (it ended with status %s).",
+      paste(packages, collapse = ", "), environment, status
+    ), call. = FALSE)
+  }
+  invisible(packages)
+}
+
 # The folder of the Python environment the applied profile names (rpymat's
 # `env_path()`, once the profile has set R_RPYMAT_CONDA_EXE), or "" when there
 # is none or its folder is missing. It looks, and changes nothing.
@@ -598,12 +637,20 @@ rpymat_add_packages <- function(packages, ...) {
 # `method` ("conda" or "pip"), as add_py_package() does, but never changes the
 # numpy or scipy already there: conda gets their versions as extra specs, pip a
 # constraints file (-c). A package that needs other versions fails to install,
-# which is the intended outcome. Stops when the profile has no Python.
+# which is the intended outcome. Stops when the profile has no Python. In an
+# environment without conda (the RAVE installer's on Linux), conda stops with
+# a message, and pip is the environment's own (pip_install_packages()).
 install_py_packages <- function(packages, method = c("conda", "pip")) {
   method <- match.arg(method)
   environment <- pkg_python_environment()
   if (!nzchar(environment)) {
     stop(python_problem(no_pkg_python_message))
+  }
+  if (!is_conda_environment(environment)) {
+    if (method == "conda") {
+      stop(python_problem(no_conda_python_message))
+    }
+    return(invisible(pip_install_packages(environment, packages, python_pins(environment, "pip"))))
   }
   pins <- python_pins(environment, method)
   if (method == "conda") {

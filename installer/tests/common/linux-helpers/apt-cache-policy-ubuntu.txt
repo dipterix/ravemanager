@@ -1,0 +1,6 @@
+r-base-core:
+  Installed: (none)
+  Candidate: 4.3.3-2build2
+  Version table:
+     4.3.3-2build2 500
+        500 http://ports.ubuntu.com/ubuntu-ports noble/universe arm64 Packages

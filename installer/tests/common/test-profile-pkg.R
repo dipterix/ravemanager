@@ -282,7 +282,7 @@ run_profile_child <- function(fx, how, env = character(), profile = fx$profile) 
     "R_USER_CACHE_DIR", "R_USER_DATA_DIR", "RAVE_LIB_PATH", "RSTUDIO_PANDOC",
     "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "R_PROFILE_USER",
     "R_ENVIRON_USER", "RAVE_PROFILE_PATH", "RAVE_PKG_PROFILE", "R_RPYMAT_CONDA_EXE",
-    "R_RPYMAT_CONDA_PREFIX", "QUARTO_PATH", "RAVE_INITIALIZED", "TEST_INSTALLATION",
+    "R_RPYMAT_CONDA_PREFIX", "RAVE_INITIALIZED", "TEST_INSTALLATION",
     "no_proxy", "NO_PROXY", "TAR_ASK"
   )
   proxies <- c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
@@ -846,10 +846,14 @@ test_that("a pkg profile that names the account's own R folders puts no link in 
   fx <- new_pkg_root()
   shared <- make_shared_content(fx)
   make_template_folders(fx, "cvs_avg35_inMNI152")
-  # Where plain R keeps its files for the account (the scratch home folder);
-  # the config folder is the one this test's R has
+  # NOTE: OS-specific
+  # Where plain R keeps its files for the account (the scratch home folder):
+  # tools::R_user_dir(), which on Linux follows XDG (run_profile_child()
+  # unsets the XDG variables); the config folder is the one this test's R has
   own <- if (test_on_windows()) {
     c(data = "AppData/Roaming/R/data", cache = "AppData/Local/R/cache")
+  } else if (test_on_linux()) {
+    c(data = ".local/share", cache = ".cache")
   } else {
     c(data = "Library/Application Support/org.R-project.R", cache = "Library/Caches/org.R-project.R")
   }
@@ -1338,6 +1342,8 @@ test_that("profile_comment_dir() gives the field, the installer's default, or no
   build <- list(root = "/Applications/rave/current")
   default <- if (test_on_windows()) {
     "/Users/some one/AppData/Local/RAVE/comments"
+  } else if (test_on_linux()) {
+    "/Users/some one/.local/share/RAVE/comments"
   } else {
     "/Users/some one/Library/Application Support/RAVE/comments"
   }

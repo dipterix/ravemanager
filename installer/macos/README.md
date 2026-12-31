@@ -74,7 +74,6 @@ Not in this version:
 - rave-ants (ANTsPyNet), which `configure_antspynet()` would add to Python: a later phase.
 - A newer pkg replaces the Python environment (P11), and with it the Python packages
   `rave install py-<name>` added (phase 3 revised this: see below).
-- Quarto: not needed.
 - Intel Macs; demo data; several builds installed at once.
 - Switching profiles inside one running R session.
 - A sources archive.
@@ -733,7 +732,6 @@ It sets:
 | `RSTUDIO_PANDOC` | `paths/pandoc` |
 | `R_RPYMAT_CONDA_EXE`, `R_RPYMAT_CONDA_PREFIX` | from `paths/conda_env` when the profile has it, otherwise from `paths/conda` and `conda/env_prefix` (see Fields), or unset without the shipped conda, even when they were set before |
 | `PATH` | `paths/bin` first, once, when that folder exists; otherwise unchanged |
-| `QUARTO_PATH` | as before: `paths/quarto`, else the `quarto` found on `PATH` |
 | `TAR_ASK` | `false`, for now. targets 1.12.1 reads no target saved with `tar_format()` (RAVE saves most of its targets so) in a non-interactive R, such as RAVE.app's sessions, unless `TAR_ASK` is `false`; `ravepipeline::pipeline_read()` turns that error into "not found", so modules never see the data they loaded. To be removed once ravepipeline sets it while reading its own stores. Profiles without `build/root` leave it alone: `use_profile()` may run from a person's `.Rprofile`, where it would reach every targets project. |
 | option `threeBrain.template_dir` | `<share_root>/UserPreferences/shared/data/R/threeBrain`, here `/Applications/rave/UserPreferences/shared/data/R/threeBrain`, whatever R's data folder is: the template brains hardly ever change, so no profile keeps or downloads its own. It is set before any RAVE setting is saved: saving one checks the account's template brain in that folder, and resets it to `N27` when it isn't there |
 | RAVE setting `threeBrain_template_subject` (and the option `threeBrain.template_subject`) | `threeBrain/template_subject`, at the first start with a new settings folder, and when the account's own template brain isn't installed (see Fields) |
@@ -953,9 +951,10 @@ statuses and messages. It is soft-retired in `installer/macos/retired/rave` (dec
 kept for reference, but not installed, not tested by CI and not kept in step with
 `installer/cli`. `RAVE_TEST_COMMAND=bash` runs `installer/tests/cli/test-rave.R` against it
 by hand, with no promise that it passes. The front's macOS side was ported from it, and
-Windows differs only in a few words of its messages. Code of the front that differs between
-systems has the comment line `# NOTE: OS-specific` directly above it (the launcher file
-has it too); a search for that line lists what a new system, such as Linux, has to handle.
+Windows differs only in a few words of its messages. Code that differs between systems has
+the comment line `# NOTE: OS-specific` directly above it: in the front, the launcher file, R
+(`R/`, every function in `R/system-helpers.R`) and launcher 2 (`inst/launcher2/launcher`). A
+search for that line lists what a new system has to handle; Linux (2026-12-30) is the third.
 What follows is about the front. It:
 
 - finds its build from its own path, links resolved (`<build>/bin/rave-script.py`, or the
@@ -1311,13 +1310,14 @@ profile's variables, and only then looks for the program. An unknown command goe
 `cli_command()`, after the `sudo` check and the R checks, and gets the usage (exit status
 1). `rave launcher` refuses `--profile` and unknown options before `sudo` and the R checks; `rave job log` skips the checks.
 
+Keep-awake is off by default (2026-12-30, on every system). With `RAVE_KEEP_AWAKE=1` set,
 `install`, `update` and the content commands (`template add`, `snippets update`, `snippets
 use-shared`, `subject install` and `subject openneuro`) run their R under
-`/usr/bin/caffeinate -i`, so the Mac
-doesn't sleep during a long install or download. All but the first R process of `update`
-(the ravemanager check) also set `RETICULATE_USE_MANAGED_VENV=no`, as Homebrew's script
-does. `start` and the `session` commands don't use `caffeinate`: the Mac may
-sleep while RAVE runs.
+`/usr/bin/caffeinate -i`, so the Mac doesn't sleep during a long install or download
+(Windows: `SetThreadExecutionState`; Linux: `systemd-inhibit --what=idle:sleep`, which
+works only in a login session). All but the first R process of `update` (the ravemanager
+check) also set `RETICULATE_USE_MANAGED_VENV=no`, as Homebrew's script does. `start` and
+the `session` commands never keep the computer awake: the Mac may sleep while RAVE runs.
 
 Refreshing R's-library copy: the build's ravemanager is copied to
 `<R library>/.ravemanager-new-<pid>`, the marker `RAVE-INSTALLER` gets this build's id, the
@@ -1331,6 +1331,12 @@ Known limits:
   through `system()`) isn't found. The build id is matched as a pattern, so `2026.12.1`
   also matches `2026.12.10`; that is harmless while only one build is installed. Run by
   an admin who isn't root, `pgrep -f` still sees other accounts' processes.
+- When `pgrep` fails or is missing (on Linux it comes with the Ubuntu package procps),
+  `install` and `update` stop with `rave <command>: could not find out whether RAVE is
+  running, because pgrep did not work.`, because going on could change packages under a
+  running RAVE. With `--ignore-running` and without `--stop-running`, they go on whether
+  RAVE runs or not, so a failed check only prints these words as a warning (followed by
+  `rave <command> goes on, as --ignore-running asks.`).
 - The running check finds only RAVEs started by `rave start` or the app. An R session
   that uses RAVE's library without them (plain R or RStudio after
   `ravemanager::use_profile(...)`, then `rave::start_rave()` or any script that loads
@@ -1447,6 +1453,25 @@ Known limits:
 - The log files and the helper's files are implementation choices (open to change). For
   tests, `RAVE_APP_RAVE` replaces the `rave` command and `RAVE_APP_PORT` the first port
   tried by the helper.
+
+### Session limit in the launcher
+
+Admin Tools, Launcher settings, has two settings (2026-12-30, on every system), read from
+`settings.dcf` at each start, so a change needs no restart:
+
+- `SessionLimit`: how many sessions each launcher user may run at once; default 4, and 0
+  means no limit. It counts the user's running and starting sessions that have a job; a
+  session counts for the owner of its job.
+- `SessionLimitAction`: `stop-oldest` (default) or `refuse`. With `stop-oldest`, the new
+  session starts first; then the launcher stops the user's sessions with the earliest
+  launch time (the `Started` field that R writes at every start, not the creation time)
+  until the user is back at the limit, and tells that user "<session> was stopped by the
+  session limit." A session that is still starting is never stopped. With `refuse`, a
+  start at the limit is refused, and nothing is stopped (the remote API answers 409).
+
+The limit applies to New session, start again, Reproduce on the Comments page and the
+remote API (`inst/launcher2/launcher/limits.py`). A lowered limit applies at the user's next
+start; it stops nothing by itself.
 
 ### HTTPS for the launcher
 
@@ -2748,7 +2773,7 @@ on GitHub's `macos-15` runners (Apple silicon):
 
   | Input | Default | Meaning |
   | --- | --- | --- |
-  | `r_version` | `release` | the R version, for both installers: `release` (the `Release:` field of CRAN's `VERSION-INFO.dcf`) or a full version such as `4.6.2` |
+  | `r_version` | `release` | the R version, for every installer: `release` (the `Release:` field of CRAN's `VERSION-INFO.dcf`) or a full version such as `4.6.2` |
   | `build_id` | (required) | the RAVE installer version, which is the build id: `YYYY.MM.N`. A test id, `0000.0.N`, is taken only without `publish` |
   | `use_cache` | true | start from the build cache. Unchecked, the build downloads and installs everything again, and its result becomes the newest cache entry (see "CI cache") |
   | `publish` | false | sign the pkg with the Developer ID certificates, notarize it with Apple once every macOS test passed, and put it on a draft GitHub release. Unchecked, the pkg is built unsigned and tested, and nothing goes to Apple or to the Releases page |
@@ -2770,11 +2795,12 @@ on GitHub's `macos-15` runners (Apple silicon):
   | `NOTARY_KEY_ID` | that key's id |
   | `NOTARY_ISSUER_ID` | the issuer id shown above the team keys |
 
-  Its jobs for macOS (those for Windows are in `installer/windows/README.md`, "CI"):
+  Its jobs for macOS (those for Windows are in `installer/windows/README.md`, "CI", and those
+  for Ubuntu in `installer/linux/README.md`, "CI"):
 
-  1. `inputs`, on `ubuntu-latest`, for both systems, before any build runner starts:
+  1. `inputs`, on `ubuntu-latest`, for every system, before any build runner starts:
      checks `build_id` (a test id with `publish` stops the run here), turns `release`
-     into CRAN's current version, so that both installers get the same R, and works out
+     into CRAN's current version, so that every installer gets the same R, and works out
      the other R of `macos-test-other-r` and the build id of B+1.
   2. `macos-build`: installs that R with `r-lib/actions/setup-r`. With `publish`, it runs
      `ci/setup-signing.sh sign`, which puts both certificates in a temporary keychain

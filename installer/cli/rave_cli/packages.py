@@ -1,8 +1,10 @@
 """`rave install` and `rave update`: they change the library and the Python environment
 of the profile."""
 
+import json
 import os
 import shutil
+import sys
 import tempfile
 
 from . import system
@@ -66,8 +68,8 @@ class Change:
         """Whether this account can write to what changes, and that no RAVE runs with
         it: one of any account when the installation itself changes, otherwise one of
         this account. The RAVEs come last, so that none is stopped for a command that is
-        refused anyway. Only on macOS, where one installation serves every account, does
-        the message ask for an administrator."""
+        refused anyway. Only on macOS and Linux, where one installation serves every
+        account, does the message ask for an administrator."""
         shared = (r and self.shared_library) or (python and self.shared_python)
         if shared and not system.can_write(self.rave.library):
             if system.SHARED_BY_ACCOUNTS:
@@ -89,12 +91,19 @@ class Change:
         restarted, and `install` does that too: pak upgrades the dependencies of what it
         installs. So a RAVE of this build that runs refuses the command. With
         --stop-running the RAVEs are stopped first, each with the processes it started;
-        with --ignore-running they are left to run, which only macOS allows: Windows
-        locks a package that a running RAVE has loaded."""
+        with --ignore-running they are left to run, which only macOS and Linux allow:
+        Windows locks a package that a running RAVE has loaded. With --ignore-running
+        and without --stop-running the command goes on whether RAVE runs or not, so a
+        look that fails only gives a warning."""
         again = f"rave {self.rave.given}"
         if self.ignore_running and not system.CAN_IGNORE_RUNNING:
             fail("--ignore-running is not available on Windows: a package that a running RAVE has loaded cannot be "
                  "replaced there. Use --stop-running.")
+        if self.ignore_running and not self.stop_running:
+            if system.running_pids(self.rave, everyone) is None:
+                warn(f"rave {self.command}: {system.RUNNING_UNKNOWN} rave {self.command} goes on, as "
+                     "--ignore-running asks.")
+            return
         running = self._running(everyone)
         if running and self.stop_running:
             system.run(self.rave.r(
@@ -113,10 +122,16 @@ class Change:
             fail(f"RAVE is running (process {running}). Add --stop-running to stop it first{ignore}: "
                  f"{again} --stop-running")
 
+    # NOTE: OS-specific
     def _running(self, everyone):
+        """The RAVEs of this build that run (system.running_pids()), "" for none. When
+        that cannot be found out, the command stops: going on could change packages
+        under a RAVE that runs (with --ignore-running alone, _check_running() does not
+        ask here). The message names what failed (system.RUNNING_UNKNOWN): pgrep on
+        macOS and Linux, R on Windows."""
         running = system.running_pids(self.rave, everyone)
         if running is None:
-            fail(f"rave {self.command}: could not find out whether RAVE is running.")
+            fail(f"rave {self.command}: {system.RUNNING_UNKNOWN}")
         return running
 
     # The line that marks the R processes which change packages comes second: a job
@@ -148,8 +163,9 @@ class Change:
 
 # NOTE: OS-specific
 def say_done(shared):
-    """Says that the change is done, and whom it affects: on macOS every account, when
-    the installation itself changed, and open sessions keep the old packages."""
+    """Says that the change is done, and whom it affects: on macOS and Linux every
+    account, when the installation itself changed, and open sessions keep the old
+    packages."""
     who = "RAVE started with this profile"
     if shared:
         who = f"Every account on {system.THIS_COMPUTER}" if system.SHARED_BY_ACCOUNTS else "RAVE"
@@ -157,8 +173,11 @@ def say_done(shared):
     print(f"Done. {who} now uses the updated packages{open_sessions}.")
 
 
+# NOTE: OS-specific
 def install(rave, *arguments):
-    """`rave install r-<name> | py-<name> | pip-<name>...`"""
+    """`rave install r-<name> | py-<name> | pip-<name>...`. On Linux, whose Python has
+    no conda, R refuses py- names, so the message about a name without a prefix offers
+    only r- and pip- there (system.PACKAGE_PREFIXES)."""
     change = Change(rave, "install")
     names = []
     for name in arguments:
@@ -168,7 +187,7 @@ def install(rave, *arguments):
         elif change.takes(name):
             pass
         elif not dash or prefix not in ("r", "py", "pip"):
-            fail(f"Package names start with r-, py- or pip-, as in r-{name}, py-{name} or pip-{name}.")
+            fail(system.PACKAGE_PREFIXES.format(name=name))
         elif not package:
             fail(f"`{name}` needs a package name after it.")
         else:
@@ -176,7 +195,10 @@ def install(rave, *arguments):
     if not names:
         misused()
     has_python = any(not name.startswith("r-") for name in names)
-    change.prepare(r=any(name.startswith("r-") for name in names), python=has_python)
+    r_names = [name.removeprefix("r-") for name in names if name.startswith("r-")]
+    change.prepare(r=bool(r_names), python=has_python)
+    if r_names:
+        check_system_requirements(change, r_names)
 
     # The names reach R as arguments, so that they cannot run as code. The word before
     # them stops Rscript from reading one as its own option. An R package's name loses
@@ -231,7 +253,8 @@ if (any(.rave_pip)) {{ .rave_python(.rave_names[.rave_pip], '^pip-', 'pip') }}""
 # NOTE: OS-specific
 def update(rave, *arguments):
     """`rave update`: the profile's R packages, its pipelines and its snippets. On
-    Windows it takes ready-made packages only."""
+    Windows it takes ready-made packages only. On Linux it checks first which Ubuntu
+    packages they need (check_system_requirements())."""
     change = Change(rave, "update")
     for argument in arguments:
         if not change.takes(argument):
@@ -254,6 +277,8 @@ if (utils::packageVersion('ravemanager', lib.loc = {library}) < latest) {{ utils
 quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = {library}) >= latest) 0L else 1L)""",
                            profile=False)) != 0:
         fail(failed)
+    # The new ravemanager knows the packages that update_rave() installs
+    check_system_requirements(change)
     if system.run(change.r(
             f"if (!isTRUE(ravemanager::update_rave(lib_path = {library}, python = FALSE))) "
             "{ quit(save = 'no', status = 1L) }"), RETICULATE_USE_MANAGED_VENV="no") != 0:
@@ -272,10 +297,115 @@ quit(save = 'no', status = if (utils::packageVersion('ravemanager', lib.loc = {l
     say_done(change.shared_library)
 
 
+# ---- Ubuntu packages that R packages need (Linux) -------------------------------
+
+# NOTE: OS-specific
+def check_system_requirements(change, names=()):
+    """Linux only: the Ubuntu packages that the R packages `names` need and that are
+    missing, before pak installs anything; with no names, those that the packages of
+    update_rave() need. pak itself never installs them here: its sudo cannot ask for
+    a password, and it would stop the whole installation when sudo fails
+    (R's pak_install()).
+
+    In a terminal the command asks what to do: install them now with sudo, which asks
+    for the account's password (the default); show the command and stop, so that an
+    administrator can run it; or continue without them, since ready-made R packages
+    may not need them. Without a terminal, as in launcher 2's jobs, it prints the list
+    and the command, and goes on. It never runs the other commands that pak names,
+    such as apt-get update or the Rust installer."""
+    if not system.LINUX:
+        return
+    answer = _system_requirements(change, names)
+    if answer is None:
+        warn("Could not find out which Ubuntu packages the R packages need, so RAVE goes on without checking.")
+        return
+    if answer["note"]:
+        warn(answer["note"])
+    if answer["rust"]:
+        print("The R packages tomledit and yaml12 need Rust only when they must be compiled, and RAVE does not "
+              "install Rust.")
+    missing = answer["missing"]
+    if not missing:
+        return
+    print("The R packages need these Ubuntu packages, which are not installed:")
+    for name in missing:
+        needed_by = answer["by_package"].get(name, [])
+        print(f"  {name}" + (f" (for {', '.join(needed_by)})" if needed_by else ""))
+    command = answer["command"]
+    if not (sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"To install them, an administrator can run: {command}")
+        print("RAVE goes on without them; R packages that need them may fail to install.")
+        return
+    choice = None
+    while choice not in ("", "i", "s", "c"):
+        try:
+            choice = input("Install them now with sudo (asks for your password), show the command, "
+                           "or continue? [I/s/c] ").strip().lower()
+        except EOFError:
+            # Nothing more to read: as if the answer were "s"
+            print()
+            choice = "s"
+    if choice == "c":
+        return
+    if choice == "s":
+        fail(f"Run this command, or ask an administrator to run it:\n  {command}\n"
+             f"Then run rave {change.rave.given} again.")
+    status = system.run(["sudo", "apt-get", "install", "-y", *missing], quiet=False)
+    again = _system_requirements(change, names)
+    if again is None:
+        # The second answer did not come; sudo's own status tells
+        again = answer if status != 0 else {"missing": []}
+    if again["missing"]:
+        fail(f"Ask an administrator to run: {again['command']}")
+
+
+# NOTE: OS-specific
+def _system_requirements(change, names):
+    """R's answer: ravemanager:::cli_system_requirements() prints it as JSON on the last
+    line of its output, with the Ubuntu packages that are missing, the command that
+    installs them, the R packages that need each, whether pak names the Rust installer,
+    and a note, such as why pak could not answer. None when R gave no such answer, for
+    example when the build's ravemanager is older than the helper. The names reach R as
+    arguments, after a word that stops Rscript from reading one as its own option."""
+    lines = system.output_of(change.r(
+        "invisible(ravemanager:::cli_system_requirements(commandArgs(TRUE)[-1]))", "packages", *names),
+        RETICULATE_USE_MANAGED_VENV="no")[1]
+    found = [line for line in lines if line.startswith("{")]
+    try:
+        answer = json.loads(found[-1]) if found else None
+    except ValueError:
+        return None
+    if not isinstance(answer, dict):
+        return None
+
+    def names_in(value):
+        # A list of names, also when R wrote a single name without the list
+        value = [value] if isinstance(value, str) else value
+        return value if isinstance(value, list) and all(isinstance(name, str) for name in value) else None
+
+    missing = names_in(answer.get("missing", []))
+    by_package = answer.get("by_package") or {}
+    if missing is None or not isinstance(by_package, dict):
+        return None
+    command = answer.get("command")
+    rust = answer.get("rust")
+    note = answer.get("note")
+    return {
+        "missing": missing,
+        "command": (command if isinstance(command, str) and command else
+                    " ".join(["sudo", "apt-get", "install", "-y", *missing])),
+        "by_package": {name: names_in(needed_by) or [] for name, needed_by in by_package.items()},
+        "rust": rust is True or rust == [True],
+        "note": note if isinstance(note, str) else "",
+    }
+
+
 # NOTE: OS-specific
 def refresh_r_library_copy(rave):
-    """On macOS R's own library has a copy of ravemanager, for R without RAVE. One with
-    the installer's marker file is replaced by the build's; any other is left alone."""
+    """R has a copy of ravemanager, for R without RAVE: on macOS in R's own library, and
+    on Linux in <root>/site-library, where the link /usr/lib/R/site-library/ravemanager
+    points. One with the installer's marker file is replaced by the build's; any other
+    is left alone."""
     copy = f"{rave.r_library}/ravemanager"
     if not os.path.isfile(f"{copy}/RAVE-INSTALLER"):
         return

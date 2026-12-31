@@ -302,9 +302,11 @@ test_that("session_status() probes the host the session listens on", {
   # Probed at 127.0.0.1: on this computer only, or on every interface
   expect_identical(record("127.0.0.1"), "running")
   expect_identical(record("0.0.0.0"), "running")
-  # Probed where it listens: nothing answers there, so it is still starting
-  # (on Windows every address 127.x.x.x is this computer's)
-  expect_identical(record(if (test_on_windows()) "::1" else "127.0.0.2"), "starting")
+  # NOTE: OS-specific
+  # Probed where it listens: nothing answers there, so it is still starting.
+  # On Windows and Linux every address 127.x.x.x is this computer's, so there
+  # the address is ::1, where R's server (IPv4 only) does not listen.
+  expect_identical(record(if (test_on_windows() || test_on_linux()) "::1" else "127.0.0.2"), "starting")
 })
 
 test_that("session_status() reads server-info.log for a session started from Terminal", {
@@ -662,7 +664,8 @@ test_that("stop_session_processes() refuses a pid without the marker", {
 
 test_that("stop_session_processes() stops a marked child and its group", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no process groups")
   pid <- spawn_marked_r(
     "system2('/bin/sleep', '60', wait = FALSE); Sys.sleep(60)",
     marker = "rave-pkg-start:T1"
@@ -692,7 +695,8 @@ test_that("stop_session_processes() stops a marked child and its group", {
 
 test_that("stop_session_processes() signals only the pid when it shares our process group", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no process groups")
   # A child in OUR group (no setpgrp): stopping it must not kill this test
   pidfile <- tempfile("pid-")
   system2(
@@ -777,7 +781,8 @@ wait_for_marker <- function(pid, marker) {
 
 test_that("stop_session_processes() never signals a process group the session does not lead", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no process groups")
   marker <- "rave-pkg-start:F5"
   dir <- tempfile("group-")
   dir.create(dir)
@@ -813,7 +818,8 @@ test_that("stop_session_processes() never signals a process group the session do
 
 test_that("stop_session_processes() leaves a group whose leader is gone, except the session's own processes in it", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no process groups")
   marker <- "rave-pkg-start:F5"
   dir <- tempfile("group-")
   dir.create(dir)
@@ -982,7 +988,8 @@ test_that("same_processes() keeps a pid only while the same process has it", {
 
 test_that("process_table() and process_command_table() have this process, one line each", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no /bin/ps")
   ps <- function(field) {
     trimws(system2("/bin/ps", c("-ww", "-p", Sys.getpid(), "-o", paste0(field, "=")), stdout = TRUE))
   }
@@ -998,7 +1005,8 @@ test_that("process_table() and process_command_table() have this process, one li
   expect_identical(me$start, ps("lstart"))
   expect_gte(nchar(me$start), 20L)
 
-  # A newline in an argument is shown as \012: still one line
+  # A newline in an argument is shown as \012 on macOS and as a space on
+  # Linux: still one line
   dir <- tempfile("args-")
   dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE), add = TRUE)
@@ -1017,12 +1025,15 @@ test_that("process_table() and process_command_table() have this process, one li
     if (any(commands$pid == pid & startsWith(commands$command, "first"))) break
     Sys.sleep(0.1)
   }
-  expect_identical(commands$command[commands$pid == pid], "first line\\012second line 30")
+  # NOTE: OS-specific
+  expect_identical(commands$command[commands$pid == pid],
+                   if (test_on_linux()) "first line second line 30" else "first line\\012second line 30")
 })
 
 test_that("process_command_table() and process_has_marker() read a command line that is not valid UTF-8", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no /bin/ps")
   # In a UTF-8 locale ps prints such bytes as they are, and a character-wise
   # regular expression of R stops with an error on them
   old_ctype <- Sys.getlocale("LC_CTYPE")
@@ -1031,8 +1042,12 @@ test_that("process_command_table() and process_has_marker() read a command line 
     Sys.setlocale("LC_CTYPE", old_ctype)
     if (is.na(old_lc_all)) Sys.unsetenv("LC_ALL") else Sys.setenv(LC_ALL = old_lc_all)
   }, add = TRUE)
-  skip_if(identical(suppressWarnings(Sys.setlocale("LC_CTYPE", "en_US.UTF-8")), ""), "no en_US.UTF-8 locale")
-  Sys.setenv(LC_ALL = "en_US.UTF-8")
+  # NOTE: OS-specific
+  # A UTF-8 locale that the system has: Ubuntu always has C.UTF-8, and often
+  # no en_US.UTF-8
+  utf8 <- if (test_on_linux()) "C.UTF-8" else "en_US.UTF-8"
+  skip_if(identical(suppressWarnings(Sys.setlocale("LC_CTYPE", utf8)), ""), paste("no", utf8, "locale"))
+  Sys.setenv(LC_ALL = utf8)
   dir <- tempfile("bytes-")
   dir.create(dir)
   on.exit(unlink(dir, recursive = TRUE), add = TRUE)
@@ -1077,7 +1092,8 @@ write_tree_scripts <- function(dir, marker) {
 
 test_that("stop_session_processes() takes the session's descendants and the orphans of the groups they lead", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no process groups")
   marker <- "rave-pkg-start:T22"
   dir <- tempfile("tree-")
   dir.create(dir)
@@ -1124,7 +1140,8 @@ test_that("stop_session_processes() takes the session's descendants and the orph
 
 test_that("stop_session_processes() sends KILL to what ignores TERM, after one wait for all the sessions", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no TERM and KILL signals")
   marker <- "rave-pkg-start:T22"
   sessions <- integer()
   children <- integer()
@@ -1250,7 +1267,8 @@ test_that("unrecorded_session_pids() keeps a scan hit only when no other hit and
 
 test_that("pkg_session_pids() finds a stand-in of this account through ps, under a root with a space", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no /bin/ps")
   root <- file.path(true_path(tempdir()), "pkg sessions root")
   other <- file.path(true_path(tempdir()), "pkg sessions other")
   dirs <- character()
@@ -1396,7 +1414,8 @@ test_that("session_stop_command() --all stops the recorded sessions of any build
 
 test_that("session_stop_command() --all reports an unrecorded session once, and its forked workers end with it", {
   skip_on_cran()
-  skip_if_not_macos()
+  # NOTE: OS-specific
+  skip_if(test_on_windows(), "Windows has no fork (parallel::mcparallel())")
   paths <- ravemanager:::rave_paths(home = cli_test_home())
   root <- temp_path("pkgroot-")
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
