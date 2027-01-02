@@ -129,8 +129,10 @@ test_that("the build state reads back what each stage wrote", {
   expect_identical(sort(names(state)), sort(c("RVersion", "FrameworkDir", "PipelinesCommit", "Templates")))
   expect_identical(build_state_need(state, c("RVersion", "PipelinesCommit")),
                    c(RVersion = "4.6.2", PipelinesCommit = "abc"))
+  # NOTE: OS-specific
+  # On Linux stage r records the version of Ubuntu's pandoc
   expect_error(build_state_need(state, c("PandocVersion", "GistsCommit")),
-               "run stage pandoc first", fixed = TRUE)
+               sprintf("run stage %s first", if (test_on_linux()) "r" else "pandoc"), fixed = TRUE)
   expect_error(build_state_need(state, "GistsCommit"), "run stage assets first", fixed = TRUE)
   # A stage writes its file again from scratch
   build_state_write(tmp, "r", list(RVersion = "4.6.1"))
@@ -414,33 +416,6 @@ test_that("library_stale() names the packages built for another R minor, or neve
   expect_identical(library_stale(file.path(tmp, "no library"), "4.6"), character())
 })
 
-test_that("on Linux install_into_library() lets pak plan LinkingTo packages, never run sudo and run 4 jobs, for that call only", {
-  # build_on_linux() of the sourced helpers says Linux, then not
-  helpers <- environment(install_into_library)
-  real <- helpers$build_on_linux
-  on.exit(assign("build_on_linux", real, envir = helpers), add = TRUE)
-  old <- options(pkg.include_linkingto = NULL, pkg.sysreqs = NULL, Ncpus = NULL)
-  on.exit(options(old), add = TRUE)
-  seen <- list()
-  pak <- list(
-    meta_list = function(pkg) data.frame(package = pkg),
-    pkg_install = function(pkgs, ...) {
-      seen[[length(seen) + 1L]] <<- list(getOption("pkg.include_linkingto"), getOption("pkg.sysreqs"),
-                                         getOption("Ncpus"))
-    }
-  )
-  assign("build_on_linux", function() TRUE, envir = helpers)
-  install_into_library("xml2", "/lib", pak = pak)
-  expect_identical(seen, list(list(TRUE, FALSE, 4L)))
-  expect_null(getOption("pkg.include_linkingto"))
-  expect_null(getOption("pkg.sysreqs"))
-  expect_null(getOption("Ncpus"))
-  seen <- list()
-  assign("build_on_linux", function() FALSE, envir = helpers)
-  install_into_library("xml2", "/lib", pak = pak)
-  expect_identical(seen, list(list(NULL, NULL, NULL)))
-})
-
 test_that("library_source_builds() names the packages with compiled code that pak built from source", {
   tmp <- build_test_scratch()
   lib <- file.path(tmp, "lib")
@@ -631,7 +606,11 @@ test_that("gate (g): node --version must report the pinned version", {
   p <- node_version_problem(node, "24.11.1")
   expect_match(p, "v26.15.0", fixed = TRUE)
   expect_match(p, "v24.11.1", fixed = TRUE)
-  expect_match(node_version_problem(file.path(tmp, "none"), "26.15.0"), "run stage nodejs first", fixed = TRUE)
+  # NOTE: OS-specific
+  # On Linux node is Ubuntu's, which stage r installs
+  expect_match(node_version_problem(file.path(tmp, "none"), "26.15.0"),
+               if (test_on_linux()) "run stage r, which installs Ubuntu's package nodejs, first" else "run stage nodejs first",
+               fixed = TRUE)
   expect_identical(check_node(node, "26.15.0"), list(ok = TRUE, line = "node: v26.15.0"))
   expect_identical(check_node(node, "24.11.1"), list(ok = FALSE, line = sprintf("node: failed (%s)", p)))
 })
@@ -654,6 +633,30 @@ build_test_helpers_on <- function(system) {
   env
 }
 
+# NOTE: OS-specific
+test_that("on Linux install_into_library() lets pak plan LinkingTo packages, never run sudo and run 4 jobs, for that call only", {
+  # a build on Linux, then on macOS, whatever system runs this test: on the
+  # Windows runner, faking only build_on_linux() also ran the Windows branch
+  old <- options(pkg.include_linkingto = NULL, pkg.sysreqs = NULL, Ncpus = NULL)
+  on.exit(options(old), add = TRUE)
+  seen <- list()
+  pak <- list(
+    meta_list = function(pkg) data.frame(package = pkg),
+    pkg_install = function(pkgs, ...) {
+      seen[[length(seen) + 1L]] <<- list(getOption("pkg.include_linkingto"), getOption("pkg.sysreqs"),
+                                         getOption("Ncpus"))
+    }
+  )
+  build_test_helpers_on("Linux")$install_into_library("xml2", "/lib", pak = pak)
+  expect_identical(seen, list(list(TRUE, FALSE, 4L)))
+  expect_null(getOption("pkg.include_linkingto"))
+  expect_null(getOption("pkg.sysreqs"))
+  expect_null(getOption("Ncpus"))
+  seen <- list()
+  build_test_helpers_on("Darwin")$install_into_library("xml2", "/lib", pak = pak)
+  expect_identical(seen, list(list(NULL, NULL, NULL)))
+})
+
 test_that("on Linux BUILD has no FrameworkDir, MinMacOS or MiniforgeVersion, and stage r and python record the rest", {
   linux <- build_test_helpers_on("Linux")
   fields <- c("BuildId", "Date", "RVersion", "RMinor", "Arch", "RavemanagerCommit", "PipelinesCommit",
@@ -663,14 +666,24 @@ test_that("on Linux BUILD has no FrameworkDir, MinMacOS or MiniforgeVersion, and
   f <- tempfile(fileext = ".dcf")
   on.exit(unlink(f))
   vals <- as.list(setNames(paste("v", seq_along(fields)), fields))
-  vals$NodeVersion <- "none"
   linux$write_build(f, vals)
   expect_identical(colnames(read.dcf(f)), fields)
-  expect_identical(read.dcf(f)[1, "NodeVersion"], c(NodeVersion = "none"))
   expect_error(linux$write_build(f, c(vals, list(MiniforgeVersion = "1"))), "Unknown: MiniforgeVersion")
   expect_error(linux$build_state_need(c(RVersion = "4.6.2"), c("RVersion", "PythonLeftOut", "UbuntuCodename")),
                paste("The build has no PythonLeftOut yet: run stage python first.",
                      "The build has no UbuntuCodename yet: run stage r first.", sep = "\n"), fixed = TRUE)
+  # pandoc and Node.js are Ubuntu's on Linux: stage r records their versions
+  expect_error(linux$build_state_need(c(RVersion = "4.6.2"), c("PandocVersion", "NodeVersion")),
+               paste("The build has no PandocVersion yet: run stage r first.",
+                     "The build has no NodeVersion yet: run stage r first.", sep = "\n"), fixed = TRUE)
+  expect_error(build_test_helpers_on("Darwin")$build_state_need(c(RVersion = "4.6.2"), c("PandocVersion", "NodeVersion")),
+               paste("The build has no PandocVersion yet: run stage pandoc first.",
+                     "The build has no NodeVersion yet: run stage nodejs first.", sep = "\n"), fixed = TRUE)
+  tmp <- build_test_scratch()
+  expect_match(linux$node_version_problem(file.path(tmp, "none"), "18.19.1"),
+               "run stage r, which installs Ubuntu's package nodejs, first", fixed = TRUE)
+  expect_match(build_test_helpers_on("Darwin")$node_version_problem(file.path(tmp, "none"), "26.15.0"),
+               "run stage nodejs first", fixed = TRUE)
   expect_identical(linux$build_script(), "installer/linux/build.py")
   expect_identical(build_test_helpers_on("Darwin")$build_script(), "installer/macos/build.sh")
 })
@@ -684,10 +697,10 @@ test_that("on Linux build_context() puts every root at its final path under RAVE
   )
   ctx <- linux$build_context()
   expect_identical(ctx$root, "/opt/rave")
-  expect_identical(ctx$roots[c("build", "shared", "pandoc", "conda", "nodejs", "r", "bin")], list(
-    build = "/opt/rave/r4.6", shared = "/opt/rave/UserPreferences/shared/data", pandoc = "/opt/rave/ExternBin/pandoc",
-    conda = "/opt/rave/ExternBin/conda", nodejs = "/opt/rave/ExternBin/nodejs", r = "/opt/rave/ExternBin/R",
-    bin = "/opt/rave/bin"
+  # pandoc and Node.js are Ubuntu's programs in /usr/bin, so they have no root under /opt/rave
+  expect_identical(ctx$roots[c("build", "shared", "conda", "r", "bin")], list(
+    build = "/opt/rave/r4.6", shared = "/opt/rave/UserPreferences/shared/data", conda = "/opt/rave/ExternBin/conda",
+    r = "/opt/rave/ExternBin/R", bin = "/opt/rave/bin"
   ))
   expect_identical(ctx$library, "/opt/rave/r4.6/library")
   expect_identical(ctx$site_library, "/opt/rave/site-library")
@@ -698,27 +711,29 @@ test_that("on Linux build_context() puts every root at its final path under RAVE
                fixed = TRUE)
 })
 
-test_that("on Linux read_pins() needs no macOS pins, and reads installer/linux/pins.dcf with its comments and empty pins", {
+test_that("on Linux read_pins() needs no macOS pins, and reads installer/linux/pins.dcf with its comments", {
   linux <- build_test_helpers_on("Linux")
   path <- file.path(build_test_installers, "linux", "pins.dcf")
   pins <- linux$read_pins(path)
   expect_true(length(pins$Templates) >= 1L && all(nzchar(pins$Templates)))
   for (arch in c("amd64", "arm64")) {
     expect_match(pins[[paste0("PythonSHA256-", arch)]], "^[0-9a-f]{64}$")
-    expect_match(pins[[paste0("PandocSHA256-", arch)]], "^[0-9a-f]{64}$")
-    # Empty until downloads from nodejs.org are approved, or a SHA-256
-    expect_match(pins[[paste0("NodeSHA256-", arch)]], "^([0-9a-f]{64})?$")
   }
+  # The versions of Ubuntu's pandoc and Node.js, which stage r compares
+  expect_match(pins$PandocVersion, "^[0-9]+([.][0-9]+)+$")
+  expect_match(pins$NodeVersion, "^[0-9]+([.][0-9]+)+$")
   expect_error(build_test_helpers_on("Darwin")$read_pins(path), "BuildtoolsLibraries")
 })
 
-test_that("the Linux profile template names RAVE's Python environment with paths/conda_env, after paths/conda", {
+test_that("the Linux profile template names RAVE's Python environment with paths/conda_env, after paths/conda, and Ubuntu's pandoc", {
   f <- tempfile(fileext = ".dcf")
   on.exit(unlink(f))
   env <- "/opt/rave/ExternBin/conda/envs/rave-rpymat-conda-env"
-  write_installer_profile(f, root = "/opt/rave", comments = "~/.local/share/RAVE/comments", conda_env = env)
+  write_installer_profile(f, root = "/opt/rave", comments = "~/.local/share/RAVE/comments", conda_env = env,
+                          pandoc = "/usr/bin")
   expected <- design_profile("/opt/rave")
   expected[["paths/comments"]] <- "~/.local/share/RAVE/comments"
+  expected[["paths/pandoc"]] <- "/usr/bin"
   at <- seq_len(match("paths/conda", names(expected)))
   expect_identical(read.dcf(f)[1, ], c(expected[at], "paths/conda_env" = env, expected[-at]))
 })

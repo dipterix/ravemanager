@@ -150,21 +150,28 @@ test_that("--version prints the build, then the launcher's version line", {
   expect_match(res$output, sprintf("RAVE 2.0 (manager=v%s)", version), fixed = TRUE)
 })
 
+# NOTE: OS-specific
 test_that("--version names RAVE's Python and Node.js when they are installed", {
   fx <- new_fake_root()
+  # On Linux Node.js is Ubuntu's /usr/bin/node, when it is installed, which no
+  # stand-in replaces
+  node <- fake_root_system_node()
+  node_line <- function(node) if (length(node)) paste("Node.js", sub("^v", "", version_of(node))) else character()
   res <- run_rave(fx, "--version")
   expect_identical(res$status, 0L, info = res$output)
-  expect_false(any(grepl("^(Python|Node[.]js) ", output_lines(res))), info = res$output)
+  expect_identical(grep("^(Python|Node[.]js) ", output_lines(res), value = TRUE), node_line(node), info = res$output)
 
   environment <- fake_root_python(fx, version = "3.11.9")
-  node <- fake_root_node(fx, version = "22.12.0")
+  if (!fake_root_linux()) {
+    node <- fake_root_node(fx, version = "22.12.0")
+  }
   res <- run_rave(fx, "--version")
   expect_identical(res$status, 0L, info = res$output)
-  expect_identical(output_lines(res)[1:3], c(
+  expect_identical(output_lines(res)[seq_len(2L + length(node))], c(
     sprintf("RAVE installer build %s (R %s)", fx$build_id,
             paste(R.version$major, R.version$minor, sep = ".")),
     paste(version_of(fake_python_program(environment)), "(RAVE's environment)"),
-    paste("Node.js", sub("^v", "", version_of(node)))
+    node_line(node)
   ))
   expect_match(res$output, "manager=v", fixed = TRUE)
 })
@@ -282,7 +289,7 @@ test_that("RAVE_PKG_PROFILE, when set, replaces the installer's profile", {
   expect_identical(res$status, 0L, info = res$output)
   expect_identical(strsplit(res$stdout, "\n", fixed = TRUE)[[1]], c(
     true_path(fx$profile),
-    true_path(file.path(fx$root, "ExternBin", "pandoc"))
+    true_path(fake_root_pandoc_folder(fx))
   ))
 
   res <- run_rave(fx, show, env = c(RAVE_PKG_PROFILE = other), split = TRUE)
@@ -888,7 +895,7 @@ test_that("run gives the program rpymat's variables from the profile, and unsets
 
   # The rest of what `rave start` gets from the profile
   res <- run_rave(fx, c("run", print_env_words("RSTUDIO_PANDOC")), split = TRUE)
-  expect_identical(res$stdout, paste0(true_path(file.path(fx$root, "ExternBin", "pandoc")), "\n"))
+  expect_identical(res$stdout, paste0(true_path(fake_root_pandoc_folder(fx)), "\n"))
 })
 
 test_that("run finds a program by its name on PATH: the profile's first", {
@@ -933,12 +940,19 @@ test_that("a program that the system does not start is named, and stops only a c
     Sys.chmod(path, "0755", use_umask = FALSE)
     path
   }
-  node <- no_program(fake_root_node(fx))
+  # NOTE: OS-specific
+  # On Linux Node.js is Ubuntu's /usr/bin/node, which a test cannot replace:
+  # there the Python of RAVE's environment is the program that does not start
+  broken <- if (fake_root_linux()) {
+    no_program(fake_python_program(fake_root_python(fx)))
+  } else {
+    no_program(fake_root_node(fx))
+  }
   res <- run_rave(fx, "--version", split = TRUE)
   expect_identical(res$status, 0L, info = res$output)
   expect_match(res$stdout, "manager=v", fixed = TRUE)
-  expect_no_match(res$stdout, "Node.js", fixed = TRUE)
-  expect_match(res$stderr, paste0("^", gsub(".", "[.]", true_path(node), fixed = TRUE), ": [^\n]+\n$"))
+  expect_no_match(res$stdout, if (fake_root_linux()) "(RAVE's environment)" else "Node.js", fixed = TRUE)
+  expect_match(res$stderr, paste0("^", gsub(".", "[.]", true_path(broken), fixed = TRUE), ": [^\n]+\n$"))
 
   other <- no_program(file.path(fx$tmp, "other"))
   res <- run_rave(fx, c("run", other), split = TRUE)
@@ -3290,8 +3304,14 @@ test_that("rave service enable writes --port and --host into the launcher's sett
   record <- file.path(home, ".local", "state", "RAVE", "Logs", "Launcher", "launcher.dcf")
   dir.create(dirname(settings), recursive = TRUE)
   dir.create(dirname(record), recursive = TRUE)
-  # The service's main process, R, wrote the record
-  writeLines(c("Pid: 4242", "Port: 8080", "URL: http://127.0.0.1:8080/"), record)
+  # The service's main process, R, wrote the record. rave service prints the
+  # record's address only once something answers there: a socket that listens on
+  # a free port stands in for the launcher
+  port <- free_port()
+  listener <- serverSocket(port)
+  withr::defer(close(listener))
+  url <- sprintf("http://127.0.0.1:%d/", port)
+  writeLines(c("Pid: 4242", sprintf("Port: %d", port), paste("URL:", url)), record)
 
   # Stand-ins for systemd's programs, first on PATH, that record each call.
   # systemctl gives the state in the file `state` as the service's, and enable
@@ -3308,17 +3328,21 @@ test_that("rave service enable writes --port and --host into the launcher's sett
     "esac"
   ), file.path(bin, "systemctl"))
   writeLines(c("#!/bin/sh", sprintf('echo "loginctl $*" >> %s', shQuote(ran)), "echo yes"), file.path(bin, "loginctl"))
-  Sys.chmod(file.path(bin, c("systemctl", "loginctl")), "0755", use_umask = FALSE)
+  # journalctl gives the last line that the launcher printed
+  writeLines(c("#!/bin/sh", "echo 'the last line of the launcher'"), file.path(bin, "journalctl"))
+  Sys.chmod(file.path(bin, c("systemctl", "loginctl", "journalctl")), "0755", use_umask = FALSE)
 
   # Runs `rave service <words>` in the front's code, with a stand-in for the
-  # installation, whose check passes. Returns what it printed, standard error
-  # included, and then its exit status.
+  # installation, whose check passes, and a wait of 2 seconds for the launcher's
+  # address. Returns what it printed, standard error included, and then its exit
+  # status.
   service <- function(...) {
     vars <- c(home_vars(home), PATH = paste(bin, Sys.getenv("PATH"), sep = .Platform$path.sep),
               XDG_RUNTIME_DIR = runtime, SUDO_USER = NA, RAVE_TEST_PYTHON = test_python())
     withr::with_envvar(vars, front_says(c(
       "from rave_cli import service, system",
       "system.LINUX = True",
+      "service.ANSWER_WAIT = 2",
       "sys.stderr = sys.stdout",
       "class Rave:",
       "    profile, given, footer_follows = '', 'service', False",
@@ -3342,7 +3366,7 @@ test_that("rave service enable writes --port and --host into the launcher's sett
   systemctl <- function(...) paste("systemctl --user", c(...))
   started <- systemctl("daemon-reload", "reset-failed rave-launcher.service", "enable --now rave-launcher.service")
   restarted <- c(started, systemctl("restart rave-launcher.service"))
-  runs_at <- "The RAVE launcher runs at http://127.0.0.1:8080/"
+  runs_at <- paste("The RAVE launcher runs at", url)
   # The settings as they are, given an old time, so that a rewrite shows
   old_time <- as.POSIXct("2020-01-02 03:04:05", tz = "UTC")
   mark <- function() {
@@ -3454,6 +3478,30 @@ test_that("rave service enable writes --port and --host into the launcher's sett
   said <- service("enable")
   expect_length(said, 3L)
   expect_identical(said[[1]], runs_at)
-  expect_match(said[[2]], "^Other computers reach it at http://[^/]+:8080/$")
+  expect_match(said[[2]], sprintf("^Other computers reach it at http://[^/]+:%d/$", port))
   expect_identical(said[[3]], "exit status 0")
+
+  # restart first reads the unit file again, as enable does, because a new .deb
+  # may have changed it; a failed service also starts again. Without a Host,
+  # only the address of the record is printed
+  unlink(settings)
+  writeLines("failed", state)
+  seen <- length(calls())
+  expect_identical(service("restart"), c(runs_at, "exit status 0"))
+  expect_identical(actions(seen), systemctl("daemon-reload", "reset-failed rave-launcher.service",
+                                            "restart rave-launcher.service"))
+
+  # When nothing answers at the record's address, enable and restart stop after
+  # their wait, with the last line that the launcher printed
+  silent <- free_port()
+  writeLines(c("Pid: 4242", sprintf("Port: %d", silent), sprintf("URL: http://127.0.0.1:%d/", silent)), record)
+  for (word in c("enable", "restart")) {
+    expect_identical(service(word), c(
+      sprintf("The RAVE launcher did not answer at http://127.0.0.1:%d/ within 2 seconds. What it printed last:",
+              silent),
+      "  the last line of the launcher",
+      "rave service log shows all it printed.",
+      "exit status 1"
+    ), label = word)
+  }
 })

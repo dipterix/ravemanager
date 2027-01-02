@@ -7,10 +7,9 @@
 #   preinst abort-upgrade <new version> dpkg gives up an upgrade (logged only)
 # On install and upgrade: stops the launcher service of every account whose
 # systemd user manager runs it, and writes the account into
-# /run/rave-launchers, for the postinst to start it again. Then, while a
-# session or job of RAVE runs (a process with SESSION_MARKER of common.sh in
-# its environment), it starts those launchers again, prints the process ids
-# and ends with status 1, so that dpkg keeps the installed version.
+# /run/rave-launchers, for the postinst to start it again. It does not look
+# for running sessions and jobs of RAVE (D2 of revision 5): on Linux the
+# administrators close them before an upgrade (INSTALL.md).
 set -u
 SCRIPT=preinst
 ACTION=${1:-}
@@ -21,7 +20,6 @@ log "start (${2:-})"
 case "$ACTION" in
   install | upgrade)
     stop_launchers
-    refuse_while_running
     ;;
 esac
 exit 0

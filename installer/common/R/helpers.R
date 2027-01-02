@@ -118,11 +118,13 @@ write_lock <- function(path, lock) {
 # `conda_env`, when given, adds paths/conda_env after paths/conda: the folder
 # of RAVE's Python environment itself, which sets rpymat's variables although
 # there is no conda program (Linux, where the environment is
-# python-build-standalone).
+# python-build-standalone). `pandoc` is the folder of the pandoc program
+# (/usr/bin on Linux, which uses Ubuntu's pandoc).
 write_installer_profile <- function(path, root = "/Applications/rave",
                                     runtime_root = "/tmp/tmp-rave-cache-{user_md5}", files = root,
                                     comments = "~/Library/Application Support/RAVE/comments",
-                                    bin = paste0(root, "/bin"), conda_env = NULL) {
+                                    bin = paste0(root, "/bin"), conda_env = NULL,
+                                    pandoc = paste0(root, "/ExternBin/pandoc")) {
   vals <- c(
     "paths/share_root" = files,
     "paths/library" = paste0(root, "/current/library"),
@@ -134,7 +136,7 @@ write_installer_profile <- function(path, root = "/Applications/rave",
     "paths/bids" = paste0(files, "/data/bids_dir"),
     "paths/runtime_root" = runtime_root,
     "paths/comments" = comments,
-    "paths/pandoc" = paste0(root, "/ExternBin/pandoc"),
+    "paths/pandoc" = pandoc,
     "paths/conda" = paste0(root, "/ExternBin/conda"),
     "paths/conda_env" = conda_env,
     "paths/bin" = paste(bin, collapse = ";"),
@@ -225,18 +227,18 @@ build_context <- function() {
 # build_context() on Linux, where the .deb ships the files from where the build
 # makes them: each root at its final path under `root` (/opt/rave), in the
 # layout of /Applications/rave on macOS. The build is r<x.y>, the shared data
-# UserPreferences/shared/data, and pandoc, conda (RAVE's Python), Node.js and
-# the link to R (r) are in ExternBin. Adds `root` and `site_library`, the
-# folder of the ravemanager copy that R started without `rave` finds.
-# installer/linux/helpers.py, final_folders(), gives the Python steps the same.
+# UserPreferences/shared/data, and conda (RAVE's Python) and the link to R (r)
+# are in ExternBin. pandoc and Node.js are Ubuntu's programs in /usr/bin, so
+# their roots, like caddy's and app's, keep their unused defaults. Adds `root`
+# and `site_library`, the folder of the ravemanager copy that R started without
+# `rave` finds. installer/linux/helpers.py, final_folders(), gives the Python
+# steps the same.
 .build_linux_layout <- function(ctx, root) {
   extern <- file.path(root, "ExternBin")
   ctx$root <- root
   ctx$roots$build <- file.path(root, paste0("r", ctx$r_minor))
   ctx$roots$shared <- file.path(root, "UserPreferences", "shared", "data")
-  ctx$roots$pandoc <- file.path(extern, "pandoc")
   ctx$roots$conda <- file.path(extern, "conda")
-  ctx$roots$nodejs <- file.path(extern, "nodejs")
   ctx$roots$r <- file.path(extern, "R")
   ctx$roots$bin <- file.path(root, "bin")
   ctx$library <- file.path(ctx$roots$build, "library")
@@ -245,11 +247,12 @@ build_context <- function() {
 }
 
 # NOTE: OS-specific
-# Which stage records each fact in $BUILD/state
+# Which stage records each fact in $BUILD/state. On Linux, stage r records the
+# versions of Ubuntu's pandoc and nodejs, which RAVE uses there.
 .build_fact_stages <- c(
   RVersion = "r", RMinor = "r", RavemanagerCommit = "library",
   PipelinesCommit = "assets", GistsCommit = "assets", Templates = "assets",
-  PandocVersion = "pandoc", NodeVersion = "nodejs",
+  if (build_on_linux()) c(PandocVersion = "r", NodeVersion = "r") else c(PandocVersion = "pandoc", NodeVersion = "nodejs"),
   if (build_on_windows()) {
     c(PythonVersion = "conda", MiniforgeVersion = "conda", SmallPythonVersion = "python")
   } else if (build_on_linux()) {
@@ -651,7 +654,7 @@ install_into_library <- function(pkgs, lib, pak = asNamespace("pak")) {
     return(install(pkgs))
   }
   old <- options(pkg.platforms = c(R.version$platform, "*"))
-  on.exit(options(old))
+  on.exit(options(old), add = TRUE)
   ready_made <- pkgs %in% pak$meta_list(pkg = pkgs)$package
   install(pkgs[ready_made])
   options(old)
@@ -1338,10 +1341,13 @@ python_env_problems <- function(conda_root, modules = python_check_modules, env 
   problems
 }
 
-# Gate (g): "" when `node --version` reports v<version>, else why not
+# NOTE: OS-specific
+# Gate (g): "" when `node --version` reports v<version>, else why not. On Linux
+# node is Ubuntu's, from the package nodejs that stage r installs.
 node_version_problem <- function(node, version) {
   if (!file.exists(node)) {
-    return(sprintf("No node at %s: run stage nodejs first.", node))
+    return(sprintf("No node at %s: run stage %s first.", node,
+                   if (build_on_linux()) "r, which installs Ubuntu's package nodejs," else "nodejs"))
   }
   out <- suppressWarnings(system2(node, "--version", stdout = TRUE, stderr = TRUE))
   got <- if (length(out)) trimws(out[[1]]) else ""

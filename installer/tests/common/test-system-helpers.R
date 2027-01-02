@@ -63,11 +63,29 @@ test_that("rave_paths() puts them in the account's XDG folders on Linux, whateve
   expect_identical(as_linux(profile_comment_dir(config, home = "/h/me")), "/h/me/.local/share/RAVE/comments")
 })
 
-test_that("on Linux the account's temporary folder is TMPDIR, else /tmp", {
+test_that("on Linux the account's temporary folder is a folder of its own in TMPDIR, else in /tmp", {
+  # rave-<the first 8 characters of the MD5 of the account's name>: md5("alice") is
+  # 6384e2b2184bcbf58eccf10ca7a6563c
   withr$local_envvar(TMPDIR = "/scratch/me")
-  expect_identical(as_linux(account_temp_dir()), "/scratch/me")
+  expect_identical(as_linux(account_temp_dir("alice")), "/scratch/me/rave-6384e2b2")
   withr$local_envvar(TMPDIR = NA)
-  expect_identical(as_linux(account_temp_dir()), "/tmp")
+  expect_identical(as_linux(account_temp_dir("alice")), "/tmp/rave-6384e2b2")
+  expect_identical(as_linux(account_temp_dir()), file.path("/tmp", paste0("rave-", user_md5(Sys.info()[["user"]]))))
+})
+
+test_that("on Linux a runtime folder that cannot be made falls back to one in the account's own temporary folder", {
+  temp <- cli_test_home()
+  withr$local_envvar(TMPDIR = temp)
+  # A file where the runtime folder's parent should be
+  blocker <- file.path(temp, "a file")
+  file.create(blocker)
+  wanted <- file.path(blocker, "runtime")
+  fallback <- file.path(temp, paste0("rave-", user_md5(Sys.info()[["user"]])), "rave-runtime")
+  expect_warning(got <- as_linux(ensure_runtime_dir(wanted)),
+                 sprintf("RAVE's runtime folder %s cannot be created; using %s instead.", wanted, fallback), fixed = TRUE)
+  expect_identical(got, fallback)
+  # It is made with the account's folder that holds it
+  expect_true(dir.exists(fallback))
 })
 
 test_that("profile_default_comments() is the comments folder that an installer's profile without one uses", {
@@ -456,6 +474,29 @@ test_that("os_release() reads /etc/os-release, and get_mirror() takes Posit Pack
   expect_identical(get_mirror()[["RSPM"]], sprintf(p3m, "noble"))
 })
 
+test_that("on_debian_like() is true on Linux for Ubuntu, Debian and the systems built on them, where apt installs packages", {
+  folder <- cli_test_home()
+  release <- function(name, lines) {
+    path <- file.path(folder, name)
+    writeLines(lines, path)
+    path
+  }
+  ubuntu <- release("ubuntu", c('NAME="Ubuntu"', "ID=ubuntu", "ID_LIKE=debian", "VERSION_CODENAME=noble"))
+  debian <- release("debian", c('NAME="Debian GNU/Linux"', "ID=debian", "VERSION_CODENAME=trixie"))
+  mint <- release("mint", c('NAME="Linux Mint"', "ID=linuxmint", 'ID_LIKE="ubuntu debian"'))
+  fedora <- release("fedora", c('NAME="Fedora Linux"', "ID=fedora", 'VERSION_ID=43'))
+  rocky <- release("rocky", c('NAME="Rocky Linux"', 'ID="rocky"', 'ID_LIKE="rhel centos fedora"'))
+  for (path in c(ubuntu, debian, mint)) {
+    expect_true(as_linux(on_debian_like(path)), label = basename(path))
+  }
+  for (path in c(fedora, rocky, file.path(folder, "none"))) {
+    expect_false(as_linux(on_debian_like(path)), label = basename(path))
+  }
+  # Other systems are never Ubuntu, whatever the file says
+  expect_false(as_macos(on_debian_like(ubuntu)))
+  expect_false(as_windows(on_debian_like(ubuntu)))
+})
+
 # A stand-in for pak's functions about Ubuntu packages: the R packages need
 # libfftw3-dev (ravetools), libxml2-dev (xml2, ravecore), pkg-config and
 # libcurl4-openssl-dev, and tomledit and yaml12 need Rust. pkg-config is
@@ -534,7 +575,9 @@ test_that("cli_system_requirements() writes its answer as the last line of stand
   skip_if_not_installed("jsonlite")
   json <- asNamespace("jsonlite")
   asked <- NULL
+  # Ubuntu, whatever system runs the test: the answer is empty elsewhere
   local_mocked_bindings(
+    os_release = function(path = "/etc/os-release") c(ID = "ubuntu", ID_LIKE = "debian"),
     update_rave_packages = function() c("ravetools", "xml2"),
     get_mirror = function(...) c(CRAN = "https://cran.example.org"),
     pak_system_requirements = function(packages, ...) {
@@ -570,17 +613,24 @@ test_that("cli_system_requirements() writes its answer as the last line of stand
   expect_identical(answer$missing, list())
   expect_identical(answer$note, "RAVE could not check which Ubuntu packages the R packages need: no network")
 
-  # macOS and Windows have no Ubuntu packages
+  # macOS, Windows and Linux other than Ubuntu and Debian have no Ubuntu
+  # packages, and pak is not asked
+  asked <- NULL
   empty <- '{"missing":[],"command":"","by_package":{},"rust":false,"note":""}'
   expect_identical(utils::capture.output(as_macos(cli_system_requirements("xml2"))), empty)
   expect_identical(utils::capture.output(as_windows(cli_system_requirements())), empty)
+  local_mocked_bindings(os_release = function(path = "/etc/os-release") c(ID = "fedora"))
+  expect_identical(utils::capture.output(as_linux(cli_system_requirements("xml2"))), empty)
+  expect_null(asked)
 })
 
-test_that("R used directly on Linux prints the missing Ubuntu packages and the command, and asks nothing", {
+test_that("R used directly on Ubuntu prints the missing Ubuntu packages and the command, and asks nothing", {
   found <- list(missing = c("libfftw3-dev", "libxml2-dev"), command = "sudo apt-get install -y libfftw3-dev libxml2-dev",
                 by_package = list(`libfftw3-dev` = "ravetools", `libxml2-dev` = c("ravecore", "xml2")), rust = TRUE, note = "")
   asked <- NULL
+  # Ubuntu, whatever system runs the test
   local_mocked_bindings(
+    os_release = function(path = "/etc/os-release") c(ID = "ubuntu", ID_LIKE = "debian"),
     is_installed = function(pkg) TRUE,
     pak_system_requirements = function(packages, ...) {
       asked <<- list(packages = packages, repos = getOption("repos"))
@@ -597,9 +647,14 @@ test_that("R used directly on Linux prints the missing Ubuntu packages and the c
   expect_match(said, "tomledit and yaml12 need the Rust compiler", fixed = TRUE)
   expect_identical(asked, list(packages = c("ravetools", "xml2"), repos = c(CRAN = "/repo")))
   expect_identical(getOption("repos"), c(CRAN = "https://before.example.org"))
-  # Under the `rave` command, which checks by itself, and on other systems: nothing
+  # Under the `rave` command, which checks by itself, and on other systems,
+  # Linux other than Ubuntu and Debian included: nothing
   asked <- NULL
   expect_silent(as_macos(report_system_requirements("xml2", c(CRAN = "/repo"))))
+  local_mocked_bindings(os_release = function(path = "/etc/os-release") c(ID = "fedora"))
+  expect_silent(as_linux(report_system_requirements("xml2", c(CRAN = "/repo"))))
+  expect_null(asked)
+  local_mocked_bindings(os_release = function(path = "/etc/os-release") c(ID = "ubuntu", ID_LIKE = "debian"))
   withr$local_envvar(RAVE_PKG_PROFILE = "/opt/rave/profiles/default.dcf")
   expect_silent(as_linux(report_system_requirements("xml2", c(CRAN = "/repo"))))
   expect_null(asked)
@@ -1007,6 +1062,9 @@ test_that("validate_python() says why a module cannot be imported: the first lin
   expect_identical(missing, "h5py")
   expect_true(any(grepl("h5py: N/A (ImportError: /x/libssl.so.3: version `OPENSSL_3.4.0' not found)", said, fixed = TRUE)))
   expect_false(any(grepl("py_last_error", said, fixed = TRUE)))
+  # One line for each module, which names it once (not "  numpy:   numpy: 1.0")
+  expect_true("  numpy: 1.0\n" %in% said)
+  expect_false(any(grepl("numpy: .*numpy:", paste(said, collapse = ""))))
 })
 
 test_that("install_py_packages() in an environment without conda: conda stops, pip is the environment's own, with the pins", {

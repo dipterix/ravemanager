@@ -59,25 +59,49 @@ test_that("job_check() refuses a type it does not know, or none, naming the type
 
 test_that("install takes names that start with r-, py- or pip-, with bin/rave's messages", {
   expect_identical(
-    check("install", c("r-foo", "py-numpy", "pip-nibabel", "r-user/repo@ref")),
+    as_macos(check("install", c("r-foo", "py-numpy", "pip-nibabel", "r-user/repo@ref"))),
     checked(c("install", "r-foo", "py-numpy", "pip-nibabel", "r-user/repo@ref"),
             "Install r-foo py-numpy pip-nibabel r-user/repo@ref")
   )
+  expect_identical(as_windows(check("install", "py-numpy"))$words[1:2], c("install", "py-numpy"))
   expect_error(
-    check("install"),
+    as_macos(check("install")),
     "rave job start --type=install: name the packages, as in r-<name>, py-<name> or pip-<name>.",
     fixed = TRUE
   )
   for (prefix in c("r-", "py-", "pip-")) {
-    expect_error(check("install", c("r-foo", prefix)), sprintf("`%s` needs a package name after it.", prefix),
+    expect_error(as_macos(check("install", c("r-foo", prefix))), sprintf("`%s` needs a package name after it.", prefix),
                  fixed = TRUE)
   }
   for (name in c("foo", "R-foo", "pyfoo", "-r-foo")) {
     expect_error(
-      check("install", c("r-ok", name)),
+      as_macos(check("install", c("r-ok", name))),
       sprintf("Package names start with r-, py- or pip-, as in r-%1$s, py-%1$s or pip-%1$s.", name),
       fixed = TRUE
     )
+  }
+})
+
+test_that("install on Linux takes names that start with r- or pip-, as rave install there, and stops at py- names", {
+  # RAVE's Python on Linux has no conda: rave install offers r- and pip- there
+  expect_identical(
+    as_linux(check("install", c("r-foo", "pip-nibabel", "r-user/repo@ref"))),
+    checked(c("install", "r-foo", "pip-nibabel", "r-user/repo@ref"), "Install r-foo pip-nibabel r-user/repo@ref")
+  )
+  expect_error(as_linux(check("install")),
+               "rave job start --type=install: name the packages, as in r-<name> or pip-<name>.", fixed = TRUE)
+  for (prefix in c("r-", "pip-")) {
+    expect_error(as_linux(check("install", c("r-foo", prefix))),
+                 sprintf("`%s` needs a package name after it.", prefix), fixed = TRUE)
+  }
+  for (name in c("foo", "R-foo", "pyfoo", "-r-foo")) {
+    expect_error(as_linux(check("install", c("r-ok", name))),
+                 sprintf("Package names start with r- or pip-, as in r-%1$s or pip-%1$s.", name), fixed = TRUE)
+  }
+  # A py- name gets the message that rave install gives for it, before a job is made
+  no_conda <- "This RAVE installation has no conda. Install Python packages from PyPI with rave install pip-<name>."
+  for (name in c("py-numpy", "py-")) {
+    expect_error(as_linux(check("install", c("r-ok", name))), no_conda, fixed = TRUE)
   }
 })
 
@@ -96,8 +120,8 @@ test_that("install and update pass --stop-running and --ignore-running on to rav
     expect_error(check("update", `ignore-running` = "true"), "--ignore-running is not available on Windows",
                  fixed = TRUE)
     expect_identical(
-      check("install", c("r-foo", "py-numpy"), `stop-running` = "true"),
-      checked(c("install", "r-foo", "py-numpy", "--stop-running"), "Install r-foo py-numpy")
+      check("install", c("r-foo", "pip-numpy"), `stop-running` = "true"),
+      checked(c("install", "r-foo", "pip-numpy", "--stop-running"), "Install r-foo pip-numpy")
     )
   } else {
     expect_identical(
@@ -107,8 +131,8 @@ test_that("install and update pass --stop-running and --ignore-running on to rav
     # Both, in bin/rave's order however they were given; the title names the
     # packages alone
     expect_identical(
-      check("install", c("r-foo", "py-numpy"), `ignore-running` = "true", `stop-running` = "true"),
-      checked(c("install", "r-foo", "py-numpy", "--stop-running", "--ignore-running"), "Install r-foo py-numpy")
+      check("install", c("r-foo", "pip-numpy"), `ignore-running` = "true", `stop-running` = "true"),
+      checked(c("install", "r-foo", "pip-numpy", "--stop-running", "--ignore-running"), "Install r-foo pip-numpy")
     )
   }
   for (option in c("stop-running", "ignore-running")) {
@@ -345,8 +369,11 @@ test_that("rave job start refuses an unknown type, no type, or arguments a type 
   )
   expect_identical(run(), list(status = 1L, out = character(), messages = types))
   expect_identical(run("--type=bogus", "r-foo"), list(status = 1L, out = character(), messages = types))
+  # NOTE: OS-specific
+  # Linux's RAVE Python has no conda, so names start with r- or pip- there
   expect_identical(run("--type=install", "foo")$messages,
-                   "Package names start with r-, py- or pip-, as in r-foo, py-foo or pip-foo.\n")
+                   if (test_on_linux()) "Package names start with r- or pip-, as in r-foo or pip-foo.\n"
+                   else "Package names start with r-, py- or pip-, as in r-foo, py-foo or pip-foo.\n")
   expect_identical(run("--type=update", "--method=native")$messages,
                    "rave: unknown option --method for job start.\n")
   expect_identical(ravemanager:::job_list_ids(ctx$paths), character())

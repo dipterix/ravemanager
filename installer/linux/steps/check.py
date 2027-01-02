@@ -125,8 +125,8 @@ def only_ants(said):
 def look():
     """What may not change: the programs, and the shared data that RAVE brings."""
     found = {}
-    for name, folder in (("build", roots.build), ("pandoc", roots.pandoc), ("conda", roots.conda),
-                         ("nodejs", roots.nodejs), ("bin", roots.bin), ("site-library", roots.site_library)):
+    for name, folder in (("build", roots.build), ("conda", roots.conda), ("bin", roots.bin),
+                         ("site-library", roots.site_library)):
         found.update({f"{name}/{path}": info for path, info in snapshot(folder).items()})
     found.update({f"shared/{path}": info for path, info in snapshot(roots.shared, skip=["R/threeBrain"]).items()})
     for link in (roots.current, roots.r):

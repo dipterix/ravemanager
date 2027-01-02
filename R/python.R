@@ -146,7 +146,6 @@ validate_python <- function(verbose = TRUE, env_name = NA) {
     package_missing <- NULL
     for (package in c("numpy", "h5py", "mat73", "cython", "pandas", "scipy", "jupyterlab", "pynwb", "mne", "nibabel", "nipy", "ants", "antspynet")) {
       tryCatch({
-        verb({ message(sprintf("  %s: ", package), appendLF = FALSE) })
         module <- reticulate$import(package)
         switch(
           package,

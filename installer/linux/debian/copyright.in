@@ -43,10 +43,12 @@ states none, under the GNU General Public License, version 3.
 
 @FREESURFER_LICENSE@
 
-== pandoc @PANDOC_VERSION@
+== pandoc and Node.js
 
-GNU General Public License, version 2 or later. Source:
-https://github.com/jgm/pandoc, release @PANDOC_VERSION@.
+RAVE uses Ubuntu's packages pandoc (pandoc @PANDOC_VERSION@) and nodejs
+(Node.js @NODE_VERSION@), which are not part of this package. Ubuntu keeps
+their licenses in /usr/share/doc/pandoc/copyright and
+/usr/share/doc/nodejs/copyright.
 
 == Python for RAVE
 
@@ -61,11 +63,3 @@ The @PYTHON_PACKAGE_COUNT@ packages installed into it from PyPI (https://pypi.or
 under the license it states:
 
 @PYTHON_PACKAGES@
-
-== Node.js @NODE_VERSION@
-
-The Node.js project's release for Linux, unchanged. Node.js is under the MIT
-License; the code it includes keeps its own licenses, all in its LICENSE file,
-below. Source: https://nodejs.org/dist/v@NODE_VERSION@/
-
-@NODE_LICENSE@

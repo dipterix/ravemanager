@@ -4,7 +4,7 @@ Architecture: @ARCH@
 Maintainer: @MAINTAINER@
 Installed-Size: @INSTALLED_SIZE@
 Depends: @DEPENDS@
-Recommends: r-base-dev, libfftw3-dev, pkg-config, lsof, xdg-utils
+Recommends: nodejs, r-base-dev, libfftw3-dev, pkg-config, lsof, xdg-utils, iproute2
 Conflicts: r-cran-ravemanager
 Section: science
 Priority: optional
@@ -12,7 +12,7 @@ Homepage: https://rave.wiki
 Description: RAVE, analysis and visualization of intracranial EEG
  RAVE (Reproducible Analysis and Visualization of iEEG) in /opt/rave, for
  the R @R_MINOR@ of CRAN's Ubuntu repository: RAVE's R packages, its Python,
- pandoc, the pipelines and template brains, and the command rave.
+ the pipelines and template brains, and the command rave.
  .
  Each account can run RAVE's launcher as a service of its own, which a web
  browser opens: rave service enable

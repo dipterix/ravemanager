@@ -16,11 +16,6 @@ UNIT=rave-launcher.service
 # The accounts whose launcher service the preinst stopped, one per line: the
 # postinst starts them again (and so does the old postinst when dpkg gives up)
 REMEMBERED=/run/rave-launchers
-# A session or job of RAVE has this at the start of a variable of the
-# environment it started with (/proc/<pid>/environ). This is the one place
-# that defines it: installer/linux/install_test.py reads it from the
-# installed preinst.
-SESSION_MARKER='RAVE_LIB_PATH=/opt/rave/'
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
@@ -58,21 +53,6 @@ user_systemctl() {
   local account="$1"
   shift
   systemctl --user -M "$account@" "$@"
-}
-
-# The sessions and jobs of RAVE that run, as "<pid> (<account>), ...", or
-# nothing: the processes with $SESSION_MARKER at the start of a variable of
-# their environment. A process that ends while the loop runs has no environ
-# file any more: the group's 2>/dev/null also takes the shell's own message
-# about the failed < (dash prints it before the command's 2>/dev/null applies).
-rave_processes() {
-  local found="" proc
-  for proc in /proc/[0-9]*; do
-    if { tr '\0' '\n' < "$proc/environ"; } 2>/dev/null | grep -q "^$SESSION_MARKER"; then
-      found="${found:+$found, }${proc#/proc/} ($(stat -c %U "$proc" 2>/dev/null))"
-    fi
-  done
-  printf '%s' "$found"
 }
 
 # NOTE: OS-specific
@@ -118,18 +98,4 @@ start_remembered() {
     fi
   done
   rm -f "$REMEMBERED"
-}
-
-# Ends the script with status 1 while a session or job of RAVE runs: logs and
-# prints their process ids, after it has started again the launchers that
-# this script stopped
-refuse_while_running() {
-  local running
-  running=$(rave_processes)
-  [ -n "$running" ] || return 0
-  log "refused: sessions or jobs of RAVE run (process ids: $running)"
-  start_remembered
-  printf 'RAVE: sessions or jobs of RAVE are running (process ids: %s). Stop them, then try again. Details: %s\n' \
-    "$running" "$LOG" >&2
-  exit 1
 }

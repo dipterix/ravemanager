@@ -86,6 +86,19 @@ os_release <- function(path = "/etc/os-release") {
 }
 
 # NOTE: OS-specific
+# Whether this computer runs Ubuntu, Debian or a system built on one of them,
+# such as Linux Mint: Linux, where ID or ID_LIKE of /etc/os-release (`path` in
+# tests) names debian or ubuntu. apt installs the system packages there.
+on_debian_like <- function(path = "/etc/os-release") {
+  if (!on_linux()) {
+    return(FALSE)
+  }
+  release <- os_release(path)
+  names <- unlist(strsplit(tolower(release[names(release) %in% c("ID", "ID_LIKE")]), "[[:space:]]+"))
+  any(names %in% c("debian", "ubuntu"))
+}
+
+# NOTE: OS-specific
 get_mirror <- function(nightly = FALSE) {
 
   if (nightly) {

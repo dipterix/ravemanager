@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import time
+import urllib.parse
 
 from . import system
 from .messages import fail, misused, show_usage
@@ -24,9 +25,11 @@ from .messages import fail, misused, show_usage
 # (SyslogIdentifier in the unit file): only these lines are the launcher's own
 UNIT = "rave-launcher.service"
 IDENTIFIER = "rave-launcher"
-# The seconds `enable` waits for the account's service manager, and for the launcher
+# The seconds `enable` waits for the account's service manager, for the launcher's
+# record, and then until the launcher answers at the record's address
 MANAGER_WAIT = 10
 LAUNCHER_WAIT = 60
+ANSWER_WAIT = 30
 
 
 # NOTE: OS-specific
@@ -91,7 +94,7 @@ def enable(rave, changes):
     """Turns on lingering for the account, writes `changes` into the launcher's
     settings, and starts the service, now and whenever the computer starts. A service
     that runs already starts again when its settings changed. Prints the launcher's
-    address once the launcher has written its record."""
+    address once the launcher answers there."""
     rave.check()
     account = system.account_name()
     # Asked first: where an account may not change lingering (no polkit), it may not
@@ -130,8 +133,12 @@ def disable(rave):
 
 # NOTE: OS-specific
 def restart(rave):
-    """Starts the service again, also one that has failed, and prints the address."""
+    """Starts the service again, also one that has failed, and prints the address once
+    the launcher answers there. systemd first reads the unit file again, as for
+    `enable`, because a new RAVE .deb may have changed it."""
     rave.check()
+    if _systemctl("daemon-reload") != 0:
+        fail("rave service: the service manager of your account does not answer, so the service cannot restart.")
     _systemctl_quietly("reset-failed", UNIT)
     if _systemctl("restart", UNIT) != 0:
         fail(f"rave service: systemd could not restart {UNIT}. rave service status shows why.")
@@ -299,21 +306,57 @@ def _is_running_launcher(state, record):
 
 # NOTE: OS-specific
 def _wait_for_launcher():
-    """The record of the launcher the service runs, once it has written it, just
-    before it serves (up to LAUNCHER_WAIT seconds). Stops the command, with the last
-    lines the program printed, when the service fails or ends, or the wait is over."""
+    """The record of the launcher the service runs, once the launcher answers at the
+    record's address. Launcher 2 writes its record just before it opens its port
+    (runlauncher.py), so the record is waited for up to LAUNCHER_WAIT seconds, and then
+    the address up to ANSWER_WAIT seconds: a browser that opens the printed address
+    finds the launcher. Stops the command, with the last lines the program printed,
+    when the service fails or ends, or a wait is over."""
     end = time.monotonic() + LAUNCHER_WAIT
     while True:
         state = _state()
         record = _record()
         if _is_running_launcher(state, record):
-            return record
-        if state.get("ActiveState") in ("failed", "inactive"):
-            _fail_with_lines("The RAVE launcher service failed." if state["ActiveState"] == "failed"
-                             else "The RAVE launcher service ended.")
+            break
+        _fail_when_stopped(state)
         if time.monotonic() >= end:
             _fail_with_lines(f"The RAVE launcher did not start within {LAUNCHER_WAIT} seconds.")
         time.sleep(0.5)
+    url = record.get("URL", "")
+    end = time.monotonic() + ANSWER_WAIT
+    while not _answers(url):
+        _fail_when_stopped(_state())
+        if time.monotonic() >= end:
+            _fail_with_lines(f"The RAVE launcher did not answer at {url} within {ANSWER_WAIT} seconds.")
+        time.sleep(0.5)
+    return record
+
+
+# NOTE: OS-specific
+def _fail_when_stopped(state):
+    """Stops the command, with the last lines the program printed, when the service
+    failed or ended."""
+    if state.get("ActiveState") in ("failed", "inactive"):
+        _fail_with_lines("The RAVE launcher service failed." if state["ActiveState"] == "failed"
+                         else "The RAVE launcher service ended.")
+
+
+# NOTE: OS-specific
+def _answers(url):
+    """Whether a program accepts connections at the host and port of `url`. The
+    launcher's record names a loopback address, where the launcher always listens."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        address = (parts.hostname, parts.port)
+    except ValueError:
+        return False
+    if not all(address):
+        return False
+    try:
+        with socket.create_connection(address, timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 # NOTE: OS-specific

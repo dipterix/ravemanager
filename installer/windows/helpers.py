@@ -117,7 +117,8 @@ def fetch(url, tries=3):
 def download(url, path, pinned=None):
     """Downloads into `path` (through <path>.part, so a file there is always whole; one that
     is there already is used again), logs its SHA-256, and ends the step when that is not
-    `pinned`. Returns the SHA-256."""
+    `pinned`, after it renamed the file to <path>.bad, so that the next build downloads it
+    again. Returns the SHA-256."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -133,7 +134,10 @@ def download(url, path, pinned=None):
     got = sha256(path)
     say(f"SHA-256 {got}  {path.name}  from {url}")
     if pinned and got != pinned:
-        fail(f"The SHA-256 of {path.name} is {got}, but the pin is {pinned}.")
+        bad = path.with_name(path.name + ".bad")
+        os.replace(path, bad)
+        fail(f"The SHA-256 of {path.name} is {got}, but the pin is {pinned}. The file is now {bad}, so that "
+             "the next build downloads it again.")
     return got
 
 

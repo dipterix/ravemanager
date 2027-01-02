@@ -911,9 +911,7 @@ jobs:
   # repository decides the patch version). The files of RAVE are made at their final paths under
   # /opt/rave, and the build folder is /rave-installer. Both are paths of the container: the
   # steps that use an action (checkout, cache, artifacts) run in the container too, so their
-  # paths are fixed ones of the container, not runner.temp. Stage nodejs, and with it the build,
-  # stops while the Node.js pins of installer/linux/pins.dcf (NodeSHA256-amd64) are empty: they
-  # are filled once downloads from nodejs.org are approved.
+  # paths are fixed ones of the container, not runner.temp.
   # NOTE: OS-specific
   linux-build:
     needs: inputs
@@ -959,14 +957,12 @@ jobs:
           key: linux-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
           restore-keys: linux-installer-${{ needs.inputs.outputs.r_version }}-
           path: |
-            /rave-installer/downloads/pandoc-*-linux-*.tar.gz
             /rave-installer/downloads/cpython-*-unknown-linux-gnu-install_only.tar.gz
-            /rave-installer/downloads/node-v*-linux-*.tar.gz
             /rave-installer/downloads/templates
             /rave-installer/tools-lib
             /opt/rave/r${{ steps.folder.outputs.r_minor }}/library
 
-      # Every stage, nodejs included
+      # Every stage (pandoc and Node.js are Ubuntu's packages, which stage r installs)
       - name: Build
         run: python3 installer/linux/build.py --r-minor "${R_VERSION%.*}" --build-id "$BUILD_ID" --build-dir "$BUILD_DIR"
 
@@ -987,9 +983,7 @@ jobs:
         with:
           key: linux-installer-${{ needs.inputs.outputs.r_version }}-${{ github.run_id }}
           path: |
-            /rave-installer/downloads/pandoc-*-linux-*.tar.gz
             /rave-installer/downloads/cpython-*-unknown-linux-gnu-install_only.tar.gz
-            /rave-installer/downloads/node-v*-linux-*.tar.gz
             /rave-installer/downloads/templates
             /rave-installer/tools-lib
             /opt/rave/r${{ steps.folder.outputs.r_minor }}/library
@@ -1042,10 +1036,10 @@ jobs:
   # account, which it puts into the group sudo, as RAVE's administrators are, and for an ordinary
   # account outside that group. It copies the .deb into the runner's ~/Downloads and installs it
   # there with apt install, as INSTALL.md says, loads every R package of the build, turns on the
-  # accounts' launcher services, starts a real session and one through the launcher, checks that
-  # apt refuses to install again or remove while the session runs, restarts the service, installs
-  # again while the launchers run, installs Python and R packages with rave install, removes and
-  # purges RAVE (installer/linux/README.md, "The install test").
+  # accounts' launcher services, starts a real session and one through the launcher, installs
+  # again while both sessions run (the .deb does not look for running sessions), restarts the
+  # service, installs again while the launchers run, installs Python and R packages with rave
+  # install, removes and purges RAVE (installer/linux/README.md, "The install test").
   # NOTE: OS-specific
   linux-install-test:
     needs: linux-build
@@ -1183,6 +1177,7 @@ jobs:
             echo "RAVE installer for Ubuntu $ubuntu ($arch), build $BUILD_ID: a .deb that installs RAVE into /opt/rave, for R $r_minor from CRAN's Ubuntu repository (built with R $r_version)."
             echo "Add CRAN's R repository first, then install the file with: sudo apt install ./$DEB"
             echo "installer/linux/INSTALL.md in this repository describes it."
+            echo "pandoc and Node.js come from Ubuntu's packages pandoc and nodejs, which apt installs with the .deb."
             echo "Released under the GNU General Public License, version 3. Each part keeps its own license as well, and the template brain has FreeSurfer's: /usr/share/doc/rave/copyright, which the .deb installs, has them all."
             echo
             echo "SHA-256:"

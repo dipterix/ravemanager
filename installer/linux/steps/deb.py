@@ -17,9 +17,11 @@
      /opt/rave/site-library/ravemanager (Decision 19); /usr/share/doc/rave/copyright, from
      debian/copyright.in: the licenses of RAVE and of its parts.
    - DEBIAN/control from debian/control.in. Version: the build id. Maintainer: that of the
-     DESCRIPTION of the build's ravemanager. Depends (Decision 14): r-base-core (>= <x.y>.0),
-     curl, acl, dbus-user-session, and the libraries that dpkg-shlibdeps finds for the
-     compiled R packages (the libs/ folders of the build's library; not Python's).
+     DESCRIPTION of the build's ravemanager. Depends (Decision 14, and D4 and D5 of revision
+     5): r-base-core (>= <x.y>.0), DEPENDS below, and the libraries that dpkg-shlibdeps finds
+     for the compiled R packages (the libs/ folders of the build's library; not Python's,
+     whose few libraries every Ubuntu installation has). installer/linux/README.md, section
+     "Ubuntu packages", says why RAVE needs each package.
    - The maintainer scripts preinst, prerm, postinst and postrm of debian/, each with
      debian/common.sh in place of its line "# @COMMON@".
 3. dpkg-deb --build --root-owner-group -Zzstd makes
@@ -50,8 +52,9 @@ LIMIT = 2 * 2**30
 SCRIPTS = ("preinst", "prerm", "postinst", "postrm")
 # The line of each script that debian/common.sh replaces
 COMMON_LINE = "# @COMMON@"
-# Decision 14, before the libraries of the compiled R packages
-DEPENDS = ("curl", "acl", "dbus-user-session")
+# Decision 14, and D4 and D5 of revision 5, before the libraries of the compiled R packages
+DEPENDS = ("r-recommended", "pandoc", "procps", "openssl", "ca-certificates", "systemd", "curl", "acl",
+           "dbus-user-session")
 
 
 def check_order(build):
@@ -225,17 +228,16 @@ def fill(template, values):
 
 def copyright_text(build):
     """debian/copyright.in filled with the facts of the build, the licenses of the library's
-    packages and of the Python packages, and the license texts; without its Node.js part when
-    the build has no Node.js."""
+    packages and of the Python packages, and the license texts. pandoc and Node.js are
+    Ubuntu's packages, which the file names but does not include."""
     roots = build.roots
     facts = {**read_state(build.dir), **read_dcf(roots.build / "BUILD")}
-    needed = ["PipelinesCommit", "GistsCommit", "Templates", "PandocVersion", "PythonVersion"]
+    needed = ["PipelinesCommit", "GistsCommit", "Templates", "PandocVersion", "PythonVersion", "NodeVersion"]
     missing = [name for name in needed if not facts.get(name)]
     if missing:
         fail(f"{roots.build / 'BUILD'} and the state files lack {', '.join(missing)}: run the stages that record them.")
     packages = r_packages(roots.library)
     python = python_packages(roots.environment)
-    node = roots.nodejs / "LICENSE"
     text = lambda path: Path(path).read_text(encoding="utf-8", errors="replace").rstrip()  # noqa: E731
     values = {
         "BUILD_ID": build.id, "R_VERSION": facts.get("RVersion") or build.r_version, "R_MINOR": build.r_minor,
@@ -248,13 +250,9 @@ def copyright_text(build):
         "PANDOC_VERSION": facts["PandocVersion"], "PYTHON_VERSION": facts["PythonVersion"],
         "PYTHON_RELEASE": pin(build, "PythonStandaloneRelease"),
         "PYTHON_PACKAGE_COUNT": len(python), "PYTHON_PACKAGES": "\n".join(python),
-        "NODE_VERSION": facts.get("NodeVersion", ""), "NODE_LICENSE": text(node) if node.is_file() else "",
+        "NODE_VERSION": facts["NodeVersion"],
     }
-    filled = fill(build.installer / "debian" / "copyright.in", values)
-    if not node.is_file():
-        say(f"No {node}: the copyright file has no Node.js part.")
-        filled = filled.split("\n== Node.js", 1)[0].rstrip() + "\n"
-    return filled
+    return fill(build.installer / "debian" / "copyright.in", values)
 
 
 def compiled_objects(library):

@@ -10,10 +10,12 @@ of ravemanager that /opt/rave holds. The .deb ships each where the build makes i
   <root>/current                  a link to the build, r<x.y>
   <root>/bin                      links to RAVE's programs, as step 6 of the macOS postinstall makes
                                   them in /Applications/rave/bin: rave, R and Rscript (CRAN's R,
-                                  through <root>/ExternBin/R), pandoc, Node.js's and Python's
-                                  programs. A link is made only when its target exists (a build
-                                  without stage nodejs has no node), and anything else in the
-                                  folder is removed.
+                                  through <root>/ExternBin/R), pandoc and node (Ubuntu's, in
+                                  /usr/bin; no npm or npx, which Ubuntu's nodejs does not bring),
+                                  and Python's programs. A link is made only when its target
+                                  exists, and anything else in the folder is removed. Where nodejs
+                                  is left out (a Recommends), the .deb's link node leads nowhere,
+                                  and a search of PATH skips it.
   <root>/site-library/ravemanager a copy of the build's ravemanager with the marker file
                                   RAVE-INSTALLER (the build id), for R that RAVE does not start
                                   (Decision 19); `rave update` replaces it as
@@ -31,10 +33,10 @@ sys.path.insert(0, os.environ.get("RAVE_BUILD_INSTALLER", ""))
 from helpers import fail, remove_tree, say, step, write_state  # noqa: E402
 
 ENVIRONMENT = "../ExternBin/conda/envs/rave-rpymat-conda-env/bin"
-# <root>/bin/<name> -> target, relative to <root>/bin, in the order of the macOS postinstall
+# <root>/bin/<name> -> target, relative to <root>/bin (Ubuntu's programs by their full path), in the
+# order of the macOS postinstall
 LINKS = [("rave", "../current/bin/rave"), ("R", "../ExternBin/R/bin/R"), ("Rscript", "../ExternBin/R/bin/Rscript"),
-         ("pandoc", "../ExternBin/pandoc/pandoc"),
-         *((name, f"../ExternBin/nodejs/bin/{name}") for name in ("node", "npm", "npx")),
+         ("pandoc", "/usr/bin/pandoc"), ("node", "/usr/bin/node"),
          ("conda", "../ExternBin/conda/condabin/conda"),
          *((name, f"{ENVIRONMENT}/{name}") for name in ("python", "python3", "pip", "jupyter", "dcm2niix"))]
 

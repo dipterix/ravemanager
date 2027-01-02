@@ -441,6 +441,35 @@ class ConfigurationTests(TestCase):
         self.assertEqual(len(self.executor.calls), len(cases) + 2)
         self.assertEqual(self.fake.calls(), [])
 
+    def test_a_python_name_with_the_other_ways_prefix_is_installed_under_that_name_with_a_note(self):
+        def installs(names, via):
+            return self.client.post("/configuration/run/", {"action": "install_python", "names": names,
+                                                            "via": via, "path": LAB})
+
+        with mock.patch("launcher.system._linux", return_value=False):
+            # pip gets py-h5py as it is, and the answer says so; pip-py-spy names
+            # PyPI's py-spy, with no note
+            response = installs("py-h5py nibabel pip-py-spy", "pip")
+            self.assertEqual(response.status_code, 202, response.content)
+            self.assertEqual(self.words(response)[3:7],
+                             ["--type=install", "pip-py-h5py", "pip-nibabel", "pip-py-spy"])
+            self.assertEqual(response.json()["text"],
+                             "Starting... Note: pip looks for a package named py-h5py; without py-, it "
+                             "looks for h5py.")
+            # conda and pip- the same way
+            response = installs("pip-requests", "conda")
+            self.assertEqual(self.words(response)[3:5], ["--type=install", "py-pip-requests"])
+            self.assertEqual(response.json()["text"],
+                             "Starting... Note: conda looks for a package named pip-requests; without "
+                             "pip-, it looks for requests.")
+        # On Linux, where pip is the only way
+        with mock.patch("launcher.system._linux", return_value=True):
+            response = installs("py-h5py, py-", "pip")
+            self.assertEqual(self.words(response)[3:6], ["--type=install", "pip-py-h5py", "pip-py-"])
+            self.assertEqual(response.json()["text"],
+                             "Starting... Note: pip looks for a package named py-h5py; without py-, it "
+                             "looks for h5py.")
+
     def test_alice_runs_normal_items_on_her_profile_only(self):
         client = self.remote()
         response = client.post("/configuration/run/",

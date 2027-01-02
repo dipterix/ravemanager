@@ -19,6 +19,11 @@ libglpk40
 libuv1t64
 libxml2
 libzmq5
+# pandoc and Node.js: RAVE uses Ubuntu's programs (the .deb depends on pandoc
+# and recommends nodejs, without npm), and stage r checks their versions
+# against pins.dcf. Both come from Ubuntu's universe section.
+nodejs
+pandoc
 # The build's own tools: https, downloads, git (the commits of the checkout and
 # of rave-pipelines and rave-gists), Python for build.py, archives, lsof (the
 # launcher looks up who holds a port), and dpkg-shlibdeps with objdump for the

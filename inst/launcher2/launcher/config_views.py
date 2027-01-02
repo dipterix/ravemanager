@@ -355,6 +355,23 @@ def _install_names(text: str, prefix: str) -> list[str]:
     return names
 
 
+def _other_prefix_notes(source) -> list[str]:
+    """Notes about the names of Install Python packages that start with the prefix
+    of the other way (py- with pip, pip- with conda). _install_names() adds the
+    chosen prefix to them, so that the chosen installer looks for the whole name,
+    which is right for real names such as py-spy; the note says so, in case the
+    other way's package was meant."""
+    prefix = _python_prefix(source)
+    via = next(way for way, start in VIA.items() if start == prefix)
+    notes = []
+    for word in _names(_value(source, "names", "The names", False)):
+        for other in VIA.values():
+            if other != prefix and word.startswith(other) and len(word) > len(other):
+                notes.append(f"Note: {via} looks for a package named {word}; without {other}, it looks for "
+                             f"{word[len(other):]}.")
+    return notes
+
+
 # action: (permission item, whether it is about the profile, its words)
 JOBS = {
     "add_subject": ("config.subjects", True, _subject_job),
@@ -438,7 +455,9 @@ def _running(request, changes_packages: bool) -> tuple[list[str], JsonResponse |
 def run(request):
     """A button of a card: the job its `action` names starts, for the profile
     `path` when it is about the profile. 202 {text} once it is handed to the
-    action runner; its toast comes when `rave job start` has answered.
+    action runner; its toast comes when `rave job start` has answered. The text
+    is "Starting...", and for Install Python packages also a note about each
+    name with the other way's prefix (_other_prefix_notes()).
 
     A job that changes packages (CHANGES_PACKAGES) takes the field `running`,
     one of running_choices(): `stop` stops the running RAVEs first, `ignore`
@@ -467,7 +486,10 @@ def run(request):
              f"--client={client}", "--json"]
     row = new_action(user, "job", action, words)
     get_runner().submit(row)
-    return JsonResponse({"action": row.pk, "text": "Starting..."}, status=202)
+    text = "Starting..."
+    if action == "install_python":
+        text = " ".join([text, *_other_prefix_notes(request.POST)])
+    return JsonResponse({"action": row.pk, "text": text}, status=202)
 
 
 @require_POST

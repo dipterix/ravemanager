@@ -60,6 +60,9 @@ class HelperTests(ScratchTestCase):
             with self.assertRaisesRegex(SystemExit, "but the pin is"):
                 helpers.download("https://host/a.zip", path, pinned)
         self.assertEqual(fetch.call_count, 1)
+        # A file with another hash is moved aside, so that the next build downloads it again
+        self.assertFalse(path.exists())
+        self.assertEqual(path.with_name("a.zip.bad").read_bytes(), b"another one")
 
     def test_only_https_is_fetched_and_a_missing_page_is_not_asked_for_again(self):
         with self.assertRaisesRegex(SystemExit, "Only https downloads"):

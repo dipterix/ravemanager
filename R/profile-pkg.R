@@ -731,8 +731,10 @@ merge_profile_fields <- function(template, target) {
 # Whether a folder belongs to this account, is not a link, and has mode 700
 # The runtime folder to use. A missing folder is made with mode 0775 (less the
 # umask). A folder that cannot be made or written to is not used: RAVE warns
-# and uses `fallback`. Nothing else is checked: who owns the folder, its mode,
-# and whether it is a link are left alone (the maintainer's call).
+# and uses `fallback`, which is made with its parent folders (on Linux the
+# account's own folder in /tmp, account_temp_dir()). Nothing else is checked:
+# who owns the folder, its mode, and whether it is a link are left alone (the
+# maintainer's call).
 ensure_runtime_dir <- function(path, fallback = file.path(account_temp_dir(), "rave-runtime")) {
   if (!dir.exists(path)) {
     dir.create(path, showWarnings = FALSE, recursive = TRUE, mode = "0775")

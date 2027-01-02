@@ -30,7 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from helpers import debian_arch, fail, final_folders, os_release, read_dcf, remove_tree  # noqa: E402
 
-STAGES = ["r", "library", "assets", "pandoc", "nodejs", "python", "info", "check", "deb"]
+# No stages pandoc and nodejs: RAVE uses Ubuntu's pandoc and Node.js, which stage r installs
+STAGES = ["r", "library", "assets", "python", "info", "check", "deb"]
 # The Ubuntu releases that this build has been made for
 UBUNTU_RELEASES = ["24.04"]
 ROOT = "/opt/rave"

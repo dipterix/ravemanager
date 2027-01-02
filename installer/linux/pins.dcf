@@ -5,14 +5,10 @@ PythonStandaloneRelease: 20261215
 PythonSHA256-amd64: ef9f5f57239a37e2b2cb0d8b46224e0d42726a6cf052eb66031674138bc35388
 PythonSHA256-arm64: 5600ee81f8844e91c346836cacb9bfd25fb049a1c7c39441388cb3db1040f442
 PythonLimits: numpy<2.4, scipy<1.16
-PandocVersion: 3.7.0.2
-PandocSHA256-amd64: 8f8f67fdd540b6519326b0ac49d5c55c5d5d15e43920e80a086e02c8aff83268
-PandocSHA256-arm64: 4ef2997ff0fa7f86ada5a217722f4f732293e38518b4442ececce16628bd0e44
-NodeVersion: 26.15.0
-# The two Node.js pins below stay empty until the user approves downloads from
-# nodejs.org; they are filled then. Stage nodejs stops while they are empty.
-NodeSHA256-amd64:
-NodeSHA256-arm64:
+# pandoc and Node.js are Ubuntu's packages pandoc and nodejs (no downloads);
+# stage r stops unless Ubuntu's programs report these versions.
+PandocVersion: 3.1.3
+NodeVersion: 18.19.1
 CranKeyFingerprint: E298A3A825C0D65DFD57CBB651716619E084DAB9
 PipelinesRepo: rave-ieeg/rave-pipelines
 GistsRepo: rave-ieeg/rave-gists

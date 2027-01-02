@@ -300,15 +300,18 @@ checkout_rave <- function(fx) {
 #   install, every other package linked), share/rave-gists.zip, and `rave`
 #   (install_fake_rave()); on macOS it is r<x.y>, with a link `current` to it
 # - UserPreferences/shared/data/R/threeBrain/, data/{data_dir,raw_dir,bids_dir}
-#   and ExternBin/pandoc/, all empty, and the bin folder(s) of the profile
+#   and, but on Linux, ExternBin/pandoc/, all empty, and the bin folder(s) of
+#   the profile
 # - the installer's profile, from write_installer_profile(), with the runtime
-#   folder <tmp>/runtime/tmp-rave-cache-{user_md5}
+#   folder <tmp>/runtime/tmp-rave-cache-{user_md5}, and on Linux paths/pandoc
+#   /usr/bin (fake_root_pandoc_folder())
 # On macOS and Linux ExternBin/conda/bin/python, the Python the launcher file
 # runs, links to the tests' Python (install_fake_rave()). On Linux ExternBin/R
 # links to the folder of this R, as /opt/rave/ExternBin/R links to /usr/lib/R,
 # so the front finds its Rscript there. The Python of RAVE's environment,
 # Node.js and the pandoc program are not there; fake_root_python(),
-# fake_root_node() and fake_root_pandoc() add stand-ins.
+# fake_root_node() and fake_root_pandoc() add stand-ins. On Linux RAVE uses
+# Ubuntu's node and pandoc in /usr/bin, which no stand-in replaces.
 # Next to the root: a scratch home, temporary folder and RAVE_RLIB, and a
 # `conda` that always fails (so use_profile() never looks for conda in /opt).
 # `packages` says which of ravemanager, rave and docopt the library has. With
@@ -327,7 +330,7 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
     dirname(fx$script), fx$lib, file.path(fx$build, "share"),
     file.path(fx$files, "UserPreferences", "shared", "data", "R", "threeBrain"),
     file.path(fx$files, "data", c("data_dir", "raw_dir", "bids_dir")),
-    file.path(fx$root, "ExternBin", "pandoc"), fx$bin, dirname(fx$profile),
+    if (!fake_root_linux()) file.path(fx$root, "ExternBin", "pandoc"), fx$bin, dirname(fx$profile),
     fx$home, fx$r_home, fx$tmpdir, fx$rlib, fx$stub_bin
   )
   for (folder in folders) {
@@ -382,7 +385,7 @@ new_fake_root <- function(r_minor = fake_root_r_minor(),
   }
   write_installer_profile(
     fx$profile, root = fx$root, files = fx$files, comments = fx$comments, bin = fx$bin,
-    runtime_root = file.path(fx$tmp, "runtime", "tmp-rave-cache-{user_md5}")
+    runtime_root = file.path(fx$tmp, "runtime", "tmp-rave-cache-{user_md5}"), pandoc = fake_root_pandoc_folder(fx)
   )
   failing_program(file.path(fx$stub_bin, "conda"))
 
@@ -456,8 +459,23 @@ fake_python_program <- function(environment) {
   if (test_on_windows()) file.path(environment, "python") else file.path(environment, "bin", "python")
 }
 
+# NOTE: OS-specific
+# The folder of the profile's pandoc (paths/pandoc): on Linux Ubuntu's, as
+# installer/linux/steps/info.R writes it, elsewhere the installer's own
+fake_root_pandoc_folder <- function(fx) {
+  if (fake_root_linux()) "/usr/bin" else file.path(fx$root, "ExternBin", "pandoc")
+}
+
+# NOTE: OS-specific
+# The Node.js that `rave --version` names on Linux: Ubuntu's, when it is
+# installed; NULL when it is not. No stand-in replaces it (fake_root_node()).
+fake_root_system_node <- function() {
+  if (fake_root_linux() && file.exists("/usr/bin/node")) "/usr/bin/node"
+}
+
 # A stand-in for the installer's Node.js, whose `node --version` prints
-# "v<version>" (version_program()). Returns the program (without .exe).
+# "v<version>" (version_program()). Returns the program (without .exe). Not
+# for Linux, where RAVE uses Ubuntu's /usr/bin/node.
 fake_root_node <- function(fx, version = "22.12.0") {
   node <- file.path(fx$root, "ExternBin", "nodejs", if (test_on_windows()) "node" else c("bin/node"))
   version_program(node, paste0("v", version))

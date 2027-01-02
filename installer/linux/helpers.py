@@ -79,16 +79,16 @@ def read_state(build):
 
 def final_folders(root, r_minor):
     """Where the build puts each part: at its final path under `root` (/opt/rave), in the
-    layout that macOS has in /Applications/rave. build_context() in
-    installer/common/R/helpers.R gives the R steps the same folders."""
+    layout that macOS has in /Applications/rave, without pandoc and Node.js, which are Ubuntu's
+    programs in /usr/bin. build_context() in installer/common/R/helpers.R gives the R steps the
+    same folders."""
     root = Path(root)
     extern = root / "ExternBin"
     build = root / f"r{r_minor}"
     return SimpleNamespace(
         build=build, library=build / "library", current=root / "current", bin=root / "bin",
-        shared=root / "UserPreferences" / "shared" / "data", pandoc=extern / "pandoc", conda=extern / "conda",
-        environment=extern / "conda" / "envs" / "rave-rpymat-conda-env", nodejs=extern / "nodejs",
-        r=extern / "R", site_library=root / "site-library", profiles=root / "profiles", data=root / "data")
+        shared=root / "UserPreferences" / "shared" / "data", conda=extern / "conda",
+        environment=extern / "conda" / "envs" / "rave-rpymat-conda-env", r=extern / "R", site_library=root / "site-library", profiles=root / "profiles", data=root / "data")
 
 
 def step():
@@ -169,7 +169,8 @@ def fetch(url, tries=3):
 def download(url, path, pinned=None):
     """Downloads into `path` (through <path>.part, so a file there is always whole; one that
     is there already is used again), logs its SHA-256, and ends the step when that is not
-    `pinned`. Returns the SHA-256."""
+    `pinned`, after it renamed the file to <path>.bad, so that the next build downloads it
+    again. Returns the SHA-256."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -185,7 +186,10 @@ def download(url, path, pinned=None):
     got = sha256(path)
     say(f"SHA-256 {got}  {path.name}  from {url}")
     if pinned and got != pinned:
-        fail(f"The SHA-256 of {path.name} is {got}, but the pin is {pinned}.")
+        bad = path.with_name(path.name + ".bad")
+        os.replace(path, bad)
+        fail(f"The SHA-256 of {path.name} is {got}, but the pin is {pinned}. The file is now {bad}, so that "
+             "the next build downloads it again.")
     return got
 
 

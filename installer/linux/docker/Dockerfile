@@ -26,18 +26,19 @@ RUN apt-get update \
  && useradd -m -s /bin/bash tester
 
 # CRAN's R, from CRAN's repository in the form of installer/linux/INSTALL.md (its key in
-# /etc/apt/keyrings and a cran.sources file), with the Depends and Recommends of the RAVE
-# .deb, as apt installs them by default. The build stops when the key's fingerprint is
-# not CRAN's.
-ARG CRAN_KEY_FINGERPRINT=E298A3A825C0D65DFD57CBB651716619E084DAB9
+# /etc/apt/keyrings and a cran.sources file), with the Depends of the RAVE .deb and its
+# Recommends except nodejs and iproute2. Without /usr/bin/node, the test of rave --version
+# here checks only the case without Node.js; the install test checks Ubuntu's Node.js.
+# The build stops when the key's fingerprint is not CRAN's.
+ARG CRAN_FINGERPRINT=E298A3A825C0D65DFD57CBB651716619E084DAB9
 RUN set -eu; \
     install -d -m 755 /etc/apt/keyrings; \
     curl -fsSL --retry 3 https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc \
       -o /etc/apt/keyrings/cran.asc; \
     found=$(gpg --show-keys --with-colons /etc/apt/keyrings/cran.asc 2>/dev/null \
       | awk -F: '/^fpr/ {print $10; exit}'); \
-    if [ "$found" != "$CRAN_KEY_FINGERPRINT" ]; then \
-      echo "CRAN's key has the fingerprint '$found', not $CRAN_KEY_FINGERPRINT." >&2; exit 1; \
+    if [ "$found" != "$CRAN_FINGERPRINT" ]; then \
+      echo "CRAN's key has the fingerprint '$found', not $CRAN_FINGERPRINT." >&2; exit 1; \
     fi; \
     codename=$(. /etc/os-release && echo "$VERSION_CODENAME"); \
     printf '%s\n' "Types: deb" "URIs: https://cloud.r-project.org/bin/linux/ubuntu" \

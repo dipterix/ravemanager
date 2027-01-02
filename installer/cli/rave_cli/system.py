@@ -184,7 +184,10 @@ def python_program(root):
 # NOTE: OS-specific
 def node_program(root):
     """Node.js, an optional item of the installer: node.exe on Windows, bin/node on
-    macOS."""
+    macOS. On Linux, Ubuntu's node (the package nodejs, a Recommends of the .deb); `root` is
+    not used there."""
+    if LINUX:
+        return "/usr/bin/node"
     return f"{root}/ExternBin/nodejs/node.exe" if WINDOWS else f"{root}/ExternBin/nodejs/bin/node"
 
 

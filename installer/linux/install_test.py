@@ -14,40 +14,38 @@ on after a failure where the later steps can still run. The exit status is 1 whe
 failed (2 for wrong options).
   install  as INSTALL.md says: the .deb is copied into the account's ~/Downloads, and root
            runs apt install -y ./<file> in that folder; what apt prints goes into this
-           output in full. Then: CRAN's R, /usr/bin/rave, the profile, the data folders,
-           UPDATED, curl and dbus-user-session installed (Depends; the image of docker.py
-           has neither), the access of Decisions 10 and 12; nothing of RAVE runs. When
+           output in full. Then: the .deb's Depends and Recommends name the packages of
+           DEPENDS and RECOMMENDS (installer/linux/README.md, "Ubuntu packages"); CRAN's R,
+           /usr/bin/rave, the profile, the data folders, UPDATED; curl, dbus-user-session
+           and pandoc (Depends) and nodejs (a Recommends) installed (the image of docker.py
+           has none of them); the access of Decisions 10 and 12; nothing of RAVE runs. When
            dbus-user-session is not installed before, no user manager of the accounts may
            run before apt installs it, because such a user manager would have no user bus.
   load     every package of the build's library loads, as the account, in one R that
            rave run starts (so that the profile applies), as stage check loads them; every
            namespace that this R loaded comes from that library or is R's own base or
            recommended package
-  version  rave --version names the .deb's build; plain Rscript of the account (without
+  version  rave --version names the .deb's build and Ubuntu's Node.js; rave run node
+           --version prints the NodeVersion of BUILD; programs that rave run starts get
+           RSTUDIO_PANDOC=/usr/bin (Ubuntu's pandoc); plain Rscript of the account (without
            rave, no change of .libPaths()) finds ravemanager at /usr/lib/R/site-library
            with its RAVE-INSTALLER, and that folder is the .deb's link to
            /opt/rave/site-library/ravemanager, the copy that rave update refreshes
            (Decision 19)
   service  lingering for the account (root turns it on), then rave service enable as the
-           account; the address it prints answers within 30 seconds (the launcher writes
-           the record that rave service waits for just before its web server answers).
+           account; the address it prints answers within 30 seconds (rave service enable
+           returns only after a connection to that address succeeds; this step also
+           waits for HTTP 200).
            The same for --other-account.
   session  a real session: rave job start --type=rave_session, rave job wait; its address
-           answers. Prints, for the job runner, the session's processes and its R, and the
-           launcher's processes, whether the marker of the maintainer scripts
-           (SESSION_MARKER in the installed preinst) is in their /proc/<pid>/environ, with
-           what is there of RAVE_LIB_PATH, R_LIBS and RAVE_PKG_PROFILE. Then a second
-           session, which the account's launcher starts inside its service, as the page's
-           New session does (POST apps/start/): it answers, and its R runs in a scope of
-           its own, outside rave-launcher.service (Expected results 6 and 17).
-  refuse   the check for running sessions and jobs of the installed preinst and prerm
-           (their own SESSION_MARKER and rave_processes(), run alone, so that nothing is
-           stopped or removed) finds the session's processes; apt-get install --reinstall
-           is refused while the session runs; the installed version stays, the launchers
-           run again, the session still answers. Then apt-get remove -y rave is refused
-           too: rave stays installed, and the launchers answer. The removal runs only when
-           the prerm's check finds the session; otherwise apt would remove RAVE, so the
-           check counts as failed and the removal is skipped.
+           answers. Then a second session, which the account's launcher starts inside its
+           service, as the page's New session does (POST apps/start/): it answers, and its
+           R runs in a scope of its own, outside rave-launcher.service (Expected results 6
+           and 17).
+  running  the .deb does not look for running sessions (D2 of revision 5): apt-get install
+           --reinstall goes ahead while both sessions run; rave stays installed at its
+           version, each launcher runs again as a new process and answers, and both
+           sessions still answer.
   restart  rave service restart: a new launcher process that answers (within 30 seconds,
            as in step service); both sessions still answer, and the R of the launcher's
            session runs on, outside rave-launcher.service; the restarted launcher lists
@@ -102,19 +100,28 @@ LOG = Path("/var/log/rave-install.log")
 # The launchers that an installation stopped, for its postinst (REMEMBERED of
 # debian/common.sh)
 REMEMBERED = Path("/run/rave-launchers")
-PREINST = Path("/var/lib/dpkg/info/rave.preinst")
 # The Python of RAVE's environment, as the launcher file finds it
 PYTHON = ROOT / "ExternBin" / "conda" / "bin" / "python"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-STEPS = ["install", "load", "version", "service", "session", "refuse", "restart", "stop", "upgrade", "python",
+STEPS = ["install", "load", "version", "service", "session", "running", "restart", "stop", "upgrade", "python",
          "sysreqs", "remove", "purge", "log"]
 # A small package of pure Python, which RAVE's Python does not have
 PIP_PACKAGE, PIP_MODULE = "tomli-w", "tomli_w"
-APT_ENV = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+# NEEDRESTART_SUSPEND: Ubuntu's needrestart restarts no service after apt, where step running
+# replaces files on purpose while programs run (on a GitHub runner it might otherwise restart
+# the service that runs the job)
+APT_ENV = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_SUSPEND": "1"}
 # NOTE: OS-specific
-# Ubuntu packages that the .deb's Depends must bring (Decision 14); the image of
-# docker.py install-test has neither (docker/Dockerfile.install)
-BROUGHT = ("curl", "dbus-user-session")
+# Ubuntu packages that the .deb must bring: curl, dbus-user-session and pandoc through its
+# Depends (Decision 14, D1), nodejs through its Recommends (D1), which apt installs by
+# default. The image of docker.py install-test has none of them (docker/Dockerfile.install).
+BROUGHT = ("curl", "dbus-user-session", "pandoc", "nodejs")
+# NOTE: OS-specific
+# The packages that the .deb names itself (installer/linux/README.md, "Ubuntu packages"):
+# Depends holds these and the libraries that dpkg-shlibdeps finds; Recommends only these
+DEPENDS = ("r-base-core", "r-recommended", "pandoc", "procps", "openssl", "ca-certificates", "systemd", "curl", "acl",
+           "dbus-user-session")
+RECOMMENDS = ("nodejs", "r-base-dev", "libfftw3-dev", "pkg-config", "lsof", "xdg-utils", "iproute2")
 # Decision 19: plain R of an account, started without rave, prints the folder where it
 # finds ravemanager (the link that the .deb ships) and whether its RAVE-INSTALLER is there
 SITE_COPY = "/usr/lib/R/site-library/ravemanager"
@@ -276,15 +283,6 @@ def log_after(offset):
             return handle.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         return []
-
-
-def session_marker():
-    """SESSION_MARKER of the installed preinst (debian/common.sh), the one place that defines it."""
-    try:
-        found = re.search(r"^SESSION_MARKER='([^']*)'", PREINST.read_text(encoding="utf-8"), re.M)
-    except OSError:
-        found = None
-    return found[1] if found else ""
 
 
 def environ(pid):
@@ -510,7 +508,7 @@ class InstallTest:
     # NOTE: OS-specific
     def step_install(self):
         step = "install"
-        code, output = run(["dpkg-deb", "-f", self.deb, "Version", "Depends"])
+        code, output = run(["dpkg-deb", "-f", self.deb, "Version", "Depends", "Recommends"])
         fields = dict(line.partition(": ")[::2] for line in output.splitlines() if ": " in line)
         self.version = fields.get("Version", "")
         found = re.search(r"r-base-core \(>= (\d+\.\d+)\.0\)", fields.get("Depends", ""))
@@ -518,6 +516,14 @@ class InstallTest:
         if not self.check(step, code == 0 and self.version and self.r_minor,
                           f"{self.deb.name}: version {self.version}, for R {self.r_minor}", output):
             raise Stop()
+        # The package names of a field: each entry's alternatives, without versions
+        names = lambda field: {part.split()[0] for entry in fields.get(field, "").split(",")  # noqa: E731
+                               for part in entry.split("|") if part.strip()}
+        missing = [name for name in DEPENDS if name not in names("Depends")]
+        self.check(step, not missing, f"Depends names {', '.join(DEPENDS)} (missing: {', '.join(missing) or 'none'})",
+                   fields.get("Depends", ""))
+        self.check(step, names("Recommends") == set(RECOMMENDS),
+                   f"Recommends is {', '.join(RECOMMENDS)} (it is: {fields.get('Recommends', '')})")
         for account in self.accounts():
             try:
                 pwd.getpwnam(account)
@@ -531,7 +537,7 @@ class InstallTest:
         if self.other and self.other in grp.getgrnam("sudo").gr_mem:
             self.info(step, f"{self.other} is in the group sudo, so it is not an ordinary account")
 
-        # Decision 14: the .deb's Depends bring curl and dbus-user-session
+        # Decision 14 and D1: the .deb brings curl, dbus-user-session, pandoc and nodejs
         before = {name: dpkg_status(name).startswith("install ok installed") for name in BROUGHT}
         self.info(step, "before the installation: " +
                   "; ".join(f"{name} {'is' if there else 'is not'} installed" for name, there in before.items()))
@@ -658,6 +664,19 @@ class InstallTest:
         code, output = self.as_account(self.account, ["rave", "--version"], timeout=300)
         self.check(step, code == 0 and f"RAVE installer build {self.version} " in output,
                    f"rave --version names build {self.version}", output)
+        # D1: Ubuntu's Node.js and pandoc, at the versions that the build recorded
+        node = read_fields(ROOT / f"r{self.r_minor}" / "BUILD").get("NodeVersion", "")
+        self.check(step, code == 0 and bool(node) and f"Node.js {node}\n" in output,
+                   f"rave --version names Ubuntu's Node.js {node or '(BUILD has no NodeVersion)'}", output)
+        # The last line: stderr comes in the same output
+        last = lambda text: (text.strip().splitlines() or [""])[-1].strip()  # noqa: E731
+        code, output = self.as_account(self.account, ["rave", "run", "node", "--version"], timeout=300)
+        self.check(step, code == 0 and last(output) == f"v{node}",
+                   f"rave run node --version prints v{node} (it prints: {last(output)[:200] or 'nothing'})", output)
+        code, output = self.as_account(self.account, ["rave", "run", "printenv", "RSTUDIO_PANDOC"], timeout=300)
+        self.check(step, code == 0 and last(output) == "/usr/bin",
+                   f"a program that rave run starts gets RSTUDIO_PANDOC=/usr/bin, Ubuntu's pandoc "
+                   f"(it gets: {last(output)[:200] or 'nothing'})", output)
         # Decision 19: R started without rave, with no change of .libPaths(), finds the
         # copy of ravemanager through the link of the .deb, with its marker file
         code, output = self.as_account(self.account, ["Rscript", "-e", SITE_CODE], timeout=300)
@@ -687,8 +706,8 @@ class InstallTest:
                               output):
                 continue
             url = self.urls[account] = found[1]
-            # rave service enable returns once the launcher has written its record, which
-            # the launcher writes just before its web server answers (runlauncher.py)
+            # rave service enable returns only after a connection to this address succeeds
+            # (_wait_for_launcher() in service.py); this check also waits for HTTP 200
             answered, status = answers_within(url, 30)
             self.check(step, answered, f"the launcher of {account} answers at {url} (HTTP {status})",
                        "" if answered else self.service_evidence(account))
@@ -710,15 +729,8 @@ class InstallTest:
 
     # NOTE: OS-specific
     def first_session(self, step, account, home):
-        """The session that `rave job start` started (job self.job): it runs and answers;
-        the marker of the maintainer scripts in its processes and in the launcher's."""
+        """The session that `rave job start` started (job self.job): it runs and answers."""
         record = Path(home, ".local", "state", "RAVE", "Logs", "Jobs", self.job, "job.dcf")
-        runner = {}
-        wait_until(lambda: runner.update(read_fields(record)) or runner.get("RunnerPid"), 30)
-        marker = session_marker()
-        self.info(step, f"the marker of the maintainer scripts: {marker or '(none found in ' + str(PREINST) + ')'}")
-        if runner.get("RunnerPid"):
-            self.report_marker(step, "job runner", int(runner["RunnerPid"]), marker)
         code, output = self.as_account(account, ["rave", "job", "wait", self.job, "--timeout=900"], timeout=1000)
         found = re.search(r" runs at (\S+)", output)
         if not self.check(step, code == 0 and found, f"rave job wait {self.job}: the session runs", output):
@@ -727,18 +739,10 @@ class InstallTest:
         status = http_status(self.session_url)
         self.check(step, status == 200, f"the session answers at {self.session_url} (HTTP {status})")
         fields = read_fields(record)
-        if fields.get("RunnerPid") and not runner.get("RunnerPid"):
-            self.report_marker(step, "job runner", int(fields["RunnerPid"]), marker)
         pid = int(fields.get("Pid") or 0)
         self.session_pids = descendants(pid) if pid else []
         if not self.session_pids:
             self.info(step, f"the job's Pid ({fields.get('Pid') or 'none'}) does not run")
-        for each in self.session_pids:
-            self.report_marker(step, "session R" if is_r(each) else "session process", each, marker)
-        # The launcher's processes, which a marker that also they carry would find
-        _, main, _ = self.launcher(account)
-        for each in descendants(int(main)) if main.isdigit() and main != "0" else []:
-            self.report_marker(step, "launcher R" if is_r(each) else "launcher process", each, marker)
 
     # NOTE: OS-specific
     def launcher_session(self, step):
@@ -816,92 +820,35 @@ class InstallTest:
         if runner.isdigit():
             self.info(step, f"the runner {runner} of the launcher's session: control group "
                             f"{cgroup(int(runner)) or '(it has ended)'}")
-        marker = session_marker()
-        for each in self.launcher_session_pids:
-            self.report_marker(step, "launcher's session R" if is_r(each) else "launcher's session process", each,
-                               marker)
-
-    def report_marker(self, step, kind, pid, marker):
-        """Prints whether the process `pid` has the marker in /proc/<pid>/environ, and what
-        is there of RAVE_LIB_PATH and of the variables that the front sets for every
-        program that it starts (R_LIBS, RAVE_PKG_PROFILE)."""
-        variables = environ(pid)
-        if variables is None:
-            self.info(step, f"{kind} {pid}: no longer runs")
-            return
-        has = bool(marker) and any(item.startswith(marker) for item in variables)
-        found = [next((item for item in variables if item.startswith(f"{name}=")), f"{name} is not set")
-                 for name in ("RAVE_LIB_PATH", "R_LIBS", "RAVE_PKG_PROFILE")]
-        self.info(step, f"{kind} {pid} ({command_line(pid)[:120]}): marker in /proc/{pid}/environ: "
-                        f"{'yes' if has else 'no'} ({'; '.join(found)})")
-
-    def running_check(self, script):
-        """What the check for running sessions and jobs of an installed maintainer script
-        finds now: (its answer, "<pid> (<account>), ..." or "", or None when it could not
-        run; what it printed). The script's own SESSION_MARKER line and rave_processes()
-        (debian/common.sh) run alone, so that nothing is stopped, removed or refused."""
-        path = Path(f"/var/lib/dpkg/info/rave.{script}")
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as error:
-            return None, f"cannot read {path}: {error}"
-        marker = re.search(r"^SESSION_MARKER='[^']*'$", text, re.M)
-        function = re.search(r"^rave_processes\(\) \{$.*?^\}$", text, re.M | re.S)
-        if not marker or not function:
-            return None, f"{path} has no SESSION_MARKER line or no rave_processes()"
-        code, output = run(["sh", "-c", f"{marker[0]}\n{function[0]}\nrave_processes"], timeout=120)
-        return (output.strip() if code == 0 else None), output
 
     # NOTE: OS-specific
-    def step_refuse(self):
-        step = "refuse"
+    def step_running(self):
+        """D2 of revision 5: the .deb does not look for running sessions, because on Linux the
+        administrators close them. A reinstall while both sessions run goes ahead: the
+        maintainer scripts stop each launcher and start it again, and the sessions, which run
+        outside the launchers' services, still answer."""
+        step = "running"
         if not self.session_url:
             self.check(step, False, "a session runs (step session)")
             return
-        session = set(self.session_pids)
-        for script in ("preinst", "prerm"):
-            found, said = self.running_check(script)
-            pids = {int(pid) for pid in re.findall(r"(\d+) \(", found or "")}
-            self.check(step, bool(pids & session),
-                       f"the check of the installed {script} for running sessions and jobs finds the session's "
-                       f"processes ({', '.join(map(str, sorted(session))) or 'none'}); it finds: "
-                       f"{found or ('nothing' if found is not None else 'it could not run')}", said)
+        before = {account: self.launcher(account)[1] for account in self.urls}
         code, output = run(["apt-get", "install", "--reinstall", "-y", self.deb], env=APT_ENV)
-        self.check(step, code != 0, "apt-get install --reinstall is refused while the session runs", output)
-        self.check(step, "sessions or jobs of RAVE are running" in output, "apt shows the preinst's message", output)
+        if not self.check(step, code == 0, "apt-get install --reinstall goes ahead while the sessions run", output):
+            return
         status = dpkg_status()
         self.check(step, status == f"install ok installed {self.version}", f"rave {self.version} stays installed",
                    status)
-        for account in self.urls:
+        for account, pid in before.items():
             main, url = self.launcher_answers(account)
-            self.check(step, bool(url), f"the launcher of {account} runs and answers again")
+            self.check(step, bool(url) and main != pid,
+                       f"the launcher of {account} runs again as a new process ({pid} before, {main or 'none'} now) "
+                       f"and answers", "" if url else self.service_evidence(account))
         status = http_status(self.session_url)
-        self.check(step, status == 200, f"the session still answers (HTTP {status})")
+        self.check(step, status == 200, f"the session still answers at {self.session_url} (HTTP {status})")
         if self.launcher_session_url:
-            self.info(step, f"the launcher's session answers with HTTP {http_status(self.launcher_session_url)}")
-
-        # Decision 11: a removal while the session runs and the launcher is active. The prerm
-        # refuses before it stops anything. The removal runs only when the prerm's check finds
-        # the session: otherwise apt would remove RAVE, and the later steps could not run.
-        what = "apt-get remove -y rave is refused while the session runs and the launcher is active"
-        found, said = self.running_check("prerm")
-        pids = {int(pid) for pid in re.findall(r"(\d+) \(", found or "")}
-        if not pids & session:
-            reason = ("the session check could not run" if found is None else
-                      "the session check finds nothing (Decision point 7)" if not found else
-                      f"the session check does not find the session's processes (it finds: {found})")
-            self.check(step, False, f"{what}: skipped: {reason}", said if found is None else "")
-            return
-        code, output = run(["apt-get", "remove", "-y", "rave"], env=APT_ENV)
-        self.check(step, code != 0, what, output)
-        self.check(step, "sessions or jobs of RAVE are running" in output, "apt shows the prerm's message", output)
-        status = dpkg_status()
-        if not self.check(step, status == f"install ok installed {self.version}",
-                          f"rave {self.version} stays installed after the refused removal", status):
-            raise Stop()
-        for account in self.urls:
-            main, url = self.launcher_answers(account)
-            self.check(step, bool(url), f"the launcher of {account} still runs and answers after the refused removal")
+            status = http_status(self.launcher_session_url)
+            self.check(step, status == 200,
+                       f"the launcher's session still answers at {self.launcher_session_url} (HTTP {status})")
 
     # NOTE: OS-specific
     def step_restart(self):
@@ -915,7 +862,8 @@ class InstallTest:
         _, after, _ = self.launcher(account)
         self.check(step, after not in ("", "0", before), f"the launcher is a new process ({before} before, {after} now)")
         url = found[1]
-        # As in step service: the record comes just before the web server answers
+        # As in step service: rave service restart returns once the address accepts a
+        # connection, and this check also waits for HTTP 200
         answered, status = answers_within(url, 30)
         self.check(step, answered, f"the restarted launcher answers at {url} (HTTP {status})",
                    "" if answered else self.service_evidence(account))
@@ -993,7 +941,7 @@ class InstallTest:
     def step_upgrade(self):
         step = "upgrade"
         before = {account: self.launcher(account)[1] for account in self.urls}
-        # Only the lines that this reinstall adds count: step refuse wrote such lines too
+        # Only the lines that this reinstall adds count: step running wrote such lines too
         offset = log_size()
         code, output = run(["apt-get", "install", "--reinstall", "-y", self.deb], env=APT_ENV)
         if not self.check(step, code == 0, "apt-get install --reinstall while the launchers run", output):

@@ -5,12 +5,13 @@ account runs launcher 2 as its own systemd user service and opens it in a web br
 is no app wrapper. Users follow `INSTALL.md` in this folder; this file is for the people who
 build and change RAVE.
 
-Status (2026-12-31): the code that runs RAVE on Linux, the build of the .deb (`build.py`,
+Status (2027-01-01): the code that runs RAVE on Linux, the build of the .deb (`build.py`,
 `pins.dcf`, `steps/`, `debian/`) and the install test (`install_test.py`) exist. In Docker on
-a Mac with Apple silicon, an arm64 test build (2026.12.0) ran every stage except `nodejs`. The
-amd64 .deb for users is built and tested only by the CI jobs ("CI" below), which have not run
-yet. Stage `nodejs` stops until its pins are filled, which waits for the approval of downloads
-from nodejs.org ("pins.dcf" below).
+a Mac with Apple silicon, arm64 test builds run every stage and pass the install test, and an
+amd64 build under emulation (`docker.py build --platform linux/amd64`) runs every stage,
+including the rpyANTs registration of stage check. The amd64 .deb for users is built and
+install-tested only by the CI jobs ("CI" below); their first run (2026-12-31) stopped at the
+former stage nodejs. pandoc and Node.js now come from Ubuntu ("Decisions").
 
 ## Files in this folder
 
@@ -36,15 +37,18 @@ launcher file, the front and rpymat find their files as on macOS.
   record of changes, which `rave install` and `rave update` rewrite later.
 - `/opt/rave/current`: a link to the build. `/usr/bin/rave` and the unit file reach the
   launcher file through it.
-- `/opt/rave/bin`: links to RAVE's programs (`rave`, `R`, `Rscript`, `pandoc`, Node.js's and
-  Python's programs), each only when its target exists.
+- `/opt/rave/bin`: links to RAVE's programs (`rave`, `R`, `Rscript`, `pandoc` and `node`,
+  which lead to Ubuntu's programs in `/usr/bin`, and Python's programs), each only when its
+  target exists at build time. There are no links `npm` and `npx`. Where nodejs (a
+  Recommends) is left out, the link `node` leads nowhere, and a search of PATH skips it.
 - `/opt/rave/ExternBin/R`: a link to `/usr/lib/R`, CRAN's R. A later R that RAVE builds
   itself would only change this link. The front runs `ExternBin/R/bin/Rscript`.
 - `/opt/rave/ExternBin/conda/envs/rave-rpymat-conda-env`: RAVE's Python ("RAVE's Python"
   below). `/opt/rave/ExternBin/conda/bin/python` links to its `bin/python3.11`, for the
   launcher file. There is no conda program.
-- `/opt/rave/ExternBin/pandoc/pandoc`, and `/opt/rave/ExternBin/nodejs` when the build ran
-  stage `nodejs`.
+- pandoc and Node.js are Ubuntu's packages `pandoc` (a Depends of the .deb) and `nodejs` (a
+  Recommends), in `/usr/bin`; the profile's `paths/pandoc` is `/usr/bin`. Ubuntu's nodejs
+  brings no npm and npx ("Ubuntu packages").
 - `/opt/rave/site-library/ravemanager`: the copy of ravemanager with the marker file
   `RAVE-INSTALLER`, for R that is started without `rave` (RStudio Server, Positron, `R` in a
   terminal). The .deb ships the link `/usr/lib/R/site-library/ravemanager` to it, and
@@ -82,6 +86,14 @@ shell sets:
 
 R (`rave_paths()`), the front (`support_folder()`, `logs_folder()`) and launcher 2
 (`support_dir()`) must give the same folders.
+
+One more folder of each account is outside the home folder, and only R computes it:
+`/tmp/rave-<hash>/rave-runtime` (in `TMPDIR` when it is set; `<hash>` is the first 8
+characters of the MD5 of the account's name), the runtime folder that RAVE uses when the
+profile's runtime folder cannot be made or written to (`ensure_runtime_dir()`,
+`account_temp_dir()`). Each account has its own, because the first account to make a folder
+in `/tmp` owns it. Unlike the folders above, it follows `TMPDIR`: when a login shell sets
+`TMPDIR`, commands typed there and the launcher service use different fallback folders.
 
 One older folder follows `XDG_CONFIG_HOME`: `profile_root()` (`R/profiles.R`), where
 `make_profile()` saves profiles and where a profile name is looked up. It is
@@ -132,7 +144,12 @@ says "rave service is for Linux." on macOS and Windows.
   replaced where it is, its continuation lines are removed, and a missing field is added at
   the end. Then it runs `daemon-reload`, `reset-failed` and `enable --now`, and `restart`
   when the service was running and a value changed; waits up to 60 seconds for a launcher
-  record whose Pid is the service's main process; prints the address.
+  record whose Pid is the service's main process, then up to 30 seconds until the record's
+  address accepts a connection, because launcher 2 writes its record just before it opens
+  its port; prints the address.
+- `restart`: runs the R version check, `daemon-reload` (a new .deb may have changed the
+  unit file), `reset-failed` and `restart`; waits for the launcher as `enable` does; prints
+  the address.
 - `disable`: `disable --now`. Sessions keep running, and lingering stays on.
 - `status`: running, enabled, address and lingering; for a failed service also the
   program's last 10 lines from the journal.
@@ -167,7 +184,13 @@ What follows from it:
   stops with "This RAVE installation has no conda. Install Python packages from PyPI with
   rave install pip-<name>." Launcher 2's Configure page offers only PyPI on Linux. For a name
   without a prefix, `rave install` says "Package names start with r- or pip-", without the
-  `py-` that macOS and Windows offer.
+  `py-` that macOS and Windows offer. `rave job start --type=install` takes the same names
+  (`job_check_install()`, `R/cli-job-types.R`) and stops at a `py-` name with the same
+  message, before it makes a job.
+- On the Configure page and in New job, a Python package name that starts with the other
+  way's prefix (`py-h5py` with pip) goes to the chosen installer under that name, as a
+  real name such as `py-spy` must; the answer adds a note that names the package without
+  the prefix (`_other_prefix_notes()`, `inst/launcher2/launcher/config_views.py`).
 - R's checks for "is this a conda environment" look for the folder `conda-meta`
   (`install_py_packages()`, `add_py_package()`, `configure_python()`,
   `configure_antspynet()`).
@@ -177,6 +200,85 @@ What follows from it:
   features that install extras do not work: the configure_rave module's Python install,
   raveio's `rave_server_install()`, and `configure_antspynet()`.
 - Python and its OpenSSL get security fixes only through a new RAVE .deb.
+
+## Ubuntu packages
+
+Every Ubuntu package that RAVE on Linux uses, in one list, for a one-line install script.
+Which package ships each program, and which packages bring others, were checked on Ubuntu
+24.04 in Docker on 2027-01-01.
+
+**The .deb.** `DEPENDS` of `steps/deb.py` and `debian/control.in` name these packages; apt
+installs the Depends, and the Recommends too unless an administrator passes
+`--no-install-recommends`.
+
+| Package | Field | What RAVE uses it for |
+| --- | --- | --- |
+| r-base-core (>= 4.6.0) | Depends | R, from CRAN's repository |
+| r-recommended | Depends | R's recommended packages; without them 20 of the 228 R packages fail to load |
+| pandoc | Depends | R Markdown reports, for example `rave comment report` |
+| procps | Depends | `ps`, `kill` and `pgrep`: session and job status, stopping sessions, `rave install` and `rave update` (without them RAVE shows every session as stopped, and `rave install` and `rave update` refuse to run) |
+| openssl | Depends | `rave remote` and launcher 2 encrypt saved server tokens with `openssl enc` (`R/cli-remote.R`, `inst/launcher2/launcher/tokens.py`) |
+| ca-certificates | Depends | the certificates for HTTPS: `rave remote` (curl), launcher 2's saved servers (Python), the downloads of `rave install` and `rave update` |
+| systemd | Depends | `rave service` (systemctl, loginctl, journalctl), job scopes (systemd-run), keep-awake (systemd-inhibit), the launcher's time zone (timedatectl, through R's `Sys.timezone()`) |
+| curl | Depends | `rave remote` |
+| acl | Depends | the postinst gives the group sudo write access (setfacl) |
+| dbus-user-session | Depends | the maintainer scripts reach each account's launcher |
+| the libraries of the compiled R packages | Depends | `dpkg-shlibdeps` finds them at build time |
+| nodejs | Recommends | the rave-agents MCP servers and threeBrain's viewer hub (Node.js 18 or newer) |
+| r-base-dev | Recommends | compilers, for R packages that `rave update` builds from source |
+| libfftw3-dev, pkg-config | Recommends | compiling ravetools |
+| lsof | Recommends | finding the program that holds a port |
+| xdg-utils | Recommends | opening folders and the browser on a desktop; also comes with r-base-core |
+| iproute2 | Recommends | `ip`: this computer's addresses in `rave info` |
+
+The libraries that `dpkg-shlibdeps` found, the same in the arm64 test build and in an amd64
+build under emulation (2027-01-01):
+libblas3 or libblas.so.3, libc6, libcurl4t64, libfftw3-double3, libfontconfig1, libfreetype6,
+libfribidi0, libgcc-s1, libgfortran5, libglpk40, libgomp1, libharfbuzz0b, libicu74, liblapack3
+or liblapack.so.3, libpng16-16t64, libssl3t64, libstdc++6, libuv1t64, libxml2, libzmq5,
+libzstd1 and zlib1g. RAVE's Python is not in that scan, because stage deb gives
+`dpkg-shlibdeps` only the R packages. A readelf scan of the Python (368 compiled files on
+arm64, without antspyx; 471 on amd64, with antspyx) found only libc6, libcrypt1, libgcc-s1,
+libstdc++6 and zlib1g, which every Ubuntu installation has.
+
+procps and iproute2 are part of ubuntu-minimal, the base package set of every Ubuntu
+installation, so on a normal installation they install nothing new; they matter in minimal
+containers (Docker's `ubuntu:24.04` image lacks iproute2). nodejs and pandoc come from Ubuntu's
+universe section, which standard installations turn on (INSTALL.md).
+
+Not listed, on purpose:
+
+- npm (decision of 2027-01-01). Ubuntu's nodejs brings no npm and npx, so three uses need an
+  administrator to run `sudo apt install npm` first: `rave run npx`, the rave-agents plugin's
+  route `npx skills add rave-ieeg/agents`, and the fallback of ravepipeline's
+  `install_vscode_extension()` that builds the VS Code extension with npm. That fallback also
+  needs Node.js 20 or newer (vsce 3.9.2), so it fails with Ubuntu's Node.js 18 even with npm.
+- polkitd. Without it, an ordinary account cannot turn on lingering itself, and
+  `rave service enable` prints the administrator's command. With it, polkit would also decide
+  the permission requests of other services on that computer.
+- less: the pager of `rave service log`; optional; part of ubuntu-minimal.
+- zip and unzip: they come with r-base-core. RAVE's packages run zip only through R's
+  `utils::zip()`, for example threeBrain's `save_brain(as_zip = TRUE)`.
+- Packages of every Ubuntu installation (Essential packages, or part of ubuntu-minimal) that
+  RAVE uses: bash, dash, coreutils, grep, sed, findutils, debianutils (`which`), libc-bin
+  (`getent`), base-files (`/etc/os-release`), base-passwd (the group sudo), dpkg (pak lists
+  the installed packages with `dpkg-query`), libcrypt1 (RAVE's Python), tzdata (time zones for
+  R, which does not depend on it; Docker's `ubuntu:24.04` image lacks it), apt, and sudo (only
+  for the `[I/s/c]` question of `rave install` and `rave update`).
+
+**Before the .deb.** INSTALL.md's steps need ca-certificates and curl (to download CRAN's key
+in "1. Add CRAN's R repository"), gpg (only for the optional check of the key there), and
+software-properties-common (its `add-apt-repository`, only in "3. Install RAVE", to turn on
+Ubuntu's universe section when it is off). Docker's `ubuntu:24.04` image has none of the
+four.
+
+**Only when R packages must compile.** `rave install` and `rave update` offer these when pak
+reports them missing ("Ubuntu packages that R packages need"); installing them ahead avoids
+that question. pak's list for RAVE's packages (2026-12-30): cmake, make, libuv1-dev,
+libicu-dev, libcurl4-openssl-dev, libssl-dev, python3, libzmq3-dev, libpng-dev, libxml2-dev,
+libglpk-dev, pandoc, git, libfftw3-dev, pkg-config, libx11-dev, xz-utils, libfontconfig1-dev,
+libfreetype6-dev, libfribidi-dev, libharfbuzz-dev and zlib1g-dev. r-base-dev brings make and
+the compilers.
 
 ## Ubuntu packages that R packages need
 
@@ -188,7 +290,7 @@ rust, note), built by `pak_system_requirements()` from `pak::pkg_sysreqs()` minu
 `sudo apt-get install -y <packages>`, "s" prints the command and stops, "c" continues. A job
 without a terminal (launcher 2's Configure page) only prints the list and the command. R
 used directly (`ravemanager::install()`, `update_rave()`) prints the list and never runs
-sudo.
+sudo. "Ubuntu packages" lists what pak names for RAVE's packages.
 
 pak itself never runs sudo: on Linux, ravemanager sets `pkg.sysreqs = FALSE`, because pak's
 sudo cannot ask for a password and pak would also run the Rust installer as root. It also
@@ -241,13 +343,11 @@ build stops and prints the end of its log.
 
 | Stage | What it makes |
 | --- | --- |
-| r | CRAN's repository, in the form of INSTALL.md (the key is checked against CranKeyFingerprint), and the Ubuntu packages of `steps/ubuntu-packages.txt`, through `prepare_ubuntu()` of `helpers.py`; stops before it installs R unless CRAN offers R `<r-minor>`. The link `ExternBin/R` to `/usr/lib/R`. Facts: RVersion, RMinor, RPackage, Arch, UbuntuVersion, UbuntuCodename |
+| r | CRAN's repository, in the form of INSTALL.md (the key is checked against CranKeyFingerprint), and the Ubuntu packages of `steps/ubuntu-packages.txt`, through `prepare_ubuntu()` of `helpers.py`; stops before it installs R unless CRAN offers R `<r-minor>`. The link `ExternBin/R` to `/usr/lib/R`. Ubuntu's `pandoc --version` and `node --version` must report PandocVersion and NodeVersion of `pins.dcf`. Facts: RVersion, RMinor, RPackage, Arch, UbuntuVersion, UbuntuCodename, PandocVersion, NodeVersion |
 | library | the step of every installer (`installer/common/steps/library.R`): pak in the build folder's `tools-lib`, then the R library at `/opt/rave/r<x.y>/library`, which keeps what an earlier run left. Packages come from rave-ieeg.r-universe.dev and from P3M's ready-made packages for the Ubuntu release; pak compiles what has no ready-made package. ravemanager is built from this checkout. Then `LOCK` |
 | assets | the step of every installer: `/opt/rave/UserPreferences/shared/data` from scratch (rave-pipelines and rave-gists at one commit, the template brain of Templates, shidashi's template) and `r<x.y>/share/rave-gists.zip` |
-| pandoc | `ExternBin/pandoc` from pandoc's GitHub release (PandocVersion, SHA-256 checked) |
-| nodejs | `ExternBin/nodejs` from nodejs.org (NodeVersion, SHA-256 checked). It stops while `NodeSHA256-<arch>` is empty |
 | python | RAVE's Python: python-build-standalone from GitHub (SHA-256 checked), the PyPI packages within PythonLimits (antspyx is left out on arm64, where PyPI has no wheel of it), `pip check`, Jupyter's R kernel, and `ExternBin/conda/LOCK` |
-| info | `BUILD` (NodeVersion `none` without stage nodejs), `profile.dcf`, `bin/rave`, `bin/rave-script.py`, `cli/rave_cli`, the link `current`, the links in `/opt/rave/bin`, and `site-library/ravemanager` |
+| info | `BUILD`, `profile.dcf` (with `paths/pandoc` `/usr/bin`), `bin/rave`, `bin/rave-script.py`, `cli/rave_cli`, the link `current`, the links in `/opt/rave/bin`, and `site-library/ravemanager` |
 | check | uses RAVE at `/opt/rave` as an account would, through `/opt/rave/bin/rave` (offline where it can): `rave --version`, `rave info`, `rave configure python`, `rave launcher`, a RAVE session with R and Python in both orders, every module of `validate_python()`, on amd64 SyN and Affine registrations through rpyANTs, and no change to the programs. It removes what it added below `/opt/rave`. Logs: `logs/check-*.log` |
 | deb | the .deb in `out/` ("The .deb"); only when stage check passed and no other stage ran since |
 
@@ -266,11 +366,9 @@ The versions and SHA-256 values of what the build downloads, and what it checks:
 - PythonVersion, PythonFullVersion, PythonStandaloneRelease and PythonSHA256-amd64 and
   -arm64: the archive of python-build-standalone. PythonLimits: the limits of pip (numpy<2.4,
   scipy<1.16).
-- PandocVersion and PandocSHA256-amd64 and -arm64.
-- NodeVersion and NodeSHA256-amd64 and -arm64. The two SHA-256 values stay empty until
-  downloads from nodejs.org are approved; until then stage nodejs stops before it downloads
-  anything. Without stage nodejs (leave it out of `--stages`), stages info, check and deb
-  make a build without Node.js.
+- PandocVersion and NodeVersion: the versions of Ubuntu's pandoc and Node.js, which stage r
+  checks; the build downloads neither. When Ubuntu updates one of them, stage r stops until
+  someone has checked that RAVE works with the new version and changed the pin.
 - CranKeyFingerprint: the fingerprint of CRAN's key for Ubuntu, which stage r, the build
   image (`docker.py build`) and the CI job `linux-install-test` check the key against.
   `docker/Dockerfile` and `docker/Dockerfile.install` hold the same value as a default.
@@ -297,10 +395,10 @@ The package `rave` has the build id as its version, and it holds:
 - Not what the postinst makes: the profile, the data folders,
   `UserPreferences/shared/users` and `UPDATED`.
 
-Its control file (`debian/control.in`): Depends `r-base-core (>= <x.y>.0)`, curl, acl,
-dbus-user-session, and the libraries that `dpkg-shlibdeps` finds for the compiled R
-packages; Recommends r-base-dev, libfftw3-dev, pkg-config, lsof and xdg-utils;
-Conflicts r-cran-ravemanager; the Maintainer of the build's ravemanager.
+Its control file (`debian/control.in`): Depends `r-base-core (>= <x.y>.0)`, the packages of
+`DEPENDS` in `steps/deb.py`, and the libraries that `dpkg-shlibdeps` finds for the compiled R
+packages; the Recommends; Conflicts r-cran-ravemanager; the Maintainer of the build's
+ravemanager. "Ubuntu packages" lists each package and why RAVE needs it.
 
 **The maintainer scripts** (`debian/preinst`, `prerm`, `postinst` and `postrm`): stage deb
 puts `debian/common.sh` in place of the line `# @COMMON@` of each, so that each script stands
@@ -311,14 +409,15 @@ starts with "RAVE:", and apt shows it.
 
 - `preinst` (install and upgrade): stops the launcher service of each account whose systemd
   user manager runs it (`systemctl --user -M <account>@ stop`) and writes the account into
-  `/run/rave-launchers`. Then, while a session or job of RAVE runs, it starts those
-  launchers again, prints `RAVE: sessions or jobs of RAVE are running (process ids: <pid>
-  (<account>), ...). Stop them, then try again. Details: /var/log/rave-install.log` and ends
-  with status 1, so that dpkg keeps the installed version.
-- `prerm` (remove): the same refusal; then it stops and disables the launcher service of
+  `/run/rave-launchers`. It does not look for running sessions and jobs ("Upgrades, removal
+  and running RAVEs").
+- `prerm` (remove): stops and disables the launcher service of
   every account that runs or enabled it, through the account's user manager when that runs,
   otherwise by removing the account's link in
-  `~/.config/systemd/user/default.target.wants`. Last, it removes `/run/rave-launchers`
+  `~/.config/systemd/user/default.target.wants`. It finds the accounts of the second kind
+  with `getent passwd`, which often does not list the accounts of a directory service (LDAP
+  or SSSD); INSTALL.md asks those accounts to run `rave service disable` before a removal.
+  Last, it removes `/run/rave-launchers`
   when that file is there, and logs `removed /run/rave-launchers: no later installation
   starts the launchers it lists`. The file is there only when the postinst of an earlier
   installation did not get as far as starting the launchers that its preinst stopped, for
@@ -362,10 +461,6 @@ starts with "RAVE:", and apt shows it.
   (`sudo rm -rf /opt/rave/data /opt/rave/UserPreferences`). When neither is there, it
   removes `/opt/rave` if nothing is left in it. Every other action only logs.
 
-A session or job of RAVE is a process that has `SESSION_MARKER` of `debian/common.sh` at the
-start of a variable of its environment (`/proc/<pid>/environ`). `common.sh` is the one place
-that defines it; `install_test.py` reads it from the installed preinst.
-
 ## Upgrades, removal and running RAVEs
 
 - dpkg owns every file that the .deb ships: the R library, and the pipelines, snippets and
@@ -374,8 +469,10 @@ that defines it; `install_test.py` reads it from the installed preinst.
   that `rave update` added stay beside them. Normally the new .deb is the newer build, so
   nothing older returns. `apt remove` removes the shipped files, also those in
   `UserPreferences/shared/data`.
-- Before an upgrade or removal, the maintainer scripts stop the launchers and refuse while a
-  session or job runs ("The .deb"). The postinst starts the stopped launchers again.
+- Before an upgrade or removal, the maintainer scripts stop the launchers ("The .deb"). The
+  postinst starts the stopped launchers again. The scripts do not look for running sessions
+  and jobs: on Linux the administrators close them first (INSTALL.md), and a session that
+  runs through an upgrade can fail until it starts again ("Limits").
 - `apt purge` removes what RAVE added under `/opt/rave`, except `data/` and
   `UserPreferences/`, and keeps every entry there that RAVE did not add ("The .deb").
 - Maintainer scripts never ask questions and append their messages to
@@ -404,12 +501,12 @@ cannot write in the build's library (Decision 10). `docker.py install-test` and 
 
 | Step | What it checks |
 | --- | --- |
-| install | as INSTALL.md says: the .deb is copied into `~/Downloads` of `--account` (the folder is made when missing; folder and copy belong to the account; the home folder keeps its mode), and root runs `apt install -y ./<file>` in that folder. apt's whole output goes into the test's output, followed by a line that says whether apt printed its note that the download "is performed unsandboxed as root" (apt prints that note only to a terminal, and the test reads apt's output through a pipe). Then: dpkg has the .deb's version installed; curl and dbus-user-session are installed (Depends); CRAN's R, `/usr/bin/rave`, the profile, the data folders, `UPDATED`, the default ACL of the library; nothing of RAVE runs; the access of Decisions 10 and 12. Before apt runs, it prints whether curl and dbus-user-session are installed; when dbus-user-session is not, no user manager of the accounts may run, because such a manager would have no message bus |
+| install | as INSTALL.md says: the .deb is copied into `~/Downloads` of `--account` (the folder is made when missing; folder and copy belong to the account; the home folder keeps its mode), and root runs `apt install -y ./<file>` in that folder. apt's whole output goes into the test's output, followed by a line that says whether apt printed its note that the download "is performed unsandboxed as root" (apt prints that note only to a terminal, and the test reads apt's output through a pipe). Then: the .deb's Depends and Recommends name the packages of "Ubuntu packages"; dpkg has the .deb's version installed; curl, dbus-user-session and pandoc (Depends) and nodejs (a Recommends) are installed; CRAN's R, `/usr/bin/rave`, the profile, the data folders, `UPDATED`, the default ACL of the library; nothing of RAVE runs; the access of Decisions 10 and 12. Before apt runs, it prints whether these four packages are installed; when dbus-user-session is not, no user manager of the accounts may run, because such a manager would have no message bus |
 | load | as the account, in one R that `rave run Rscript` starts (so that the profile applies), `loadNamespace()` of every package of `/opt/rave/r<x.y>/library`, as stage check loads them: every package loads, and every namespace that this R loaded comes from that library or is one of R's own base and recommended packages |
-| version | `rave --version` names the .deb's build; plain `Rscript` of the account, without `rave` and without a change of `.libPaths()`, finds ravemanager at `/usr/lib/R/site-library/ravemanager` with its `RAVE-INSTALLER` (Decision 19) |
+| version | `rave --version` names the .deb's build and Ubuntu's Node.js; `rave run node --version` prints the NodeVersion of `BUILD`; a program that `rave run` starts gets `RSTUDIO_PANDOC=/usr/bin`; plain `Rscript` of the account, without `rave` and without a change of `.libPaths()`, finds ravemanager at `/usr/lib/R/site-library/ravemanager` with its `RAVE-INSTALLER` (Decision 19) |
 | service | for each account: lingering (root turns it on), then `rave service enable` as the account; the address that it prints answers |
-| session | a real session (`rave job start --type=rave_session`, `rave job wait`) whose address answers; prints, for the job runner, the session's processes and the launcher's processes, whether the marker of the maintainer scripts is in their environment, with the values of RAVE_LIB_PATH, R_LIBS and RAVE_PKG_PROFILE there. Then a second session, which the account's launcher starts inside its service, as the page's New session does: a POST of `apps/start/` from this computer (the launcher's owner, no password) with the profile `/opt/rave/profiles/rave.dcf` when `rave profile list` names it. It answers, and its R runs in a scope of its own under the account's user manager, outside `rave-launcher.service` (Expected results 6 and 17) |
-| refuse | the check for running sessions and jobs of the installed preinst and prerm (their own `SESSION_MARKER` and `rave_processes()`, run alone, so that nothing is stopped or removed) finds the session; `apt-get install --reinstall` is refused while the session runs; the installed version stays, the launchers run again, the session still answers. Then `apt-get remove -y rave` is refused too while the session runs and the launchers are active: rave stays installed, and the launchers answer. The removal runs only when the prerm's check finds the session; otherwise apt would remove RAVE, so the test counts that check as failed and skips the removal |
+| session | a real session (`rave job start --type=rave_session`, `rave job wait`) whose address answers. Then a second session, which the account's launcher starts inside its service, as the page's New session does: a POST of `apps/start/` from this computer (the launcher's owner, no password) with the profile `/opt/rave/profiles/rave.dcf` when `rave profile list` names it. It answers, and its R runs in a scope of its own under the account's user manager, outside `rave-launcher.service` (Expected results 6 and 17) |
+| running | `apt-get install --reinstall` goes ahead while both sessions run, because the .deb does not look for running sessions; rave stays installed at its version, each launcher runs again as a new process and answers, and both sessions still answer. apt runs with `NEEDRESTART_SUSPEND=1` in every step, so that Ubuntu's needrestart restarts no service |
 | restart | `rave service restart`: a new launcher process that answers; both sessions still answer, and the R of the launcher's session still runs, outside `rave-launcher.service` |
 | stop | `rave job stop` ends both sessions |
 | upgrade | `apt-get install --reinstall` while the launchers run: each is stopped and started again (a new process) and answers; the lines that this reinstall added to `/var/log/rave-install.log` say so |
@@ -471,7 +568,9 @@ processor type of the computer that runs Docker; for `build` it is `linux/arm64`
   and says so, on every computer, also where Docker runs on amd64 (where `linux/amd64` is the
   default).
 - antspyx has no Linux arm64 package, so the ANTs checks and the registrations run only on
-  amd64 (GitHub Actions).
+  amd64: on GitHub Actions, and in `build --platform linux/amd64`, which also runs on an
+  Apple-silicon Mac under emulation (on 2027-01-01, 2 minutes for the build image and 11
+  for build.py with new volumes).
 - `installer/tests/linux/test-service.R` (part `linux`) needs a running user manager. It
   enables the service, checks that a session survives `rave service restart` and `disable`,
   and checks the "failed" state after a wrong R version.
@@ -479,8 +578,9 @@ processor type of the computer that runs Docker; for `build` it is `linux/arm64`
   on Windows) runs functions of `helpers.py` offline, through `linux-helpers/call.py`:
   `r_minor_of()`; `openpgp_fingerprint()` with a copy of CRAN's key; `apt_candidate()` and
   `cran_r_candidate()` with recorded outputs of `apt-cache policy r-base-core`, with and
-  without CRAN's repository; and the pin check of `download()`, with a local HTTPS server
-  whose certificate a test certificate authority signed (both in `linux-helpers/`).
+  without CRAN's repository; the pin check of `download()`, which takes the file from a
+  stand-in for `fetch()`; and `fetch()`, which asks a stand-in for urllib's opener. Nothing
+  is downloaded.
 - GitHub Actions runs the same parts in the `linux` job of
   `.github/workflows/installer-tests.yaml`.
 
@@ -508,9 +608,6 @@ the install test checks an upgrade by installing the same .deb again (step upgra
 - R: CRAN's Ubuntu repository gives its newest R, so the input r_version decides only the
   minor version (stage r stops when CRAN's minor version differs). `BUILD` records the R that
   the build got.
-- Node.js: until NodeSHA256-amd64 in `pins.dcf` is filled, linux-build stops at stage
-  nodejs. It then makes no .deb and saves no cache, and linux-install-test,
-  linux-purge-cache and linux-release do not run.
 - Paths: the steps that use an action (checkout, cache, artifacts) run inside the container
   too, so linux-build uses fixed paths of the container (`/rave-installer`, `/opt/rave`,
   `/rave-artifacts`), not `runner.temp`. git is installed before the checkout, so that the
@@ -521,8 +618,7 @@ the install test checks an upgrade by installing the same .deb again (step upgra
 use_cache is unchecked) and, when the build passes, saves a new one; linux-purge-cache then
 removes the older entries of that R version on the same branch. It holds:
 
-- the downloads of pandoc, Python and Node.js, and the template brains
-  (`/rave-installer/downloads`);
+- the downloads of Python and the template brains (`/rave-installer/downloads`);
 - pak (`/rave-installer/tools-lib`) and the R library (`/opt/rave/r<x.y>/library`), which
   stage library updates.
 
@@ -543,6 +639,8 @@ that were compressed the same way, and the save comes after stage r has installe
 - HTTPS is off on Linux (`https_supported()` is false), as on Windows. Remote access is
   plain HTTP with `--host 0.0.0.0`; each session has its own port.
 - Only amd64: antspyx has no Linux arm64 package, so arm64 builds are for tests.
+- The .deb does not look for running sessions. A session that runs through an upgrade or
+  removal can fail, for example with "lazy-load database is corrupt", until it starts again.
 
 ## Decisions (2026-12-30)
 
@@ -554,3 +652,13 @@ that were compressed the same way, and the save comes after stage r has installe
 - R packages come from P3M and r-universe through pak, not from r2u.
 - The session limit (`SessionLimit`, `SessionLimitAction`) and keep-awake off by default
   apply to every system; `installer/macos/README.md` describes them.
+
+## Decisions (2027-01-01)
+
+- pandoc and Node.js come from Ubuntu's packages pandoc (a Depends) and nodejs (a
+  Recommends), without npm, because their versions suffice for RAVE; the build lost its
+  stages pandoc and nodejs.
+- The .deb does not look for running sessions, and never refuses an upgrade or removal:
+  closing sessions first is the duty of the administrators on Linux.
+- The .deb also depends on r-recommended, procps, openssl, ca-certificates and systemd, and
+  recommends iproute2 ("Ubuntu packages").

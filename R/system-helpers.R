@@ -232,14 +232,17 @@ additions_file <- function(root, paths = rave_paths()) {
 
 # NOTE: OS-specific
 # A temporary folder of the account that outlives this R (tempdir() ends with
-# it): TMPDIR, which macOS always sets; on Linux, where it is mostly not set,
-# else /tmp
-account_temp_dir <- function() {
+# it): TMPDIR, which macOS always sets. On Linux, where TMPDIR is mostly not
+# set and every account shares /tmp, a folder of the account's own in TMPDIR,
+# else in /tmp: rave-<user_md5() of the account's name>. The first account to
+# make a folder owns it, so a shared name would keep the others out. The folder
+# may not exist yet; whoever uses it makes it.
+account_temp_dir <- function(user = Sys.info()[["user"]]) {
   if (on_windows()) {
     return(file_path(windows_app_folders()[["local"]], "Temp"))
   }
   if (on_linux()) {
-    return(Sys.getenv("TMPDIR", "/tmp"))
+    return(file.path(Sys.getenv("TMPDIR", "/tmp"), paste0("rave-", user_md5(user))))
   }
   Sys.getenv("TMPDIR", tempdir())
 }
@@ -1441,13 +1444,15 @@ pak_system_requirements <- function(packages, pak = asNamespace("pak")) {
 #   <names>" or "", "by_package": {"<Ubuntu name>": ["<R package>", ...]},
 #   "rust": true or false, "note": "<text>" or ""}
 # Messages, pak's among them, go to standard error. When pak fails, "missing"
-# is empty and "note" says why. macOS and Windows have no Ubuntu packages: the
-# answer is empty there. Returns 0L, the exit status for R. The `rave` command
-# calls it by name, as ravemanager:::cli_system_requirements(<packages>): keep
-# its name, its argument and what it prints stable.
+# is empty and "note" says why. Systems other than Ubuntu and Debian
+# (on_debian_like()), such as macOS, Windows or Fedora, have no Ubuntu
+# packages: the answer is empty there. Returns 0L, the exit status for R. The
+# `rave` command calls it by name, as
+# ravemanager:::cli_system_requirements(<packages>): keep its name, its
+# argument and what it prints stable.
 cli_system_requirements <- function(packages = character()) {
   answer <- list(missing = character(), command = "", by_package = list(), rust = FALSE, note = "")
-  if (on_linux()) {
+  if (on_debian_like()) {
     old <- options(repos = getOption("repos"))
     sink(stderr())
     answer <- tryCatch({
@@ -1480,9 +1485,10 @@ cli_system_requirements <- function(packages = character()) {
 }
 
 # NOTE: OS-specific
-# For R used directly on Linux (ravemanager::install(), update_rave() or
-# install_packages() in an R console): prints which Ubuntu packages the R
-# packages `packages` need and are missing (pak_system_requirements()), with
+# For R used directly on Ubuntu or Debian (on_debian_like();
+# ravemanager::install(), update_rave() or install_packages() in an R
+# console): prints which Ubuntu packages the R packages `packages` need and
+# are missing (pak_system_requirements()), with
 # the command that installs them, and then the installation goes on. It never
 # runs sudo and asks nothing. It prints nothing under the `rave` command,
 # which sets RAVE_PKG_PROFILE and checks by itself (cli_system_requirements()),
@@ -1490,7 +1496,7 @@ cli_system_requirements <- function(packages = character()) {
 # the time of the check. Returns pak_system_requirements()'s list, or NULL
 # when it did not check, invisibly.
 report_system_requirements <- function(packages, repos = get_mirror()) {
-  if (!on_linux() || nzchar(Sys.getenv("RAVE_PKG_PROFILE")) || !length(packages) || !is_installed("pak")) {
+  if (!on_debian_like() || nzchar(Sys.getenv("RAVE_PKG_PROFILE")) || !length(packages) || !is_installed("pak")) {
     return(invisible())
   }
   old <- options(repos = repos)

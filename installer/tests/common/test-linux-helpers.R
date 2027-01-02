@@ -127,7 +127,7 @@ test_that("apt_candidate() and cran_r_candidate() take CRAN's R 4.6, and refuse 
                fixed = TRUE)
 })
 
-test_that("download() ends the step when the file that it downloaded does not have its pinned SHA-256", {
+test_that("download() ends the step when the file that it downloaded does not have its pinned SHA-256, and keeps it as <name>.bad", {
   python <- linux_helpers_python()
   tmp <- build_test_scratch()
   sent <- file.path(tmp, "sent", "a.tar.gz")
@@ -148,14 +148,27 @@ test_that("download() ends the step when the file that it downloaded does not ha
   expect_identical(readBin(first, "raw", 100L), charToRaw("abc"))
   expect_identical(list.files(dirname(first), all.files = TRUE, no.. = TRUE), "a.tar.gz")
 
-  # With another pin, the same file is downloaded, and the step ends and says why
+  # With another pin, the same file is downloaded, and the step ends and says why.
+  # The file is renamed to a.tar.gz.bad, so that it is not used again
   second <- file.path(tmp, "second", "a.tar.gz")
+  bad <- paste0(second, ".bad")
   res <- linux_helpers_call(python, "download", sent, second, wrong)
   expect_identical(res$status, 1L)
   expect_identical(res$stdout, logged)
   expect_match(paste(res$stderr, collapse = "\n"),
-               sprintf("The SHA-256 of a.tar.gz is %s, but the pin is %s.", right, wrong), fixed = TRUE)
+               sprintf("The SHA-256 of a.tar.gz is %s, but the pin is %s. The file is now %s, so that the next build downloads it again.",
+                       right, wrong, bad), fixed = TRUE)
   expect_false(any(grepl("Traceback", res$stderr, fixed = TRUE)))
+  expect_identical(list.files(dirname(second), all.files = TRUE, no.. = TRUE), "a.tar.gz.bad")
+  expect_identical(readBin(bad, "raw", 100L), charToRaw("abc"))
+
+  # The next build downloads the file again, instead of using the one that did not match
+  writeBin(charToRaw("abd"), sent)
+  res <- linux_helpers_call(python, "download", sent, second, wrong)
+  expect_identical(res$status, 1L)
+  expect_length(res$stdout, 1L)
+  expect_match(res$stdout, "^SHA-256 [0-9a-f]{64}  a[.]tar[.]gz  from https://host/a[.]tar[.]gz$")
+  expect_identical(readBin(bad, "raw", 100L), charToRaw("abd"))
 })
 
 test_that("download() ends the step when fewer bytes came than the server announced, and keeps no file at the path", {

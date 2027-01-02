@@ -82,6 +82,16 @@ apt's download account `_apt` cannot read your home folder. This note does no ha
 N: Download is performed unsandboxed as root as file '/home/<you>/Downloads/<file>.deb' couldn't be accessed by user '_apt'. - pkgAcquire::Run (13: Permission denied)
 ```
 
+RAVE uses Ubuntu's packages pandoc and nodejs, which come from Ubuntu's "universe" section.
+Standard installations of Ubuntu turn that section on. If apt says that pandoc is not
+installable, turn the section on (`add-apt-repository` comes with the package
+software-properties-common), then run the installation again:
+
+```
+sudo apt install software-properties-common
+sudo add-apt-repository universe
+```
+
 Instead of the terminal, you can also double-click the file in Files. On Ubuntu 24.04 it
 opens in App Center, which warns that the package is "Potentially unsafe" and asks for
 your password. If App Center only says "Something went wrong", install with the terminal
@@ -207,9 +217,13 @@ The connection is plain HTTP; it is not encrypted.
   so RAVE usually works without them. When the command runs in the launcher (Configure
   page), it only writes the list and the command into its log.
 - A new RAVE release: install its `.deb` as in step 3. The installation stops the
-  launchers of all accounts and starts them again afterwards. It refuses while a RAVE
-  session or job runs, and names their process ids and accounts; stop them, then install
-  again.
+  launchers of all accounts and starts them again afterwards. Before that, an administrator
+  has every account close its RAVE sessions and jobs: each account stops its own in the
+  launcher, or with `rave session stop --all` and `rave job stop --all`. The installation
+  does not check for them, and a session that runs through it can fail, for example with
+  "lazy-load database is corrupt", until it starts again. A running install or update (a job
+  that changes packages) stops only with `rave job stop --all --force`, which can leave
+  RAVE's packages half-changed, so waiting until it ends is safer.
 - The installation puts back the `.deb`'s version of each R package, pipeline, snippet and
   template brain file that `rave update` changed; what `rave update` added stays. Because
   a new `.deb` holds a newer RAVE, this normally brings back nothing older. An older `.deb`
@@ -242,8 +256,13 @@ This holds R for every user of the computer. Undo it with
 ## Remove RAVE
 
 - `sudo apt remove rave` removes RAVE's programs, with the pipelines, snippets and template
-  brain that came with the `.deb`, and turns off the launcher service of every account. Like
-  the installation, it refuses while a RAVE session or job runs.
+  brain that came with the `.deb`, and turns off the launcher service of every account. As
+  before an update, have every account close its RAVE sessions and jobs first; the removal
+  does not check for them. On a computer whose accounts come from a directory service (LDAP
+  or SSSD), each of those accounts that turned its launcher on runs `rave service disable`
+  before the removal: the removal finds only the accounts whose background services run and
+  those that `getent passwd` lists, and a directory service often does not list its
+  accounts.
 - `sudo apt purge rave` also removes what RAVE added in `/opt/rave`, such as the packages
   that `rave install` and `rave update` added and the profiles in `/opt/rave/profiles`,
   except the shared data folders `/opt/rave/data` and `/opt/rave/UserPreferences`. It says
@@ -289,12 +308,6 @@ without it.
     `rave service restart` after the upgrade, so that its launcher runs the new version.
   - `prerm remove`: if that account's launcher still runs, the account stops it with
     `systemctl --user stop rave-launcher.service`.
-- The installation or removal says "RAVE: sessions or jobs of RAVE are running (process
-  ids: ...)": each process id is followed by its account. Stop them as that account, in the
-  launcher or with `rave session stop --all` and `rave job stop --all`, then try again. A
-  running install or update (a job that changes packages) stops only with
-  `rave job stop --all --force`; a stop in the middle can leave RAVE's packages
-  half-changed, so waiting until it ends is safer.
 - `rave update` or `rave install` says that pgrep did not work: install the Ubuntu package
   that has pgrep with `sudo apt install procps`.
 - The launcher: `rave service status` says whether the launcher runs and, when it failed,

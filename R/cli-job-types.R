@@ -104,20 +104,34 @@ job_running_words <- function(options, os = .Platform$OS.type, command = "job st
   words
 }
 
+# NOTE: OS-specific
 # install: package names as `rave install` takes them, with bin/rave's
-# messages, then the options about a RAVE that runs (job_running_words())
+# messages, then the options about a RAVE that runs (job_running_words()). On
+# Linux, whose RAVE Python has no conda, names start with r- or pip-, as the
+# front's message says there (PACKAGE_PREFIXES in installer/cli), and a py-
+# name stops here with the message that `rave install` gives for it later
 job_check_install <- function(words, options, ctx) {
+  if (on_linux()) {
+    prefixes <- c("r-", "pip-")
+    name_them <- "r-<name> or pip-<name>"
+    start_with <- "Package names start with r- or pip-, as in r-%1$s or pip-%1$s."
+  } else {
+    prefixes <- c("r-", "py-", "pip-")
+    name_them <- "r-<name>, py-<name> or pip-<name>"
+    start_with <- "Package names start with r-, py- or pip-, as in r-%1$s, py-%1$s or pip-%1$s."
+  }
   if (!length(words)) {
-    stop("rave job start --type=install: name the packages, as in r-<name>, py-<name> or pip-<name>.",
-         call. = FALSE)
+    stop(sprintf("rave job start --type=install: name the packages, as in %s.", name_them), call. = FALSE)
   }
   for (name in words) {
-    if (name %in% c("r-", "py-", "pip-")) {
+    if (!"py-" %in% prefixes && startsWith(name, "py-")) {
+      stop(no_conda_python_message, call. = FALSE)
+    }
+    if (name %in% prefixes) {
       stop(sprintf("`%s` needs a package name after it.", name), call. = FALSE)
     }
-    if (!grepl("^(r|py|pip)-.", name)) {
-      stop(sprintf("Package names start with r-, py- or pip-, as in r-%1$s, py-%1$s or pip-%1$s.", name),
-           call. = FALSE)
+    if (!any(startsWith(name, prefixes) & nchar(name) > nchar(prefixes))) {
+      stop(sprintf(start_with, name), call. = FALSE)
     }
   }
   job_checked(c("install", words, job_running_words(options)), paste(c("Install", words), collapse = " "))

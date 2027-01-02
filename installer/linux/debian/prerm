@@ -4,14 +4,17 @@
 #   prerm remove                       apt remove, and apt purge of an installed RAVE
 #   prerm upgrade <new version>        the installed version's prerm, before an upgrade
 #   prerm failed-upgrade | deconfigure ...
-# On remove: ends with status 1 while a session or job of RAVE runs (dpkg then
-# keeps RAVE installed); otherwise it stops and disables the launcher service
-# of every account that runs or enabled it: through the account's systemd
-# user manager when that runs, otherwise by removing the account's link that
-# enables the service. Then it removes /run/rave-launchers, so that no later
-# installation starts the launchers that this removal disabled. On upgrade it
-# does nothing, because the new preinst stops the launchers and refuses while
-# sessions or jobs run.
+# On remove: stops and disables the launcher service of every account that
+# runs or enabled it: through the account's systemd user manager when that
+# runs, otherwise by removing the account's link that enables the service.
+# It finds the accounts of the second kind with getent passwd, which often
+# does not list the accounts of a directory service (LDAP, SSSD); INSTALL.md
+# asks those accounts to run rave service disable before a removal.
+# Then it removes /run/rave-launchers, so that no later installation starts
+# the launchers that this removal disabled. It does not look for running
+# sessions and jobs of RAVE (D2 of revision 5): on Linux the administrators
+# close them before a removal (INSTALL.md). On upgrade it does nothing,
+# because the new preinst stops the launchers.
 set -u
 SCRIPT=prerm
 ACTION=${1:-}
@@ -20,7 +23,8 @@ ACTION=${1:-}
 
 # NOTE: OS-specific
 # Stops and disables the launcher service of every account that runs or
-# enabled it. When root cannot reach an account's user manager, is-active
+# enabled it (the second kind as far as getent passwd lists them; see the
+# header). When root cannot reach an account's user manager, is-active
 # prints no state (see stop_launchers() in common.sh): that is logged, the
 # account's launcher is not stopped, and the second loop below removes the
 # link that enables it, if the account has one.
@@ -60,11 +64,7 @@ disable_launchers() {
 # postinst started them again; the removal disabled those launchers, and a
 # later installation's postinst must not start them (no service starts
 # during an installation). The file can be empty, because the preinst makes
-# it also when no launcher ran; the log line says so. A refused removal never
-# gets here:
-# refuse_while_running() starts those launchers again and removes the file
-# itself before it ends the prerm with status 1, so the postinst
-# abort-remove that dpkg then runs finds nothing left to start.
+# it also when no launcher ran; the log line says so.
 forget_remembered() {
   local listed
   [ -e "$REMEMBERED" ] || return 0
@@ -83,7 +83,6 @@ log "start (${2:-})"
 # NOTE: OS-specific
 case "$ACTION" in
   remove)
-    refuse_while_running
     disable_launchers
     forget_remembered
     ;;

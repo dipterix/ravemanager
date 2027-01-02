@@ -37,7 +37,7 @@ RUN apt-get update \
 # CRAN's repository, with the commands of INSTALL.md ("Add CRAN's R repository"), as root
 # and without questions. The build stops when the key's fingerprint is not the one that
 # INSTALL.md names. apt's package lists stay, as on an installed Ubuntu.
-ARG CRAN_KEY_FINGERPRINT=E298A3A825C0D65DFD57CBB651716619E084DAB9
+ARG CRAN_FINGERPRINT=E298A3A825C0D65DFD57CBB651716619E084DAB9
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
@@ -45,8 +45,8 @@ RUN set -eu; \
     curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o /etc/apt/keyrings/cran.asc; \
     found=$(gpg --show-keys --with-colons /etc/apt/keyrings/cran.asc 2>/dev/null \
       | awk -F: '/^fpr/ {print $10; exit}'); \
-    if [ "$found" != "$CRAN_KEY_FINGERPRINT" ]; then \
-      echo "CRAN's key has the fingerprint '$found', not $CRAN_KEY_FINGERPRINT." >&2; exit 1; \
+    if [ "$found" != "$CRAN_FINGERPRINT" ]; then \
+      echo "CRAN's key has the fingerprint '$found', not $CRAN_FINGERPRINT." >&2; exit 1; \
     fi; \
     printf '%s\n' "Types: deb" "URIs: https://cloud.r-project.org/bin/linux/ubuntu" \
       "Suites: noble-cran40/" "Signed-By: /etc/apt/keyrings/cran.asc" \
